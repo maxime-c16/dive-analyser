@@ -6,6 +6,7 @@ curl is a system binary with network entitlements that bypasses this restriction
 """
 
 import asyncio
+import urllib.parse
 import json
 import logging
 import subprocess
@@ -1173,6 +1174,64 @@ class SyncClient:
         if not ok:
             raise SyncHTTPError(f"clip cut complete failed: {status} {error}", status_code=status)
         return data
+
+    async def next_clip_preview_jobs(self, agent_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+        url = f"{self.server_config.url}/api/v1/media/clip-previews/jobs"
+        payload = {"agent_id": agent_id, "limit": limit}
+        status, body = await asyncio.to_thread(
+            _curl_post, url, payload, self.server_config.api_key or "", self.server_config.timeout_seconds or 30.0, self.server_config.ca_cert_path
+        )
+        if status == 404:
+            # Older server or shared sessions off -> idle cleanly.
+            return []
+        ok, data, error = _parse_response(status, body)
+        if not ok:
+            raise SyncHTTPError(f"clip preview jobs failed: {status} {error}", status_code=status)
+        return list(data.get("jobs") or [])
+
+    async def upload_clip_preview(
+        self,
+        *,
+        candidate_id: int,
+        agent_id: str,
+        start_s: float,
+        end_s: float,
+        mp4_path: str,
+    ) -> None:
+        """PUT the preview MP4; the API key travels in curl's stdin config, never argv."""
+        query = urllib.parse.urlencode({"start_s": f"{start_s:.3f}", "end_s": f"{end_s:.3f}"})
+        url = f"{self.server_config.url}/api/v1/media/clip-previews/{int(candidate_id)}?{query}"
+        headers = [
+            f"X-API-Key: {self.server_config.api_key or ''}",
+            f"X-Media-Agent-Id: {agent_id}",
+            "Content-Type: video/mp4",
+        ]
+        if any("\r" in h or "\n" in h for h in headers):
+            raise ValueError("Invalid control character in clip preview header")
+        stdin_cfg = "".join(
+            'header = "' + h.replace("\\", "\\\\").replace('"', '\\"') + '"\n' for h in headers
+        )
+
+        def _upload() -> tuple:
+            timeout = max(float(self.server_config.timeout_seconds or 60.0), 120.0)
+            cmd = ["curl", "-s", "-X", "PUT", "-K", "-", "--data-binary", f"@{mp4_path}",
+                   "-w", "\n%{http_code}", "--max-time", str(int(timeout))]
+            if self.server_config.ca_cert_path:
+                cmd.extend(["--cacert", self.server_config.ca_cert_path])
+            cmd.append(url)
+            res = subprocess.run(cmd, input=stdin_cfg, capture_output=True, text=True, timeout=timeout + 5)
+            body_str, _, status_str = res.stdout.strip().rpartition("\n")
+            try:
+                return int(status_str), body_str
+            except ValueError:
+                return 0, res.stdout
+
+        status, body = await asyncio.to_thread(_upload)
+        if status == 204:
+            return
+        ok, _, error = _parse_response(status, body)
+        if not ok:
+            raise SyncHTTPError(f"clip preview upload failed: {status} {error}", status_code=status)
 
     def get_stats(self) -> Dict[str, Any]:
         """Get sync statistics."""

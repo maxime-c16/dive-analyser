@@ -1,0 +1,8 @@
+{
+  "id": "triage-detection-loop",
+  "date": "2026-11-29",
+  "title": "Faster clip triage on phones",
+  "body": "Each detected clip loops just the second before and after the detection, so you can decide in a glance. Open Trim to see the whole clip.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

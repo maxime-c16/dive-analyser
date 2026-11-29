@@ -1,0 +1,195 @@
+"""Mac-agent worker rendering small review previews for pending clip candidates.
+
+Triage on a phone used to seek the 1080p60 10-bit HEVC session original on
+B2, so every clip switch or loop restart stalled. Each preview is the
+candidate window as a 720p H.264 MP4 with a keyframe every 0.5 s: a few MB,
+instantly seekable, rendered in ~10 s with VideoToolbox decoding. Previews
+are disposable (the backend keeps no state for them), so failures are only
+logged and the job comes back on a later poll.
+
+HLG sources are not tone-mapped: HLG is SDR-compatible by design and a full
+zscale/tonemap pass would triple the render time for a review-only file.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+from pathlib import Path
+from typing import Any
+
+from .clip_cut_jobs import (
+    _format_if_match_header,
+    _terminate_proc,
+    sanitize_cut_error,
+    validate_cut_window,
+)
+from .config import Config
+from .sync_client import SyncClient, SyncHTTPError
+
+logger = logging.getLogger(__name__)
+
+PREVIEW_TIMEOUT_SECONDS = 180
+PREVIEW_MAX_BYTES = 40 * 1024 * 1024  # Matches backend MAX_PREVIEW_BYTES
+PREVIEW_LONG_SIDE = 1280  # 720p either orientation
+PREVIEW_FPS = 30
+PREVIEW_GOP_FRAMES = 15  # keyframe every 0.5 s -> near-instant seeks and loop restarts
+
+
+def build_preview_ffmpeg_command(
+    *,
+    ffmpeg_path: str,
+    source_url: str,
+    start_s: float,
+    end_s: float,
+    out_path: Path,
+    source_etag: str | None = None,
+    hwaccel: bool = True,
+) -> list[str]:
+    start, end = validate_cut_window(start_s, end_s)
+    header_args: list[str] = []
+    if_match = _format_if_match_header(source_etag)
+    if if_match:
+        header_args = ["-headers", if_match]
+    # Fit inside 720x1280 whatever the orientation (autorotate runs first,
+    # so iw/ih are display dimensions); never upscale.
+    scale = (
+        f"scale='if(gt(iw,ih),min({PREVIEW_LONG_SIDE},iw),-2)'"
+        f":'if(gt(iw,ih),-2,min({PREVIEW_LONG_SIDE},ih))'"
+        f":out_color_matrix=bt709:out_range=tv"
+    )
+    return [
+        ffmpeg_path,
+        "-y",
+        "-nostdin",
+        "-v",
+        "error",
+        *header_args,
+        *(["-hwaccel", "videotoolbox"] if hwaccel else []),
+        "-ss",
+        f"{start:.3f}",
+        "-t",
+        f"{end - start:.3f}",
+        "-i",
+        source_url,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-vf",
+        f"{scale},fps={PREVIEW_FPS},format=yuv420p",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "main",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "26",
+        "-g",
+        str(PREVIEW_GOP_FRAMES),
+        "-keyint_min",
+        str(PREVIEW_GOP_FRAMES),
+        "-sc_threshold",
+        "0",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-ac",
+        "1",
+        "-movflags",
+        "+faststart",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        str(out_path),
+    ]
+
+
+async def _render(cmd: list[str], out_path: Path, source_url: str) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=PREVIEW_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        await _terminate_proc(proc)
+        raise RuntimeError(f"Preview render timed out after {PREVIEW_TIMEOUT_SECONDS}s") from exc
+    except asyncio.CancelledError:
+        await _terminate_proc(proc)
+        raise
+    if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+        raw = (stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(sanitize_cut_error(raw or f"ffmpeg exit {proc.returncode}", source_url))
+
+
+async def render_preview(
+    *,
+    ffmpeg_path: str,
+    job: dict[str, Any],
+    out_dir: Path,
+) -> Path:
+    source_url = str(job["source_url"])
+    out_path = out_dir / "preview.mp4"
+    common = dict(
+        ffmpeg_path=ffmpeg_path,
+        source_url=source_url,
+        start_s=job["start_s"],
+        end_s=job["end_s"],
+        out_path=out_path,
+        source_etag=job.get("source_etag"),
+    )
+    try:
+        await _render(build_preview_ffmpeg_command(**common, hwaccel=True), out_path, source_url)
+    except RuntimeError as exc:
+        # VideoToolbox can refuse unusual streams; software decode is slower but works.
+        logger.info("Preview %s: hardware decode failed (%s); retrying in software", job["candidate_id"], exc)
+        out_path.unlink(missing_ok=True)
+        await _render(build_preview_ffmpeg_command(**common, hwaccel=False), out_path, source_url)
+    if out_path.stat().st_size > PREVIEW_MAX_BYTES:
+        raise RuntimeError("Preview larger than upload limit")
+    return out_path
+
+
+async def process_clip_preview_once(config: Config, sync_client: SyncClient, agent_id: str) -> int:
+    """Render and upload at most one preview. Returns 1 when one was published."""
+    jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=1)
+    processed = 0
+    for job in jobs:
+        candidate_id = int(job["candidate_id"])
+        if not job.get("source_url"):
+            continue
+        out_dir = Path(config.media.temp_dir).expanduser() / f"clip-preview-{candidate_id}"
+        shutil.rmtree(out_dir, ignore_errors=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            path = await render_preview(ffmpeg_path=config.media.ffmpeg_path, job=job, out_dir=out_dir)
+            await sync_client.upload_clip_preview(
+                candidate_id=candidate_id,
+                agent_id=agent_id,
+                start_s=float(job["start_s"]),
+                end_s=float(job["end_s"]),
+                mp4_path=str(path),
+            )
+            processed += 1
+            logger.info("Clip preview %s published (%s bytes)", candidate_id, path.stat().st_size)
+        except asyncio.CancelledError:
+            raise
+        except SyncHTTPError as exc:
+            if exc.status_code == 409:
+                logger.info("Clip preview %s discarded: candidate window changed", candidate_id)
+            else:
+                logger.warning("Clip preview %s upload failed: %s", candidate_id, exc)
+        except Exception as exc:
+            logger.warning("Clip preview %s failed: %s", candidate_id, sanitize_cut_error(str(exc), job.get("source_url")))
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+    return processed

@@ -607,6 +607,13 @@ def _reconcile_tick() -> None:
             logger.warning("Clip orphan B2 reclaim skipped (%s)", type(exc).__name__)
         finally:
             db.rollback()
+        try:
+            from app.services.clip_previews import cleanup_previews
+            cleanup_previews(db)
+        except Exception as exc:
+            logger.warning("Clip preview cleanup skipped (%s)", type(exc).__name__)
+        finally:
+            db.rollback()
             db.close()
 
 
