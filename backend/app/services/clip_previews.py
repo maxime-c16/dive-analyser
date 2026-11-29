@@ -15,6 +15,7 @@ removed by `cleanup_previews`.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -249,15 +250,22 @@ def publish_preview(
             raise LookupError("Candidate window changed")
         _probe_h264(staged)
         size = staged.stat().st_size
-        if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) + size > PREVIEW_DISK_BUDGET_BYTES:
-            raise OSError(28, "Preview disk budget exhausted")
         target = preview_path(candidate_id, start_s, end_s)
         target.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
-        os.replace(staged, target)
-        for sibling in target.parent.glob(f"{int(candidate_id)}-*.mp4"):
-            if sibling != target:
-                sibling.unlink(missing_ok=True)
+        # Budget check + publish are one critical section across threads and
+        # worker processes, so concurrent uploads cannot both slip under the cap.
+        with open(staging_dir() / ".publish.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            replacing = sum(
+                p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
+            )
+            if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) - replacing + size > PREVIEW_DISK_BUDGET_BYTES:
+                raise OSError(28, "Preview disk budget exhausted")
+            os.replace(staged, target)
+            for sibling in target.parent.glob(f"{int(candidate_id)}-*.mp4"):
+                if sibling != target:
+                    sibling.unlink(missing_ok=True)
         return target
     finally:
         staged.unlink(missing_ok=True)

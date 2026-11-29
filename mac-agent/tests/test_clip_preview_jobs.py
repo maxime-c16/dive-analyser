@@ -89,3 +89,41 @@ async def test_render_preview_real_ffmpeg_720p_with_half_second_keyframes(tmp_pa
         capture_output=True, check=True, text=True,
     ).stdout.split()
     assert len(keyframes) >= 4  # 2 s at one keyframe per 0.5 s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leased,cuts_done,expect_preview", [(0, 0, True), (1, 0, False), (1, 1, False)])
+async def test_media_loop_renders_previews_only_when_cut_queue_is_empty(monkeypatch, leased, cuts_done, expect_preview):
+    import asyncio
+    from src import clip_cut_jobs, media_jobs
+
+    stop = asyncio.Event()
+    preview_calls = 0
+
+    async def fake_process_once():
+        return 0
+
+    async def fake_cut_once(cfg, client, agent_id, *, stats=None):
+        stats["leased"] = leased
+        return cuts_done
+
+    async def fake_preview_once(cfg, client, agent_id):
+        nonlocal preview_calls
+        preview_calls += 1
+        stop.set()
+        return 0
+
+    monkeypatch.setattr(
+        media_jobs,
+        "MediaJobProcessor",
+        lambda *_: SimpleNamespace(process_once=fake_process_once, agent_id="mac-media-01"),
+    )
+    monkeypatch.setattr(clip_cut_jobs, "process_clip_cut_once", fake_cut_once)
+    monkeypatch.setattr(clip_preview_jobs, "process_clip_preview_once", fake_preview_once)
+    config = SimpleNamespace(
+        media=SimpleNamespace(enabled=True, interval_seconds=0.05, max_jobs=1, leasing_enabled=True)
+    )
+    client = SimpleNamespace(lease_clip_cuts=AsyncMock(return_value=[]), next_clip_preview_jobs=AsyncMock())
+    asyncio.get_running_loop().call_later(0.3, stop.set)
+    await asyncio.wait_for(media_jobs.run_media_job_loop(config, client, stop), timeout=2)
+    assert (preview_calls > 0) is expect_preview

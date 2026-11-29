@@ -607,14 +607,23 @@ async def run_media_job_loop(
                 and hasattr(sync_client, "lease_clip_cuts")
             ):
                 media_batches_since_clip = 0
-                cut = 0
+                cut_stats = {"leased": 0}
+                cut_poll_ok = False
                 try:
-                    cut = await process_clip_cut_once(config, sync_client, processor.agent_id)
+                    processed += await process_clip_cut_once(
+                        config, sync_client, processor.agent_id, stats=cut_stats
+                    )
+                    cut_poll_ok = True
                 except Exception as exc:
                     logger.warning("Clip cut polling failed: %s", exc)
-                processed += cut
-                # Review previews are lowest priority: only when no kept clip is waiting.
-                if cut == 0 and processed == 0 and hasattr(sync_client, "next_clip_preview_jobs"):
+                # Review previews are lowest priority: only when the cut queue was
+                # polled and empty (a failed or deferred cut still means kept clips wait).
+                if (
+                    cut_poll_ok
+                    and cut_stats["leased"] == 0
+                    and processed == 0
+                    and hasattr(sync_client, "next_clip_preview_jobs")
+                ):
                     try:
                         processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
                     except Exception as exc:
