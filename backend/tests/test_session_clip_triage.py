@@ -2361,3 +2361,111 @@ def test_push_clip_candidates_accepts_divesensei_springboard_json(monkeypatch, t
     out = capsys.readouterr().out
     assert "Dry run (springboard v2.3): 2 candidate(s) ready to push" in out
     assert "[three_m_C]" in out
+
+
+def test_list_triage_candidates_suggests_calendar_training_group_divers(clip_env):
+    """Sessions linked to a calendar occurrence resolve group divers via Calendar.training_group_id and effective_to."""
+    from datetime import date, timedelta
+    from app.models.calendar import (
+        Calendar,
+        CalendarEvent,
+        Club,
+        ClubMembership,
+        EventOccurrence,
+        TrainingGroup,
+        TrainingGroupMembership,
+    )
+    from app.models.session import Session as TrainingSession
+
+    db = clip_env["db"]
+    engine = db.get_bind()
+    for tbl in (
+        Club.__table__,
+        ClubMembership.__table__,
+        TrainingGroup.__table__,
+        TrainingGroupMembership.__table__,
+        Calendar.__table__,
+        CalendarEvent.__table__,
+        EventOccurrence.__table__,
+    ):
+        tbl.create(bind=engine, checkfirst=True)
+
+    alice_id = clip_env["admin_id"]
+    bob_id = clip_env["bob_user_id"]
+    club = Club(slug="triage-club", name="Triage Club")
+    db.add(club)
+    db.flush()
+    group = TrainingGroup(club_id=club.id, slug="elite", name="Elite")
+    db.add(group)
+    db.flush()
+
+    m_alice = ClubMembership(club_id=club.id, user_id=alice_id, role="member", status="active", source="manager")
+    m_bob = ClubMembership(club_id=club.id, user_id=bob_id, role="member", status="active", source="manager")
+    db.add_all([m_alice, m_bob])
+    db.flush()
+
+    # Alice is currently in the group (effective_to=None); Bob left the group (effective_to set).
+    db.add_all([
+        TrainingGroupMembership(
+            club_id=club.id,
+            group_id=group.id,
+            club_membership_id=m_alice.id,
+            user_id=alice_id,
+            effective_from=date(2026, 9, 1),
+            effective_to=None,
+        ),
+        TrainingGroupMembership(
+            club_id=club.id,
+            group_id=group.id,
+            club_membership_id=m_bob.id,
+            user_id=bob_id,
+            effective_from=date(2026, 9, 1),
+            effective_to=date(2026, 10, 1),
+        ),
+    ])
+    cal = Calendar(kind="group", club_id=club.id, training_group_id=group.id, name="Elite Training")
+    db.add(cal)
+    db.flush()
+    ev = CalendarEvent(
+        calendar_id=cal.id,
+        event_type="training",
+        audience="group",
+        status="published",
+        title="Tuesday Session",
+        timezone="Europe/Paris",
+    )
+    db.add(ev)
+    db.flush()
+    now = datetime.utcnow()
+    occ = EventOccurrence(
+        event_id=ev.id,
+        occurrence_key="triage-occ-1",
+        is_all_day=False,
+        starts_at=now,
+        ends_at=now + timedelta(hours=2),
+        window_start=now,
+        window_end=now + timedelta(hours=2),
+        status="scheduled",
+    )
+    db.add(occ)
+    db.flush()
+
+    db.get(TrainingSession, clip_env["session_id"]).calendar_occurrence_id = occ.id
+    db.commit()
+
+    api_client = TestClient(app)
+    res_push = api_client.post(
+        f"/api/v1/session-videos/{clip_env['video_id']}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={"detector_name": "springboard", "detector_version": "v2.3", "candidates": [{"start_s": 10.0, "end_s": 20.0}]},
+    )
+    assert res_push.status_code == 201
+
+    admin = clip_env["as_user"]("alice")
+    res = admin.get("/api/v1/clip-triage/candidates?tab=pending&limit=50")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert len(body["items"]) == 1
+    suggested_ids = [d["id"] for d in body["divers"] if d["suggested"]]
+    assert clip_env["alice_diver_id"] in suggested_ids
+    assert clip_env["bob_diver_id"] not in suggested_ids

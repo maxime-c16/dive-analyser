@@ -879,6 +879,7 @@ def list_triage_divers(
             if occ_ids:
                 try:
                     from app.models.calendar import (
+                        Calendar,
                         CalendarEvent,
                         EventOccurrence,
                         TrainingGroupMembership,
@@ -886,11 +887,12 @@ def list_triage_divers(
 
                     group_ids = [
                         r[0]
-                        for r in db.query(CalendarEvent.training_group_id)
+                        for r in db.query(Calendar.training_group_id)
+                        .join(CalendarEvent, CalendarEvent.calendar_id == Calendar.id)
                         .join(EventOccurrence, EventOccurrence.event_id == CalendarEvent.id)
                         .filter(
                             EventOccurrence.id.in_(occ_ids),
-                            CalendarEvent.training_group_id.is_not(None),
+                            Calendar.training_group_id.is_not(None),
                         )
                         .distinct()
                         .limit(50)
@@ -902,7 +904,7 @@ def list_triage_divers(
                             for r in db.query(TrainingGroupMembership.user_id)
                             .filter(
                                 TrainingGroupMembership.group_id.in_(group_ids),
-                                TrainingGroupMembership.ended_on.is_(None),
+                                TrainingGroupMembership.effective_to.is_(None),
                             )
                             .distinct()
                             .limit(100)
