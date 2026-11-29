@@ -2322,3 +2322,42 @@ def test_dedup_groups_only_overlapping_windows_and_caps_video_history(clip_env, 
     )
     assert rerun.status_code == 201
     assert rerun.json()["deduped_count"] == 1
+
+
+def test_push_clip_candidates_accepts_divesensei_springboard_json(monkeypatch, tmp_path, capsys):
+    """CLI parses divesensei springboard dives.json (shown/t/support/binding.mode) and supports --dry-run."""
+    import json
+    from tools import push_clip_candidates as cli
+
+    dives_doc = {
+        "binding": {"mode": "v2.3"},
+        "shown": [
+            {"t": 2.0, "support": "one_m", "status": "detected", "hidden_reason": None, "drop": 0.12},
+            {"t": 40.5, "support": "three_m_C", "status": "detected", "hidden_reason": None, "drop": 0.25},
+            {"t": 55.0, "support": "p10", "status": "rejected_step_back", "hidden_reason": "step_back", "drop": 0.08},
+        ],
+    }
+
+    assert cli._infer_detector_metadata(dives_doc, None, None) == ("springboard", "v2.3")
+    assert cli._infer_detector_metadata(dives_doc, "custom", "v9") == ("custom", "v9")
+    assert cli._infer_detector_metadata({"events": []}, None, None) == ("core_detection", "dev")
+
+    normalized = cli._normalize_candidates(dives_doc, pre_roll=5.0, post_roll=4.0)
+    assert len(normalized) == 2
+    assert normalized[0]["start_s"] == 0.0
+    assert normalized[0]["end_s"] == 6.0
+    assert normalized[0]["label"] == "one_m"
+    assert normalized[1]["start_s"] == 35.5
+    assert normalized[1]["end_s"] == 44.5
+    assert normalized[1]["label"] == "three_m_C"
+    assert normalized[1]["meta"]["drop"] == 0.25
+
+    dives_path = tmp_path / "dives.json"
+    dives_path.write_text(json.dumps(dives_doc), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["push_clip_candidates.py", "--dry-run", str(dives_path)])
+    monkeypatch.delenv("DIVE_ANALYSER_URL", raising=False)
+    monkeypatch.delenv("DIVE_ANALYSER_API_KEY", raising=False)
+    cli.main()
+    out = capsys.readouterr().out
+    assert "Dry run (springboard v2.3): 2 candidate(s) ready to push" in out
+    assert "[three_m_C]" in out

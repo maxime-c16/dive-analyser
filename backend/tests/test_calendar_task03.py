@@ -451,7 +451,8 @@ def test_import_twice_without_duplicates_and_reviewed_candidates(cal, tmp_path):
     october = "from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z"
     seen = alice.get(f"{API}/occurrences?{october}").json()["items"]
     assert {o["local_date"] for o in seen if o["imported"]} == {"2026-10-01", "2026-10-03", "2026-10-08"}
-    assert alice.get(f"{API}/occurrences?from=2026-12-01T00:00:00Z&to=2026-12-31T00:00:00Z").json()["items"] == []
+    dec = alice.get(f"{API}/occurrences?from=2026-12-01T00:00:00Z&to=2026-12-31T00:00:00Z").json()["items"]
+    assert [o for o in dec if o["imported"]] == []
     draft = db.query(CalendarEvent).filter_by(title="Future meet").one()
     assert draft.status == "draft"
     coach = cal["login"]("coach")

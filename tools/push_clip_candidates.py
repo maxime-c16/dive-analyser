@@ -108,24 +108,45 @@ def _first_present(entry: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _infer_detector_metadata(
+    raw: Any,
+    detector_arg: str | None,
+    version_arg: str | None,
+) -> tuple[str, str]:
+    """Infer detector name/version from divesensei springboard JSON when not overridden."""
+    default_detector = "core_detection"
+    default_version = "dev"
+    if isinstance(raw, dict) and "shown" in raw and isinstance(raw.get("binding"), dict):
+        default_detector = "springboard"
+        mode = raw["binding"].get("mode")
+        if mode:
+            default_version = str(mode)[:80]
+    return (detector_arg or default_detector), (version_arg or default_version)
+
+
 def _normalize_candidates(raw: Any, *, pre_roll: float, post_roll: float) -> list[dict[str, Any]]:
-    """Accept list[{start_s, end_s}], {candidates: [...]}, or {events: [{t_s, ...}]}."""
+    """Accept list[{start_s, end_s}], {candidates|events|clips|shown: [...]}, or point timestamps (t_s/t)."""
     if isinstance(raw, dict):
-        items = raw.get("candidates")
-        if items is None:
-            items = raw.get("events")
-        if items is None:
-            items = raw.get("clips")
+        items = None
+        for key in ("candidates", "events", "clips", "shown"):
+            if raw.get(key) is not None:
+                items = raw[key]
+                break
         if items is None:
             items = []
     elif isinstance(raw, list):
         items = raw
     else:
-        raise SystemExit("Unsupported JSON shape: expected a list or an object with 'candidates'/'events'")
+        raise SystemExit("Unsupported JSON shape: expected a list or an object with 'candidates'/'events'/'shown'")
+
+    if not isinstance(items, list):
+        raise SystemExit("Unsupported JSON shape: candidate collection must be a list")
 
     normalized: list[dict[str, Any]] = []
     for entry in items:
         if not isinstance(entry, dict):
+            continue
+        if entry.get("status") == "rejected_step_back":
             continue
         if entry.get("start_s") is not None and entry.get("end_s") is not None:
             start_s = float(entry["start_s"])
@@ -134,7 +155,7 @@ def _normalize_candidates(raw: Any, *, pre_roll: float, post_roll: float) -> lis
             start_s = float(entry["start"])
             end_s = float(entry["end"])
         else:
-            point = _first_present(entry, "t_s", "event_time_s", "time_s")
+            point = _first_present(entry, "t_s", "event_time_s", "time_s", "t")
             if point is None:
                 continue
             t = float(point)
@@ -154,8 +175,9 @@ def _normalize_candidates(raw: Any, *, pre_roll: float, post_roll: float) -> lis
             conf_f = float(conf)
             if math.isfinite(conf_f) and 0.0 <= conf_f <= 1.0:
                 out["confidence"] = round(conf_f, 4)
-        if entry.get("label"):
-            out["label"] = str(entry["label"])[:80]
+        label = _first_present(entry, "label", "support")
+        if label:
+            out["label"] = str(label)[:80]
         raw_meta = {
             k: v
             for k, v in entry.items()
@@ -299,12 +321,25 @@ def main() -> None:
     parser.add_argument("--allow-http", action="store_true", help="Allow plaintext http:// to non-loopback hosts")
     parser.add_argument("--video-id", type=int, help="Target session_videos.id")
     parser.add_argument("--filename", help="Resolve session_videos.id by recording filename (e.g. IMG_2651.MOV)")
-    parser.add_argument("--detector", default="core_detection", help="Detector name")
-    parser.add_argument("--version", default="dev", help="Detector version/tag")
+    parser.add_argument("--detector", default=None, help="Detector name (auto-detected for divesensei dives.json)")
+    parser.add_argument("--version", default=None, help="Detector version/tag (auto-detected for divesensei dives.json)")
     parser.add_argument("--pre-roll", type=float, default=8.0, help="Pre-roll seconds when input has point timestamps")
     parser.add_argument("--post-roll", type=float, default=6.0, help="Post-roll seconds when input has point timestamps")
+    parser.add_argument("--dry-run", action="store_true", help="Parse and preview candidates locally without calling the server")
     parser.add_argument("--export-gt", help="Write triaged Ground Truth JSON to this path")
     args = parser.parse_args()
+
+    if args.dry_run:
+        if not args.input_json:
+            raise SystemExit("--dry-run requires an input_json path")
+        raw = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
+        detector, version = _infer_detector_metadata(raw, args.detector, args.version)
+        candidates = _normalize_candidates(raw, pre_roll=args.pre_roll, post_roll=args.post_roll)
+        print(f"Dry run ({detector} {version}): {len(candidates)} candidate(s) ready to push")
+        for sample in candidates[:5]:
+            label = f" [{sample['label']}]" if sample.get("label") else ""
+            print(f"  {sample['start_s']:.1f}s–{sample['end_s']:.1f}s{label}")
+        return
 
     if not args.url:
         raise SystemExit("Set DIVE_ANALYSER_URL or pass --url")
@@ -318,6 +353,7 @@ def main() -> None:
 
     if args.input_json:
         raw = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
+        detector, version_base = _infer_detector_metadata(raw, args.detector, args.version)
         candidates = _normalize_candidates(raw, pre_roll=args.pre_roll, post_roll=args.post_roll)
         batches = [
             candidates[i : i + MAX_CANDIDATES_PER_BATCH]
@@ -328,14 +364,14 @@ def main() -> None:
         total_preserved = 0
         run_ids: list[int] = []
         for idx, batch in enumerate(batches, 1):
-            version = args.version if len(batches) == 1 else f"{args.version}-part{idx}"
+            version = version_base if len(batches) == 1 else f"{version_base}-part{idx}"
             res = _request_json(
                 base_url,
                 f"/api/v1/session-videos/{video_id}/clip-runs",
                 args.api_key,
                 method="POST",
                 payload={
-                    "detector_name": args.detector,
+                    "detector_name": detector,
                     "detector_version": version,
                     "candidates": batch,
                 },
@@ -346,7 +382,7 @@ def main() -> None:
             total_preserved += int(res["preserved_triaged_count"])
         run_desc = f"Run #{run_ids[0]}" if len(run_ids) == 1 else f"Runs {run_ids}"
         print(
-            f"{run_desc} ({args.detector} {args.version}) on video #{video_id}: "
+            f"{run_desc} ({detector} {version_base}) on video #{video_id}: "
             f"+{total_created} nouveaux · {total_deduped} fusionnés "
             f"({total_preserved} déjà triés conservés)"
         )
