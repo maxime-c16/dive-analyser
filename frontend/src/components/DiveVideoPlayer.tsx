@@ -790,9 +790,15 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // leave the clip muted, and nothing would ever unmute it again — every
   // scrolled-to dive would stay silent until the viewer finds the mute
   // button. The first user gesture (tap, click, keypress) with OUR fallback
-  // still in force restores sound (and resumes if stalled). A manual unmute
-  // via the transport clears the flag through volumechange, so this never
-  // fights an intentional mute; it only undoes what the fallback imposed.
+  // still in force restores sound. A manual unmute via the transport clears
+  // the flag through volumechange, so this never fights an intentional mute;
+  // it only undoes what the fallback imposed. Playback is deliberately NOT
+  // resumed here: a pointerdown/keydown can be the first half of a scroll
+  // (PageDown, scrollbar grab) — playing before the scroll is observed would
+  // fight the gesture — and resuming on a paused clip pre-empts the
+  // transport, turning the viewer's Play click into a Pause. A stalled clip
+  // waits for an explicit play, now with sound on; a programmatic pause
+  // still auto-resumes through the gesture-end flush.
   useEffect(() => {
     if (!immersive || !autoMuted) return
     const video = soundRef.current || videoRef.current
@@ -807,23 +813,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       const current = soundRef.current || videoRef.current
       if (current && current.muted) {
         current.muted = false
-        // A latched user pause wins over the sound restoration: unmute, but
-        // do not start playback behind the viewer's explicit pause. During an
-        // active scroll gesture the resume is queued for the gesture-end
-        // flush like every other programmatic start — a pointer or key event
-        // can begin a scroll before any scroll event is observed.
-        if (current.paused && !current.ended && !userPausedRef.current) {
-          if (scrollGestureRef.current) {
-            pendingResumeRef.current = true
-          } else {
-            try {
-              const attempt = current.play()
-              if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
-            } catch {
-              /* leave the native affordance */
-            }
-          }
-        }
+        // Sound only — never start playback here (see the rationale above):
+        // the restoring gesture can be the start of a scroll, and resuming a
+        // paused clip pre-empts the transport's own play/pause toggle.
+        setAutoMuted(false)
       }
       setAutoMuted(false)
     }

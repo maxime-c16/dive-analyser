@@ -588,7 +588,7 @@ function AccountNotificationsPage() {
             return (
               <section key={group.key || `unknown-${index}`} aria-labelledby={headingId}>
                 {group.label && (
-                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">
+                  <h3 id={headingId} className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">
                     {group.label}
                   </h3>
                 )}

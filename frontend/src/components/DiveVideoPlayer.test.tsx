@@ -1022,7 +1022,7 @@ it('the first gesture after a muted fallback restores sound', async () => {
   }
 })
 
-it('the sound-restoration resume defers while a scroll gesture is active', async () => {
+it('the sound-restoration gesture restores sound without resuming a stalled clip', async () => {
   await seedPreviewNow('gesture-defer', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
   const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
@@ -1040,14 +1040,15 @@ it('the sound-restoration resume defers while a scroll gesture is active', async
     Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
     fireEvent.scroll(document)
     // The restoring gesture arrives mid-gesture: sound returns, but playback
-    // does not resume before the gesture is observed to end.
+    // never starts from this listener — mid-gesture or after it — because a
+    // PageDown/scrollbar grab IS such a gesture, and resuming a paused clip
+    // pre-empts the transport's Play/Pause toggle.
     fireEvent.pointerDown(document.body)
     await waitFor(() => expect(video.muted).toBe(false))
     expect(playSpy).toHaveBeenCalledTimes(2)
-    // The gesture ends: the queued start flushes exactly once.
     fireEvent(document, new Event('scrollend'))
     await act(async () => {})
-    expect(playSpy).toHaveBeenCalledTimes(3)
+    expect(playSpy).toHaveBeenCalledTimes(2)
   } finally {
     playSpy.mockRestore()
   }

@@ -194,6 +194,9 @@ describe('Notifications page', () => {
     const todayGroup = screen.getByRole('heading', { name: 'Today' }).closest('section') as HTMLElement
     expect(within(todayGroup).getByText('Arrived today')).toBeInTheDocument()
     expect(within(todayGroup).queryByText('Arrived yesterday')).toBeNull()
+    // The section is named by its heading for assistive technology: the
+    // aria-labelledby target must exist on the h3 itself.
+    expect(screen.getByRole('region', { name: 'Today' })).toBe(todayGroup)
   })
 
   it('states the real session date on a late-synced video row only', async () => {
