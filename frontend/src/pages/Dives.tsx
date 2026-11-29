@@ -1010,22 +1010,27 @@ function DiveLibrary() {
               ["codes", t("dives.viewByCode")],
               ["progress", t("codeAnalysis.progressTab")],
             ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => {
-                // Entering the deck view: the visible cards of the current
-                // view become the FLIP origins of the pile-up.
-                if (value === "decks") captureDeckEntryRects();
-                update({ view: value === "grid" ? null : value });
-              }}
-              aria-pressed={value === "grid" ? !aggregated : view === value}
-              className={`min-h-0 flex-1 border px-3 text-sm ${(value === "grid" ? !aggregated : view === value) ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([value, label]) => {
+            // Selected state derives from the view param itself: a `!aggregated`
+            // shortcut would mark Clips active for the deck view too.
+            const pressed = value === "grid" ? (view ?? "grid") === "grid" : view === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  // Entering the deck view: the visible cards of the current
+                  // view become the FLIP origins of the pile-up.
+                  if (value === "decks") captureDeckEntryRects();
+                  update({ view: value === "grid" ? null : value });
+                }}
+                aria-pressed={pressed}
+                className={`min-h-0 flex-1 border px-3 text-sm ${pressed ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
@@ -1111,7 +1116,7 @@ function DiveLibrary() {
                 className={`inline-flex w-9 items-center justify-center rounded-lg border ${view === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted hover:bg-app-panel-elevated hover:text-app-text"}`}
                 aria-label={t(label)}
                 title={t(label)}
-                aria-pressed={view === value}
+                aria-pressed={(view ?? "grid") === value}
               >
                 <Icon className="h-4 w-4" aria-hidden />
               </button>

@@ -8,7 +8,7 @@
  */
 import React from 'react'
 import { BrowserRouter } from 'react-router-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Dives from './Dives'
@@ -676,4 +676,22 @@ it('a bare-URL restore whose filtered page hides the anchor still walks (stale c
   expect(scrollSpy).not.toHaveBeenCalled()
   scrollSpy.mockRestore()
   if (originalHeight) Object.defineProperty(document.documentElement, 'scrollHeight', originalHeight!)
+})
+
+it('the mobile view toggle marks only the active view (deck vs clips)', async () => {
+  renderAt('/dives')
+  const mobileViews = document.querySelector('.library-mobile-views') as HTMLElement
+  const views = within(mobileViews)
+  const clipsTab = await views.findByRole('button', { name: 'Clips' }, { timeout: LAZY_ROUTE_WAIT })
+  const decksTab = views.getByRole('button', { name: 'Deck view' })
+  expect(clipsTab).toHaveAttribute('aria-pressed', 'true')
+  expect(decksTab).toHaveAttribute('aria-pressed', 'false')
+  // Selecting Deck view must not leave Clips marked pressed too.
+  await userEvent.click(decksTab)
+  expect(decksTab).toHaveAttribute('aria-pressed', 'true')
+  expect(clipsTab).toHaveAttribute('aria-pressed', 'false')
+  // Back to Clips: only Clips is pressed again.
+  await userEvent.click(clipsTab)
+  expect(clipsTab).toHaveAttribute('aria-pressed', 'true')
+  expect(decksTab).toHaveAttribute('aria-pressed', 'false')
 })
