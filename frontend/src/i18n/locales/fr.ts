@@ -764,7 +764,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     version: 'Version {{version}}',
   },
   notifications: {
-    generated: { videoSynced: 'Nouvelle vidéo synchronisée', videosSynced: 'Nouvelles vidéos synchronisées', clipsSynced_one: '{{count}} nouvel extrait synchronisé', clipsSynced_other: '{{count}} nouveaux extraits synchronisés', clipSynced: '{{label}} synchronisé', message: 'Nouveau message', messageFrom: '{{name}} vous a envoyé un message.', milestone: 'Nouvelle étape marquante', milestoneOne: 'Une nouvelle étape marquante a été détectée', milestonesDetected_one: '{{count}} nouvelle étape marquante détectée', milestonesDetected_other: '{{count}} nouvelles étapes marquantes détectées' },
+    generated: { videoSynced: 'Nouvelle vidéo synchronisée', videosSynced: 'Nouvelles vidéos synchronisées', clipsSynced_one: '{{count}} nouvel extrait synchronisé', clipsSynced_other: '{{count}} nouveaux extraits synchronisés', clipSynced: '{{label}} synchronisé', message: 'Nouveau message', messageFrom: '{{name}} vous a envoyé un message.' },
     title: 'Notifications',
     heading: 'Notifications',
     headingDesc: 'Les nouvelles vidéos, les commentaires et les étapes marquantes arrivent ici.',
@@ -789,8 +789,6 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     diveDate: 'Séance du {{date}}',
     listAria: 'Notifications',
     unreadBadge: 'Non lue',
-    groupToday: 'Aujourd’hui',
-    groupYesterday: 'Hier',
     types: {
       new_video: 'Nouvelle vidéo',
       video_ready: 'Vidéo prête',
@@ -1912,7 +1910,6 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     filters: 'Filtres',
     gridView: 'Vue grille',
     listView: 'Vue liste',
-    decksView: 'Vue paquets',
     codeView: 'Vue par code',
     heightFilter: 'Hauteur',
     allHeights: 'Toutes les hauteurs',
@@ -1945,14 +1942,6 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     loadMore: 'Charger plus de plongeons',
     showMoreAttempts: 'Afficher 48 plongeons de plus',
     openingVideo: 'Ouverture de la vidéo…',
-  },
-  decks: {
-    diveCount_one: '{{count}} plongeon',
-    diveCount_other: '{{count}} plongeons',
-    deckAria_one: 'Ouvrir le paquet de {{name}} — {{count}} plongeon',
-    deckAria_other: 'Ouvrir le paquet de {{name}} — {{count}} plongeons',
-    sheetAria: 'Plongeons de {{name}} pour cette séance',
-    closeAria: 'Fermer le paquet',
   },
   codeAnalysis: {
     progressTab: 'Progrès',

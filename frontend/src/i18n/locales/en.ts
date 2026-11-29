@@ -764,7 +764,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     version: 'Version {{version}}',
   },
   notifications: {
-    generated: { videoSynced: 'New video synced', videosSynced: 'New videos synced', clipsSynced_one: '{{count}} new clip synced', clipsSynced_other: '{{count}} new clips synced', clipSynced: '{{label}} synced', message: 'New message', messageFrom: '{{name}} sent you a message.', milestone: 'New milestone', milestoneOne: 'A new milestone was detected', milestonesDetected_one: '{{count}} new milestone detected', milestonesDetected_other: '{{count}} new milestones detected' },
+    generated: { videoSynced: 'New video synced', videosSynced: 'New videos synced', clipsSynced_one: '{{count}} new clip synced', clipsSynced_other: '{{count}} new clips synced', clipSynced: '{{label}} synced', message: 'New message', messageFrom: '{{name}} sent you a message.' },
     title: 'Notifications',
     heading: 'Notifications',
     headingDesc: 'New videos, comments and milestones land here.',
@@ -789,8 +789,6 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     diveDate: 'Dive of {{date}}',
     listAria: 'Notifications',
     unreadBadge: 'Unread',
-    groupToday: 'Today',
-    groupYesterday: 'Yesterday',
     types: {
       new_video: 'New video',
       video_ready: 'Video ready',
@@ -1910,7 +1908,6 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     filters: 'Filters',
     gridView: 'Grid view',
     listView: 'List view',
-    decksView: 'Deck view',
     codeView: 'Code view',
     heightFilter: 'Height',
     allHeights: 'All heights',
@@ -1943,14 +1940,6 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     loadMore: 'Load more dives',
     showMoreAttempts: 'Show 48 more attempts',
     openingVideo: 'Opening video…',
-  },
-  decks: {
-    diveCount_one: '{{count}} dive',
-    diveCount_other: '{{count}} dives',
-    deckAria_one: "Open {{name}}'s deck — {{count}} dive",
-    deckAria_other: "Open {{name}}'s deck — {{count}} dives",
-    sheetAria: "{{name}}'s dives for this session",
-    closeAria: 'Close deck',
   },
   codeAnalysis: {
     progressTab: 'Progress',

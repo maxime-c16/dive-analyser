@@ -5,7 +5,7 @@ import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, us
 import { loadChunk } from "../utils/chunkLoad";
 import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
-import { HelpCircle, ChevronRight, Hash, Layers, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, TrendingUp } from "lucide-react";
+import { HelpCircle, ChevronRight, Hash, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, TrendingUp } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
 import { clearLibraryCache, libraryKey, loadLibraryCache, readLibraryCache } from "../services/libraryCache";
@@ -37,7 +37,6 @@ import CodeCards, { type CodeSort } from "../components/code-analysis/CodeCards"
 import ProgressHub from "../components/code-analysis/ProgressHub";
 import { getCodeSummaries, peekCodeSummaries, type CodeSummaries } from "../services/codeSummariesApi";
 import { LibraryCardGrid } from "../components/LibraryCards";
-import DeckGrid, { captureDeckEntryRects } from "../components/DeckGrid";
 import { Link } from "react-router-dom";
 import { Gift } from "lucide-react";
 import { canAcceptDeposits, listPendingBatches } from "../services/depositsApi";
@@ -50,7 +49,7 @@ const ClipViewer = lazy(() => loadChunk(() => import("../components/clip-viewer/
 type Dive = Attempt;
 type Diver = { id: number; display_name: string; is_primary_user: boolean };
 type Scope = "self" | "all";
-type View = "grid" | "list" | "codes" | "progress" | "decks";
+type View = "grid" | "list" | "codes" | "progress";
 
 function normalizedHeight(value: string) {
   return value.replace(/\s/g, "").toLowerCase();
@@ -1015,22 +1014,18 @@ function DiveLibrary() {
           {(
             [
               ["grid", t("dives.viewClips")],
-              ["decks", t("dives.decksView")],
               ["codes", t("dives.viewByCode")],
               ["progress", t("codeAnalysis.progressTab")],
             ] as const
           ).map(([value, label]) => {
             // Selected state derives from the view param itself: a `!aggregated`
-            // shortcut would mark Clips active for the deck view too.
+            // shortcut would mark Clips active for the other views too.
             const pressed = value === "grid" ? (view ?? "grid") === "grid" : view === value;
             return (
               <button
                 key={value}
                 type="button"
                 onClick={() => {
-                  // Entering the deck view: the visible cards of the current
-                  // view become the FLIP origins of the pile-up.
-                  if (value === "decks") captureDeckEntryRects();
                   update({ view: value === "grid" ? null : value });
                 }}
                 aria-pressed={pressed}
@@ -1068,9 +1063,6 @@ function DiveLibrary() {
                 key={value}
                 type="button"
                 onClick={() => {
-                  // Deck-view FLIP: capture where the visible cards sit before
-                  // the tab flips (they unmount with the old scope's content).
-                  if (view === "decks") captureDeckEntryRects();
                   update({ scope: value });
                 }}
                 aria-pressed={scope === value}
@@ -1109,7 +1101,6 @@ function DiveLibrary() {
             {([
               ["grid", "dives.gridView", LayoutGrid],
               ["list", "dives.listView", List],
-              ["decks", "dives.decksView", Layers],
               ["codes", "dives.codeView", Hash],
               ["progress", "codeAnalysis.progressTab", TrendingUp],
             ] as const).map(([value, label, Icon]) => (
@@ -1117,9 +1108,6 @@ function DiveLibrary() {
                 key={value}
                 type="button"
                 onClick={() => {
-                  // Entering the deck view: the visible cards of the current
-                  // view become the FLIP origins of the pile-up.
-                  if (value === "decks") captureDeckEntryRects();
                   update({ view: value });
                 }}
                 className={`inline-flex w-9 items-center justify-center rounded-lg border ${view === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted hover:bg-app-panel-elevated hover:text-app-text"}`}
@@ -1308,8 +1296,6 @@ function DiveLibrary() {
               <>
                 {view === "grid" ? (
                   <LibraryCardGrid sessions={visibleSessions} attempts={visible} onOpen={openClip} showDiver={scope === "all"} />
-                ) : view === "decks" ? (
-                  <DeckGrid attempts={visible} sessions={visibleSessions} divers={divers} onOpen={openClip} />
                 ) : (
                   <div className="border border-app bg-app-panel">
                     {mergeSessionsAndDives(visibleSessions, visible).map((entry) => (

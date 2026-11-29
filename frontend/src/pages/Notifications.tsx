@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import type { LucideIcon } from 'lucide-react'
-import { AlertTriangle, Bell, CalendarDays, CheckCheck, Check, Film, MessageCircle, MessageSquare, RefreshCw, Trophy, UserRound } from 'lucide-react'
+import { Bell, CalendarDays, CheckCheck, Check, Film, RefreshCw } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useNotifications } from '../components/Notifications'
 import {
@@ -16,67 +15,6 @@ import { MobileShellActions } from '../navigation/mobileShellActions'
 
 function typeLabel(t: (key: string, options?: Record<string, unknown>) => string, type: string): string {
   return t(`notifications.types.${type}`, { defaultValue: type })
-}
-
-/**
- * One hue per notification family so a scanned list separates content by
- * shape AND color. Every hue is already part of the app's language — the
- * accent token for its hero content, and the muted hues the app already
- * uses elsewhere (calendar.css violet #a78bfa ≈ violet-400, SessionDetail
- * amber, SyncNotifications blue/red) — nothing invented. The icon carries
- * the meaning too; color only reinforces it.
- */
-type TypeStyle = { Icon: LucideIcon; chip: string; label: string }
-
-const TYPE_CONVERSATION: TypeStyle = { Icon: MessageCircle, chip: 'bg-sky-400/10 text-sky-400', label: 'text-sky-400' }
-const TYPE_CALENDAR: TypeStyle = { Icon: CalendarDays, chip: 'bg-violet-400/10 text-violet-400', label: 'text-violet-400' }
-
-const TYPE_STYLES: Record<string, TypeStyle> = {
-  new_video: { Icon: Film, chip: 'bg-app-accent-soft text-app-accent', label: 'text-app-accent' },
-  video_ready: { Icon: Film, chip: 'bg-app-accent-soft text-app-accent', label: 'text-app-accent' },
-  session_video: { Icon: Film, chip: 'bg-app-accent-soft text-app-accent', label: 'text-app-accent' },
-  milestone: { Icon: Trophy, chip: 'bg-amber-400/10 text-amber-400', label: 'text-amber-400' },
-  new_comment: TYPE_CONVERSATION,
-  comment_reply: TYPE_CONVERSATION,
-  direct_message: { Icon: MessageSquare, chip: 'bg-sky-400/10 text-sky-400', label: 'text-sky-400' },
-  guest_activity: { Icon: UserRound, chip: 'bg-sky-400/10 text-sky-400', label: 'text-sky-400' },
-  sync_error: { Icon: AlertTriangle, chip: 'bg-red-400/10 text-red-400', label: 'text-red-400' },
-  calendar_invitation: TYPE_CALENDAR,
-  calendar_change: TYPE_CALENDAR,
-  calendar_reminder: TYPE_CALENDAR,
-  calendar_group_reminder: TYPE_CALENDAR,
-  calendar_follow: TYPE_CALENDAR,
-}
-
-const TYPE_FALLBACK: TypeStyle = { Icon: Bell, chip: 'bg-app-panel-elevated text-app-muted', label: 'text-app-muted' }
-
-/** Local calendar day of an instant, as YYYY-MM-DD. The inbox reads as
- * local days (the day the user lives in), never shifted by UTC. */
-function localDayKey(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
-}
-
-function dayKeyOf(iso: string | null): string {
-  if (!iso) return ''
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ''
-  return localDayKey(date)
-}
-
-/** Header for a day bucket: Aujourd'hui / Hier / the localized weekday date
- * (with the year only once it is not the current one). '' renders no header
- * (rows without a usable date). */
-function groupLabel(key: string, now: Date, lang: string, t: Translate): string {
-  if (!key) return ''
-  if (key === localDayKey(now)) return t('notifications.groupToday')
-  if (key === localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) return t('notifications.groupYesterday')
-  const date = new Date(`${key}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return ''
-  const options: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' }
-  if (date.getFullYear() !== now.getFullYear()) options.year = 'numeric'
-  return date.toLocaleDateString(lang, options)
 }
 
 function formatWhen(iso: string | null, locale: string): string {
@@ -202,84 +140,65 @@ function NotificationRow({
   // resolved the dive's real session date and it differs, state it — the
   // "Open dive" action points at that session, not the arrival day.
   const diveDate = sessionDateLabel(item, lang)
-  const { Icon, chip, label } = TYPE_STYLES[item.type] ?? TYPE_FALLBACK
   return (
-    // Unread rows borrow the sidebar badge's language: solid accent mark,
-    // slightly raised panel, accent edge — read rows fall back to the base
-    // panel. The state is never color-only: dot + edge + weight + sr-only.
     <article
       aria-label={title}
-      className={`rounded-xl border border-app p-4 ${
-        unread ? 'bg-app-panel-elevated border-l-2 border-l-[var(--app-accent)]' : 'bg-app-panel'
-      }`}
+      className={`rounded-xl border border-app bg-app-panel p-4 ${unread ? 'border-l-2 border-l-[var(--app-accent)]' : ''}`}
     >
-      <div className="flex items-start gap-3">
-        <span
-          aria-hidden
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${chip} ${unread ? '' : 'opacity-60'}`}
-        >
-          <Icon className="h-4 w-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <p className={`min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.14em] ${unread ? label : 'text-app-muted'}`}>
-              {typeLabel(t, item.type)}
-              {unread ? <span className="sr-only"> · {t('notifications.unreadBadge')}</span> : null}
-            </p>
-            {item.created_at && (
-              <time dateTime={item.created_at} className="shrink-0 text-xs text-app-muted">
-                {formatWhen(item.created_at, i18n.language)}
-              </time>
-            )}
-          </div>
-          <h2 className={`mt-1 flex items-start gap-2 text-base text-app-text ${unread ? 'font-semibold' : 'font-medium'}`}>
-            {unread && <span aria-hidden className="mt-2 h-2 w-2 shrink-0 rounded-full bg-app-accent" />}
-            <span className="min-w-0">{title}</span>
-          </h2>
-          {body && <p className="mt-1 text-sm leading-6 text-app-muted">{body}</p>}
-          {diveDate && <p className="mt-1 text-xs text-app-muted">{t('notifications.diveDate', { date: diveDate })}</p>}
-          <div className="mt-2 flex flex-wrap items-center gap-1">
-            {calendarView && calendarView.url.startsWith('/calendar') && (
-              <Link
-                to={calendarView.url}
-                className="touch-target inline-flex items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-app-muted hover:text-app-text"
-              >
-                <CalendarDays className="h-3.5 w-3.5" aria-hidden />
-                {t('notifications.calendar.openEvent')}
-              </Link>
-            )}
-            {item.conversation_id != null && <Link to={`/messages/${item.conversation_id}`} className="touch-target inline-flex items-center rounded-lg px-2 text-[13px] font-medium text-app-muted hover:text-app-text">{t('messages.open')}</Link>}
-            {item.type === 'session_video' && (
-              <Link
-                to={item.session_id ? `/sessions/shared/${item.session_id}` : "/dives"}
-                className="touch-target inline-flex items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-app-muted hover:text-app-text"
-              >
-                <Film className="h-3.5 w-3.5" aria-hidden />
-                {t('nav.dives')}
-              </Link>
-            )}
-            {item.dive_id != null && (
-              <Link
-                to={`/dives?clip=${item.dive_id}`}
-                className="touch-target inline-flex items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-app-muted hover:text-app-text"
-              >
-                <Film className="h-3.5 w-3.5" aria-hidden />
-                {t('notifications.openDive')}
-              </Link>
-            )}
-            {unread && (
-              <button
-                type="button"
-                onClick={onMarkRead}
-                disabled={busy}
-                className="touch-target inline-flex items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-app-muted hover:text-app-text disabled:opacity-60"
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden />
-                {t('notifications.markRead')}
-              </button>
-            )}
-          </div>
-        </div>
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-accent">
+          {typeLabel(t, item.type)}
+          {unread ? <span className="sr-only"> · {t('notifications.unreadBadge')}</span> : null}
+        </p>
+        {item.created_at && (
+          <time dateTime={item.created_at} className="shrink-0 text-xs text-app-muted">
+            {formatWhen(item.created_at, i18n.language)}
+          </time>
+        )}
+      </div>
+      <h2 className="mt-1 text-base font-semibold text-app-text">{title}</h2>
+      {body && <p className="mt-1 text-sm leading-6 text-app-muted">{body}</p>}
+      {diveDate && <p className="mt-1 text-xs text-app-muted">{t('notifications.diveDate', { date: diveDate })}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {calendarView && calendarView.url.startsWith('/calendar') && (
+          <Link
+            to={calendarView.url}
+            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+          >
+            <CalendarDays className="h-4 w-4" aria-hidden />
+            {t('notifications.calendar.openEvent')}
+          </Link>
+        )}
+        {item.conversation_id != null && <Link to={`/messages/${item.conversation_id}`} className="touch-target inline-flex items-center rounded-lg border border-app px-3 py-2 text-sm text-app-text">{t('messages.open')}</Link>}
+        {item.type === 'session_video' && (
+          <Link
+            to={item.session_id ? `/sessions/shared/${item.session_id}` : "/dives"}
+            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+          >
+            <Film className="h-4 w-4" aria-hidden />
+            {t('nav.dives')}
+          </Link>
+        )}
+        {item.dive_id != null && (
+          <Link
+            to={`/dives?clip=${item.dive_id}`}
+            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+          >
+            <Film className="h-4 w-4" aria-hidden />
+            {t('notifications.openDive')}
+          </Link>
+        )}
+        {unread && (
+          <button
+            type="button"
+            onClick={onMarkRead}
+            disabled={busy}
+            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-transparent px-3 py-2 text-sm text-app-muted hover:text-app-text disabled:opacity-60"
+          >
+            <Check className="h-4 w-4" aria-hidden />
+            {t('notifications.markRead')}
+          </button>
+        )}
       </div>
     </article>
   )
@@ -291,7 +210,7 @@ export default function Notifications() {
 }
 
 function AccountNotificationsPage() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { items, unreadCount, loading, error, refreshTick, refresh, markRead, markAllRead, countsKnown, pageHasMore } = useNotifications()
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [busyId, setBusyId] = useState<number | null>(null)
@@ -399,20 +318,6 @@ function AccountNotificationsPage() {
   const visible = [...new Map([...older, ...firstPage].map(item => [item.id, item])).values()]
     .filter(item => !unreadOnly || !item.read_at)
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.id - a.id)
-
-  // Group the visible rows under day headers (Aujourd'hui / Hier / date).
-  // `visible` is newest-first, so consecutive rows sharing a local day are
-  // consecutive in the list — one pass builds ordered, non-overlapping
-  // buckets without re-sorting.
-  const now = new Date()
-  const lang = i18n.resolvedLanguage?.startsWith('fr') ? 'fr' : 'en'
-  const dayGroups: Array<{ key: string; label: string; items: AppNotification[] }> = []
-  for (const item of visible) {
-    const key = dayKeyOf(item.created_at)
-    const last = dayGroups[dayGroups.length - 1]
-    if (last && last.key === key) last.items.push(item)
-    else dayGroups.push({ key, label: groupLabel(key, now, lang, t), items: [item] })
-  }
 
   // The "more" promise comes from whichever page is currently the deepest:
   // the provider/unread first fetch when nothing else has been loaded.
@@ -579,29 +484,12 @@ function AccountNotificationsPage() {
         </div>
       ) : (
         <>
-        {/* Day buckets: the list is sorted newest-first, so a bucket starts
-            wherever the local calendar day changes. Rows without a usable
-            date share one header-less group at the end. */}
-        <div className="grid gap-6" aria-label={t('notifications.listAria')}>
-          {dayGroups.map((group, index) => {
-            const headingId = group.label ? `notif-day-${group.key || index}` : undefined
-            return (
-              <section key={group.key || `unknown-${index}`} aria-labelledby={headingId}>
-                {group.label && (
-                  <h3 id={headingId} className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">
-                    {group.label}
-                  </h3>
-                )}
-                <div role="list" className={group.label ? 'mt-2 grid gap-3' : 'grid gap-3'}>
-                  {group.items.map(item => (
-                    <div key={item.id} role="listitem">
-                      <NotificationRow item={item} onMarkRead={() => void handleMarkRead(item.id)} busy={busyId === item.id} />
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )
-          })}
+        <div className="grid gap-3" role="list" aria-label={t('notifications.listAria')}>
+          {visible.map(item => (
+            <div key={item.id} role="listitem">
+              <NotificationRow item={item} onMarkRead={() => void handleMarkRead(item.id)} busy={busyId === item.id} />
+            </div>
+          ))}
         </div>
         {hasMore && (
           <button

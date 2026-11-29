@@ -678,20 +678,27 @@ it('a bare-URL restore whose filtered page hides the anchor still walks (stale c
   if (originalHeight) Object.defineProperty(document.documentElement, 'scrollHeight', originalHeight!)
 })
 
-it('the mobile view toggle marks only the active view (deck vs clips)', async () => {
+it('the mobile view toggle marks only the active view (clips vs codes)', async () => {
+  vi.mocked(api.get).mockImplementation(async (url: string) => {
+    if (url === '/api/v1/dives/library/codes') {
+      return Promise.resolve({ data: { generated_at: '2026-07-10T10:00:00', codes: [codeSummary('103C', 99, [1, 2])], activity: { current: { attempt_count: 3, session_count: 1, code_count: 2, median: 7 }, previous: { attempt_count: 0, session_count: 0, code_count: 0, median: null }, months: [], weeks: [] } } })
+    }
+    if (url === '/api/v1/shared-sessions') return Promise.resolve({ data: { items: [], next_cursor: null } })
+    if (url === '/api/v1/divers') return Promise.resolve({ data: divers })
+    return Promise.resolve({ data: { items: [dive(1, '103B', 1)], next_cursor: null } })
+  })
   renderAt('/dives')
   const mobileViews = document.querySelector('.library-mobile-views') as HTMLElement
   const views = within(mobileViews)
   const clipsTab = await views.findByRole('button', { name: 'Clips' }, { timeout: LAZY_ROUTE_WAIT })
-  const decksTab = views.getByRole('button', { name: 'Deck view' })
+  const codesTab = views.getByRole('button', { name: 'By code' })
   expect(clipsTab).toHaveAttribute('aria-pressed', 'true')
-  expect(decksTab).toHaveAttribute('aria-pressed', 'false')
-  // Selecting Deck view must not leave Clips marked pressed too.
-  await userEvent.click(decksTab)
-  expect(decksTab).toHaveAttribute('aria-pressed', 'true')
+  expect(codesTab).toHaveAttribute('aria-pressed', 'false')
+  await userEvent.click(codesTab)
+  expect(codesTab).toHaveAttribute('aria-pressed', 'true')
   expect(clipsTab).toHaveAttribute('aria-pressed', 'false')
   // Back to Clips: only Clips is pressed again.
   await userEvent.click(clipsTab)
   expect(clipsTab).toHaveAttribute('aria-pressed', 'true')
-  expect(decksTab).toHaveAttribute('aria-pressed', 'false')
+  expect(codesTab).toHaveAttribute('aria-pressed', 'false')
 })

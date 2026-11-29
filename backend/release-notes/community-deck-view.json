@@ -1,8 +1,0 @@
-{
-  "id": "community-deck-view",
-  "date": "2026-11-29",
-  "title": "A deck view for the community library",
-  "body": "In the Communauté tab, a new view stacks each diver's dives into a deck of cards per session. Cards fly into place when it opens, decks fan out on hover and expand into a sheet, with touch-friendly behavior on mobile.",
-  "audience": "all",
-  "components": ["frontend"]
-}
