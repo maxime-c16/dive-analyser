@@ -1053,6 +1053,68 @@ it('the sound-restoration resume defers while a scroll gesture is active', async
   }
 })
 
+it('a muted fallback rejected after a user pause stays paused (latch re-checked)', async () => {
+  await seedPreviewNow('late-reject', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  let rejectFirst: ((reason: unknown) => void) | null = null
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="late-reject" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    await presentFirstFrame(video)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    // The viewer pauses from the transport while the first (with-sound)
+    // attempt is still in flight: the latch is set before the rejection.
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.click(transportToggle())
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    expect(rejectFirst).not.toBeNull()
+    rejectFirst!(new DOMException('play() was blocked', 'NotAllowedError'))
+    await act(async () => {})
+    // Sound falls back to muted (restoration arms for the next gesture), but
+    // the retry must not start playback behind the latch.
+    expect(video.muted).toBe(true)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    // The user plays again: the latch clears and playback resumes.
+    fireEvent.click(transportToggle())
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2))
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
+it('a muted fallback rejected during a scroll gesture queues the retry', async () => {
+  await seedPreviewNow('gesture-retry-queue', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  let rejectFirst: ((reason: unknown) => void) | null = null
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="gesture-retry-queue" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    // The rejection lands mid-drag: the muted retry is queued for the
+    // gesture end, not played while the page is still scrolling.
+    fireEvent.scroll(document)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    expect(rejectFirst).not.toBeNull()
+    rejectFirst!(new DOMException('play() was blocked', 'NotAllowedError'))
+    await act(async () => {})
+    expect(video.muted).toBe(true)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    fireEvent(document, new Event('scrollend'))
+    await act(async () => {})
+    expect(playSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
 it('a manual unmute disarms gesture restoration', async () => {
   await seedPreviewNow('manual-unmute', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))

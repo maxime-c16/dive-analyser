@@ -723,6 +723,15 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
           // Flagged for gesture restoration: the first tap/keypress with the
           // fallback still in force brings sound back automatically.
           setAutoMuted(true)
+          // The rejection can land long after the entry checks: the viewer
+          // may have paused or started scrolling in between. The muted
+          // fallback arms sound restoration either way, but the start still
+          // respects the latch and the scroll deferral.
+          if (userPausedRef.current) return
+          if (scrollGestureRef.current) {
+            pendingResumeRef.current = true
+            return
+          }
           try {
             const retry = video.play()
             if (retry && typeof retry.catch === 'function') retry.catch(() => {})
