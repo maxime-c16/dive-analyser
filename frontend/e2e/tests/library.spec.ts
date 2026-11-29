@@ -121,20 +121,20 @@ test.describe('Library home (desktop)', () => {
     ]) {
       const response = await page.goto(route);
       expect(response?.ok(), `${route} should respond OK`).toBeTruthy();
-      await expect(page.getByText('Page not found')).toHaveCount(0);
+      await expect(page.getByText('Dive not found')).toHaveCount(0);
     }
     // Hidden operational harness (kept reachable, not normal navigation)
     await page.goto('/media/p5-canary');
-    await expect(page.getByText('Page not found')).toHaveCount(0);
+    await expect(page.getByText('Dive not found')).toHaveCount(0);
     // Obsolete alias: compatibility redirect preserves the query string
     await page.goto('/competitions?scope=all');
     await expect(page).toHaveURL(/\/journey\?scope=all/);
-    await expect(page.getByText('Page not found')).toHaveCount(0);
+    await expect(page.getByText('Dive not found')).toHaveCount(0);
   });
 
   test('unknown URLs get a usable recovery page', async ({ page }) => {
     await page.goto('/nonexistent-route-xyz');
-    await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Dive not found' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Back to Library' })).toBeVisible();
   });
 });

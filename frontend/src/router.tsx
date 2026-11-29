@@ -567,6 +567,15 @@ function NotFound() {
   const { t } = useTranslation();
   return (
     <div className="app-panel mx-auto mt-10 max-w-lg py-10 text-center">
+      {/* The dive that never landed: silhouette cut from a recent smack. */}
+      <img
+        src="/not-found/dive-loop.gif"
+        alt=""
+        data-testid="nf-dive-loop"
+        aria-hidden="true"
+        draggable={false}
+        className="mx-auto mb-3 w-44 motion-reduce:hidden"
+      />
       <h1 className="text-2xl font-semibold text-app-text">{t("notFound.title")}</h1>
       <p className="mt-2 text-sm leading-6 text-app-muted">
         {t("notFound.body")}
