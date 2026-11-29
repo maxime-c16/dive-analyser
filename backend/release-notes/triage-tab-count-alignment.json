@@ -1,0 +1,8 @@
+{
+  "id": "triage-tab-count-alignment",
+  "date": "2026-11-29",
+  "title": "Triage tab counts line up with their labels",
+  "body": "The numbers next to \"À trier\" and \"À compléter\" no longer float above the text: they now share the same font and baseline as the tab labels, while keeping a fixed width as counts change.",
+  "audience": "all",
+  "components": ["frontend"]
+}
