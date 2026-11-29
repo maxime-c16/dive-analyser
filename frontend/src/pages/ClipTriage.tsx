@@ -919,11 +919,11 @@ export default function ClipTriage() {
         <div className="triage-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
             {t('clipTriage.tabPending')}
-            <span className="font-mono text-xs text-app-accent">{summary?.pending_count ?? 0}</span>
+            <span className="text-xs tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
             {t('clipTriage.tabIncomplete')}
-            <span className="font-mono text-xs text-amber-300">{summary?.incomplete_count ?? 0}</span>
+            <span className="text-xs tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
             {t('clipTriage.tabRecent')}
