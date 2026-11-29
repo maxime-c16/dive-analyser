@@ -1122,6 +1122,13 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         committing = false
         return
       }
+      // A user pause landing while the played swap was in flight (its play()
+      // promise already resolving) must not adopt the element playing
+      // behind the viewer's pause: the latch outranks the captured intent.
+      if (playing && userPausedRef.current) {
+        playing = false
+        next.pause()
+      }
       adopted = true
       adoptedRef.current = next
       backgroundRef.current = null
@@ -1140,6 +1147,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         next.volume = active.volume
         next.playbackRate = active.playbackRate
         if (!playing) {
+          commit(false)
+          return
+        }
+        // A user pause can land while the swap is seeking: the committing guard
+        // above kept it from updating the captured intent, and the latch now
+        // holds — the adopted element must be committed paused, not played
+        // behind the viewer's pause.
+        if (userPausedRef.current) {
           commit(false)
           return
         }

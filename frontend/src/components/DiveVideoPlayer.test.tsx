@@ -2127,6 +2127,46 @@ it('swaps prepared HQ in from its first frame when the loop restarts', async () 
   }
 })
 
+it('a user pause during a HQ swap seeking adopts the new quality paused', async () => {
+  recordThroughput(40)
+  vi.mocked(getMediaStatus).mockResolvedValue(durableChoices('bg-swap-pause'))
+  const create = vi.spyOn(document, 'createElement')
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="bg-swap-pause" immersive />)
+    const active = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(active).toHaveAttribute('src', '/api/v1/media/revisions/3/play'))
+    await presentFirstFrame(active)
+    const next = await waitFor(() => backgroundVideo(create, '/api/v1/media/revisions/2/play')!)
+    setMediaState(active, { time: 12.4, paused: false, readyState: 4 })
+    // The HQ element is buffered away from the loop's first frame, so the
+    // swap must SEEK before it can commit (time 0 would finish it at once,
+    // before the pause could land mid-seek).
+    setMediaState(next, { time: 4, readyState: 4, duration: 12.5 })
+    fireEvent(next, new Event('canplaythrough'))
+    fireEvent.timeUpdate(active)
+    setMediaState(active, { time: 0.05 })
+    fireEvent.timeUpdate(active)
+    // The swap is seeking the HQ element to the loop's first frame. The
+    // viewer pauses from the transport NOW: the committing guard kept that
+    // pause from updating the swap's captured intent, so the latch is the
+    // only signal left — the adopted element must be committed paused.
+    fireEvent.click(transportToggle())
+    expect(pause).toHaveBeenCalled()
+    fireEvent(next, new Event('seeked'))
+    await waitFor(() => expect(next.isConnected).toBe(true))
+    expect(active.isConnected).toBe(false)
+    // The adopted HQ element never played behind the pause.
+    expect(play.mock.instances).not.toContain(next)
+    expect(next.paused).toBe(true)
+  } finally {
+    create.mockRestore()
+    pause.mockRestore()
+    play.mockRestore()
+  }
+})
+
 it('climbs from the proxy to Light when the network sustains Light but not HQ', async () => {
   recordThroughput(1)
   vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('climb'), preview_url: '/proxy.mp4', cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }] })
