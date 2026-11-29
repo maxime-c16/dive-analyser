@@ -196,21 +196,23 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
   const downloadLabel = sessionVideo
     ? t("libraryUX.dateGroupDownloadSession")
     : t("libraryUX.dateGroupDownloadClips");
-  // Share target: the session bundle's link when one exists, else the most
-  // recent clip of the day (the feed sorts the group newest-first). A day of
-  // videoless dives offers nothing to share.
-  const shareableDive = sessions.length === 0
-    ? [...dives].sort((a, b) => b.dive_datetime.localeCompare(a.dive_datetime)).find((dive) => dive.video_uuid)
+  // Share target: the session bundle's link when the viewer MANAGES the
+  // bundle (the session shares endpoint is owner-checked), else the most
+  // recent manageable clip of the day (the feed sorts the group
+  // newest-first). A day of unshareable dives offers no share glyph.
+  const manageableSessions = sessions.filter((session) => session.can_manage);
+  const shareableDive = manageableSessions.length === 0
+    ? [...dives].sort((a, b) => b.dive_datetime.localeCompare(a.dive_datetime)).find((dive) => dive.video_uuid && dive.can_manage)
     : null;
-  const shareable = sessions.length > 0 || !!shareableDive;
-  const shareLabel = sessions.length > 0
+  const shareable = manageableSessions.length > 0 || !!shareableDive;
+  const shareLabel = manageableSessions.length > 0
     ? t("libraryUX.dateGroupShare")
     : t("libraryUX.dateGroupShareDive");
   const buttonHalo = "touch-target inline-flex shrink-0 items-center justify-center rounded-lg bg-app px-2 text-app-muted hover:text-app-accent disabled:opacity-50";
   const share = async () => {
     try {
-      const { data } = sessions.length > 0
-        ? await api.post<{ path: string }>(`/api/v1/shared-sessions/${sessions[0].session_id}/shares`)
+      const { data } = manageableSessions.length > 0
+        ? await api.post<{ path: string }>(`/api/v1/shared-sessions/${manageableSessions[0].session_id}/shares`)
         : await api.post<{ path: string }>(`/api/v1/dives/${shareableDive!.id}/shares`);
       await navigator.clipboard.writeText(new URL(data.path, window.location.origin).href);
       flash('copied');

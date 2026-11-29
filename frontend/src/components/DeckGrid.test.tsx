@@ -58,6 +58,7 @@ const session = (id: number, date: string): SharedTrainingSession => ({
   total_duration: 3420,
   total_bytes: 0,
   has_more: false,
+  can_manage: true,
 })
 
 const renderGrid = (props: Partial<Parameters<typeof DeckGrid>[0]> = {}) =>

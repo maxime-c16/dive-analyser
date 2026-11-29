@@ -21,7 +21,7 @@ vi.mock('../services/clipDownloads', async (importOriginal) => ({
 const attempt = (patch: Partial<Attempt>): Attempt => ({
   id: 1, dive_code: '5122D', performance: 'G', performance_numeric: 4, height: '1m',
   dive_datetime: '2026-10-18T17:23:00', session_id: 1, is_lineup: false, is_sync: false,
-  platform_type: 'springboard', official_dd: 1.9, raw_caption: '5122D G', video_uuid: 'uuid-1', ...patch,
+  platform_type: 'springboard', official_dd: 1.9, raw_caption: '5122D G', video_uuid: 'uuid-1', can_manage: true, ...patch,
 })
 
 const video = {
@@ -32,7 +32,7 @@ const video = {
 }
 const session = {
   session_id: 31, date: '2026-10-18', videos: [video], video_count: 1,
-  total_duration: 600, total_bytes: 1000, has_more: false,
+  total_duration: 600, total_bytes: 1000, has_more: false, can_manage: true,
 }
 
 beforeEach(() => {
@@ -63,6 +63,23 @@ it('shows glyphs on every day; the share target follows the day content', () => 
   // recent dive's link on the clips-only day.
   expect(within(sessionDay).getByRole('button', { name: 'Copy the session share link' })).toBeInTheDocument()
   expect(within(divesOnlyDay).getByRole('button', { name: 'Copy the dive share link' })).toBeInTheDocument()
+})
+
+it('hides the share glyph when nothing in the day is manageable', () => {
+  render(
+    <MemoryRouter>
+      <LibraryCardGrid
+        attempts={[attempt({ video_uuid: null, can_manage: true })]}
+        onOpen={vi.fn()}
+        sessions={[]}
+      />
+    </MemoryRouter>,
+  )
+  const [onlyDay] = screen.getAllByRole('region')
+  // Nothing downloadable and nothing shareable: the line keeps only the
+  // (disabled) download glyph.
+  expect(within(onlyDay).getByRole('button', { name: 'Download the clips' })).toBeDisabled()
+  expect(within(onlyDay).queryByRole('button', { name: /share link/i })).toBeNull()
 })
 
 it('a clips-only day shares its most recent dive through the dive shares POST', async () => {
