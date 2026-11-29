@@ -309,6 +309,12 @@ function DiveLibrary() {
   const period = PERIODS.some(([key]) => key === searchParams.get("period"))
     ? (searchParams.get("period") as string)
     : "";
+  // Content-type filter: the feed mixes "Séance" bundles (shared session
+  // recordings) with individual dives. `content` narrows it to one kind;
+  // anything else (including legacy foreign values) means both.
+  const contentParam = searchParams.get("content") || "";
+  const contentType =
+    contentParam === "sessions" || contentParam === "dives" ? contentParam : "";
   const periodFrom = useMemo(() => {
     const preset = PERIODS.find(([key]) => key === period);
     if (!preset) return "";
@@ -413,6 +419,15 @@ function DiveLibrary() {
     );
     setSearchParams(next, { state: location.state, ...options, replace: options?.replace ?? true });
   };
+
+  // The content filter shapes the feed views only: entering the aggregated
+  // ones (Codes/Progress — dive summaries) clears it, so the filter state
+  // always matches what the view displays. An explicit ?content= deep link
+  // normalizes the same way.
+  useEffect(() => {
+    if (aggregated && contentType) update({ content: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aggregated, contentType]);
 
   useEffect(() => {
     let active = true;
@@ -697,6 +712,9 @@ function DiveLibrary() {
   const filtered = useMemo(
     () =>
       dives.filter((dive) => {
+        // Sessions-only view: every dive entry leaves the feed (AND
+        // composition — the other filters keep applying to what remains).
+        if (contentType === "sessions") return false;
         if (scope === "self") {
           if (user && !user.divers.some(binding => binding.access_kind === 'OWNER' && binding.diver_id === dive.diver_id)) return false;
           if (!user && primaryId && dive.diver_id !== primaryId) return false;
@@ -771,6 +789,7 @@ function DiveLibrary() {
       parsed,
       nameMatch,
       periodFrom,
+      contentType,
     ],
   );
   useEffect(() => {
@@ -783,6 +802,7 @@ function DiveLibrary() {
     performanceFilter,
     modifiers.join(","),
     period,
+    contentType,
   ]);
 
   // The viewer is derived from the URL: `clip` holds the selected attempt id.
@@ -957,18 +977,21 @@ function DiveLibrary() {
     ...modifiers,
     deferredQuery,
     period,
+    contentType,
   ].filter(Boolean).length;
   // Full recordings have no dive code, height or performance metadata.
   // They belong in the browsing timeline, but cannot match a dive search:
   // any text query or dive-specific filter hides them, while the period
-  // window still applies to the sessions shown while browsing.
+  // window still applies to the sessions shown while browsing. The dives-only
+  // content type hides them too; asking for sessions only never resurrects
+  // them under a dive-specific filter (they cannot match it).
   const sessionsHiddenBySearch = Boolean(
     query.trim() || heightFilter || contextFilter || performanceFilter || modifiers.length,
   );
   const visibleSessions = useMemo(() => {
-    if (sessionsHiddenBySearch) return [];
+    if (sessionsHiddenBySearch || contentType === "dives") return [];
     return sharedSessions.filter(session => !periodFrom || session.date >= periodFrom.slice(0, 10));
-  }, [sharedSessions, sessionsHiddenBySearch, periodFrom]);
+  }, [sharedSessions, sessionsHiddenBySearch, periodFrom, contentType]);
   const reset = () =>
     update({
       q: null,
@@ -977,6 +1000,7 @@ function DiveLibrary() {
       performance: null,
       modifiers: null,
       period: null,
+      content: null,
     });
 
   return (
@@ -993,17 +1017,24 @@ function DiveLibrary() {
               ["codes", t("dives.viewByCode")],
               ["progress", t("codeAnalysis.progressTab")],
             ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => update({ view: value === "grid" ? null : value })}
-              aria-pressed={value === "grid" ? !aggregated : view === value}
-              className={`min-h-0 flex-1 border px-3 text-sm ${(value === "grid" ? !aggregated : view === value) ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([value, label]) => {
+            // Selected state derives from the view param itself: a `!aggregated`
+            // shortcut would mark Clips active for the other views too.
+            const pressed = value === "grid" ? (view ?? "grid") === "grid" : view === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  update({ view: value === "grid" ? null : value });
+                }}
+                aria-pressed={pressed}
+                className={`min-h-0 flex-1 border px-3 text-sm ${pressed ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
@@ -1031,7 +1062,9 @@ function DiveLibrary() {
               <button
                 key={value}
                 type="button"
-                onClick={() => update({ scope: value })}
+                onClick={() => {
+                  update({ scope: value });
+                }}
                 aria-pressed={scope === value}
                 className={`min-h-0 flex-1 whitespace-nowrap border px-3 text-sm ${scope === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
               >
@@ -1074,11 +1107,13 @@ function DiveLibrary() {
               <button
                 key={value}
                 type="button"
-                onClick={() => update({ view: value })}
+                onClick={() => {
+                  update({ view: value });
+                }}
                 className={`inline-flex w-9 items-center justify-center rounded-lg border ${view === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted hover:bg-app-panel-elevated hover:text-app-text"}`}
                 aria-label={t(label)}
                 title={t(label)}
-                aria-pressed={view === value}
+                aria-pressed={(view ?? "grid") === value}
               >
                 <Icon className="h-4 w-4" aria-hidden />
               </button>
@@ -1134,6 +1169,18 @@ function DiveLibrary() {
                 {t(`libraryUX.period${key}`)}
               </option>
             ))}
+          </select>
+          <select
+            aria-label={t("libraryUX.contentTypeFilter")}
+            value={contentType}
+            onChange={(event) => update({ content: event.target.value || null })}
+            disabled={aggregated}
+            title={aggregated ? t("libraryUX.contentTypeAggregated") : undefined}
+            className={`app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm${aggregated ? " opacity-50" : ""}`}
+          >
+            <option value="">{t("libraryUX.contentTypeAll")}</option>
+            <option value="sessions">{t("libraryUX.contentTypeSessions")}</option>
+            <option value="dives">{t("libraryUX.contentTypeDives")}</option>
           </select>
           <div className="library-modifiers relative flex items-center gap-2 sm:justify-self-start">
             <div role="group" aria-label={t("dives.modifiers")} className="flex h-11 flex-1 gap-1 border border-app bg-app-panel p-1">
@@ -1283,7 +1330,7 @@ function DiveLibrary() {
           )}
         </section>
       )}
-      {sessionsCursor && !sessionsHiddenBySearch && (
+      {sessionsCursor && !sessionsHiddenBySearch && contentType !== "dives" && (
         <div className="mt-5 text-center">
           <button
             type="button"

@@ -32,6 +32,8 @@ export default function ImmersiveControls({
   durationHint,
   onFullscreenPending,
   onPlayRequested,
+  onUserPlayIntent,
+  onUserPauseIntent,
   mediaPresented = true,
   onLike,
   onNavigate,
@@ -53,6 +55,10 @@ export default function ImmersiveControls({
   durationHint?: number | null;
   onFullscreenPending?: () => void;
   onPlayRequested?: () => void;
+  /** A deliberate user play (transport, surface tap, keyboard click). */
+  onUserPlayIntent?: () => void;
+  /** A deliberate user pause: latches the player against programmatic re-play. */
+  onUserPauseIntent?: () => void;
   /**
    * False until the video has presented its first real frame: the visible
    * play indicator, transport and scrub wait for that moment, while the
@@ -184,9 +190,13 @@ export default function ImmersiveControls({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
+      onUserPlayIntent?.();
       onPlayRequested?.();
       void video.play().catch(() => setPaused(true));
-    } else video.pause();
+    } else {
+      onUserPauseIntent?.();
+      video.pause();
+    }
   };
   const like = () => {
     if (!onLike) {toggle(); return;}

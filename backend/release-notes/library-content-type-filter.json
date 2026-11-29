@@ -1,0 +1,8 @@
+{
+  "id": "library-content-type-filter",
+  "date": "2026-11-29",
+  "title": "Filter the community library between sessions and dives",
+  "body": "A new filter in the Communauté tab shows everything, only session recordings or only individual dives. It combines with the other filters and is remembered like the rest.",
+  "audience": "all",
+  "components": ["frontend"]
+}

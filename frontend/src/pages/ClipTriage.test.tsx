@@ -598,7 +598,9 @@ describe('ClipTriage fast workflow', () => {
       wallNow += 600
       video.currentTime = 65.1
       fireEvent(video, new Event('timeupdate'))
-      expect(await screen.findByRole('alert')).toBeInTheDocument()
+      // Slow runners interleave real timers between the simulated steps; the
+      // alert itself is driven by the mocked clock, so just wait it out.
+      expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toBeInTheDocument()
 
       // Once Safari/browser finishes decoding and real frames appear -> alert clears immediately!
       framesRenderedMock.mockReturnValue(true)

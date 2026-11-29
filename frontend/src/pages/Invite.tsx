@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Gift, UserPlus } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { replaceDocument } from '../utils/documentNavigation'
 import SignupClubSelect from '../components/SignupClubSelect'
 import PageLoading from '../components/PageLoading'
 import {
@@ -28,7 +29,6 @@ export default function Invite() {
   const { t } = useTranslation()
   const location = useLocation()
   const token = inviteTokenFromHash(location.hash)
-  const navigate = useNavigate()
   const { refresh } = useAuth()
 
   const [state, setState] = useState<'loading' | 'ready' | 'invalid'>('loading')
@@ -97,7 +97,9 @@ export default function Invite() {
       setPassword('')
       setConfirm('')
       await refresh()
-      navigate('/dives', { replace: true })
+      // Same rule as Login/Register: a full document load after submitting
+      // credentials drops the password manager's capture of this form.
+      replaceDocument('/dives')
     } catch (reason) {
       setError(messageFor(reason as InviteRegistrationError))
     } finally {

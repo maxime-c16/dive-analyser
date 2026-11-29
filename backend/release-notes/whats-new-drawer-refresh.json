@@ -1,0 +1,8 @@
+{
+  "id": "whats-new-drawer-refresh",
+  "date": "2026-11-29",
+  "title": "A clearer What's new drawer",
+  "body": "The latest update stays highlighted and older ones become compact rows you can expand on demand. The title and the close button now stay visible while scrolling, so you can leave the drawer from anywhere, including on mobile.",
+  "audience": "all",
+  "components": ["frontend"]
+}

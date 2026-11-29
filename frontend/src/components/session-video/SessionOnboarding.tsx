@@ -108,6 +108,7 @@ export default function SessionOnboarding({ shareId, initialStep, onBack, onComp
       }))
       if (!response.ok) { if (alive.current) setError(t('login.invalidCredentials')); return }
       // The parent resolves the session link after the normal auth refresh.
+      setPassword('')
       await refresh()
     } catch { if (alive.current) setError(t('login.networkError')) }
     finally { if (alive.current) setBusy(false) }

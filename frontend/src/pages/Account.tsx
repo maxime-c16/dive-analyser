@@ -906,6 +906,10 @@ export default function Account() {
                   <KeyRound className="h-4 w-4 text-app-accent" aria-hidden />
                   {t('account.changePassword')}
                 </h2>
+                {/* data-bwignore: documented Bitwarden extension exclusion —
+                    this is an account-maintenance form, not a sign-in, so it
+                    must not read as a login (no autofill/capture where the
+                    user honors the attribute). */}
                 <form onSubmit={changePassword} className="mt-4 space-y-4">
                   <div>
                     <label className={labelCls} htmlFor="account-current-password">
@@ -917,6 +921,7 @@ export default function Account() {
                       value={currentPassword}
                       onChange={e => setCurrentPassword(e.target.value)}
                       autoComplete="current-password"
+                      data-bwignore="true"
                       className={inputCls}
                       required
                     />
@@ -931,6 +936,7 @@ export default function Account() {
                       value={newPassword}
                       onChange={e => setNewPassword(e.target.value)}
                       autoComplete="new-password"
+                      data-bwignore="true"
                       minLength={10}
                       className={inputCls}
                       required
@@ -946,6 +952,7 @@ export default function Account() {
                       value={confirm}
                       onChange={e => setConfirm(e.target.value)}
                       autoComplete="new-password"
+                      data-bwignore="true"
                       className={inputCls}
                       required
                     />

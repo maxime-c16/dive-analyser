@@ -114,6 +114,31 @@ describe('update hints', () => {
     fireEvent.click(screen.getByRole('button', { name: "What's new" }))
     expect(screen.getByRole('dialog')).toHaveTextContent('Version v1.2.3')
   })
+
+  it('features the latest update and expands older entries on demand', async () => {
+    const middle = { ...note, id: 'middle', date: '2026-10-01', title: 'Middle improvement', body: 'The middle description.' }
+    const older = { ...note, id: 'older', date: '2026-09-20', title: 'Older improvement', body: 'The older description.' }
+    current = manifest([note, middle, older])
+    mount()
+    await screen.findByRole('status')
+    fireEvent.click(screen.getByRole('button', { name: "What's new" }))
+    expect(screen.getByRole('dialog')).toHaveTextContent(i18n.t('whatsNew.latestUpdate'))
+    expect(screen.getByText('The first description.')).toBeInTheDocument()
+    // Older notes collapse to date + title rows; bodies stay out of the tree.
+    expect(screen.queryByText('The older description.')).not.toBeInTheDocument()
+    const row = screen.getByRole('button', { name: /Older improvement/ })
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(row).toHaveAttribute('aria-controls', 'update-note-older')
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('The older description.')).toBeInTheDocument()
+    // Accordion: opening another row collapses the first, re-clicking closes it.
+    fireEvent.click(screen.getByRole('button', { name: /Middle improvement/ }))
+    expect(screen.getByText('The middle description.')).toBeInTheDocument()
+    expect(screen.queryByText('The older description.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Middle improvement/ }))
+    expect(screen.queryByText('The middle description.')).not.toBeInTheDocument()
+  })
 })
 
 

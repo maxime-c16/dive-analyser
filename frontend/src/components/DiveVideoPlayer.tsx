@@ -1,5 +1,5 @@
 import PreparedVideo, { type SwapVideo } from './PreparedVideo'
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Clock, DownloadCloud, LogIn, RefreshCw, Video, WifiOff } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -72,10 +72,17 @@ export const STALL_WINDOW_MS = 20_000
 export const LONG_STALL_MS = 2_000
 /** A role-started clip fetches status after its first frame, or after this. */
 export const STATUS_DEFER_MS = 2_500
+/**
+ * A scroll gesture ends after this long without a scroll event (the
+ * `scrollend` event ends it sooner where the browser supports it).
+ */
+export const SCROLL_IDLE_MS = 200
 
 type QualityKey = 'preview' | 'light' | 'hq' | 'original'
 /** Where the viewer was when a source is replaced: restored on its metadata. */
 type Continuity = { time: number; playing: boolean }
+/** A deliberate user play ('play') or pause ('pause'), from any control surface. */
+export type UserPlaybackIntent = (intent: 'play' | 'pause') => void
 
 const ACTIVE_PREPARATION_STATES = [
   'queued',
@@ -156,9 +163,17 @@ interface DiveVideoPlayerProps {
   onHudPauseChange?: (paused: boolean) => void
   /** Auto-hiding HUD: the immersive player's sustained press (2× hold). */
   onHudPressChange?: (pressing: boolean) => void
+  /**
+   * Filled with the intent reporter while mounted, nulled on unmount (the
+   * PreparedVideo swapRef pattern): the viewer's own keyboard transport
+   * (space) sits outside this component and reports user play/pause intent
+   * through it, so the user-pause latch covers every interaction the
+   * player supports.
+   */
+  intentRef?: MutableRefObject<UserPlaybackIntent | null>
 }
 
-function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange }: DiveVideoPlayerProps) {
+function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef }: DiveVideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const soundRef = useRef<HTMLVideoElement>(null)
@@ -282,6 +297,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     cancelBackground()
     resumeRef.current = null
     playingIntentRef.current = false
+    pendingResumeRef.current = false
     recoveriesRef.current = 0
     setRecovering(false)
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
@@ -304,6 +320,46 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // cleared the moment sound returns by any path, so a later user gesture
   // can restore sound-by-default without ever fighting an intentional mute.
   const [autoMuted, setAutoMuted] = useState(false)
+
+  // ---- User-intent latch and scroll-gesture deferral ----
+  //
+  // A deliberate pause (transport button, surface tap, space) must hold
+  // against every programmatic start until the user plays again or the
+  // clip changes. userPausedRef is therefore set ONLY by reported user
+  // intent — never by a pause event alone, which fires for programmatic
+  // pauses too (recoveries, source replacements, background swaps) and
+  // must keep its auto-resume.
+  //
+  // While the viewer holds a scrollbar (or any scrolling is in flight), a
+  // programmatic start is deferred to the gesture's end — `scrollend`
+  // where supported, else SCROLL_IDLE_MS without a scroll event — so a
+  // mid-drag re-play can never fight the scrolling. One pending flag, so
+  // rapid scroll bursts never stack queued starts.
+  const scrollGestureRef = useRef(false)
+  const scrollIdleRef = useRef<number | null>(null)
+  /** A programmatic start deferred to the end of the scroll gesture. */
+  const pendingResumeRef = useRef(false)
+  /** The queued start came from the muted fallback: the flush replays it
+   * directly instead of re-entering the full unmuted-first attempt. */
+  const deferredStartRef = useRef(false)
+  /** The gesture-end routine, assignable from the scroll effect and callable
+   * by paths that arm the idle flush without an open gesture. */
+  const endGestureRef = useRef<() => void>(() => {})
+
+  const reportUserPlaybackIntent = useCallback((intent: 'play' | 'pause') => {
+    userPausedRef.current = intent === 'pause'
+    // An explicit user action supersedes a start queued by the scroll
+    // deferral: the gesture's end must never play behind a fresh decision.
+    pendingResumeRef.current = false
+    deferredStartRef.current = false
+  }, [])
+  useEffect(() => {
+    if (!intentRef) return
+    intentRef.current = reportUserPlaybackIntent
+    return () => { intentRef.current = null }
+  }, [intentRef, reportUserPlaybackIntent])
+  /** Deferred starts flush here, at the end of the gesture. */
+  const flushResumeRef = useRef<() => void>(() => {})
 
   const applyStatus = useCallback((data: MediaStatus) => {
     setStatusUnknown(false)
@@ -408,6 +464,8 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     } else {
     hasPlayedRef.current = false
     userPausedRef.current = false
+    pendingResumeRef.current = false
+    deferredStartRef.current = false
     setStale(false)
     setDecodeError(false)
     setPosterSrc(null)
@@ -646,6 +704,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // still starts. A muted fallback arms sound restoration on the next user
   // gesture (see below), so scrolled-to clips don't stay muted forever.
   const attemptImmersiveAutoplay = (video: HTMLVideoElement) => {
+    // The user-intent latch: a deliberate pause holds until the user plays.
+    if (userPausedRef.current) return
+    // Mid-scroll gesture (scrollbar drag, wheel or key scroll): defer the
+    // start to the gesture's end instead of fighting the viewer's scrolling.
+    if (scrollGestureRef.current) {
+      pendingResumeRef.current = true
+      return
+    }
     try {
       const attempt = video.play()
       if (attempt && typeof attempt.catch === 'function') {
@@ -665,11 +731,19 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
           // Flagged for gesture restoration: the first tap/keypress with the
           // fallback still in force brings sound back automatically.
           setAutoMuted(true)
-          try {
-            const retry = video.play()
-            if (retry && typeof retry.catch === 'function') retry.catch(() => {})
-          } catch {
-            /* ignore */
+          // The rejection can land long after the entry checks — and a
+          // PageDown/scrollbar drag fires its first scroll event a frame
+          // after the key, so no synchronous check can classify the gesture.
+          // The muted start therefore ALWAYS defers through the guarded
+          // resume path: the flush re-checks the latch and plays at the
+          // gesture end (scrollend) or after the idle window when no scroll
+          // follows. One deferral per fallback — a flushed start that fails
+          // again stays down (see flushResumeRef).
+          if (userPausedRef.current) return
+          pendingResumeRef.current = true
+          deferredStartRef.current = true
+          if (scrollIdleRef.current === null) {
+            scrollIdleRef.current = window.setTimeout(() => endGestureRef.current(), SCROLL_IDLE_MS)
           }
         })
       }
@@ -678,13 +752,88 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     }
   }
 
+  // Deferred starts flush at the END of a scroll gesture (scrollend, or a
+  // scroll idle): the desired state is re-checked, so a user pause that
+  // landed mid-drag still wins. Assigned per render, like stepDownRef.
+  flushResumeRef.current = () => {
+    if (!pendingResumeRef.current) return
+    pendingResumeRef.current = false
+    if (userPausedRef.current) return
+    const video = videoRef.current
+    if (video && !video.error && video.paused && !video.ended) {
+      // A queued start from the muted fallback replays DIRECTLY: it already
+      // failed once through attemptImmersiveAutoplay's unmuted attempt, and
+      // re-entering the full fallback here would loop re-jections.
+      if (deferredStartRef.current) {
+        deferredStartRef.current = false
+        try {
+          const attempt = video.play()
+          if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
+        } catch {
+          /* leave the native affordance */
+        }
+        return
+      }
+      attemptImmersiveAutoplay(video)
+    }
+  }
+
+  // The gesture-end routine, reachable from outside the scroll effect: the
+  // muted fallback arms it when queueing a deferred start, so the flush also
+  // happens when no scroll event ever opened the gesture.
+  endGestureRef.current = () => {
+    scrollGestureRef.current = false
+    if (scrollIdleRef.current !== null) {
+      window.clearTimeout(scrollIdleRef.current)
+      scrollIdleRef.current = null
+    }
+    flushResumeRef.current()
+  }
+
+  // The scroll-gesture window: any scrolling anywhere (page, filmstrip,
+  // panels — scroll does not bubble, so capture) opens it; `scrollend`
+  // closes it where the browser supports the event, and SCROLL_IDLE_MS
+  // without a scroll event closes it everywhere else.
+  useEffect(() => {
+    if (!immersive) return
+    const endGesture = () => {
+      scrollGestureRef.current = false
+      if (scrollIdleRef.current !== null) {
+        window.clearTimeout(scrollIdleRef.current)
+        scrollIdleRef.current = null
+      }
+      flushResumeRef.current()
+    }
+    endGestureRef.current = endGesture
+    const onScroll = () => {
+      scrollGestureRef.current = true
+      if (scrollIdleRef.current !== null) window.clearTimeout(scrollIdleRef.current)
+      scrollIdleRef.current = window.setTimeout(endGesture, SCROLL_IDLE_MS)
+    }
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    document.addEventListener('scrollend', endGesture, { capture: true })
+    return () => {
+      document.removeEventListener('scroll', onScroll, { capture: true })
+      document.removeEventListener('scrollend', endGesture, { capture: true })
+      if (scrollIdleRef.current !== null) window.clearTimeout(scrollIdleRef.current)
+      scrollGestureRef.current = false
+      pendingResumeRef.current = false
+    }
+  }, [immersive])
+
   // Sound-by-default restoration: browsers that blocked the unmuted start
   // leave the clip muted, and nothing would ever unmute it again — every
   // scrolled-to dive would stay silent until the viewer finds the mute
   // button. The first user gesture (tap, click, keypress) with OUR fallback
-  // still in force restores sound (and resumes if stalled). A manual unmute
-  // via the transport clears the flag through volumechange, so this never
-  // fights an intentional mute; it only undoes what the fallback imposed.
+  // still in force restores sound. A manual unmute via the transport clears
+  // the flag through volumechange, so this never fights an intentional mute;
+  // it only undoes what the fallback imposed. Playback is deliberately NOT
+  // resumed here: a pointerdown/keydown can be the first half of a scroll
+  // (PageDown, scrollbar grab) — playing before the scroll is observed would
+  // fight the gesture — and resuming on a paused clip pre-empts the
+  // transport, turning the viewer's Play click into a Pause. A stalled clip
+  // waits for an explicit play, now with sound on; a programmatic pause
+  // still auto-resumes through the gesture-end flush.
   useEffect(() => {
     if (!immersive || !autoMuted) return
     const video = soundRef.current || videoRef.current
@@ -699,14 +848,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       const current = soundRef.current || videoRef.current
       if (current && current.muted) {
         current.muted = false
-        if (current.paused && !current.ended) {
-          try {
-            const attempt = current.play()
-            if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
-          } catch {
-            /* leave the native affordance */
-          }
-        }
+        // Sound only — never start playback here (see the rationale above):
+        // the restoring gesture can be the start of a scroll, and resuming a
+        // paused clip pre-empts the transport's own play/pause toggle.
+        setAutoMuted(false)
       }
       setAutoMuted(false)
     }
@@ -780,9 +925,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   }
 
   const handlePause = () => {
-    userPausedRef.current = true
-    // Failed loads and source replacements pause the element too; only a
-    // pause while the current source is healthy is the viewer's intent.
+    // A pause event alone is NOT the user's intent: programmatic pauses
+    // (recoveries, source replacements, background swaps) fire it too, and
+    // they must keep their auto-resume. Deliberate pauses latch through
+    // reportUserPlaybackIntent instead, and the continuity paths re-assert
+    // the latch for a pause carried across a source switch.
     const video = videoRef.current
     if (!video?.error && !resumeRef.current) playingIntentRef.current = false
   }
@@ -1004,6 +1151,13 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         committing = false
         return
       }
+      // A user pause landing while the played swap was in flight (its play()
+      // promise already resolving) must not adopt the element playing
+      // behind the viewer's pause: the latch outranks the captured intent.
+      if (playing && userPausedRef.current) {
+        playing = false
+        next.pause()
+      }
       adopted = true
       adoptedRef.current = next
       backgroundRef.current = null
@@ -1022,6 +1176,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         next.volume = active.volume
         next.playbackRate = active.playbackRate
         if (!playing) {
+          commit(false)
+          return
+        }
+        // A user pause can land while the swap is seeking: the committing guard
+        // above kept it from updating the captured intent, and the latch now
+        // holds — the adopted element must be committed paused, not played
+        // behind the viewer's pause.
+        if (userPausedRef.current) {
           commit(false)
           return
         }
@@ -1244,7 +1406,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}

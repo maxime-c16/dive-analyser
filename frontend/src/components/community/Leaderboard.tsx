@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Flame, Rocket, TrendingUp, Compass } from 'lucide-react'
 import MemberAvatar from '../MemberAvatar'
 import { CountUp, Segmented } from '../code-analysis/parts'
 import { getLeaderboard, type Leaderboard as Board, type LeaderboardMember, type LeaderboardPeriod } from '../../services/communityApi'
 import { fmtScore } from '../../utils/codeStats'
 
 const CATEGORIES = [
-  { key: 'active', icon: Rocket, value: (m: LeaderboardMember) => m.attempts, digits: 0 },
-  { key: 'streak', icon: Flame, value: (m: LeaderboardMember) => m.streak_weeks, digits: 0 },
-  { key: 'progress', icon: TrendingUp, value: (m: LeaderboardMember) => m.delta ?? 0, digits: 1 },
-  { key: 'explorer', icon: Compass, value: (m: LeaderboardMember) => m.codes, digits: 0 },
+  { key: 'active', value: (m: LeaderboardMember) => m.attempts, digits: 0 },
+  { key: 'streak', value: (m: LeaderboardMember) => m.streak_weeks, digits: 0 },
+  { key: 'progress', value: (m: LeaderboardMember) => m.delta ?? 0, digits: 1 },
+  { key: 'explorer', value: (m: LeaderboardMember) => m.codes, digits: 0 },
 ] as const
 type Category = (typeof CATEGORIES)[number]['key']
 
@@ -58,7 +57,11 @@ export default function Leaderboard({ excluded, me }: { excluded: Set<number>; m
     ? <>+<CountUp value={spec.value(member)} /></>
     : <CountUp value={spec.value(member)} digits={0} />
 
-  const sparse = !!board && ranked.length < 3
+  // The sparse chrome (compact header: category select + period toggle, no
+  // panel frame) is also the LOADING chrome: `ranked` is empty until the
+  // board lands, so the section loads in the exact layout a small board
+  // keeps — no late swap from a chip-row card to the compact header.
+  const sparse = ranked.length < 3
   const categoryPicker = (<select className="cm-board-category" aria-label={t('community.board.categoryAria')} value={category} onChange={e => setCategory(e.target.value as Category)}>
       {CATEGORIES.map(({key}) => <option key={key} value={key}>{t(`community.board.${key}`)}</option>)}
     </select>)
@@ -66,16 +69,16 @@ export default function Leaderboard({ excluded, me }: { excluded: Set<number>; m
   return <section className={`ca-panel cm-board ca-arrive${sparse ? " is-sparse" : ""}`} aria-labelledby="cm-board">
     <div className="ca-panel-h">
       <h2 id="cm-board">{t('community.board.title')}</h2>
-      <div className="cm-board-controls">{sparse && categoryPicker}<Segmented label={t('community.board.periodAria')} value={period} onChange={value => { touched.current = true; setPeriod(value) }}
+      <div className="cm-board-controls">{categoryPicker}<Segmented label={t('community.board.periodAria')} value={period} onChange={value => { touched.current = true; setPeriod(value) }}
         options={[['week', t('community.board.week')], ['month', t('community.board.month')]] as const} /></div>
     </div>
-    {!sparse && <div className="ca-scroll cm-board-tabs" role="tablist" aria-label={t('community.board.categoryAria')}>
-      {CATEGORIES.map(({ key, icon: Icon }) => <button key={key} type="button" role="tab" aria-selected={category === key} className="ca-pill" aria-pressed={category === key} onClick={() => setCategory(key)}>
-        <Icon size={15} aria-hidden="true" />{t(`community.board.${key}`)}
-      </button>)}
-    </div>}
     {error ? <div className="cm-alert" role="alert">{t('community.error')} <button type="button" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button></div>
-      : !board ? <div role="status" className="ca-skeleton" style={{ minHeight: 96 }}><span>{t('common.loading')}</span></div>
+      : !board ? <div role="status" className="cm-podium is-compact">
+        {/* Skeleton row at the real row height (48px) in the same compact
+            list geometry, so nothing below shifts when the board lands. */}
+        <span className="sr-only">{t('common.loading')}</span>
+        <span className="ca-skeleton" style={{ height: 48 }} />
+      </div>
       : !ranked.length ? <p className="cm-empty">{t(`community.board.empty.${category}`)}</p>
       : <div key={replay}>
         <ol className={`cm-podium${top.length < 3 ? ' is-compact' : ''}`} aria-label={t('community.board.podium')}>

@@ -8,6 +8,7 @@ import SessionOnboarding from '../components/session-video/SessionOnboarding'
 import { useSessionHistory } from '../components/session-video/useSessionHistory'
 import { visitSharedSession, type SharedSessionVideo } from '../services/sessionVideosApi'
 import { useAuth } from '../contexts/AuthContext'
+import { replaceDocument } from '../utils/documentNavigation'
 
 type Onboarding = { shareId: string; step: 'account' | 'login'; target: DownloadTarget | 'login' }
 
@@ -46,8 +47,20 @@ export default function SharedSession() {
   const [completed, setCompleted] = useState<{ identity: string; path: string }>()
   const destination = completed?.identity === identity ? completed.path
     : user && session ? `/sessions/shared/${session.session_id}` : undefined
+  // A sign-in or signup completed inside THIS document (the onboarding panel)
+  // submitted credentials: password managers capture them for the document's
+  // lifetime, so the session hand-off must end that document with a full
+  // reload (see utils/documentNavigation.ts). Visitors who arrive already
+  // signed in submitted nothing and keep the regular client-side navigation.
+  const sawGuest = useRef(false)
   useEffect(() => {
-    if (destination && !history.returnToBase()) navigate(destination, { replace: true })
+    if (!checking && !user) sawGuest.current = true
+  }, [checking, user])
+  useEffect(() => {
+    if (destination && !history.returnToBase()) {
+      if (sawGuest.current) replaceDocument(destination)
+      else navigate(destination, { replace: true })
+    }
   }, [destination, history.location.key, navigate])
 
   useLayoutEffect(() => {
