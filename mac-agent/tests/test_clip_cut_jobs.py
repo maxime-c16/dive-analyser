@@ -348,7 +348,7 @@ async def test_media_job_loop_interleaves_clip_cuts_under_continuous_media_load(
             stop.set()
         return 1
 
-    async def fake_clip_once(cfg, client, agent_id):
+    async def fake_clip_once(cfg, client, agent_id, **_kwargs):
         nonlocal clip_calls
         clip_calls += 1
         return 1

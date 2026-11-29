@@ -2469,3 +2469,129 @@ def test_list_triage_candidates_suggests_calendar_training_group_divers(clip_env
     suggested_ids = [d["id"] for d in body["divers"] if d["suggested"]]
     assert clip_env["alice_diver_id"] in suggested_ids
     assert clip_env["bob_diver_id"] not in suggested_ids
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        ({"t": 22.1, "support": "three_m_C"}, 22.1),
+        ({"t_s": 15.0}, 15.0),
+        ({"t": 99.0}, None),  # outside the raw window
+        ({"t": True}, None),
+        ({"support": "p7_5"}, None),
+        (None, None),
+    ],
+)
+def test_detection_time_reads_detector_meta(meta, expected):
+    cand = SessionClipCandidate(start_s=14.1, end_s=28.1, detector_meta=meta)
+    assert triage_service._detection_time_s(cand) == expected
+
+
+def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
+    from app.services import clip_previews
+
+    clip_previews._claims.clear()
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    api_client = TestClient(app)
+    alice = clip_env["as_user"]("alice")
+    worker = {"X-API-Key": WORKER_KEY}
+    api_client.post(
+        f"/api/v1/session-videos/{video_id}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "springboard",
+            "detector_version": "v1",
+            "candidates": [{"start_s": 500.0, "end_s": 514.0, "meta": {"t": 508.0}}],
+        },
+    )
+    cand = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert cand["preview_url"] is None
+    assert cand["detection_s"] == 508.0
+
+    # Leasing-disabled agents get nothing; a valid poll hands the job out once.
+    assert api_client.post(
+        "/api/v1/media/clip-previews/jobs",
+        headers={"X-API-Key": OTHER_WORKER_KEY},
+        json={"agent_id": "mac-media-paused"},
+    ).status_code in (401, 403)
+    jobs = api_client.post(
+        "/api/v1/media/clip-previews/jobs", headers=worker, json={"agent_id": "mac-media-01", "limit": 2}
+    ).json()["jobs"]
+    assert [(j["candidate_id"], j["start_s"], j["end_s"]) for j in jobs] == [(cand["id"], 500.0, 514.0)]
+    assert clip_env["presign_calls"][-1]["if_match"] == "etag-v1"
+    assert api_client.post(
+        "/api/v1/media/clip-previews/jobs", headers=worker, json={"agent_id": "mac-media-01"}
+    ).json()["jobs"] == []
+
+    upload_headers = {**worker, "X-Media-Agent-Id": "mac-media-01", "Content-Type": "video/mp4"}
+    mp4 = _make_real_mp4_bytes(clip_env["tmp_path"], duration_s=2.0, name="preview.mp4")
+    url = f"/api/v1/media/clip-previews/{cand['id']}"
+    # Stale window, garbage bytes, missing agent header: nothing published.
+    assert api_client.put(url, params={"start_s": 499, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 409
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=b"nope").status_code == 422
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=worker, content=mp4).status_code == 422
+    assert alice.get("/api/v1/clip-triage/candidates").json()["items"][0]["preview_url"] is None
+
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 204
+    item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert item["preview_url"].startswith(f"/api/v1/clip-triage/candidates/{cand['id']}/preview?w=500000-514000-v")
+    assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)
+    assert not list((Path(clip_env["tmp_path"]) / "session-clip-previews" / ".staging").iterdir())
+
+    served = alice.get(item["preview_url"], headers={"Range": "bytes=0-99"})
+    assert served.status_code in (200, 206)
+    assert clip_env["as_user"]("bob").get(item["preview_url"]).status_code == 404
+    assert api_client.post(
+        "/api/v1/media/clip-previews/jobs", headers=worker, json={"agent_id": "mac-media-01"}
+    ).json()["jobs"] == []
+
+    # Rejected clips lose their preview on the next cleanup pass.
+    assert clip_env["as_user"]("alice").patch(
+        f"/api/v1/clip-triage/candidates/{cand['id']}",
+        headers=ORIGIN,
+        json={"triage_status": "rejected", "reject_reason": "false_positive"},
+    ).status_code == 200
+    assert clip_previews.cleanup_previews(db) == 1
+    row = db.get(SessionClipCandidate, cand["id"])
+    db.refresh(row)
+    assert clip_previews.existing_preview(row) is None
+
+
+def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
+    from app.services import clip_previews
+
+    clip_previews._claims.clear()
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "JOB_SCAN_ROWS", 1)
+    monkeypatch.setattr(clip_previews, "JOB_SCAN_PAGES", 2)
+    api_client = TestClient(app)
+    api_client.post(
+        f"/api/v1/session-videos/{clip_env['video_id']}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "springboard",
+            "detector_version": "v1",
+            "candidates": [{"start_s": s, "end_s": s + 14.0} for s in (100.0, 200.0, 300.0)],
+        },
+    )
+    db = clip_env["db"]
+    cands = db.query(SessionClipCandidate).order_by(SessionClipCandidate.start_s).all()
+    # The first two (in triage order) already have previews.
+    for cand in cands[:2]:
+        path = clip_previews.preview_path(cand.id, cand.start_s, cand.end_s)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mp4")
+
+    # Poll 1 scans two rendered single-row pages; poll 2 continues and finds the third.
+    assert clip_previews.next_preview_jobs(db) == []
+    jobs = clip_previews.next_preview_jobs(db)
+    assert [j["candidate_id"] for j in jobs] == [cands[2].id]
+    # At the end the cursor wraps instead of stalling.
+    clip_previews._claims.clear()
+    path = clip_previews.preview_path(cands[2].id, cands[2].start_s, cands[2].end_s)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"mp4")
+    clip_previews.preview_path(cands[0].id, cands[0].start_s, cands[0].end_s).unlink()
+    found = clip_previews.next_preview_jobs(db) or clip_previews.next_preview_jobs(db)
+    assert [j["candidate_id"] for j in found] == [cands[0].id]

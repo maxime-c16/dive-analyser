@@ -429,9 +429,18 @@ async def process_clip_cut_once(
     config: Config,
     sync_client: SyncClient,
     agent_id: str,
+    *,
+    stats: dict[str, int] | None = None,
 ) -> int:
-    """Lease and process at most one kept session-clip cut job."""
+    """Lease and process at most one kept session-clip cut job.
+
+    Returns the number of cuts completed. `stats["leased"]` receives how many
+    jobs were leased, successful or not, so callers can tell "queue empty"
+    from "a cut failed or was deferred".
+    """
     jobs = await sync_client.lease_clip_cuts(agent_id, limit=1)
+    if stats is not None:
+        stats["leased"] = len(jobs)
     if not jobs:
         return 0
 
