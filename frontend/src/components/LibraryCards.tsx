@@ -202,13 +202,14 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
   const shareableDive = sessions.length === 0
     ? [...dives].sort((a, b) => b.dive_datetime.localeCompare(a.dive_datetime)).find((dive) => dive.video_uuid)
     : null;
-  const shareLabel = sessionVideo
+  const shareable = sessions.length > 0 || !!shareableDive;
+  const shareLabel = sessions.length > 0
     ? t("libraryUX.dateGroupShare")
     : t("libraryUX.dateGroupShareDive");
   const buttonHalo = "touch-target inline-flex shrink-0 items-center justify-center rounded-lg bg-app px-2 text-app-muted hover:text-app-accent disabled:opacity-50";
   const share = async () => {
     try {
-      const { data } = sessionVideo
+      const { data } = sessions.length > 0
         ? await api.post<{ path: string }>(`/api/v1/shared-sessions/${sessions[0].session_id}/shares`)
         : await api.post<{ path: string }>(`/api/v1/dives/${shareableDive!.id}/shares`);
       await navigator.clipboard.writeText(new URL(data.path, window.location.origin).href);
@@ -231,7 +232,7 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
           ? <span className="page-loading-indicator" aria-hidden="true" />
           : <Download className="h-4 w-4" aria-hidden="true" />}
       </button>
-      {(sessionVideo || shareableDive) && (
+      {shareable && (
         <button
           type="button"
           className={buttonHalo}
