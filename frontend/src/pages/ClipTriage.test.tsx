@@ -578,17 +578,25 @@ describe('ClipTriage fast workflow', () => {
       fireEvent(video, new Event('timeupdate'))
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
-      // Past start + 1.5s, starts black-frame timer, still clean before 2.5s elapse.
+      // Past start + 1.5s, starts black-frame timer; a buffering stall resets it so stall time isn't counted.
       video.currentTime = 62.0
       fireEvent(video, new Event('timeupdate'))
       wallNow += 2000
-      video.currentTime = 64.0
+      fireEvent(video, new Event('waiting'))
+      wallNow += 1000
+      video.currentTime = 62.5
+      fireEvent(video, new Event('timeupdate'))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      // Still clean before a fresh 2.5s of sustained playback elapses.
+      wallNow += 2000
+      video.currentTime = 64.5
       fireEvent(video, new Event('timeupdate'))
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
       // After >= 2.5s of active unpaused playback with zero frames -> shows unplayable alert.
       wallNow += 600
-      video.currentTime = 64.6
+      video.currentTime = 65.1
       fireEvent(video, new Event('timeupdate'))
       expect(await screen.findByRole('alert')).toBeInTheDocument()
 

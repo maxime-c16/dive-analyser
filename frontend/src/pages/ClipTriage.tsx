@@ -495,6 +495,7 @@ export default function ClipTriage() {
       }
       if (framesVerifiedRef.current || syncFrameHealth()) return
       if (el.paused || el.readyState < 3 || now < draft.trimmed_start_s + 1.5) {
+        playbackUnverifiedSinceRef.current = null
         return
       }
       const wallNow = Date.now()
@@ -516,22 +517,26 @@ export default function ClipTriage() {
     const onPlaying = () => {
       syncFrameHealth()
     }
-    const onPauseOrSeeking = () => {
+    const onPauseOrBuffering = () => {
       playbackUnverifiedSinceRef.current = null
     }
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('ended', onEnded)
     el.addEventListener('loadeddata', onLoadedData)
     el.addEventListener('playing', onPlaying)
-    el.addEventListener('pause', onPauseOrSeeking)
-    el.addEventListener('seeking', onPauseOrSeeking)
+    el.addEventListener('pause', onPauseOrBuffering)
+    el.addEventListener('seeking', onPauseOrBuffering)
+    el.addEventListener('waiting', onPauseOrBuffering)
+    el.addEventListener('stalled', onPauseOrBuffering)
     return () => {
       el.removeEventListener('timeupdate', onTimeUpdate)
       el.removeEventListener('ended', onEnded)
       el.removeEventListener('loadeddata', onLoadedData)
       el.removeEventListener('playing', onPlaying)
-      el.removeEventListener('pause', onPauseOrSeeking)
-      el.removeEventListener('seeking', onPauseOrSeeking)
+      el.removeEventListener('pause', onPauseOrBuffering)
+      el.removeEventListener('seeking', onPauseOrBuffering)
+      el.removeEventListener('waiting', onPauseOrBuffering)
+      el.removeEventListener('stalled', onPauseOrBuffering)
     }
   }, [draft?.trimmed_start_s, draft?.trimmed_end_s, speedIdx, videoRetry, activeCandidateId])
 
