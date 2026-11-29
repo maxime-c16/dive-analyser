@@ -1,4 +1,4 @@
-import {render,screen} from '@testing-library/react'
+import {render,screen,waitFor} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {BrowserRouter} from 'react-router-dom'
 import {beforeEach,it,expect,vi} from 'vitest'
@@ -84,4 +84,35 @@ it('content=dives hides the session bundles and reset restores the full feed',as
  await userEvent.click(screen.getByRole('button',{name:'Reset filters'}))
  expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
  expect(window.location.search).not.toContain('content=')
+})
+it('the content filter parks itself (disabled) in the aggregated views', { timeout: 20_000 }, async () => {
+  // Sessions have no code/progress representation: the aggregates keep
+  // rendering dive summaries and the select stands down until a feed view
+  // comes back (the review finding on the contradictory Séances filter).
+  window.history.replaceState(null, '', '/dives?scope=all&content=sessions&view=codes')
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/v1/dives/library/codes') {
+      return Promise.resolve({ data: { generated_at: '2026-10-17T10:00:00', codes: [{ dive_code: '103B', analytics: true, attempt_count: 1, scored_count: 1, session_count: 1, average: 3, median: 3, best: 3, success_rate: 100, first_attempt_at: '2026-10-17T10:00:00', last_attempt_at: '2026-10-17T10:00:00', heights: ['1m'], ratings: { G: 1 }, trend: null, spark: [3], months: {}, latest: { id: 1, dive_code: '103B', dive_datetime: '2026-10-17T10:00:00', video_uuid: 'uuid-1' }, recent: [] }], activity: { current: { attempt_count: 1, session_count: 1, code_count: 1, median: 3 }, previous: { attempt_count: 0, session_count: 0, code_count: 0, median: null }, months: [], weeks: [] } } })
+    }
+    if (url === '/api/v1/shared-sessions') return { data: { items: [{ session_id: 9, date: '2026-10-17', videos: [], video_count: 2, total_duration: 3600, total_bytes: 10 }], next_cursor: null } }
+    if (url === '/api/v1/divers') return { data: [] }
+    return { data: [{ id: 1, dive_code: '103B', height: '1m', dive_datetime: '2026-10-17T10:00:00', performance: 'G', performance_numeric: 3, platform_type: 'springboard' }] }
+  })
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  const select = await screen.findByRole('combobox', { name: 'Content type' }, { timeout: 10000 }).catch((error) => {
+    // eslint-disable-next-line no-console
+    console.log('NO COMBOBOX. Body:', document.body.textContent?.slice(0, 400))
+    throw error
+  })
+  expect(select).toBeDisabled()
+  // The dive aggregates still render under the parked filter.
+  expect((await screen.findAllByText('103B', {}, { timeout: 10000 })).length).toBeGreaterThan(0)
+})
+it('re-arms the content filter on the feed views', async () => {
+  window.history.replaceState(null, '', '/dives?scope=all&content=sessions')
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  const select = await screen.findByRole('combobox', { name: 'Content type' }, { timeout: 10000 })
+  expect(select).toBeEnabled()
+  expect(await screen.findByRole('link', { name: 'Training session · 2 videos' }, { timeout: 10000 })).toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Open .* attempt/ })).toBeNull())
 })

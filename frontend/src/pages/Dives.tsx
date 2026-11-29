@@ -1177,7 +1177,9 @@ function DiveLibrary() {
             aria-label={t("libraryUX.contentTypeFilter")}
             value={contentType}
             onChange={(event) => update({ content: event.target.value || null })}
-            className="app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm"
+            disabled={aggregated}
+            title={aggregated ? t("libraryUX.contentTypeAggregated") : undefined}
+            className={`app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm${aggregated ? " opacity-50" : ""}`}
           >
             <option value="">{t("libraryUX.contentTypeAll")}</option>
             <option value="sessions">{t("libraryUX.contentTypeSessions")}</option>
