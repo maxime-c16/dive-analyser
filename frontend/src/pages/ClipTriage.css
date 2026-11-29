@@ -618,9 +618,479 @@
 }
 .session-triage-cta:hover { background: #78d1c1; color: #061814; }
 
+/* Full-screen mobile ClipViewer-style triage stage (< 960px) */
+.triage-mobile-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #f4f7f7;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: inset 0 0 0 0 transparent;
+  transition: box-shadow 180ms ease;
+}
+.triage-mobile-stage[data-flash="kept"] {
+  box-shadow: inset 0 0 0 4px var(--app-accent);
+}
+.triage-mobile-stage[data-flash="rejected"] {
+  box-shadow: inset 0 0 0 4px #f87171;
+}
+.triage-mobile-stage[data-flash="skipped"] {
+  box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.35);
+}
+
+.triage-mobile-stage > .mobile-shell-actions {
+  display: none;
+}
+
+.triage-mobile-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 8;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.triage-mobile-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  cursor: pointer;
+}
+
+.triage-mobile-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.25) 14%,
+    transparent 28%,
+    transparent 56%,
+    rgba(0, 0, 0, 0.55) 74%,
+    rgba(0, 0, 0, 0.92) 100%
+  );
+}
+
+.triage-mobile-play-indicator {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: rgba(11, 16, 20, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f4f7f7;
+  display: grid;
+  place-items: center;
+  padding-left: 3px;
+}
+
+.triage-mobile-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: max(10px, env(safe-area-inset-top)) 12px 8px;
+}
+
+.triage-mobile-icon-btn {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(11, 16, 20, 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f4f7f7;
+  display: grid;
+  place-items: center;
+}
+.triage-mobile-icon-btn[aria-pressed="true"] {
+  border-color: var(--app-accent);
+  background: rgba(84, 190, 171, 0.24);
+  color: var(--app-accent);
+}
+.triage-mobile-icon-spacer {
+  width: 42px;
+  flex-shrink: 0;
+}
+
+.triage-mobile-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(11, 16, 20, 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.triage-mobile-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.triage-mobile-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+  color: rgba(244, 247, 247, 0.72);
+}
+.triage-mobile-tab[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+
+.triage-mobile-error {
+  position: absolute;
+  top: calc(max(10px, env(safe-area-inset-top)) + 54px);
+  left: 12px;
+  right: 12px;
+  z-index: 7;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(30, 10, 14, 0.88);
+  padding: 8px 12px;
+  font-size: 0.8125rem;
+  color: #fecaca;
+}
+
+/* Right floating action rail (ClipViewer .clip-actions DNA) */
+.triage-mobile-rail {
+  position: absolute;
+  right: 10px;
+  bottom: calc(206px + env(safe-area-inset-bottom));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  transition: bottom 160ms ease;
+}
+.triage-mobile-stage[data-dock-expanded="true"] .triage-mobile-rail {
+  bottom: calc(262px + env(safe-area-inset-bottom));
+}
+
+.triage-mobile-rail-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 46px;
+  min-height: 46px;
+  padding: 6px 4px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(11, 16, 20, 0.54);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f4f7f7;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+.triage-mobile-rail-btn > span:last-child {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.triage-mobile-rail-btn[aria-pressed="true"] {
+  border-color: rgba(84, 190, 171, 0.72);
+  background: rgba(84, 190, 171, 0.22);
+  color: var(--app-accent);
+}
+.triage-mobile-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  box-shadow: 0 0 0 2px rgba(11, 16, 20, 0.9);
+}
+
+/* Bottom thumb dock */
+.triage-mobile-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+}
+
+.triage-mobile-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(84, 190, 171, 0.45);
+  background: rgba(11, 18, 22, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 0.8125rem;
+  color: #f4f7f7;
+}
+.triage-mobile-undo button {
+  color: var(--app-accent);
+  font-weight: 750;
+  min-height: 32px;
+  padding: 0 6px;
+}
+
+.triage-mobile-trim {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(11, 16, 20, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.triage-mobile-trim-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: rgba(244, 247, 247, 0.75);
+}
+.triage-mobile-trim-side button {
+  min-width: 38px;
+  min-height: 34px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.triage-mobile-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+.triage-mobile-clip-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgba(244, 247, 247, 0.82);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.triage-mobile-timecode {
+  flex-shrink: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: rgba(244, 247, 247, 0.92);
+}
+
+.triage-mobile-scrubber {
+  margin: -2px 0;
+  height: 26px;
+}
+
+/* Single-row horizontally scrollable diver strip */
+.triage-mobile-divers {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0;
+}
+.triage-mobile-divers::-webkit-scrollbar {
+  display: none;
+}
+
+.triage-mobile-diver-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 22, 27, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f4f7f7;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+.triage-mobile-diver-chip.is-more {
+  padding: 0 12px;
+  color: rgba(244, 247, 247, 0.78);
+}
+.triage-mobile-diver-chip[aria-pressed="true"] {
+  border-color: var(--app-accent);
+  background: rgba(84, 190, 171, 0.28);
+  color: #fff;
+  box-shadow: 0 0 0 1px var(--app-accent);
+}
+
+/* Primary 3-button thumb action bar */
+.triage-mobile-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.triage-mobile-btn-reject,
+.triage-mobile-btn-skip,
+.triage-mobile-btn-keep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 13px;
+  font-size: 0.875rem;
+  font-weight: 750;
+}
+.triage-mobile-btn-reject {
+  flex: 1;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #fecaca;
+}
+.triage-mobile-btn-skip {
+  flex: 0 0 auto;
+  min-width: 76px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 22, 27, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(244, 247, 247, 0.88);
+}
+.triage-mobile-btn-keep {
+  flex: 1.35;
+  border: 1px solid var(--app-accent);
+  background: var(--app-accent);
+  color: #051814;
+}
+.triage-mobile-btn-keep:disabled {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(15, 22, 27, 0.62);
+  color: rgba(244, 247, 247, 0.45);
+  cursor: not-allowed;
+}
+
+/* Slide-up Details bottom sheet (matches ClipViewer .clip-panel.is-open) */
+.triage-mobile-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: rgba(0, 0, 0, 0.56);
+}
+.triage-mobile-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  max-height: 78dvh;
+  background: var(--app-bg);
+  color: var(--app-text);
+  border-top: 1px solid var(--app-border-strong);
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -20px 70px rgba(0, 0, 0, 0.65);
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+.triage-mobile-sheet-handle {
+  width: 36px;
+  height: 3.5px;
+  border-radius: 4px;
+  background: var(--app-border-strong);
+  margin: 10px auto 2px;
+  flex-shrink: 0;
+}
+.triage-mobile-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid var(--app-border);
+}
+.triage-mobile-sheet-head h2 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+.triage-mobile-sheet-close {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--app-muted);
+}
+.triage-mobile-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .triage-progress-fill,
   .triage-video-shell,
+  .triage-mobile-stage,
   .triage-flash-badge span {
     transition: none;
     animation: none;

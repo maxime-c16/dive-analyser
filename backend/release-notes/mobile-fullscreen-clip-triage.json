@@ -1,0 +1,8 @@
+{
+  "id": "mobile-fullscreen-clip-triage",
+  "date": "2026-11-29",
+  "title": "Full-screen mobile clip triage",
+  "body": "Review detected session clips full-screen on phones in the same style as the library clip viewer, with edge-to-edge looping video, a floating right-hand toolbar for sound, speed, trim, and details, one-tap diver pills, and thumb-sized Keep, Skip, and Reject controls.",
+  "audience": "admin",
+  "components": ["frontend"]
+}

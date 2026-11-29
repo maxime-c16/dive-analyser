@@ -2331,6 +2331,10 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     statusFailed: 'Échec découpe',
     completeNow: 'Compléter',
     restore: 'Remettre à trier',
+    trim: 'Rogner',
+    details: 'Détails',
+    speed: 'Vitesse',
+    closeSheet: 'Fermer',
   },
 } as const
 

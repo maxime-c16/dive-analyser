@@ -611,4 +611,54 @@ describe('ClipTriage fast workflow', () => {
       nowSpy.mockRestore()
     }
   })
+
+  it('renders full-screen ClipViewer-style mobile layout with trim pill, details sheet, and 1-tap keep', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 959px)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(
+        makeCandidate(10, 120, { diver_id: 1, triage_status: 'kept', extraction_status: 'queued' }),
+      )
+      const user = userEvent.setup()
+      const { container } = render(
+        <MemoryRouter initialEntries={['/triage']}>
+          <ClipTriage />
+        </MemoryRouter>,
+      )
+
+      // Full-screen mobile stage mounts with full-bleed video and floating rail
+      expect(await screen.findByText(/IMG_2651\.MOV/)).toBeInTheDocument()
+      expect(container.querySelector('.triage-mobile-stage')).toBeTruthy()
+      expect(container.querySelector('.triage-mobile-video')).toBeTruthy()
+
+      // Toggle floating Trim pill on the right rail and nudge start -1s
+      const trimBtn = screen.getByRole('button', { name: /Rogner|Trim/i })
+      await user.click(trimBtn)
+      expect(screen.getByRole('button', { name: /Reculer le début|Move clip start 1 second earlier/i })).toBeInTheDocument()
+
+      // Open ClipViewer-style slide-up Details sheet and verify code input is accessible
+      await user.click(screen.getByRole('button', { name: /Détails|Details/i }))
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: /Fermer|Close/i }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // Enable 1-tap mode and tap diver chip -> keeps immediately in 1 tap!
+      await user.click(screen.getByRole('button', { name: /1-tap/i }))
+      await user.click(screen.getByRole('button', { name: /Maxime/i }))
+      await waitFor(() => {
+        expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ diver_id: 1, triage_status: 'kept' }))
+      })
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
 })

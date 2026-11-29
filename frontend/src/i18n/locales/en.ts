@@ -2329,6 +2329,10 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     statusFailed: 'Cut failed',
     completeNow: 'Complete',
     restore: 'Move back to triage',
+    trim: 'Trim',
+    details: 'Details',
+    speed: 'Speed',
+    closeSheet: 'Close',
   },
 } as const
 
