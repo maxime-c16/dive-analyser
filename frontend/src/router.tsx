@@ -493,9 +493,14 @@ function Layout({ children }: { children: React.ReactNode }) {
       <div className="flex min-h-screen w-full">
         <aside className="hidden w-64 shrink-0 border-r border-app lg:block" aria-label={t("nav.workspaceSidebarAria")}>
           <div className="workspace-top sticky top-0 flex h-dvh flex-col overflow-y-auto px-5 pb-6">
-            <div className="workspace-heading flex shrink-0 items-center gap-2 border-b border-app">
-              <img src="/icons/icon.svg" alt="" width={28} height={28} />
-              <span className="text-lg font-semibold tracking-tight">Dive Analyser</span>
+            <div className="workspace-heading flex shrink-0 items-center border-b border-app">
+              <IntentNavLink
+                to="/dives"
+                className="flex min-h-11 w-full items-center gap-2 rounded-xl text-left transition-colors hover:bg-app-panel/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-app-accent"
+              >
+                <img src="/icons/icon.svg" alt="" width={28} height={28} />
+                <span className="text-lg font-semibold tracking-tight">Dive Analyser</span>
+              </IntentNavLink>
             </div>
 
             <nav className="mt-4 space-y-1" aria-label={t("nav.primaryNavigationAria")}>

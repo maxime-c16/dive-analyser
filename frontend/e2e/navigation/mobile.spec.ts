@@ -135,6 +135,14 @@ test('global sync notices reserve their height and pause for dirty admin actions
   await expect(page.locator('.mobile-bottom-notice')).toHaveCount(0);await expect(nav(page)).toHaveCount(0);await expect(page.locator('.account-savebar')).toBeVisible()
   await page.locator('.account-savebar').getByRole('button',{name:'Discard'}).click();await expect(nav(page)).toBeVisible()
 })
+test('sidebar brand is a link back to the library',async({page})=>{
+  await page.setViewportSize({width:1280,height:844});await open(page,'lang=fr&long=1')
+  await go(page,'/messages')
+  const brand=page.locator('aside .workspace-heading a')
+  await brand.click()
+  await expect(page.getByRole('heading',{name:'Bibliothèque',level:1})).toBeVisible()
+  expect(await page.evaluate(()=>(window as any).reviewRouter.state.location.pathname)).toBe('/dives')
+})
 test('touch editing policy and viewport shrink restore navigation after blur',async({page})=>{
   await page.setViewportSize({width:390,height:844});await open(page)
   const coarse=await page.evaluate(()=>matchMedia('(pointer: coarse)').matches)
