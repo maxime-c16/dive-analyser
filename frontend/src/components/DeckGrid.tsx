@@ -10,6 +10,7 @@ import { scoreNumber } from "./evaluation/scoreFormatting";
 import DiveThumbnail from "./DiveThumbnail";
 import { SessionPoster } from "./session-video/SessionGallery";
 import { formatDuration, type SharedTrainingSession } from "../services/sessionVideosApi";
+import { useModalOverlay } from "../utils/overlays";
 import "./DeckView.css";
 
 /** Library rating colours, shared with the other Library cards. */
@@ -458,36 +459,27 @@ function DeckSheet({
   const { t, i18n } = useTranslation();
   const lang = i18n.language?.startsWith("fr") ? "fr" : "en";
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const restoreRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    restoreRef.current = document.activeElement as HTMLElement | null;
-    closeButtonRef.current?.focus();
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-      restoreRef.current?.focus({ preventScroll: true });
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  // One overlay owner for the whole sheet: focus starts on the close button,
+  // Tab is trapped inside the panel, the background is made inert, Escape
+  // closes and focus returns to the deck that opened the sheet.
+  useModalOverlay(sheetRef, {
+    onClose,
+    extraRef: backdropRef,
+    layer: 70,
+    initialFocus: () => closeButtonRef.current,
+  });
 
   return (
-    <div
-      className="deck-sheet fixed inset-0 z-40 flex items-end justify-center sm:items-center sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("decks.sheetAria", { name: deck.name })}
-    >
-      <div className="deck-sheet-backdrop absolute inset-0 bg-black/70" onClick={onClose} aria-hidden="true" />
+    <div className="deck-sheet fixed inset-0 z-40 flex items-end justify-center sm:items-center sm:p-6">
+      <div ref={backdropRef} className="deck-sheet-backdrop absolute inset-0 bg-black/70" onClick={onClose} aria-hidden="true" />
       <div
+        ref={sheetRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("decks.sheetAria", { name: deck.name })}
         className="deck-sheet-panel relative w-full max-w-lg border border-app bg-app-panel-elevated shadow-2xl rounded-t-2xl sm:rounded-2xl"
       >
         <div className="flex items-center gap-2 border-b border-app px-4 py-3">

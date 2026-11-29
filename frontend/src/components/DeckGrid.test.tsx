@@ -101,6 +101,21 @@ it('clicking a deck expands a sheet with only that diver’s dives', async () =>
   expect(document.body.style.overflow).toBe('hidden')
 })
 
+it('isolates the background while the sheet is open (aria-modal focus isolation)', async () => {
+  renderGrid()
+  await userEvent.click(screen.getByRole('button', { name: "Open Léa's deck — 3 dives" }))
+  const sheet = screen.getByRole('dialog', { name: "Léa's dives for this session" })
+  // Everything outside the sheet is inert, so keyboard focus cannot wander
+  // into the background while the modal is open.
+  const outside = [...document.body.querySelectorAll('button')].filter((b) => !sheet.contains(b))
+  expect(outside.length).toBeGreaterThan(0)
+  for (const button of outside) expect(button.closest('[inert]')).not.toBeNull()
+  expect(sheet.closest('[inert]')).toBeNull()
+  // Escape still closes through the shared overlay owner.
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+})
+
 it('the close button collapses the sheet and unlocks scrolling', async () => {
   renderGrid()
   await userEvent.click(screen.getByRole('button', { name: "Open Marc's deck — 1 dive" }))

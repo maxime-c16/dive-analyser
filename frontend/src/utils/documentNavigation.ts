@@ -15,5 +15,16 @@
  * appears. The end URL and auth state are identical either way.
  */
 export function replaceDocument(url: string): void {
-  window.location.replace(url)
+  let target: URL
+  try {
+    // Resolve against the app origin and compare ORIGINS, not strings:
+    // browsers treat '\' as '/' in special-scheme URLs, so "/\evil.com" and
+    // "//evil.com" parse as a foreign host even though the string starts
+    // with '/'. Anything that leaves the app falls back to the library.
+    target = new URL(url, window.location.origin)
+  } catch {
+    window.location.replace('/')
+    return
+  }
+  window.location.replace(target.origin === window.location.origin ? target.href : '/')
 }
