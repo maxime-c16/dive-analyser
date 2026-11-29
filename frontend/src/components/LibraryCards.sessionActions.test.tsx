@@ -45,7 +45,7 @@ beforeEach(() => {
   })
 })
 
-it('shows glyphs on every day; share only where a session bundle exists', () => {
+it('shows glyphs on every day; the share target follows the day content', () => {
   render(
     <MemoryRouter>
       <LibraryCardGrid
@@ -59,9 +59,32 @@ it('shows glyphs on every day; share only where a session bundle exists', () => 
   // Both lines carry the dynamic download glyph…
   expect(within(sessionDay).getByRole('button', { name: 'Download the session' })).toBeInTheDocument()
   expect(within(divesOnlyDay).getByRole('button', { name: 'Download the clips' })).toBeInTheDocument()
-  // …but share only exists on the day holding a Séance bundle.
+  // …and the share glyph: the session link on the Séance day, the most
+  // recent dive's link on the clips-only day.
   expect(within(sessionDay).getByRole('button', { name: 'Copy the session share link' })).toBeInTheDocument()
-  expect(within(divesOnlyDay).queryByRole('button', { name: 'Copy the session share link' })).toBeNull()
+  expect(within(divesOnlyDay).getByRole('button', { name: 'Copy the dive share link' })).toBeInTheDocument()
+})
+
+it('a clips-only day shares its most recent dive through the dive shares POST', async () => {
+  vi.mocked(api.post).mockResolvedValueOnce({ data: { path: '/share/2#tok' } })
+  render(
+    <MemoryRouter>
+      <LibraryCardGrid
+        attempts={[attempt({}), attempt({ id: 2, dive_datetime: '2026-10-17T11:00:00' })]}
+        onOpen={vi.fn()}
+        sessions={[session]}
+      />
+    </MemoryRouter>,
+  )
+  const [, divesOnlyDay] = screen.getAllByRole('region')
+  await userEvent.click(within(divesOnlyDay).getByRole('button', { name: 'Copy the dive share link' }))
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/v1/dives/2/shares'))
+  await waitFor(() =>
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      new URL('/share/2#tok', window.location.origin).href,
+    ),
+  )
+  expect(await screen.findByText('Share link copied')).toBeInTheDocument()
 })
 
 it('share copies the absolute link built from the session shares POST and flips to a check', async () => {

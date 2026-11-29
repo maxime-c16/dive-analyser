@@ -244,6 +244,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     dateGroupDownloadSession: 'Télécharger la séance',
     dateGroupDownloadClips: 'Télécharger les clips',
     dateGroupShare: 'Copier le lien de partage de la séance',
+    dateGroupShareDive: 'Copier le lien de partage de la plongée',
     dateGroupLinkCopied: 'Lien de partage copié',
     dateGroupActionError: 'Action impossible. Réessayez.',
   },

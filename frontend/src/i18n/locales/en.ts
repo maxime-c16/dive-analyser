@@ -244,6 +244,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     dateGroupDownloadSession: 'Download the session',
     dateGroupDownloadClips: 'Download the clips',
     dateGroupShare: 'Copy the session share link',
+    dateGroupShareDive: 'Copy the dive share link',
     dateGroupLinkCopied: 'Share link copied',
     dateGroupActionError: 'Action failed. Try again.',
   },

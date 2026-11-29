@@ -153,15 +153,6 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
     // Same 3 s auto-clear as the share sheet's "copied" state.
     feedbackTimer.current = setTimeout(() => { if (mounted.current) setFeedback('idle'); }, 3000);
   };
-  const share = async () => {
-    try {
-      const { data } = await api.post<{ path: string }>(`/api/v1/shared-sessions/${sessions[0].session_id}/shares`);
-      await navigator.clipboard.writeText(new URL(data.path, window.location.origin).href);
-      flash('copied');
-    } catch {
-      flash('error');
-    }
-  };
   const download = async () => {
     if (preparing) return;
     const sessionVideo = sessions[0]?.videos[0];
@@ -205,7 +196,27 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
   const downloadLabel = sessionVideo
     ? t("libraryUX.dateGroupDownloadSession")
     : t("libraryUX.dateGroupDownloadClips");
+  // Share target: the session bundle's link when one exists, else the most
+  // recent clip of the day (the feed sorts the group newest-first). A day of
+  // videoless dives offers nothing to share.
+  const shareableDive = sessions.length === 0
+    ? [...dives].sort((a, b) => b.dive_datetime.localeCompare(a.dive_datetime)).find((dive) => dive.video_uuid)
+    : null;
+  const shareLabel = sessionVideo
+    ? t("libraryUX.dateGroupShare")
+    : t("libraryUX.dateGroupShareDive");
   const buttonHalo = "touch-target inline-flex shrink-0 items-center justify-center rounded-lg bg-app px-2 text-app-muted hover:text-app-accent disabled:opacity-50";
+  const share = async () => {
+    try {
+      const { data } = sessionVideo
+        ? await api.post<{ path: string }>(`/api/v1/shared-sessions/${sessions[0].session_id}/shares`)
+        : await api.post<{ path: string }>(`/api/v1/dives/${shareableDive!.id}/shares`);
+      await navigator.clipboard.writeText(new URL(data.path, window.location.origin).href);
+      flash('copied');
+    } catch {
+      flash('error');
+    }
+  };
   return (
     <div className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-2">
       <button
@@ -220,12 +231,12 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
           ? <span className="page-loading-indicator" aria-hidden="true" />
           : <Download className="h-4 w-4" aria-hidden="true" />}
       </button>
-      {sessions.length > 0 && (
+      {(sessionVideo || shareableDive) && (
         <button
           type="button"
           className={buttonHalo}
-          aria-label={t("libraryUX.dateGroupShare")}
-          title={t("libraryUX.dateGroupShare")}
+          aria-label={shareLabel}
+          title={shareLabel}
           onClick={() => void share()}
         >
           {feedback === 'copied'
