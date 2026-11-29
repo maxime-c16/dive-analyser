@@ -11,9 +11,11 @@ vi.mock('../navigation/mobileShellActions', () => ({
   MobileShellActions: () => null,
 }))
 
+const framesRenderedMock = vi.fn(() => true)
+
 vi.mock('../components/session-video/playability', () => ({
-  canDecode: async () => true,
-  framesRendered: () => true,
+  canDecode: async () => false,
+  framesRendered: () => framesRenderedMock(),
 }))
 
 const sampleSummary: ClipTriageSummary = {
@@ -86,6 +88,7 @@ function makeCandidate(id: number, start_s: number, overrides: Partial<ClipCandi
 describe('ClipTriage fast workflow', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    framesRenderedMock.mockReturnValue(true)
     vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120), makeCandidate(11, 240)],
@@ -537,5 +540,75 @@ describe('ClipTriage fast workflow', () => {
       expect(screen.getByText(/02:00–02:12/)).toBeInTheDocument()
       expect(screen.queryByText(/08:00–08:12/)).not.toBeInTheDocument()
     })
+  })
+
+  it('does not block playback on eager canDecode false-negatives and clears unplayable once frames render', async () => {
+    vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 60)],
+      has_more: false,
+      next_offset: null,
+      next_cursor: null,
+      divers: sampleDivers,
+    })
+
+    framesRenderedMock.mockReturnValue(false)
+    let wallNow = 10_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow)
+
+    try {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/triage']}>
+          <ClipTriage />
+        </MemoryRouter>,
+      )
+
+      expect(await screen.findByText(/01:00–01:12/)).toBeInTheDocument()
+      // Eager canDecode() returned false in mock, yet video must NOT show unplayable immediately.
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      const video = container.querySelector('video') as HTMLVideoElement
+      expect(video).toBeTruthy()
+      Object.defineProperty(video, 'paused', { configurable: true, value: false })
+      Object.defineProperty(video, 'seeking', { configurable: true, value: false })
+      Object.defineProperty(video, 'readyState', { configurable: true, value: 3 })
+
+      // Transient slow decode right after Range seek (start + 0.6s) must NOT flag unplayable.
+      Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 60.6 })
+      fireEvent(video, new Event('timeupdate'))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      // Past start + 1.5s, starts black-frame timer; a buffering stall resets it so stall time isn't counted.
+      video.currentTime = 62.0
+      fireEvent(video, new Event('timeupdate'))
+      wallNow += 2000
+      fireEvent(video, new Event('waiting'))
+      wallNow += 1000
+      video.currentTime = 62.5
+      fireEvent(video, new Event('timeupdate'))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      // Still clean before a fresh 2.5s of sustained playback elapses.
+      wallNow += 2000
+      video.currentTime = 64.5
+      fireEvent(video, new Event('timeupdate'))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      // After >= 2.5s of active unpaused playback with zero frames -> shows unplayable alert.
+      wallNow += 600
+      video.currentTime = 65.1
+      fireEvent(video, new Event('timeupdate'))
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+      // Once Safari/browser finishes decoding and real frames appear -> alert clears immediately!
+      framesRenderedMock.mockReturnValue(true)
+      video.currentTime = 65.0
+      fireEvent(video, new Event('timeupdate'))
+      await waitFor(() => {
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      })
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })
