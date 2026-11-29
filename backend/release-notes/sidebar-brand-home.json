@@ -1,0 +1,8 @@
+{
+  "id": "sidebar-brand-home",
+  "date": "2026-11-29",
+  "title": "The logo leads back to your library",
+  "body": "Clicking Dive Analyser in the sidebar now returns you to the library from any page.",
+  "audience": "all",
+  "components": ["frontend"]
+}
