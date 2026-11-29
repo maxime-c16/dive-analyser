@@ -255,7 +255,7 @@ def publish_preview(
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
         # worker processes, so concurrent uploads cannot both slip under the cap.
-        with open(staging_dir() / ".publish.lock", "a") as lock:
+        with open(_root() / ".publish.lock", "a") as lock:  # never swept by cleanup
             fcntl.flock(lock, fcntl.LOCK_EX)
             replacing = sum(
                 p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
