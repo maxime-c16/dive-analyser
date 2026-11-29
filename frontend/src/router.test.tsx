@@ -172,7 +172,7 @@ describe('minimal IA routing', () => {
     ]) {
       const { unmount } = renderAt(path)
       await screen.findByRole('navigation', { name: 'Primary navigation' })
-      expect(screen.queryByText('Page not found')).not.toBeInTheDocument()
+      expect(screen.queryByText('Dive not found')).not.toBeInTheDocument()
       unmount()
     }
   })
@@ -183,7 +183,7 @@ describe('minimal IA routing', () => {
     expect(
       await screen.findByRole('heading', { name: 'Journey' }, { timeout: LAZY_ROUTE_WAIT }),
     ).toBeInTheDocument()
-    expect(screen.queryByText('Page not found')).not.toBeInTheDocument()
+    expect(screen.queryByText('Dive not found')).not.toBeInTheDocument()
   }, LAZY_ROUTE_TEST_TIMEOUT)
 
   it('/competitions preserves the query string across the redirect', () => {
