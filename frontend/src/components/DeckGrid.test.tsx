@@ -4,8 +4,21 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi, afterEach } from 'vitest'
 import DeckGrid, { captureDeckEntryRects, clearDeckEntryRects } from './DeckGrid'
+import { startClipDownload } from '../services/clipDownloads'
+import { startSessionDownload } from '../services/sessionVideosApi'
+import { api } from '../services/api'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { SharedTrainingSession } from '../services/sessionVideosApi'
+
+vi.mock('../services/api', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('../services/sessionVideosApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/sessionVideosApi')>()),
+  startSessionDownload: vi.fn(),
+}))
+vi.mock('../services/clipDownloads', () => ({
+  startClipDownload: vi.fn(),
+  clipDownloadUrl: (id: number) => `/downloads/${id}`,
+}))
 
 const dive = (id: number, code: string, diverId: number, person: string, day: string, index = 0): Attempt => ({
   id,
@@ -61,6 +74,12 @@ afterEach(() => {
 beforeEach(() => {
   // A handoff left over from another test must never drive an entry.
   clearDeckEntryRects()
+  vi.clearAllMocks()
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+  })
+  vi.mocked(api.post).mockResolvedValue({ data: { path: '/share/session/31#tok' } })
 })
 
 /** Fake "previous view" card: connected to the document with a real rect. */
@@ -85,6 +104,23 @@ it('groups dives into one deck per diver under each session date', () => {
   expect(screen.getAllByText('Léa').length).toBe(4)
   // The stack shows the top card plus depth cards of real dives (3 visible per deck max).
   expect(document.querySelectorAll('.deck-card').length).toBe(3 + 1 + 1 + 1)
+})
+
+it('deck separators carry the date-group quick actions', async () => {
+  // One day holds a session bundle (share offered), the other only dives.
+  renderGrid({ sessions: [session(31, '2026-11-25')] })
+  // Both separators get the download glyph; the clips-only label wins here
+  // because the mocked bundle carries no video.
+  expect(screen.getAllByRole('button', { name: 'Download the clips' })).toHaveLength(2)
+  // The session line additionally offers the share glyph.
+  expect(screen.getAllByRole('button', { name: 'Copy the session share link' })).toHaveLength(1)
+  // Downloading a session day runs the group's dives through the clip flow.
+  await userEvent.click(screen.getAllByRole('button', { name: 'Download the clips' })[0])
+  await waitFor(() => expect(startClipDownload).toHaveBeenCalled())
+  expect(startSessionDownload).not.toHaveBeenCalled()
+  // Sharing copies the absolute session link.
+  await userEvent.click(screen.getByRole('button', { name: 'Copy the session share link' }))
+  await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(new URL('/share/session/31#tok', window.location.origin).href))
 })
 
 it('clicking a deck expands a sheet with only that diver’s dives', async () => {

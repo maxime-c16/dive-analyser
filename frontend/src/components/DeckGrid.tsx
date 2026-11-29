@@ -9,6 +9,7 @@ import { attemptScore, type Attempt } from "../utils/attemptPresentation";
 import { scoreNumber } from "./evaluation/scoreFormatting";
 import DiveThumbnail from "./DiveThumbnail";
 import { SessionPoster } from "./session-video/SessionGallery";
+import { DateGroupActions } from "./LibraryCards";
 import { formatDuration, type SharedTrainingSession } from "../services/sessionVideosApi";
 import { useModalOverlay } from "../utils/overlays";
 import "./DeckView.css";
@@ -277,12 +278,13 @@ export default function DeckGrid({
     >
       {groups.map((group, groupIndex) => (
         <section key={group.key} className="mt-7 first:mt-0" aria-label={group.label}>
-          <div className="mb-2 flex items-baseline gap-3">
+          <div className="relative mb-2 flex items-baseline gap-3">
             <h2 className="text-sm font-semibold text-app-text first-letter:uppercase">{group.label}</h2>
             <span className="text-xs tabular-nums text-app-muted">
               {group.decks.reduce((sum, deck) => sum + deck.dives.length, 0) + group.sessions.length}
             </span>
             <span className="h-px flex-1 self-center bg-app-border" aria-hidden="true" />
+            <DateGroupActions sessions={group.sessions} dives={group.decks.flatMap((deck) => deck.dives)} />
           </div>
           <div className="deck-row">
             {group.sessions.map((session) => (

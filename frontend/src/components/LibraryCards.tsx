@@ -127,7 +127,7 @@ function LibraryCard({
  * check for 3 s (the share sheet's "copied" auto-clear); any failure flips
  * to an X; downloads show the session page's spinner while preparing.
  */
-function DateGroupActions({ sessions, dives }: { sessions: SharedTrainingSession[]; dives: Attempt[] }) {
+export function DateGroupActions({ sessions, dives }: { sessions: SharedTrainingSession[]; dives: Attempt[] }) {
   const { t } = useTranslation();
   const [feedback, setFeedback] = useState<'idle' | 'copied' | 'error'>('idle');
   const [preparing, setPreparing] = useState(false);
