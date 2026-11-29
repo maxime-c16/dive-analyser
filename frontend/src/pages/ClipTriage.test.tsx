@@ -674,4 +674,78 @@ describe('ClipTriage fast workflow', () => {
       window.matchMedia = origMatchMedia
     }
   })
+
+  it('loops mobile review ±1s around the detection and shows the whole clip while trimming', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 959px)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [makeCandidate(10, 120, { detection_s: 128 })],
+        has_more: false,
+        next_offset: null,
+        divers: sampleDivers,
+      })
+      const user = userEvent.setup()
+      render(
+        <MemoryRouter initialEntries={['/triage']}>
+          <ClipTriage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText(/IMG_2651\.MOV/)).toBeInTheDocument()
+      const scrubber = screen.getByRole('slider', { name: /./ })
+      expect(scrubber).toHaveAttribute('min', '127')
+      expect(scrubber).toHaveAttribute('max', '129')
+
+      await user.click(screen.getByRole('button', { name: /Rogner|Trim/i }))
+      expect(scrubber).toHaveAttribute('min', '120')
+      expect(scrubber).toHaveAttribute('max', '132')
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
+
+  it('plays the small review preview with a source offset and falls back to the original without one', async () => {
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [
+        makeCandidate(10, 120, {
+          preview_url: '/api/v1/clip-triage/candidates/10/preview?w=120000-132000-v1',
+          preview_start_s: 120,
+          preview_end_s: 132,
+        }),
+        makeCandidate(11, 240),
+      ],
+      has_more: false,
+      next_offset: null,
+      divers: sampleDivers,
+    })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('x'))
+    const { container } = render(
+      <MemoryRouter initialEntries={['/triage']}>
+        <ClipTriage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    const video = container.querySelector('video') as HTMLVideoElement
+    expect(video.getAttribute('src')).toBe('/api/v1/clip-triage/candidates/10/preview?w=120000-132000-v1')
+
+    // Media time 0 is source second 120: metadata load seeks to the clip start in media time.
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(0)
+    video.currentTime = 3
+    fireEvent.timeUpdate(video)
+    expect(await screen.findByText(/02:03/)).toBeInTheDocument()
+
+    // The next clip has no preview yet: nothing to prefetch, and it would play the original.
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
 })

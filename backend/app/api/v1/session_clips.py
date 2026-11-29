@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload
+from app.services import browser_upload, clip_previews
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -765,3 +765,115 @@ async def complete_clip_cut(
         _COMPLETE_SLOTS.release()
         if not committed_flag["ok"] and folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+# ------------------------------------------------------- Review previews ---
+# Small H.264 renders of each pending candidate window (see
+# app/services/clip_previews.py). The Mac agent polls for jobs and uploads;
+# reviewers stream the file through nginx instead of seeking the B2 original.
+
+_PREVIEW_UPLOAD_SLOTS = threading.BoundedSemaphore(2)
+
+
+class ClipPreviewJobsInput(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=100)
+    limit: int = Field(default=1, ge=1, le=clip_previews.MAX_JOBS_PER_POLL)
+
+
+@router.post("/media/clip-previews/jobs", dependencies=[Depends(require_enabled)])
+def next_clip_preview_jobs(
+    payload: ClipPreviewJobsInput = Depends(_bounded_model_dep(ClipPreviewJobsInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
+    return {"jobs": clip_previews.next_preview_jobs(db, limit=payload.limit)}
+
+
+@router.put("/media/clip-previews/{candidate_id}", status_code=204, dependencies=[Depends(require_enabled)])
+async def upload_clip_preview(
+    candidate_id: int,
+    request: Request,
+    start_s: float = Query(..., ge=0.0, allow_inf_nan=False),
+    end_s: float = Query(..., gt=0.0, allow_inf_nan=False),
+    x_media_agent_id: str = Header(..., min_length=1, max_length=100),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    """Stream the preview to staging (bounded), then validate and publish atomically."""
+    content_length = request.headers.get("content-length")
+    try:
+        if content_length and int(content_length) > clip_previews.MAX_PREVIEW_BYTES:
+            raise HTTPException(413, "Preview exceeds maximum allowed size")
+    except ValueError:
+        raise HTTPException(400, "Invalid Content-Length") from None
+
+    def _auth() -> None:
+        _worker_agent_auth(db, x_media_agent_id, api_key, leasing=False)
+        db.rollback()
+
+    await run_to_completion(asyncio.to_thread(_auth))
+    if not _PREVIEW_UPLOAD_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, "Preview upload busy; retry shortly", headers={"Retry-After": "2"})
+    try:
+        staging = clip_previews.staging_dir()
+        if shutil.disk_usage(staging).free < clip_previews.MIN_FREE_DISK_BYTES:
+            raise HTTPException(507, "Media disk temporarily full")
+        staged = staging / f"{candidate_id}-{uuid4().hex}.mp4"
+        size = 0
+        try:
+            with staged.open("xb") as handle:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > clip_previews.MAX_PREVIEW_BYTES:
+                        raise HTTPException(413, "Preview exceeds maximum allowed size")
+                    await run_to_completion(asyncio.to_thread(handle.write, chunk))
+            if size == 0:
+                raise HTTPException(422, "Preview is empty")
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+
+        def _publish() -> None:
+            clip_previews.publish_preview(
+                db, candidate_id=candidate_id, start_s=start_s, end_s=end_s, staged=staged
+            )
+
+        try:
+            await run_to_completion(asyncio.to_thread(_publish))
+        except LookupError:
+            raise HTTPException(409, "Candidate window changed; preview discarded") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except OSError as exc:
+            raise HTTPException(507, "Preview storage full") from exc
+    finally:
+        _PREVIEW_UPLOAD_SLOTS.release()
+    return Response(status_code=204)
+
+
+@router.get("/clip-triage/candidates/{candidate_id}/preview", dependencies=[Depends(require_enabled)])
+def get_clip_preview(
+    candidate_id: int,
+    request: Request,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.api.v1.media import _serve_media_file
+
+    cand = db.get(triage.SessionClipCandidate, candidate_id)
+    video = db.get(SessionVideo, cand.session_video_id) if cand is not None else None
+    if (
+        cand is None
+        or video is None
+        or video.status != "ready"
+        or video.deleted_at is not None
+        or not triage.can_manage_video(user, video)
+    ):
+        raise HTTPException(404, "Preview not found")
+    path = clip_previews.existing_preview(cand)
+    db.rollback()
+    if path is None:
+        raise HTTPException(404, "Preview not found")
+    # The URL carries the window/version, so a changed window is a new URL.
+    return _serve_media_file(path, "video/mp4", request, cache_control="private, max-age=86400")

@@ -91,6 +91,22 @@ type Draft = {
   trimmed_end_s: number
 }
 
+/** Mobile fast review loops this many seconds either side of the detector's timestamp. */
+const FOCUS_HALF_S = 1
+
+/** Playback loop: ±FOCUS_HALF_S around the detection when focused, else the whole (trimmed) clip. */
+function playbackWindow(
+  detection: number | null | undefined,
+  start: number,
+  end: number,
+  focus: boolean,
+): { start: number; end: number } {
+  if (focus && detection != null && detection >= start && detection <= end) {
+    return { start: Math.max(start, detection - FOCUS_HALF_S), end: Math.min(end, detection + FOCUS_HALF_S) }
+  }
+  return { start, end }
+}
+
 function draftFromCandidate(c: ClipCandidate): Draft {
   const phased = Boolean(c.phase1_performance && c.phase2_performance)
   return {
@@ -145,6 +161,36 @@ function isInteractiveTarget(target: EventTarget | null): {
     return { isFormControl: false, isCodeInput: false, isInteractive: true }
   }
   return { isFormControl: false, isCodeInput: false, isInteractive: false }
+}
+
+/**
+ * What the <video> plays. The small review preview (720p H.264, keyframe every
+ * 0.5 s) starts and loops instantly; the session original on B2 (1080p60 HEVC,
+ * GBs) stalls on every seek, so it is only the fallback when no preview exists
+ * yet or a trim reaches outside the preview's window. `offset` maps
+ * source-video seconds to media seconds: media = source - offset.
+ */
+function playbackSource(
+  c: ClipCandidate,
+  start: number,
+  end: number,
+): { url: string; offset: number; key: string } {
+  const ps = c.preview_start_s
+  const pe = c.preview_end_s
+  if (c.preview_url && ps != null && pe != null && start >= ps - 0.05 && end <= pe + 0.05) {
+    return { url: c.preview_url, offset: ps, key: `preview:${c.id}` }
+  }
+  return { url: c.video_play_url, offset: 0, key: `video:${c.session_video_id}` }
+}
+
+/** Warm the HTTP cache for upcoming previews so the next clip starts without a fetch. */
+const prefetchedPreviews = new Set<string>()
+function prefetchPreview(url: string) {
+  if (prefetchedPreviews.has(url) || typeof fetch !== 'function') return
+  prefetchedPreviews.add(url)
+  void fetch(url, { credentials: 'same-origin' })
+    .then((res) => res.blob())
+    .catch(() => prefetchedPreviews.delete(url))
 }
 
 function withRetryParam(url: string, retry: number): string {
@@ -233,6 +279,35 @@ export default function ClipTriage() {
   }, [items, activeId, tab])
 
   activeIdRef.current = active?.id ?? null
+
+  // The draft trails `active` by one render after a clip switch; only trust it
+  // once it belongs to the active clip, else the source would flip twice.
+  const draftOwnerRef = useRef<number | null>(null)
+  const ownDraft = draft && draftOwnerRef.current === active?.id ? draft : null
+  const source = active
+    ? playbackSource(
+        active,
+        ownDraft?.trimmed_start_s ?? active.effective_start_s,
+        ownDraft?.trimmed_end_s ?? active.effective_end_s,
+      )
+    : null
+  const sourceKey = source?.key ?? null
+  const sourceOffset = source?.offset ?? 0
+  const offsetRef = useRef(0)
+  offsetRef.current = sourceOffset
+
+  // Prefetch the next two clips' previews in the queue.
+  const activeIndex = active ? items.indexOf(active) : -1
+  const upcomingPreviews = items
+    .slice(activeIndex + 1, activeIndex + 3)
+    .map((it) => it.preview_url)
+    .filter((u): u is string => Boolean(u))
+    .join('|')
+  useEffect(() => {
+    if (!upcomingPreviews) return
+    const timer = window.setTimeout(() => upcomingPreviews.split('|').forEach(prefetchPreview), 800)
+    return () => window.clearTimeout(timer)
+  }, [upcomingPreviews])
 
   const enqueueCandidateOp = useCallback(<T,>(candidateId: number, op: () => Promise<T>): Promise<T> => {
     const prev = candidateChainsRef.current.get(candidateId) ?? Promise.resolve()
@@ -462,7 +537,8 @@ export default function ClipTriage() {
   // We rely on real <video> events (rendered frames + error retries) rather than
   // an eager canPlayType() pre-check, which false-negatives 10-bit HLG HEVC (.MOV)
   // on Safari even while VideoToolbox decodes it natively.
-  const activeVideoId = active?.session_video_id ?? null
+  // Reset playability tracking whenever the media file itself changes.
+  const activeVideoId = sourceKey
   useEffect(() => {
     setVideoRetry(0)
     setUnplayable(false)
@@ -476,6 +552,14 @@ export default function ClipTriage() {
     if (videoRetry > 0) setUnplayable(false)
   }, [videoRetry, isMobile])
 
+  // Mobile review loops around the detection; opening the trim panel shows the whole clip.
+  const focusPlayback = isMobile && !mobileTrimOpen
+  const loop = draft
+    ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, focusPlayback)
+    : null
+  const loopStart = loop?.start ?? null
+  const loopEnd = loop?.end ?? null
+
   // Sync draft whenever active clip changes
   const activeCandidateId = active?.id ?? null
   useEffect(() => {
@@ -484,13 +568,20 @@ export default function ClipTriage() {
       setSaveState('idle')
       return
     }
+    draftOwnerRef.current = active.id
     setDraft(draftFromCandidate(active))
     setSaveState('idle')
-    setCurrentTime(active.effective_start_s)
+    const initial = playbackWindow(
+      active.detection_s,
+      active.effective_start_s,
+      active.effective_end_s,
+      focusPlayback,
+    ).start
+    setCurrentTime(initial)
     // Seamless same-video Range seek without destroying <video>
     const el = videoRef.current
     if (el && el.readyState >= 1) {
-      el.currentTime = active.effective_start_s
+      el.currentTime = Math.max(0, initial - offsetRef.current)
       void el.play().catch(() => {})
     }
   }, [activeCandidateId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -498,7 +589,11 @@ export default function ClipTriage() {
   // Segment loop enforcement + black-frame detection with live recovery
   useEffect(() => {
     const el = videoRef.current
-    if (!el || !draft) return
+    if (!el || loopStart == null || loopEnd == null) return
+    const start = loopStart
+    const end = loopEnd
+    // Wait long enough for frames before calling it unplayable, but stay inside short focus loops.
+    const verifyAfter = Math.min(1.5, (end - start) / 3)
     el.playbackRate = SPEEDS[speedIdx]
     const syncFrameHealth = () => {
       if (framesRendered(el)) {
@@ -511,15 +606,15 @@ export default function ClipTriage() {
     }
     const onTimeUpdate = () => {
       if (el.seeking) return
-      const now = el.currentTime
+      const now = el.currentTime + offsetRef.current
       setCurrentTime(now)
-      if (now >= draft.trimmed_end_s || now < draft.trimmed_start_s - 0.5) {
-        el.currentTime = draft.trimmed_start_s
+      if (now >= end || now < start - 0.5) {
+        el.currentTime = Math.max(0, start - offsetRef.current)
         playbackUnverifiedSinceRef.current = null
         return
       }
       if (framesVerifiedRef.current || syncFrameHealth()) return
-      if (el.paused || el.readyState < 3 || now < draft.trimmed_start_s + 1.5) {
+      if (el.paused || el.readyState < 3 || now < start + verifyAfter) {
         playbackUnverifiedSinceRef.current = null
         return
       }
@@ -533,7 +628,7 @@ export default function ClipTriage() {
       }
     }
     const onEnded = () => {
-      el.currentTime = draft.trimmed_start_s
+      el.currentTime = Math.max(0, start - offsetRef.current)
       void el.play().catch(() => {})
     }
     const onLoadedData = () => {
@@ -563,7 +658,7 @@ export default function ClipTriage() {
       el.removeEventListener('waiting', onPauseOrBuffering)
       el.removeEventListener('stalled', onPauseOrBuffering)
     }
-  }, [draft?.trimmed_start_s, draft?.trimmed_end_s, speedIdx, videoRetry, activeCandidateId, isMobile])
+  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, sourceKey])
 
   const triggerFlash = useCallback((tone: 'kept' | 'rejected' | 'skipped', label: string) => {
     if (flashTimer.current) window.clearTimeout(flashTimer.current)
@@ -607,7 +702,8 @@ export default function ClipTriage() {
     trimDirtyRef.current.add(active.id)
     setDraft({ ...draft, trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
     if (videoRef.current && videoRef.current.readyState >= 1) {
-      videoRef.current.currentTime = edge === 'start' ? nextStart : Math.max(nextStart, nextEnd - 1.2)
+      const target = edge === 'start' ? nextStart : Math.max(nextStart, nextEnd - 1.2)
+      videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
     }
     scheduleAutosave(active.id, { trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
   }, [active, draft, scheduleAutosave])
@@ -1238,10 +1334,10 @@ export default function ClipTriage() {
 
         {/* Full-bleed edge-to-edge video (library ClipViewer style) */}
         <video
-          key={`${active.session_video_id}:${videoRetry}`}
+          key={`${sourceKey}:${videoRetry}`}
           ref={videoRef}
           className="triage-mobile-video"
-          src={withRetryParam(active.video_play_url, videoRetry)}
+          src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
           poster={active.video_poster_url}
           playsInline
           muted={muted}
@@ -1257,7 +1353,7 @@ export default function ClipTriage() {
           }}
           onClick={togglePlayPause}
           onLoadedMetadata={(e) => {
-            e.currentTarget.currentTime = draft.trimmed_start_s
+            e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
             e.currentTarget.playbackRate = SPEEDS[speedIdx]
             void e.currentTarget.play().catch(() => {})
           }}
@@ -1438,7 +1534,7 @@ export default function ClipTriage() {
               {saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
             </span>
             <span className="triage-mobile-timecode">
-              {formatClipTime(currentTime)} / {formatClipTime(draft.trimmed_end_s)}
+              {formatClipTime(currentTime)} / {formatClipTime(loop?.end ?? draft.trimmed_end_s)}
             </span>
           </div>
 
@@ -1446,13 +1542,13 @@ export default function ClipTriage() {
             type="range"
             className="triage-seg-range triage-mobile-scrubber"
             aria-label={t('clipTriage.scrubAria')}
-            min={draft.trimmed_start_s}
-            max={Math.max(draft.trimmed_start_s + 0.5, draft.trimmed_end_s)}
-            step={0.1}
-            value={Math.max(draft.trimmed_start_s, Math.min(draft.trimmed_end_s, currentTime))}
+            min={loop?.start ?? draft.trimmed_start_s}
+            max={Math.max((loop?.start ?? draft.trimmed_start_s) + 0.5, loop?.end ?? draft.trimmed_end_s)}
+            step={0.05}
+            value={Math.max(loop?.start ?? draft.trimmed_start_s, Math.min(loop?.end ?? draft.trimmed_end_s, currentTime))}
             onChange={(e) => {
               const target = Number(e.target.value)
-              if (videoRef.current) videoRef.current.currentTime = target
+              if (videoRef.current) videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
               setCurrentTime(target)
             }}
           />
@@ -1735,9 +1831,9 @@ export default function ClipTriage() {
 
             <div className="triage-video-shell" data-flash={flash?.tone}>
               <video
-                key={`${active.session_video_id}:${videoRetry}`}
+                key={`${sourceKey}:${videoRetry}`}
                 ref={videoRef}
-                src={withRetryParam(active.video_play_url, videoRetry)}
+                src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
                 poster={active.video_poster_url}
                 playsInline
                 muted={muted}
@@ -1758,7 +1854,7 @@ export default function ClipTriage() {
                   else el.pause()
                 }}
                 onLoadedMetadata={(e) => {
-                  e.currentTarget.currentTime = draft.trimmed_start_s
+                  e.currentTarget.currentTime = Math.max(0, draft.trimmed_start_s - sourceOffset)
                   e.currentTarget.playbackRate = SPEEDS[speedIdx]
                   void e.currentTarget.play().catch(() => {})
                 }}
@@ -1805,7 +1901,7 @@ export default function ClipTriage() {
                   value={Math.max(draft.trimmed_start_s, Math.min(draft.trimmed_end_s, currentTime))}
                   onChange={(e) => {
                     const target = Number(e.target.value)
-                    if (videoRef.current) videoRef.current.currentTime = target
+                    if (videoRef.current) videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
                     setCurrentTime(target)
                   }}
                 />

@@ -39,7 +39,7 @@ from app.models.session_clip_triage import (
 )
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services import browser_upload, deposit_batches
+from app.services import browser_upload, clip_previews, deposit_batches
 from app.services import session_videos as sv_service
 from app.services.dive_access import CONTEXT_KEY, owned_diver_ids, unscoped_reads
 from app.services.dive_code_parser import DiveCodeParser
@@ -1009,6 +1009,21 @@ def _suggested_and_all_divers(
     )
 
 
+def _detection_time_s(cand: SessionClipCandidate) -> Optional[float]:
+    """Point timestamp the detector fired at (from detector_meta), clamped to the raw window."""
+    meta = cand.detector_meta
+    if not isinstance(meta, dict):
+        return None
+    for key in ("t_s", "event_time_s", "time_s", "t"):
+        raw = meta.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        val = float(raw)
+        if math.isfinite(val) and cand.start_s <= val <= cand.end_s:
+            return round(val, 3)
+    return None
+
+
 def serialize_candidate(
     cand: SessionClipCandidate,
     *,
@@ -1040,6 +1055,8 @@ def serialize_candidate(
         "effective_start_s": cand.effective_start_s,
         "effective_end_s": cand.effective_end_s,
         "duration_s": round(max(0.0, cand.effective_end_s - cand.effective_start_s), 2),
+        "detection_s": _detection_time_s(cand),
+        **clip_previews.preview_fields(cand),
         "confidence": cand.confidence,
         "detector_label": cand.detector_label,
         "detector_name": run_info[0] if run_info else None,

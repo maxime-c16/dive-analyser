@@ -63,6 +63,12 @@ export type ClipCandidate = {
   effective_start_s: number
   effective_end_s: number
   duration_s: number
+  /** Timestamp the detector fired at; null for manual/interval candidates. */
+  detection_s?: number | null
+  /** Small review render of [preview_start_s, preview_end_s]; null until the Mac agent made it. */
+  preview_url?: string | null
+  preview_start_s?: number | null
+  preview_end_s?: number | null
   confidence: number | null
   detector_label: string | null
   detector_name: string | null

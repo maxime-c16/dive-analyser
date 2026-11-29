@@ -588,6 +588,7 @@ async def run_media_job_loop(
     )
 
     from .clip_cut_jobs import process_clip_cut_once
+    from .clip_preview_jobs import process_clip_preview_once
 
     media_batches_since_clip = 0
     while not stop_event.is_set():
@@ -606,10 +607,18 @@ async def run_media_job_loop(
                 and hasattr(sync_client, "lease_clip_cuts")
             ):
                 media_batches_since_clip = 0
+                cut = 0
                 try:
-                    processed += await process_clip_cut_once(config, sync_client, processor.agent_id)
+                    cut = await process_clip_cut_once(config, sync_client, processor.agent_id)
                 except Exception as exc:
                     logger.warning("Clip cut polling failed: %s", exc)
+                processed += cut
+                # Review previews are lowest priority: only when no kept clip is waiting.
+                if cut == 0 and processed == 0 and hasattr(sync_client, "next_clip_preview_jobs"):
+                    try:
+                        processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
+                    except Exception as exc:
+                        logger.warning("Clip preview polling failed: %s", exc)
             if processed > 0:
                 # Yield so shutdown and the metadata loop remain responsive,
                 # but do not add a polling interval to every queued batch.
