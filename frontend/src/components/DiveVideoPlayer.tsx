@@ -724,10 +724,16 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
           // fallback still in force brings sound back automatically.
           setAutoMuted(true)
           // The rejection can land long after the entry checks: the viewer
-          // may have paused or started scrolling in between. The muted
-          // fallback arms sound restoration either way, but the start still
-          // respects the latch and the scroll deferral.
+          // may have paused in between — the latch still wins.
           if (userPausedRef.current) return
+          // A scroll gesture already in progress (a scroll event was seen)
+          // queues the start for the gesture-end flush. Accepted residual
+          // race: a gesture that starts RIGHT HERE (PageDown, scrollbar grab)
+          // fires its first scroll event a frame later, so scrollGestureRef
+          // cannot see it yet — no scroll-intent signal exists before that.
+          // The retry is muted-only and the latch is checked, so the worst
+          // case is a muted clip starting a few ms into a drag, which matches
+          // the scrolled-to-clips autoplay-by-design.
           if (scrollGestureRef.current) {
             pendingResumeRef.current = true
             return
