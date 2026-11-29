@@ -226,9 +226,11 @@ describe('minimal IA routing', () => {
   it('unknown URLs render a usable recovery page instead of an empty shell', async () => {
     renderAt('/nonexistent-route-xyz')
     expect(
-      await screen.findByRole('heading', { name: 'Page not found' }),
+      await screen.findByRole('heading', { name: 'Dive not found' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to Library' })).toBeInTheDocument()
+    // The smack silhouette loops above the title; hidden from assistive tech.
+    expect(screen.getByTestId('nf-dive-loop')).toHaveAttribute('src', '/not-found/dive-loop.gif')
   })
 })
 

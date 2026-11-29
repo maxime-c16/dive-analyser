@@ -1451,8 +1451,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   breadcrumbs: { analysis: 'analyse' },
   notFound: {
-    title: 'Page introuvable',
-    body: 'Rien ne se trouve à cette adresse.',
+    title: 'Plongeon introuvable',
+    body: 'Il a fini par trouver l’eau. Cette adresse, elle, se perd encore.',
     backToLibrary: 'Retour à la bibliothèque',
   },
   login: {

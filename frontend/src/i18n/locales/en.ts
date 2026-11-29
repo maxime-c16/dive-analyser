@@ -1449,8 +1449,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   breadcrumbs: { analysis: 'analysis' },
   notFound: {
-    title: 'Page not found',
-    body: 'Nothing lives at this address.',
+    title: 'Dive not found',
+    body: 'He did find the water eventually. This address is still lost.',
     backToLibrary: 'Back to Library',
   },
   login: {
