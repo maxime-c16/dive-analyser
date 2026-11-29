@@ -18,8 +18,7 @@ import {
 } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
 import { MobileShellActions } from '../navigation/mobileShellActions'
-import { canDecode, framesRendered } from '../components/session-video/playability'
-import type { SessionVideoInfo } from '../services/sessionVideosApi'
+import { framesRendered } from '../components/session-video/playability'
 import {
   downloadVideoGroundTruth,
   formatClipTime,
@@ -175,6 +174,8 @@ export default function ClipTriage() {
   const [currentTime, setCurrentTime] = useState(0)
   const [videoRetry, setVideoRetry] = useState(0)
   const [unplayable, setUnplayable] = useState(false)
+  const framesVerifiedRef = useRef(false)
+  const playbackUnverifiedSinceRef = useRef<number | null>(null)
 
   // Serialization & buffered patch refs (per-candidate timers + queue prevent race/loss)
   const autosaveTimersRef = useRef<Map<number, number>>(new Map())
@@ -432,21 +433,23 @@ export default function ClipTriage() {
     }
   }, [tab, loading, hasMore, unskippedPendingCount, loadMoreItems])
 
-  // Check browser playability whenever the underlying SessionVideo changes
+  // Reset playability tracking whenever the underlying SessionVideo changes.
+  // We rely on real <video> events (rendered frames + error retries) rather than
+  // an eager canPlayType() pre-check, which false-negatives 10-bit HLG HEVC (.MOV)
+  // on Safari even while VideoToolbox decodes it natively.
   const activeVideoId = active?.session_video_id ?? null
-  const activeCodec = active?.video_codec_string ?? null
   useEffect(() => {
     setVideoRetry(0)
     setUnplayable(false)
-    if (!activeVideoId || !activeCodec) return
-    let cancelled = false
-    void canDecode({ codec_string: activeCodec } as SessionVideoInfo).then((ok) => {
-      if (!cancelled && !ok) setUnplayable(true)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [activeVideoId, activeCodec])
+    framesVerifiedRef.current = false
+    playbackUnverifiedSinceRef.current = null
+  }, [activeVideoId])
+
+  useEffect(() => {
+    framesVerifiedRef.current = false
+    playbackUnverifiedSinceRef.current = null
+    if (videoRetry > 0) setUnplayable(false)
+  }, [videoRetry])
 
   // Sync draft whenever active clip changes
   const activeCandidateId = active?.id ?? null
@@ -467,19 +470,39 @@ export default function ClipTriage() {
     }
   }, [activeCandidateId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Segment loop enforcement + black-frame detection
+  // Segment loop enforcement + black-frame detection with live recovery
   useEffect(() => {
     const el = videoRef.current
     if (!el || !draft) return
     el.playbackRate = SPEEDS[speedIdx]
+    const syncFrameHealth = () => {
+      if (framesRendered(el)) {
+        framesVerifiedRef.current = true
+        playbackUnverifiedSinceRef.current = null
+        setUnplayable(false)
+        return true
+      }
+      return false
+    }
     const onTimeUpdate = () => {
       if (el.seeking) return
       const now = el.currentTime
       setCurrentTime(now)
       if (now >= draft.trimmed_end_s || now < draft.trimmed_start_s - 0.5) {
         el.currentTime = draft.trimmed_start_s
+        playbackUnverifiedSinceRef.current = null
+        return
       }
-      if (now > draft.trimmed_start_s + 0.4 && el.readyState >= 2 && !framesRendered(el)) {
+      if (framesVerifiedRef.current || syncFrameHealth()) return
+      if (el.paused || el.readyState < 3 || now < draft.trimmed_start_s + 1.5) {
+        return
+      }
+      const wallNow = Date.now()
+      if (playbackUnverifiedSinceRef.current == null) {
+        playbackUnverifiedSinceRef.current = wallNow
+        return
+      }
+      if (wallNow - playbackUnverifiedSinceRef.current >= 2500) {
         setUnplayable(true)
       }
     }
@@ -487,11 +510,28 @@ export default function ClipTriage() {
       el.currentTime = draft.trimmed_start_s
       void el.play().catch(() => {})
     }
+    const onLoadedData = () => {
+      syncFrameHealth()
+    }
+    const onPlaying = () => {
+      syncFrameHealth()
+    }
+    const onPauseOrSeeking = () => {
+      playbackUnverifiedSinceRef.current = null
+    }
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('ended', onEnded)
+    el.addEventListener('loadeddata', onLoadedData)
+    el.addEventListener('playing', onPlaying)
+    el.addEventListener('pause', onPauseOrSeeking)
+    el.addEventListener('seeking', onPauseOrSeeking)
     return () => {
       el.removeEventListener('timeupdate', onTimeUpdate)
       el.removeEventListener('ended', onEnded)
+      el.removeEventListener('loadeddata', onLoadedData)
+      el.removeEventListener('playing', onPlaying)
+      el.removeEventListener('pause', onPauseOrSeeking)
+      el.removeEventListener('seeking', onPauseOrSeeking)
     }
   }, [draft?.trimmed_start_s, draft?.trimmed_end_s, speedIdx, videoRetry, activeCandidateId])
 
