@@ -123,6 +123,24 @@ it('deck separators carry the date-group quick actions', async () => {
   await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(new URL('/share/session/31#tok', window.location.origin).href))
 })
 
+it('same-day dives from separate sessions pile into separate decks', async () => {
+  // Two pool sessions sharing one calendar date: the deck is per séance, not
+  // per day — the bot's review on the grouping data model.
+  const twoSessions: Attempt[] = [
+    { ...dive(1, '103B', 11, 'Léa', '2026-11-25', 0), session_id: 101 },
+    { ...dive(2, '105C', 11, 'Léa', '2026-11-25', 1), session_id: 101 },
+    { ...dive(3, '203C', 11, 'Léa', '2026-11-25', 2), session_id: 202 },
+  ]
+  renderGrid({ attempts: twoSessions })
+  expect(screen.getByRole('button', { name: "Open Léa's deck — 2 dives" })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: "Open Léa's deck — 1 dive" })).toBeInTheDocument()
+  // Expanding a deck opens only its own session's dives.
+  await userEvent.click(screen.getByRole('button', { name: "Open Léa's deck — 1 dive" }))
+  const sheet = screen.getByRole('dialog', { name: "Léa's dives for this session" })
+  expect(within(sheet).getAllByText('203C').length).toBeGreaterThan(0)
+  expect(within(sheet).queryByText('103B')).not.toBeInTheDocument()
+})
+
 it('clicking a deck expands a sheet with only that diver’s dives', async () => {
   renderGrid()
   await userEvent.click(screen.getByRole('button', { name: "Open Léa's deck — 3 dives" }))

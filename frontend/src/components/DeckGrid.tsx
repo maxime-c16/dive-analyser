@@ -105,7 +105,7 @@ export default function DeckGrid({
   const { t } = useTranslation();
   const reducedMotion = usePrefersReducedMotion();
   // One expansion at a time, identified by its day + diver.
-  const [expanded, setExpanded] = useState<{ date: string; diver: string } | null>(null);
+  const [expanded, setExpanded] = useState<{ date: string; deckKey: string } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Entry choreography: cards start at their origin ('origin'), transition
   // into the stacks ('settled'), then hand over to snappy hover transitions
@@ -118,7 +118,7 @@ export default function DeckGrid({
       key: string;
       label: string;
       sessions: SharedTrainingSession[];
-      decks: Array<{ diver: string; name: string; dives: Attempt[] }>;
+      decks: Array<{ diver: string; sessionKey: string; name: string; dives: Attempt[] }>;
     };
     const byDate = new Map<string, Group>();
     for (const attempt of attempts) {
@@ -134,10 +134,14 @@ export default function DeckGrid({
         };
         byDate.set(key, group);
       }
-      let deck = group.decks.find((d) => d.diver === diver);
+      // One deck per diver per SESSION: two pool sessions sharing a calendar
+      // date are two séances, and their dives must not merge into one stack.
+      const deckKey = `${diver}::${attempt.session_id ?? "none"}`;
+      let deck = group.decks.find((d) => d.diver === diver && d.sessionKey === deckKey);
       if (!deck) {
         deck = {
           diver,
+          sessionKey: deckKey,
           name:
             attempt.person_name ||
             divers.find((d) => d.id === attempt.diver_id)?.display_name ||
@@ -264,12 +268,12 @@ export default function DeckGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, reducedMotion]);
 
-  const openDeck = (group: (typeof groups)[number], diver: string) =>
-    setExpanded({ date: group.key, diver });
+  const openDeck = (group: (typeof groups)[number], deck: (typeof group.decks)[number]) =>
+    setExpanded({ date: group.key, deckKey: deck.sessionKey });
   const closeDeck = useCallback(() => setExpanded(null), []);
 
   const expandedGroup = expanded ? groups.find((g) => g.key === expanded.date) : null;
-  const expandedDeck = expandedGroup?.decks.find((d) => d.diver === expanded?.diver) ?? null;
+  const expandedDeck = expandedGroup?.decks.find((d) => d.sessionKey === expanded?.deckKey) ?? null;
 
   return (
     <div
@@ -308,16 +312,16 @@ export default function DeckGrid({
             ))}
             {group.decks.map((deck, deckIndex) => {
               const stack = deck.dives.slice(0, STACK_CARDS);
-              const isOpen = expanded?.date === group.key && expanded.diver === deck.diver;
+              const isOpen = expanded?.date === group.key && expanded.deckKey === deck.sessionKey;
               return (
                 <button
-                  key={deck.diver}
+                  key={deck.sessionKey}
                   type="button"
                   data-deck={deckIndex}
                   aria-haspopup="dialog"
                   aria-expanded={isOpen}
                   aria-label={t("decks.deckAria", { name: deck.name, count: deck.dives.length })}
-                  onClick={() => openDeck(group, deck.diver)}
+                  onClick={() => openDeck(group, deck)}
                   className="deck group relative w-24 shrink-0 snap-start text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-accent sm:w-28"
                 >
                   <div className="deck-stack relative aspect-[9/16] w-full">
