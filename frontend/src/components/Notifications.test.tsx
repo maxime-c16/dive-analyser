@@ -408,7 +408,9 @@ describe('Older notifications continuation (UX fix 2026-11)', () => {
     allIds.push(61)
     window.dispatchEvent(new Event('focus'))
     expect(await screen.findByText('New video synced #61')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Show older notifications' })).toBeInTheDocument()
+    // The control can land one commit after the displaced row on slow
+    // runners — wait for it instead of racing the refetch's second commit.
+    expect(await screen.findByRole('button', { name: 'Show older notifications' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Show older notifications' }))
     expect(await screen.findByText('New video synced #11')).toBeInTheDocument()
     // Rows already loaded merge by id — each is rendered exactly once.
