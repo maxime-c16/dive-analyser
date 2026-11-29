@@ -1116,6 +1116,35 @@ it('a muted fallback rejected during a scroll gesture queues the retry', async (
   }
 })
 
+it('a muted fallback rejected without any scroll event starts after the idle window', async () => {
+  await seedPreviewNow('idle-retry', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  let rejectFirst: ((reason: unknown) => void) | null = null
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="idle-retry" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    // The review's event ordering: the rejection lands with NO scroll event
+    // around it (nothing classifies the gesture). The muted start still
+    // defers through the guarded resume path — one idle window, then the
+    // flush plays it directly, re-checking the latch.
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    expect(rejectFirst).not.toBeNull()
+    rejectFirst!(new DOMException('play() was blocked', 'NotAllowedError'))
+    await act(async () => {})
+    expect(video.muted).toBe(true)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, SCROLL_IDLE_MS + 120)) })
+    expect(playSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
 it('a manual unmute disarms gesture restoration', async () => {
   await seedPreviewNow('manual-unmute', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
@@ -1127,6 +1156,12 @@ it('a manual unmute disarms gesture restoration', async () => {
     const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
     fireEvent.loadedMetadata(video)
     await waitFor(() => expect(video.muted).toBe(true))
+    // The muted fallback start defers through the guarded resume path: the
+    // idle window flushes it with sound still off.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, SCROLL_IDLE_MS + 120))
+    })
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2))
     await act(async () => {})
     // The viewer unmutes from the transport: restoration stands down and a
     // later gesture must not replay or re-mute anything.

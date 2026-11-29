@@ -339,12 +339,19 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const scrollIdleRef = useRef<number | null>(null)
   /** A programmatic start deferred to the end of the scroll gesture. */
   const pendingResumeRef = useRef(false)
+  /** The queued start came from the muted fallback: the flush replays it
+   * directly instead of re-entering the full unmuted-first attempt. */
+  const deferredStartRef = useRef(false)
+  /** The gesture-end routine, assignable from the scroll effect and callable
+   * by paths that arm the idle flush without an open gesture. */
+  const endGestureRef = useRef<() => void>(() => {})
 
   const reportUserPlaybackIntent = useCallback((intent: 'play' | 'pause') => {
     userPausedRef.current = intent === 'pause'
     // An explicit user action supersedes a start queued by the scroll
     // deferral: the gesture's end must never play behind a fresh decision.
     pendingResumeRef.current = false
+    deferredStartRef.current = false
   }, [])
   useEffect(() => {
     if (!intentRef) return
@@ -458,6 +465,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     hasPlayedRef.current = false
     userPausedRef.current = false
     pendingResumeRef.current = false
+    deferredStartRef.current = false
     setStale(false)
     setDecodeError(false)
     setPosterSrc(null)
@@ -723,26 +731,19 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
           // Flagged for gesture restoration: the first tap/keypress with the
           // fallback still in force brings sound back automatically.
           setAutoMuted(true)
-          // The rejection can land long after the entry checks: the viewer
-          // may have paused in between — the latch still wins.
+          // The rejection can land long after the entry checks — and a
+          // PageDown/scrollbar drag fires its first scroll event a frame
+          // after the key, so no synchronous check can classify the gesture.
+          // The muted start therefore ALWAYS defers through the guarded
+          // resume path: the flush re-checks the latch and plays at the
+          // gesture end (scrollend) or after the idle window when no scroll
+          // follows. One deferral per fallback — a flushed start that fails
+          // again stays down (see flushResumeRef).
           if (userPausedRef.current) return
-          // A scroll gesture already in progress (a scroll event was seen)
-          // queues the start for the gesture-end flush. Accepted residual
-          // race: a gesture that starts RIGHT HERE (PageDown, scrollbar grab)
-          // fires its first scroll event a frame later, so scrollGestureRef
-          // cannot see it yet — no scroll-intent signal exists before that.
-          // The retry is muted-only and the latch is checked, so the worst
-          // case is a muted clip starting a few ms into a drag, which matches
-          // the scrolled-to-clips autoplay-by-design.
-          if (scrollGestureRef.current) {
-            pendingResumeRef.current = true
-            return
-          }
-          try {
-            const retry = video.play()
-            if (retry && typeof retry.catch === 'function') retry.catch(() => {})
-          } catch {
-            /* ignore */
+          pendingResumeRef.current = true
+          deferredStartRef.current = true
+          if (scrollIdleRef.current === null) {
+            scrollIdleRef.current = window.setTimeout(() => endGestureRef.current(), SCROLL_IDLE_MS)
           }
         })
       }
@@ -759,7 +760,34 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     pendingResumeRef.current = false
     if (userPausedRef.current) return
     const video = videoRef.current
-    if (video && !video.error && video.paused && !video.ended) attemptImmersiveAutoplay(video)
+    if (video && !video.error && video.paused && !video.ended) {
+      // A queued start from the muted fallback replays DIRECTLY: it already
+      // failed once through attemptImmersiveAutoplay's unmuted attempt, and
+      // re-entering the full fallback here would loop re-jections.
+      if (deferredStartRef.current) {
+        deferredStartRef.current = false
+        try {
+          const attempt = video.play()
+          if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
+        } catch {
+          /* leave the native affordance */
+        }
+        return
+      }
+      attemptImmersiveAutoplay(video)
+    }
+  }
+
+  // The gesture-end routine, reachable from outside the scroll effect: the
+  // muted fallback arms it when queueing a deferred start, so the flush also
+  // happens when no scroll event ever opened the gesture.
+  endGestureRef.current = () => {
+    scrollGestureRef.current = false
+    if (scrollIdleRef.current !== null) {
+      window.clearTimeout(scrollIdleRef.current)
+      scrollIdleRef.current = null
+    }
+    flushResumeRef.current()
   }
 
   // The scroll-gesture window: any scrolling anywhere (page, filmstrip,
@@ -776,6 +804,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       }
       flushResumeRef.current()
     }
+    endGestureRef.current = endGesture
     const onScroll = () => {
       scrollGestureRef.current = true
       if (scrollIdleRef.current !== null) window.clearTimeout(scrollIdleRef.current)
