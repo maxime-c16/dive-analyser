@@ -5,7 +5,7 @@ import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, us
 import { loadChunk } from "../utils/chunkLoad";
 import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
-import { HelpCircle, ChevronRight, Hash, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, TrendingUp } from "lucide-react";
+import { HelpCircle, ChevronRight, Hash, Layers, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, TrendingUp } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
 import { clearLibraryCache, libraryKey, loadLibraryCache, readLibraryCache } from "../services/libraryCache";
@@ -37,6 +37,7 @@ import CodeCards, { type CodeSort } from "../components/code-analysis/CodeCards"
 import ProgressHub from "../components/code-analysis/ProgressHub";
 import { getCodeSummaries, peekCodeSummaries, type CodeSummaries } from "../services/codeSummariesApi";
 import { LibraryCardGrid } from "../components/LibraryCards";
+import DeckGrid, { captureDeckEntryRects } from "../components/DeckGrid";
 import { Link } from "react-router-dom";
 import { Gift } from "lucide-react";
 import { canAcceptDeposits, listPendingBatches } from "../services/depositsApi";
@@ -49,7 +50,7 @@ const ClipViewer = lazy(() => loadChunk(() => import("../components/clip-viewer/
 type Dive = Attempt;
 type Diver = { id: number; display_name: string; is_primary_user: boolean };
 type Scope = "self" | "all";
-type View = "grid" | "list" | "codes" | "progress";
+type View = "grid" | "list" | "codes" | "progress" | "decks";
 
 function normalizedHeight(value: string) {
   return value.replace(/\s/g, "").toLowerCase();
@@ -309,6 +310,12 @@ function DiveLibrary() {
   const period = PERIODS.some(([key]) => key === searchParams.get("period"))
     ? (searchParams.get("period") as string)
     : "";
+  // Content-type filter: the feed mixes "Séance" bundles (shared session
+  // recordings) with individual dives. `content` narrows it to one kind;
+  // anything else (including legacy foreign values) means both.
+  const contentParam = searchParams.get("content") || "";
+  const contentType =
+    contentParam === "sessions" || contentParam === "dives" ? contentParam : "";
   const periodFrom = useMemo(() => {
     const preset = PERIODS.find(([key]) => key === period);
     if (!preset) return "";
@@ -697,6 +704,9 @@ function DiveLibrary() {
   const filtered = useMemo(
     () =>
       dives.filter((dive) => {
+        // Sessions-only view: every dive entry leaves the feed (AND
+        // composition — the other filters keep applying to what remains).
+        if (contentType === "sessions") return false;
         if (scope === "self") {
           if (user && !user.divers.some(binding => binding.access_kind === 'OWNER' && binding.diver_id === dive.diver_id)) return false;
           if (!user && primaryId && dive.diver_id !== primaryId) return false;
@@ -771,6 +781,7 @@ function DiveLibrary() {
       parsed,
       nameMatch,
       periodFrom,
+      contentType,
     ],
   );
   useEffect(() => {
@@ -783,6 +794,7 @@ function DiveLibrary() {
     performanceFilter,
     modifiers.join(","),
     period,
+    contentType,
   ]);
 
   // The viewer is derived from the URL: `clip` holds the selected attempt id.
@@ -957,18 +969,21 @@ function DiveLibrary() {
     ...modifiers,
     deferredQuery,
     period,
+    contentType,
   ].filter(Boolean).length;
   // Full recordings have no dive code, height or performance metadata.
   // They belong in the browsing timeline, but cannot match a dive search:
   // any text query or dive-specific filter hides them, while the period
-  // window still applies to the sessions shown while browsing.
+  // window still applies to the sessions shown while browsing. The dives-only
+  // content type hides them too; asking for sessions only never resurrects
+  // them under a dive-specific filter (they cannot match it).
   const sessionsHiddenBySearch = Boolean(
     query.trim() || heightFilter || contextFilter || performanceFilter || modifiers.length,
   );
   const visibleSessions = useMemo(() => {
-    if (sessionsHiddenBySearch) return [];
+    if (sessionsHiddenBySearch || contentType === "dives") return [];
     return sharedSessions.filter(session => !periodFrom || session.date >= periodFrom.slice(0, 10));
-  }, [sharedSessions, sessionsHiddenBySearch, periodFrom]);
+  }, [sharedSessions, sessionsHiddenBySearch, periodFrom, contentType]);
   const reset = () =>
     update({
       q: null,
@@ -977,6 +992,7 @@ function DiveLibrary() {
       performance: null,
       modifiers: null,
       period: null,
+      content: null,
     });
 
   return (
@@ -990,6 +1006,7 @@ function DiveLibrary() {
           {(
             [
               ["grid", t("dives.viewClips")],
+              ["decks", t("dives.decksView")],
               ["codes", t("dives.viewByCode")],
               ["progress", t("codeAnalysis.progressTab")],
             ] as const
@@ -997,7 +1014,12 @@ function DiveLibrary() {
             <button
               key={value}
               type="button"
-              onClick={() => update({ view: value === "grid" ? null : value })}
+              onClick={() => {
+                // Entering the deck view: the visible cards of the current
+                // view become the FLIP origins of the pile-up.
+                if (value === "decks") captureDeckEntryRects();
+                update({ view: value === "grid" ? null : value });
+              }}
               aria-pressed={value === "grid" ? !aggregated : view === value}
               className={`min-h-0 flex-1 border px-3 text-sm ${(value === "grid" ? !aggregated : view === value) ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
             >
@@ -1031,7 +1053,12 @@ function DiveLibrary() {
               <button
                 key={value}
                 type="button"
-                onClick={() => update({ scope: value })}
+                onClick={() => {
+                  // Deck-view FLIP: capture where the visible cards sit before
+                  // the tab flips (they unmount with the old scope's content).
+                  if (view === "decks") captureDeckEntryRects();
+                  update({ scope: value });
+                }}
                 aria-pressed={scope === value}
                 className={`min-h-0 flex-1 whitespace-nowrap border px-3 text-sm ${scope === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
               >
@@ -1068,13 +1095,19 @@ function DiveLibrary() {
             {([
               ["grid", "dives.gridView", LayoutGrid],
               ["list", "dives.listView", List],
+              ["decks", "dives.decksView", Layers],
               ["codes", "dives.codeView", Hash],
               ["progress", "codeAnalysis.progressTab", TrendingUp],
             ] as const).map(([value, label, Icon]) => (
               <button
                 key={value}
                 type="button"
-                onClick={() => update({ view: value })}
+                onClick={() => {
+                  // Entering the deck view: the visible cards of the current
+                  // view become the FLIP origins of the pile-up.
+                  if (value === "decks") captureDeckEntryRects();
+                  update({ view: value });
+                }}
                 className={`inline-flex w-9 items-center justify-center rounded-lg border ${view === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted hover:bg-app-panel-elevated hover:text-app-text"}`}
                 aria-label={t(label)}
                 title={t(label)}
@@ -1134,6 +1167,16 @@ function DiveLibrary() {
                 {t(`libraryUX.period${key}`)}
               </option>
             ))}
+          </select>
+          <select
+            aria-label={t("libraryUX.contentTypeFilter")}
+            value={contentType}
+            onChange={(event) => update({ content: event.target.value || null })}
+            className="app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm"
+          >
+            <option value="">{t("libraryUX.contentTypeAll")}</option>
+            <option value="sessions">{t("libraryUX.contentTypeSessions")}</option>
+            <option value="dives">{t("libraryUX.contentTypeDives")}</option>
           </select>
           <div className="library-modifiers relative flex items-center gap-2 sm:justify-self-start">
             <div role="group" aria-label={t("dives.modifiers")} className="flex h-11 flex-1 gap-1 border border-app bg-app-panel p-1">
@@ -1249,6 +1292,8 @@ function DiveLibrary() {
               <>
                 {view === "grid" ? (
                   <LibraryCardGrid sessions={visibleSessions} attempts={visible} onOpen={openClip} showDiver={scope === "all"} />
+                ) : view === "decks" ? (
+                  <DeckGrid attempts={visible} sessions={visibleSessions} divers={divers} onOpen={openClip} />
                 ) : (
                   <div className="border border-app bg-app-panel">
                     {mergeSessionsAndDives(visibleSessions, visible).map((entry) => (
@@ -1283,7 +1328,7 @@ function DiveLibrary() {
           )}
         </section>
       )}
-      {sessionsCursor && !sessionsHiddenBySearch && (
+      {sessionsCursor && !sessionsHiddenBySearch && contentType !== "dives" && (
         <div className="mt-5 text-center">
           <button
             type="button"

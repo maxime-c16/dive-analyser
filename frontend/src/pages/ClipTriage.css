@@ -37,7 +37,6 @@
 .triage-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   min-height: 44px;
   padding: 0 12px;
   border-radius: 10px;
@@ -51,6 +50,20 @@
   background: var(--app-panel);
   border-color: var(--app-border-strong);
   color: var(--app-text);
+}
+
+/* Label and count share one typographic baseline. Plain flex centering aligns
+   the boxes' borders, not their glyphs, so the mono digits floated above the
+   label's baseline (SF Mono and system sans have different vertical metrics). */
+.triage-tab-inner {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.triage-tab-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .triage-top-controls {

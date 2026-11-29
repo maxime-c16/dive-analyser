@@ -31,8 +31,6 @@
 @keyframes cm-spin { to { filter: hue-rotate(40deg); } }
 
 /* Rankings */
-.cm-board-tabs { margin: -4px 0 6px; }
-.cm-board-tabs .ca-pill svg { flex: none; }
 .cm-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
 
 .cm-step { display: grid; justify-items: center; gap: 8px; min-width: 0; }
@@ -127,13 +125,6 @@
 .cm-event-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 999px; background: var(--app-panel-elevated); color: var(--app-muted); vertical-align: -3px; }
 
 @media (prefers-reduced-motion: reduce) { .cm-page *, .cm-profile * { animation: none !important; transition: none !important; } }
-
-@media (max-width: 639px) { .cm-board-tabs { flex-wrap: wrap; overflow-x: visible; } }
-
-@media (max-width: 639px) {
-  .cm-board-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:0; }
-  .cm-board-tabs .ca-pill { justify-content:flex-start; min-width:0; min-height:40px; padding:8px 10px; font-size:12px; white-space:normal; text-align:left; }
-}
 
 .cm-board-category { display:block; max-width:100%; min-height:40px; margin:4px 0; padding:8px 32px 8px 10px; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); color:var(--app-text); font:inherit; font-size:14px; }
 

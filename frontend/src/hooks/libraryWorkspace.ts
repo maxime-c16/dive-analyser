@@ -17,7 +17,7 @@ import type { AuthUser } from "../contexts/AuthContext";
 import { libraryKey } from "../services/libraryCache";
 
 export const LIBRARY_VIEW_KEYS = [
-  "q", "scope", "height", "context", "performance", "modifiers", "view", "sort", "period",
+  "q", "scope", "height", "context", "performance", "modifiers", "view", "sort", "period", "content",
 ] as const;
 
 const STORAGE_PREFIX = "dive-library-view:v1";

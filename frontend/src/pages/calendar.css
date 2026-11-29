@@ -44,12 +44,23 @@
 .cal-cols, .cal-stack, .cal-side, .cal-month-wrap, .cal-sheet { display: grid; gap: 14px; min-width: 0; align-content: start; }
 .cal-side { display: none; }
 @media (min-width: 1024px) {
-  .cal-cols { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
-  .cal-side { display: grid; position: sticky; top: 16px; }
+  /* The month header keeps its natural geometry (40px: 38px nav buttons +
+     borders, original summary padding) and floats out of flow 14px above the
+     month panel, so the panel remains the column's top edge, flush with the
+     left card's. NOVEMBRE's band is the reference: the chips row drops onto
+     the same line (margin 46px = 222 - 176, min-height 40px so the row box
+     matches the header) and the cards keep their fixed top: 14px below the
+     chips = 18px page gap - 4px. The sticky top rises by the same 54px
+     (14 + 40) so the floating header stays on screen when stuck. */
+  .cal-filters { margin-top: 46px; min-height: 40px; }
+  .cal-cols { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px; align-items: start; margin-top: -4px; }
+  .cal-side { display: grid; position: sticky; top: 70px; }
+  .cal-month-wrap { position: relative; }
+  .cal-month-bar { position: absolute; left: 0; right: 0; bottom: calc(100% + 14px); }
 }
 
 /* ---- Next session ---- */
-.cal-next { display: grid; gap: 14px; padding: 16px; border-radius: 20px; border: 1px solid color-mix(in srgb, var(--c) 45%, var(--app-border));
+.cal-next { display: grid; gap: 14px; padding: 16px; border-radius: var(--ca-r); border: 1px solid color-mix(in srgb, var(--c) 45%, var(--app-border));
   background: radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--c) 20%, transparent), transparent 62%), var(--app-panel); }
 .cal-next.is-open:not(.is-joined) { border-style: dashed; background: radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--c) 11%, transparent), transparent 62%), color-mix(in srgb, var(--app-panel) 65%, transparent); }
 .cal-next-link { display: grid; gap: 4px; color: inherit; text-decoration: none; }

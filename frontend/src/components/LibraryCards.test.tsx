@@ -24,20 +24,23 @@ it('groups attempts by day and shows the full name, score and DD without rating 
   ]
   render(<LibraryCardGrid attempts={attempts} onOpen={onOpen} />)
 
+  // Every day line also carries the download glyph: count dive cards only.
+  const cardsFor = (day: HTMLElement) =>
+    within(day).getAllByRole('button').filter((button) => button.hasAttribute('data-attempt-id'))
   const days = screen.getAllByRole('region')
   expect(days).toHaveLength(2)
-  expect(within(days[0]).getAllByRole('button')).toHaveLength(2)
+  expect(cardsFor(days[0])).toHaveLength(2)
   expect(within(days[0]).getByText('2')).toBeInTheDocument()
 
-  const first = within(days[0]).getAllByRole('button')[0]
+  const first = cardsFor(days[0])[0]
   expect(first).toHaveTextContent('5122D')
   expect(first).toHaveTextContent('7.0')
   expect(first).toHaveTextContent("Forward somersault 1 twist free")
   expect(first).toHaveTextContent('1m · DD 1.9')
   expect(first).not.toHaveTextContent(/springboard|Good|\/ 10/)
 
-  expect(within(days[0]).getAllByRole('button')[1]).toHaveTextContent('1m · DB · DD 1.5')
-  expect(within(days[1]).getByRole('button')).toHaveTextContent('1m · SYNC')
+  expect(cardsFor(days[0])[1]).toHaveTextContent('1m · DB · DD 1.5')
+  expect(cardsFor(days[1])[0]).toHaveTextContent('1m · SYNC')
 
   await userEvent.click(first)
   expect(onOpen).toHaveBeenCalledWith(attempts[0])

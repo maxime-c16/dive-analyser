@@ -1,0 +1,185 @@
+/* Experimental "decks" Library view: card stacks per diver, fly-in entry,
+   hover fan, expandable sheet. Design language mirrors the Library cards
+   (dark panels, app accent, rounded-xl, small uppercase labels).
+
+   Phase classes live on the `.deck-view` root:
+   - `deck-settled`  the scattered cards transition into their stacks
+   - `decks-done`    entry finished: hover/tap get their snappy transitions
+   - `deck-view-static`  prefers-reduced-motion: no transforms, no motion */
+
+/* ---- Row layout ------------------------------------------------------- */
+/* Horizontally scrollable row of decks per session. Generous vertical
+   padding keeps the hover lift/fan inside the scroll box (overflow-x:auto
+   clips overflow-y): the padding is neutralised with negative margins so
+   the layout above and below is unchanged. */
+.deck-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.25rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-left: 0.25rem;
+  padding: 1rem 0.25rem 1.25rem;
+  margin: -0.75rem 0 -0.25rem;
+  scrollbar-width: thin;
+}
+
+/* ---- Entry choreography (FLIP / pile fly-in) --------------------------- */
+/* Before the settled flip, every card sits at the row's shared pile point
+   (measured --fly-x/--fly-y set on each deck) with a per-card scatter tilt.
+   `.deck-settled` transitions them into the stack with staggered --d
+   delays: under-cards land first, the top card settles last. */
+
+.deck-card {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+
+/* ---- Entry choreography (FLIP / pile fly-in) --------------------------- */
+/* Before the settled flip, every card sits at its origin: a captured rect
+   from the previous tab/view (--ox/--oy/--os/--orot set per card), a
+   coherent below-the-row rise for dives with no origin card, or — with no
+   handoff at all — the row's shared pile point (measured --fly-x/--fly-y on
+   the deck) with a per-card scatter tilt. `.deck-settled` transitions them
+   into the stack with staggered --d delays: under-cards land first, the top
+   card settles last; --oo fades the no-origin cards in. */
+
+.deck-card {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+
+.deck-view:not(.deck-settled) .deck-card {
+  transform:
+    translate(var(--ox, calc(var(--fly-x, 0px) * 0.82 + var(--dx0, 0px))), var(--oy, calc(var(--fly-y, 0px) * 0.82)))
+    scale(var(--os, 1.05))
+    rotate(var(--orot, var(--rot0, 0deg)));
+  opacity: var(--oo, 1);
+  transition: none;
+}
+
+.deck-view.deck-settled .deck-card {
+  transition: transform 0.6s cubic-bezier(0.18, 0.7, 0.16, 1), opacity 0.45s ease-out;
+  transition-delay: var(--d, 0ms);
+}
+
+/* Settled rest state: the top card lies flat, the two under-cards keep a
+   small offset so the pile reads as a stack, not a single card. */
+.deck-view.deck-settled .deck-card-top,
+.deck-view-static .deck-card {
+  transform: none;
+}
+
+.deck-view.deck-settled .deck-card-under:nth-of-type(1),
+.deck-view-static .deck-card-under:nth-of-type(1) {
+  transform: rotate(-2.5deg) translateX(-2px) translateY(1px);
+}
+
+.deck-view.deck-settled .deck-card-under:nth-of-type(2),
+.deck-view-static .deck-card-under:nth-of-type(2) {
+  transform: rotate(2deg) translateX(2px) translateY(2px);
+}
+
+/* Once the entry is done, delays and the long curve go away so hover and
+   tap feedback stay snappy. */
+.deck-view.decks-done .deck-card {
+  transition: transform 0.2s ease, filter 0.2s ease, box-shadow 0.2s ease;
+  transition-delay: 0ms;
+  will-change: auto;
+}
+
+.deck-view-static .deck-card {
+  transition: none;
+}
+
+/* Depth cue: the stack reads as a pile even before hovering. */
+.deck-card-under {
+  filter: brightness(0.75);
+}
+
+/* The stack box is the lift target; the cards keep their own transforms. */
+.deck-stack {
+  transform-origin: 50% 100%;
+  transition: transform 0.25s ease;
+}
+
+/* ---- Hover fan (fine pointers only — no hover on touch) ---------------- */
+/* The deck lifts, the stack fans out and the top card peels away. */
+@media (hover: hover) and (pointer: fine) {
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-stack,
+  .deck-view.decks-done:not(.deck-view-static) .deck:focus-visible .deck-stack {
+    transform: translateY(-6px);
+  }
+
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-under,
+  .deck-view.decks-done:not(.deck-view-static) .deck:focus-visible .deck-card-under {
+    filter: brightness(0.92);
+  }
+
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-under:nth-of-type(1),
+  .deck-view.decks-done:not(.deck-view-static) .deck:focus-visible .deck-card-under:nth-of-type(1) {
+    transform: rotate(-9deg) translateX(-7px) translateY(1px);
+  }
+
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-under:nth-of-type(2),
+  .deck-view.decks-done:not(.deck-view-static) .deck:focus-visible .deck-card-under:nth-of-type(2) {
+    transform: rotate(8deg) translateX(7px) translateY(2px);
+  }
+
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-top,
+  .deck-view.decks-done:not(.deck-view-static) .deck:focus-visible .deck-card-top {
+    transform: translateY(-3px) rotate(-1.5deg);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* ---- Deck chrome ------------------------------------------------------- */
+.deck-count {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.deck-initial {
+  background: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 78%, white);
+}
+
+/* ---- Expanded deck sheet ----------------------------------------------- */
+.deck-sheet-backdrop {
+  animation: deck-sheet-fade 0.18s ease-out;
+}
+
+.deck-sheet-panel {
+  animation: deck-sheet-rise 0.22s cubic-bezier(0.18, 0.7, 0.16, 1);
+}
+
+@keyframes deck-sheet-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes deck-sheet-rise {
+  from { transform: translateY(24px); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deck-view:not(.deck-settled) .deck-card {
+    transform: none;
+  }
+
+  .deck-view .deck-card,
+  .deck-stack,
+  .deck-sheet-panel,
+  .deck-sheet-backdrop {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-under,
+  .deck-view.decks-done:not(.deck-view-static) .deck:hover .deck-card-top {
+    transform: none;
+  }
+}

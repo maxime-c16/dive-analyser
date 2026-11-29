@@ -24,6 +24,7 @@ import {
   platformTypeName,
 } from "../../utils/attemptPresentation";
 import { diveCodeName } from "../../i18n/diveNames";
+import type { UserPlaybackIntent } from "../DiveVideoPlayer";
 import { cachedPreview, getPreview } from "../../utils/mediaPreview";
 import { warmAdjacentClips } from "../../utils/playbackWarming";
 import { useModalOverlay, isTopOverlay } from "../../utils/overlays";
@@ -199,6 +200,10 @@ export default function ClipViewer({
   const navigationBlockedRef = useRef(navigationBlocked);
   navigationBlockedRef.current = navigationBlocked;
   const noMediaVideo = useRef<HTMLVideoElement>(null);
+  // The player's user-pause latch, fed by THIS keyboard transport: the
+  // player fills it while mounted (swapRef-style), the space handler
+  // reports every deliberate play/pause through it.
+  const userIntentRef = useRef<UserPlaybackIntent | null>(null);
   const index = attempts.findIndex((item) => item.id === attempt.id);
   const total = attempts.length;
   const location = useLocation();
@@ -784,6 +789,13 @@ export default function ClipViewer({
         const video = dialogRef.current?.querySelector("video");
         if (!video) return;
         event.preventDefault();
+        // A held key repeats keydown: one deliberate press is one toggle,
+        // never a burst — holding space must not play a paused clip again.
+        if (event.repeat) return;
+        // Report the intent to the player's user-pause latch before
+        // toggling: a paused clip is about to play (latch clears), a
+        // playing one is about to pause (latch sets).
+        userIntentRef.current?.(video.paused ? "play" : "pause");
         if (video.paused) {
           void video.play()?.catch(() => {});
         } else {
@@ -965,6 +977,7 @@ export default function ClipViewer({
                 onPinchEnd={onPinchEnd}
                 onHudPauseChange={onHudPausedChange}
                 onHudPressChange={onHudPressChange}
+                intentRef={userIntentRef}
               />
             ) : (
               <div className="clip-no-media">

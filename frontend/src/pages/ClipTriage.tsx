@@ -1645,19 +1645,32 @@ export default function ClipTriage() {
       <header className="triage-topbar">
         <div className="triage-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
-            {t('clipTriage.tabPending')}
-            <span className="text-xs tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
+            <span className="triage-tab-inner">
+              {t('clipTriage.tabPending')}
+              <span className="triage-tab-count text-app-accent">{summary?.pending_count ?? 0}</span>
+            </span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
-            {t('clipTriage.tabIncomplete')}
-            <span className="text-xs tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
+            <span className="triage-tab-inner">
+              {t('clipTriage.tabIncomplete')}
+              <span className="triage-tab-count text-amber-300">{summary?.incomplete_count ?? 0}</span>
+            </span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
-            {t('clipTriage.tabRecent')}
+            <span className="triage-tab-inner">
+              {t('clipTriage.tabRecent')}
+            </span>
           </button>
         </div>
 
         <div className="triage-top-controls">
+          {/* First so its reserved width sits left of the controls: the row keeps
+              a flush right edge and the express toggle never shifts on save. */}
+          <span className="triage-save-cue" data-state={saveState} role="status">
+            {saveState === 'saving' && t('clipTriage.saving')}
+            {saveState === 'saved' && <><Check size={13} aria-hidden /> {t('clipTriage.saved')}</>}
+            {saveState === 'error' && t('clipTriage.saveErrorShort')}
+          </span>
           {tab === 'pending' && (
             <button
               type="button"
@@ -1696,11 +1709,6 @@ export default function ClipTriage() {
               + {t('clipTriage.loadMore')}
             </button>
           )}
-          <span className="triage-save-cue" data-state={saveState} role="status">
-            {saveState === 'saving' && t('clipTriage.saving')}
-            {saveState === 'saved' && <><Check size={13} aria-hidden /> {t('clipTriage.saved')}</>}
-            {saveState === 'error' && t('clipTriage.saveErrorShort')}
-          </span>
         </div>
       </header>
 

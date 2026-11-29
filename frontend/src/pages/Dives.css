@@ -15,6 +15,11 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+/* Mobile: the content-type select spans the full row, like the modifiers. */
+.library-type-filter {
+  grid-column: 1 / -1;
+}
+
 .library-modifiers {
   grid-column: 1 / -1;
 }
@@ -22,13 +27,17 @@
 /* The sidebar takes real space away from the toolbar at the desktop breakpoint. */
 @container (min-width: 42rem) {
   .library-filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
+  }
+
+  .library-type-filter {
+    grid-column: auto;
   }
 }
 
 @container (min-width: 56rem) {
   .library-filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) repeat(2, minmax(0, 1fr)) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) repeat(3, minmax(0, 1fr)) auto;
   }
 
   .library-modifiers {

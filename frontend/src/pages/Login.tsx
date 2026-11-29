@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Link, useNavigate, useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { LogIn, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
+import { replaceDocument } from '../utils/documentNavigation'
 
 export default function Login() {
   const [email, setEmail] = useState('')
@@ -13,7 +14,6 @@ export default function Login() {
   const [busy, setBusy] = useState(false)
   const [registrationOpen, setRegistrationOpen] = useState(false)
   const { refresh } = useAuth()
-  const navigate = useNavigate()
   const location = useLocation()
   const { t } = useTranslation()
   const requested = new URLSearchParams(location.search).get('next')
@@ -46,7 +46,12 @@ export default function Login() {
       }
       setPassword('')
       await refresh()
-      navigate(from, { replace: true })
+      // End sign-in with a full document load: password managers capture the
+      // login form's values for the lifetime of the document, and a
+      // client-side route change would keep them captured, re-offering
+      // "save login" on every later in-app form submission. See
+      // utils/documentNavigation.ts.
+      replaceDocument(from)
     } catch {
       setError(t('login.networkError'))
     } finally {

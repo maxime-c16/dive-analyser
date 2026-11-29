@@ -3,7 +3,7 @@ import { hasOpenOverlay, useModalOverlay } from '../utils/overlays'
 import { useTranslation } from 'react-i18next'
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Sparkles, X } from 'lucide-react'
+import { ChevronDown, Sparkles, X } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { takeBootstrapSeed } from '../services/bootstrap'
 
@@ -191,20 +191,65 @@ function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; comp
   const { t } = useTranslation()
   const ref = useRef<HTMLElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   useModalOverlay(ref, { layer: 70, isolationRef: overlayRef, initialFocus: () => ref.current?.querySelector<HTMLButtonElement>('button') ?? null, onClose: close,
     fallbackFocus: () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="whats-new-button"]'))
       .find(button => button.getClientRects().length > 0) || document.getElementById('main-content'),
   })
+  const [latest, ...history] = manifest.notes
+  // Fixed-height column: header and the closing action never move, only the
+  // catalog between them scrolls, so both exits stay reachable on small screens.
   return createPortal(<div ref={overlayRef} className="fixed inset-0 z-[70]">
     <div className="absolute inset-0 bg-black/60" onClick={close} aria-hidden="true" />
-    <section ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="updates-title" className="absolute inset-y-0 right-0 w-full overflow-y-auto border-l border-app-strong bg-app-panel p-6 shadow-2xl sm:w-[450px] sm:p-8">
-      <div className="mb-8 flex items-center justify-between"><div><h2 id="updates-title" className="text-xs font-semibold uppercase tracking-[0.16em] text-app-muted">{t('whatsNew.title')}</h2>{manifest.version && <p className="mt-1 text-[11px] tabular-nums text-app-muted">{t('whatsNew.version', { version: manifest.version })}</p>}</div><button aria-label={t('whatsNew.close')} onClick={close} className="flex h-11 w-11 items-center justify-center bg-transparent text-app-muted"><X className="h-5 w-5" /></button></div>
-      {!compatible ? <><h3 className="mb-3 text-2xl font-semibold">{t('whatsNew.newerVersion')}</h3><p className="text-sm text-app-muted">{t('whatsNew.reloadHint')}</p><button className="mt-6 min-h-11 bg-app-accent px-4 font-semibold text-[#0d211c]" onClick={() => window.location.reload()}>{t('whatsNew.reloadApp')}</button></>
-        : manifest.notes.length ? manifest.notes.map((note, index) => <article key={note.id} className="border-b border-app py-6 first:pt-0">
-          <p className="mb-3 text-[11px] uppercase tracking-[0.14em] text-app-accent">{note.date}{index === 0 ? ` · ${t('whatsNew.latestUpdate')}` : ''}</p>
-          <h3 className={`${index === 0 ? 'text-2xl' : 'text-lg'} mb-3 font-semibold`}>{t(`releaseNotes.${note.id}.title`, { defaultValue: note.title })}</h3><p className="whitespace-pre-line text-sm leading-6 text-app-muted">{t(`releaseNotes.${note.id}.body`, { defaultValue: note.body })}</p>
-        </article>) : <p className="text-sm text-app-muted">{t('whatsNew.noNotes')}</p>}
-      <button onClick={close} className="mt-6 min-h-11 w-full bg-app-accent px-4 text-sm font-semibold text-[#0d211c]">{t('whatsNew.gotIt')}</button>
+    <section ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="updates-title" className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-app-strong bg-app-panel shadow-2xl sm:w-[450px]">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-app px-5 py-3 sm:px-8 sm:py-4">
+        <div className="min-w-0">
+          <h2 id="updates-title" className="text-xs font-semibold uppercase tracking-[0.16em] text-app-muted">{t('whatsNew.title')}</h2>
+          {manifest.version && <p className="mt-1 text-[11px] tabular-nums text-app-muted">{t('whatsNew.version', { version: manifest.version })}</p>}
+        </div>
+        <button aria-label={t('whatsNew.close')} onClick={close} className="flex h-11 w-11 shrink-0 items-center justify-center bg-transparent text-app-muted"><X className="h-5 w-5" /></button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8">
+        {!compatible ? <>
+          <h3 className="mb-3 text-2xl font-semibold">{t('whatsNew.newerVersion')}</h3>
+          <p className="text-sm text-app-muted">{t('whatsNew.reloadHint')}</p>
+          <button className="mt-6 min-h-11 bg-app-accent px-4 font-semibold text-[#0d211c]" onClick={() => window.location.reload()}>{t('whatsNew.reloadApp')}</button>
+        </> : latest ? <>
+          <article className="border-b border-app pb-6">
+            <p className="mb-3 text-[11px] uppercase tracking-[0.14em] text-app-accent">{latest.date} · {t('whatsNew.latestUpdate')}</p>
+            <h3 className="mb-3 text-2xl font-semibold">{t(`releaseNotes.${latest.id}.title`, { defaultValue: latest.title })}</h3>
+            <p className="whitespace-pre-line text-sm leading-6 text-app-muted">{t(`releaseNotes.${latest.id}.body`, { defaultValue: latest.body })}</p>
+          </article>
+          {history.length > 0 && <section aria-label={t('whatsNew.previousUpdates')}>
+            <h3 className="pb-1 pt-7 text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">{t('whatsNew.previousUpdates')}</h3>
+            {history.map(note => <HistoryEntry key={note.id} note={note} expanded={expandedId === note.id}
+              onToggle={() => setExpandedId(current => current === note.id ? null : note.id)} />)}
+          </section>}
+        </> : <p className="text-sm text-app-muted">{t('whatsNew.noNotes')}</p>}
+      </div>
+      <footer className="shrink-0 border-t border-app px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:py-4">
+        <button onClick={close} className="min-h-11 w-full bg-app-accent px-4 text-sm font-semibold text-[#0d211c]">{t('whatsNew.gotIt')}</button>
+      </footer>
     </section>
   </div>, document.body)
+}
+
+// Older notes collapse into scannable rows (date + title); the body expands on
+// demand inside an accordion so the history never becomes a wall of paragraphs.
+function HistoryEntry({ note, expanded, onToggle }: { note: UpdateNote; expanded: boolean; onToggle: () => void }) {
+  const { t } = useTranslation()
+  const bodyId = `update-note-${note.id}`
+  return <article className="border-b border-app">
+    <h3>
+      <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}
+        className="flex min-h-11 w-full items-center justify-between gap-3 py-3.5 text-left">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[11px] uppercase tracking-[0.14em] text-app-muted">{note.date}</span>
+          <span className="mt-1 block text-[15px] font-semibold">{t(`releaseNotes.${note.id}.title`, { defaultValue: note.title })}</span>
+        </span>
+        <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-app-muted transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+    </h3>
+    <div id={bodyId}>{expanded && <p className="whitespace-pre-line pb-4 text-sm leading-6 text-app-muted">{t(`releaseNotes.${note.id}.body`, { defaultValue: note.body })}</p>}</div>
+  </article>
 }

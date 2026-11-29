@@ -1,4 +1,5 @@
 import {render,screen} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {BrowserRouter} from 'react-router-dom'
 import {beforeEach,it,expect,vi} from 'vitest'
 import Dives from './Dives'
@@ -8,7 +9,7 @@ vi.mock('../services/api',()=>({api:{get:vi.fn()}}))
 vi.mock('../services/mediaApi',()=>({getMediaStatus:vi.fn().mockResolvedValue({poster_url:null,playback_url:null})}))
 beforeEach(()=>{window.history.replaceState(null,'','/dives?scope=all');vi.stubGlobal('IntersectionObserver',class{observe(){}disconnect(){}})
 vi.mocked(api.get).mockImplementation(async(url)=>({data:url==='/api/v1/shared-sessions'?{items:[{session_id:9,date:'2026-10-17',videos:[],video_count:2,total_duration:3600,total_bytes:10}],next_cursor:null}:url==='/api/v1/divers'?[]:[{id:1,dive_code:'103B',height:'1m',dive_datetime:'2026-10-17T10:00:00',performance:'G',performance_numeric:3,platform_type:'springboard'}]}))})
-it('keeps session cards in the normal feed without a dedicated filter, including old filter URLs',async()=>{
+it('keeps session cards in the normal feed for legacy filter URLs (the content-type select owns `content`, not `kind`)',async()=>{
  window.history.replaceState(null,'','/dives?scope=all&kind=sessions')
  render(<BrowserRouter><Dives/></BrowserRouter>)
  expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
@@ -63,4 +64,24 @@ it('applies the period window to sessions in both views',async()=>{
   expect(screen.queryByRole('link',{name:'Training session · 3 videos'})).toBeNull()
   page.unmount()
  }
+})
+it('content type defaults to the full feed and selecting "Sessions" hides the dives, persisting in the URL',async()=>{
+ render(<BrowserRouter><Dives/></BrowserRouter>)
+ expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
+ expect(await screen.findByRole('button',{name:/Open 103B attempt/})).toBeInTheDocument()
+ const type=screen.getByRole('combobox',{name:'Content type'})
+ expect(type).toHaveValue('')
+ await userEvent.selectOptions(type,'sessions')
+ expect(screen.queryByRole('button',{name:/Open .* attempt/})).toBeNull()
+ expect(screen.getByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
+ expect(window.location.search).toContain('content=sessions')
+})
+it('content=dives hides the session bundles and reset restores the full feed',async()=>{
+ window.history.replaceState(null,'','/dives?scope=all&content=dives')
+ render(<BrowserRouter><Dives/></BrowserRouter>)
+ expect(await screen.findByRole('button',{name:/Open 103B attempt/})).toBeInTheDocument()
+ expect(screen.queryByRole('link',{name:'Training session · 2 videos'})).toBeNull()
+ await userEvent.click(screen.getByRole('button',{name:'Reset filters'}))
+ expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
+ expect(window.location.search).not.toContain('content=')
 })

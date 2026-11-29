@@ -4,10 +4,16 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import Invite from './Invite'
 
 const refresh = vi.fn()
+const replaceDocument = vi.hoisted(() => vi.fn())
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ refresh }),
 }))
+
+// A successful invite redemption submits credentials: it must end the
+// document with a full navigation (password-manager capture drop), not a
+// client-side route change.
+vi.mock('../utils/documentNavigation', () => ({ replaceDocument }))
 
 function renderInvite(hash = '#t=raw-token-value') {
   return render(
@@ -48,6 +54,7 @@ const fill = (label: RegExp, value: string) =>
 
 beforeEach(() => {
   refresh.mockReset()
+  replaceDocument.mockClear()
   vi.restoreAllMocks()
 })
 
@@ -105,7 +112,7 @@ describe('Invite page', () => {
     expect(fetch.mock.calls.filter(([input]) => String(input).includes('/register-invite'))).toHaveLength(0)
   })
 
-  it('creates the account, signs in and lands on the library', async () => {
+  it('creates the account, signs in and reloads onto the library', async () => {
     const fetch = mockFetch({})
     renderInvite()
     await screen.findByText('Lea')
@@ -115,7 +122,7 @@ describe('Invite page', () => {
     fill(/confirm password/i, 'correct-horse-battery')
     fireEvent.click(screen.getByRole('button', { name: /create my account/i }))
 
-    await waitFor(() => expect(screen.getByText('Library page')).toBeInTheDocument())
+    await waitFor(() => expect(replaceDocument).toHaveBeenCalledWith('/dives'))
     expect(refresh).toHaveBeenCalled()
     // Exactly one registration POST, carrying the fragment token in the body
     // (never in a URL) so it cannot land in access logs. The peek POST is

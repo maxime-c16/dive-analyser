@@ -142,6 +142,60 @@ describe('Notifications page', () => {
     expect(diveLink).toHaveAttribute('href', '/dives?clip=7')
   })
 
+  it('sets unread rows apart visually and accessibly (dot, raised panel, accent edge, sr-only badge)', async () => {
+    renderPage()
+    const unreadCard = (await screen.findByText('New comment on 103B')).closest('article') as HTMLElement
+    const readCard = screen.getByText('Personal best: 103B').closest('article') as HTMLElement
+    // Unread: raised panel + accent edge + accent dot (same accent as the
+    // sidebar badge) + the sr-only "Unread" state, not color alone.
+    expect(unreadCard.className).toContain('bg-app-panel-elevated')
+    expect(unreadCard.className).toContain('border-l-[var(--app-accent)]')
+    expect(unreadCard.querySelector('span.bg-app-accent')).not.toBeNull()
+    expect(within(unreadCard).getByText(/Unread/)).toHaveClass('sr-only')
+    // Read: base panel, no dot, no sr-only badge.
+    expect(readCard.className).toContain('bg-app-panel')
+    expect(readCard.className).not.toContain('bg-app-panel-elevated')
+    expect(readCard.querySelector('span.bg-app-accent')).toBeNull()
+    expect(within(readCard).queryByText(/Unread/)).toBeNull()
+  })
+
+  it('color-codes each type with its icon chip', async () => {
+    rows = [
+      { ...unreadRow, id: 4, type: 'milestone', title: 'Milestone hit', dive_id: null },
+      { ...unreadRow, id: 5, type: 'new_video', title: 'Video ready', dive_id: 7 },
+    ]
+    renderPage()
+    await screen.findByText('Video ready')
+    const videoCard = screen.getByText('Video ready').closest('article') as HTMLElement
+    expect(videoCard.querySelector('.bg-app-accent-soft')).not.toBeNull() // video family: app accent
+    const milestoneCard = screen.getByText('Milestone hit').closest('article') as HTMLElement
+    expect(milestoneCard.querySelector('[class*="amber"]')).not.toBeNull()
+  })
+
+  it('groups the list under day headers (today, yesterday, then dated)', async () => {
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12).toISOString()
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12).toISOString()
+    rows = [
+      { ...unreadRow, id: 6, title: 'Arrived today', created_at: today },
+      { ...unreadRow, id: 5, title: 'Arrived yesterday', created_at: yesterday },
+      { ...readRow }, // a fixed past day keeps its own dated group
+    ]
+    renderPage()
+    expect(await screen.findByText('Arrived today')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Yesterday' })).toBeInTheDocument()
+    // Everything older than yesterday falls under a localized date header.
+    const headers = screen.getAllByRole('heading', { level: 3 })
+    expect(headers).toHaveLength(3)
+    expect(headers[2]!.textContent).not.toBe('Today')
+    expect(headers[2]!.textContent).not.toBe('Yesterday')
+    // The today group holds only the today row.
+    const todayGroup = screen.getByRole('heading', { name: 'Today' }).closest('section') as HTMLElement
+    expect(within(todayGroup).getByText('Arrived today')).toBeInTheDocument()
+    expect(within(todayGroup).queryByText('Arrived yesterday')).toBeNull()
+  })
+
   it('states the real session date on a late-synced video row only', async () => {
     // A sync can land days after the session (profil 5): when the server
     // resolved the dive's real date, the row names that session day —

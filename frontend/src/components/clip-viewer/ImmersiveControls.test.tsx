@@ -261,6 +261,40 @@ it("a normal one-finger tap still works after a pinch ended", () => {
 
 // ---- Auto-hiding HUD signals ----
 
+it("reports a deliberate play or pause from every transport surface", () => {
+  const onUserPlayIntent = vi.fn();
+  const onUserPauseIntent = vi.fn();
+  const video = document.createElement("video");
+  const videoRef = createRef<HTMLVideoElement>();
+  Object.assign(videoRef, { current: video });
+  const play = vi.spyOn(video, "play");
+  const pause = vi.spyOn(video, "pause");
+  render(
+    <ImmersiveControls
+      videoRef={videoRef}
+      playbackRate={1}
+      onUserPlayIntent={onUserPlayIntent}
+      onUserPauseIntent={onUserPauseIntent}
+    />,
+  );
+  // The element starts paused: the transport (and the surface click) plays.
+  fireEvent.click(screen.getByRole("button", { name: "Resume playback" }));
+  expect(onUserPlayIntent).toHaveBeenCalledOnce();
+  expect(onUserPauseIntent).not.toHaveBeenCalled();
+  expect(play).toHaveBeenCalledOnce();
+  // A tap on the video surface toggles through the same funnel: now it
+  // pauses, and the pause intent is what the parent's latch receives.
+  Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+  fireEvent.play(video);
+  const surface = screen.getAllByRole("button", { name: "Pause video" })[0];
+  fireEvent.pointerDown(surface, { clientX: 100, clientY: 100, button: 0 });
+  fireEvent.pointerUp(surface, { clientX: 100, clientY: 100 });
+  act(() => vi.advanceTimersByTime(270));
+  expect(onUserPauseIntent).toHaveBeenCalledOnce();
+  expect(onUserPlayIntent).toHaveBeenCalledOnce();
+  expect(pause).toHaveBeenCalledOnce();
+});
+
 it("announces the element's initial paused state once, then every real change", () => {
   const onHudPauseChange = vi.fn();
   const t = setup(0.5, {}, { onHudPauseChange });

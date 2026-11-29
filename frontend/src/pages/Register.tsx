@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { ShieldCheck, UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
+import { replaceDocument } from '../utils/documentNavigation'
 import SignupClubSelect from '../components/SignupClubSelect'
 
 export default function Register() {
@@ -17,7 +18,6 @@ export default function Register() {
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState<boolean | null>(null)
   const { refresh } = useAuth()
-  const navigate = useNavigate()
   const { t } = useTranslation()
 
   useEffect(() => {
@@ -65,7 +65,9 @@ export default function Register() {
       setConfirm('')
       setInviteCode('')
       await refresh()
-      navigate('/dives', { replace: true })
+      // Same rule as Login: a full document load after submitting credentials
+      // drops the password manager's capture of the registration form.
+      replaceDocument('/dives')
     } catch {
       setError(t('login.networkError'))
     } finally {

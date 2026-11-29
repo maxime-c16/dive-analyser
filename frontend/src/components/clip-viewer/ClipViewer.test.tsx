@@ -238,6 +238,27 @@ it('Space does not hijack interactive controls', () => {
   expect(pause).not.toHaveBeenCalled()
 })
 
+it('a held space is one deliberate toggle, not a burst of key repeats', () => {
+  const { container } = renderClipViewer(1)
+  const video = container.querySelector('video') as HTMLVideoElement
+  let paused = true
+  Object.defineProperty(video, 'paused', { configurable: true, get: () => paused })
+  const play = vi.fn(() => { paused = false })
+  const pause = vi.fn(() => { paused = true })
+  Object.defineProperty(video, 'play', { configurable: true, value: play })
+  Object.defineProperty(video, 'pause', { configurable: true, value: pause })
+
+  // One press is one toggle (the paused clip plays).
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: ' ' })
+  expect(play).toHaveBeenCalledTimes(1)
+  // The key stays down: keydown repeats must not toggle again (the pause
+  // the viewer asked for holds while the key is held).
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: ' ', repeat: true })
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: ' ', repeat: true })
+  expect(play).toHaveBeenCalledTimes(1)
+  expect(pause).not.toHaveBeenCalled()
+})
+
 it('the playback-rate select reports the chosen rate', async () => {
   const onPlaybackRateChange = vi.fn()
   render(

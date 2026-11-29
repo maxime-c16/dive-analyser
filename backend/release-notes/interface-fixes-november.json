@@ -1,0 +1,8 @@
+{
+  "id": "interface-fixes-november",
+  "date": "2026-11-29",
+  "title": "Interface polish across the app",
+  "body": "The calendar toolbar lines up with the month panel, the Classements section no longer flashes its loading layout, clip-triage counts align with their labels, pausing a dive while scrolling now sticks until you play again, and Bitwarden stops asking to save your login while you browse.",
+  "audience": "all",
+  "components": ["frontend"]
+}

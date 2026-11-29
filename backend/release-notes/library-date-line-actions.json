@@ -1,0 +1,8 @@
+{
+  "id": "library-date-line-actions",
+  "date": "2026-11-29",
+  "title": "Download and share from any day line",
+  "body": "Every date separator in the community library now carries download and share glyphs. Days with a session recording link to the session video; days of clips download the clips in sequence.",
+  "audience": "all",
+  "components": ["frontend"]
+}

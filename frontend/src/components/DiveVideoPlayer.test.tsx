@@ -9,6 +9,8 @@ import DiveVideoPlayer, {
   STATUS_DEFER_MS,
   MAX_POLL_FAILURES,
   MEDIA_POLL_INTERVAL_MS,
+  SCROLL_IDLE_MS,
+  type UserPlaybackIntent,
 } from './DiveVideoPlayer'
 import { getMediaStatus, requestMedia, type MediaStatus } from '../services/mediaApi'
 import { getPreview, getPreviewForPlayback, resetMediaPreviews } from '../utils/mediaPreview'
@@ -124,6 +126,168 @@ it('immersive canplay never overrides an intentional pause', async () => {
     fireEvent.canPlay(video)
     await act(async () => {})
     expect(playSpy).not.toHaveBeenCalled()
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
+// ---- User-pause latch and scroll-gesture deferral ----
+
+/** The transport's play/pause button (first hud button of the transport row). */
+function transportToggle() {
+  return document.querySelector('.clip-transport .clip-hud-button') as HTMLButtonElement
+}
+
+it('a deliberate pause holds against scrolling until the user plays again', async () => {
+  vi.mocked(getMediaStatus).mockResolvedValue(ready)
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="latch-scroll" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/cached.mp4'))
+    await presentFirstFrame(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.play(video)
+    // The viewer pauses from the transport while holding the page scrollbar:
+    // a deliberate pause latches against every programmatic start.
+    fireEvent.click(transportToggle())
+    expect(pauseSpy).toHaveBeenCalled()
+    playSpy.mockClear()
+    // Scroll events keep firing mid-drag, and a source reload lands there:
+    // nothing may re-play while the latch holds.
+    fireEvent.scroll(document)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).not.toHaveBeenCalled()
+    // The gesture ends (scrollend): the user's pause still wins.
+    fireEvent(document, new Event('scrollend'))
+    await act(async () => {})
+    expect(playSpy).not.toHaveBeenCalled()
+    // The user plays again: the latch clears and playback resumes.
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    fireEvent.click(transportToggle())
+    await waitFor(() => expect(playSpy).toHaveBeenCalled())
+  } finally {
+    playSpy.mockRestore()
+    pauseSpy.mockRestore()
+  }
+})
+
+it('a programmatic pause still auto-resumes, deferred to the end of a scroll gesture', async () => {
+  vi.mocked(getMediaStatus).mockResolvedValue(ready)
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="defer-scroll" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/cached.mp4'))
+    await presentFirstFrame(video)
+    // Playing, then a programmatic pause (a source replacement fires the
+    // pause event without any user action): the desired state stays playing.
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.play(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    fireEvent.pause(video)
+    playSpy.mockClear()
+    // The element reloads mid-drag: the start is deferred, not dropped.
+    fireEvent.scroll(document)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).not.toHaveBeenCalled()
+    // Rapid scroll bursts never stack more than the one pending start.
+    fireEvent.scroll(document)
+    fireEvent.scroll(document)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).not.toHaveBeenCalled()
+    // The gesture ends: the queued start flushes exactly once.
+    fireEvent(document, new Event('scrollend'))
+    await act(async () => {})
+    expect(playSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
+it('the scroll-idle fallback flushes a deferred start when scrollend is unsupported', async () => {
+  vi.mocked(getMediaStatus).mockResolvedValue(ready)
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="idle-flush" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/cached.mp4'))
+    await presentFirstFrame(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.play(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    fireEvent.pause(video)
+    playSpy.mockClear()
+    fireEvent.scroll(document)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).not.toHaveBeenCalled()
+    // No scrollend ever arrives: the idle window ends the gesture.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, SCROLL_IDLE_MS + 80))
+    })
+    expect(playSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
+it('a user pause mid-drag cancels the resume queued by the scroll deferral', async () => {
+  vi.mocked(getMediaStatus).mockResolvedValue(ready)
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  const intentRef = { current: null as UserPlaybackIntent | null }
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="drag-cancel" immersive intentRef={intentRef} />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/cached.mp4'))
+    await presentFirstFrame(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.play(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    fireEvent.pause(video)
+    playSpy.mockClear()
+    // A programmatic start queues behind the scroll drag...
+    fireEvent.scroll(document)
+    fireEvent.loadedMetadata(video)
+    expect(playSpy).not.toHaveBeenCalled()
+    // ...and the viewer pauses deliberately mid-drag (space): the queued
+    // start is cancelled, the gesture's end plays nothing.
+    act(() => intentRef.current?.('pause'))
+    fireEvent(document, new Event('scrollend'))
+    await act(async () => {})
+    expect(playSpy).not.toHaveBeenCalled()
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
+it('the user-pause latch clears when the selected dive changes', async () => {
+  vi.mocked(getMediaStatus).mockImplementation(async (uuid: string) => ({
+    ...ready,
+    video_uuid: uuid,
+    playback_url: `/cached-${uuid}.mp4`,
+  }))
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  try {
+    function Host({ uuid }: { uuid: string }) {
+      return <DiveVideoPlayer diveCode="103B" height="1m" videoUuid={uuid} immersive />
+    }
+    const view = render(<Host uuid="latch-a" />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/cached-latch-a.mp4'))
+    await presentFirstFrame(video)
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    fireEvent.play(video)
+    fireEvent.click(transportToggle())
+    playSpy.mockClear()
+    // Another dive is selected: the latch belongs to the old context and
+    // the new clip starts on its own.
+    view.rerender(<Host uuid="latch-b" />)
+    const next = document.querySelector('video') as HTMLVideoElement
+    await waitFor(() => expect(next).toHaveAttribute('src', '/cached-latch-b.mp4'))
+    Object.defineProperty(next, 'paused', { configurable: true, get: () => true })
+    fireEvent.loadedMetadata(next)
+    await waitFor(() => expect(playSpy).toHaveBeenCalled())
   } finally {
     playSpy.mockRestore()
   }

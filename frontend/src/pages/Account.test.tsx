@@ -71,8 +71,7 @@ describe("initials", () => {
 });
 
 describe("Account (final V2)", () => {
-  it("shows identity and switches sections via the sidebar", () => {
-    renderAccount();
+  it("shows identity and switches sections via the sidebar", () => {    renderAccount();
     expect(screen.getByText("Alex Moreau")).toBeInTheDocument();
     expect(screen.getByText("alex.moreau@example.com")).toBeInTheDocument();
     expect(screen.getByText("Diver")).toBeInTheDocument();
@@ -85,6 +84,37 @@ describe("Account (final V2)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
     expect(screen.getByText(/managed by your administrator/i)).toBeInTheDocument();
+  });
+
+  /**
+   * Password-manager contract: while the user is authenticated the app must
+   * render no password inputs except the deliberate change-password form of
+   * the security section — and those must never read as a login to the
+   * Bitwarden extension (documented `data-bwignore` exclusion + correct
+   * autocomplete attributes).
+   */
+  it("keeps password inputs out of the DOM outside the security section", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/users/me/diver-score") {
+        return new Response(JSON.stringify({ score: 0, provisional: true }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderAccount();
+    // Default section (profile): a typical authenticated page shows no
+    // password fields, so password managers have nothing to capture here.
+    expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Security" }));
+    const fields = document.querySelectorAll('input[type="password"]');
+    expect(fields).toHaveLength(3);
+    for (const field of fields) {
+      expect(field).toHaveAttribute("data-bwignore", "true");
+    }
+    expect(screen.getByLabelText(/current password/i)).toHaveAttribute("autocomplete", "current-password");
+    expect(screen.getByLabelText(/^new password/i)).toHaveAttribute("autocomplete", "new-password");
+    expect(screen.getByLabelText(/confirm new password/i)).toHaveAttribute("autocomplete", "new-password");
   });
 
   it("rejects mismatched passwords without calling the API", () => {

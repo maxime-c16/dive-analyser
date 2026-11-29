@@ -303,6 +303,7 @@ export default function AdminUsers({ currentUserId, onManage, initialQuery = '',
                 value={createPassword}
                 onChange={e => setCreatePassword(e.target.value)}
                 autoComplete="new-password"
+                data-bwignore="true"
                 minLength={10}
                 className={inputCls}
                 required
@@ -512,6 +513,7 @@ export default function AdminUsers({ currentUserId, onManage, initialQuery = '',
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
                   autoComplete="new-password"
+                  data-bwignore="true"
                   minLength={10}
                   className={inputCls}
                   required
