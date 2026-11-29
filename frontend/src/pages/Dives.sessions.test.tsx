@@ -85,10 +85,10 @@ it('content=dives hides the session bundles and reset restores the full feed',as
  expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
  expect(window.location.search).not.toContain('content=')
 })
-it('the content filter parks itself (disabled) in the aggregated views', { timeout: 20_000 }, async () => {
-  // Sessions have no code/progress representation: the aggregates keep
-  // rendering dive summaries and the select stands down until a feed view
-  // comes back (the review finding on the contradictory Séances filter).
+it('clears the content filter when entering the aggregated views', { timeout: 20_000 }, async () => {
+  // The review finding: a parked Séances select above dive summaries is a
+  // contradiction. Entering Codes clears the content param — the select
+  // stands down and the filter state matches the displayed results.
   window.history.replaceState(null, '', '/dives?scope=all&content=sessions&view=codes')
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/v1/dives/library/codes') {
@@ -99,14 +99,12 @@ it('the content filter parks itself (disabled) in the aggregated views', { timeo
     return { data: [{ id: 1, dive_code: '103B', height: '1m', dive_datetime: '2026-10-17T10:00:00', performance: 'G', performance_numeric: 3, platform_type: 'springboard' }] }
   })
   render(<BrowserRouter><Dives /></BrowserRouter>)
-  const select = await screen.findByRole('combobox', { name: 'Content type' }, { timeout: 10000 }).catch((error) => {
-    // eslint-disable-next-line no-console
-    console.log('NO COMBOBOX. Body:', document.body.textContent?.slice(0, 400))
-    throw error
-  })
-  expect(select).toBeDisabled()
-  // The dive aggregates still render under the parked filter.
+  const select = await screen.findByRole('combobox', { name: 'Content type' }, { timeout: 10000 })
+  // The param was cleared on entering the aggregated view: the select stands
+  // down on the neutral value while the dive summaries render.
+  expect(select).toHaveValue('')
   expect((await screen.findAllByText('103B', {}, { timeout: 10000 })).length).toBeGreaterThan(0)
+  expect(window.location.search).not.toContain('content=')
 })
 it('re-arms the content filter on the feed views', async () => {
   window.history.replaceState(null, '', '/dives?scope=all&content=sessions')

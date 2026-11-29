@@ -421,6 +421,15 @@ function DiveLibrary() {
     setSearchParams(next, { state: location.state, ...options, replace: options?.replace ?? true });
   };
 
+  // The content filter shapes the feed views only: entering the aggregated
+  // ones (Codes/Progress — dive summaries) clears it, so the filter state
+  // always matches what the view displays. An explicit ?content= deep link
+  // normalizes the same way.
+  useEffect(() => {
+    if (aggregated && contentType) update({ content: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aggregated, contentType]);
+
   useEffect(() => {
     let active = true;
     pageGeneration.current++;
