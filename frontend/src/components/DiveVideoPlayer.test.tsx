@@ -1022,6 +1022,37 @@ it('the first gesture after a muted fallback restores sound', async () => {
   }
 })
 
+it('the sound-restoration resume defers while a scroll gesture is active', async () => {
+  await seedPreviewNow('gesture-defer', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => Promise.reject(new DOMException('play() was blocked', 'NotAllowedError')))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="gesture-defer" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    await waitFor(() => expect(video.muted).toBe(true))
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    // The fallback start was blocked, so the clip sits paused: a scroll
+    // gesture opens before the restoring gesture lands.
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    fireEvent.scroll(document)
+    // The restoring gesture arrives mid-gesture: sound returns, but playback
+    // does not resume before the gesture is observed to end.
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(video.muted).toBe(false))
+    expect(playSpy).toHaveBeenCalledTimes(2)
+    // The gesture ends: the queued start flushes exactly once.
+    fireEvent(document, new Event('scrollend'))
+    await act(async () => {})
+    expect(playSpy).toHaveBeenCalledTimes(3)
+  } finally {
+    playSpy.mockRestore()
+  }
+})
+
 it('a manual unmute disarms gesture restoration', async () => {
   await seedPreviewNow('manual-unmute', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))

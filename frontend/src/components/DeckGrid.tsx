@@ -253,6 +253,10 @@ export default function DeckGrid({
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(finish);
+      // StrictMode replays this effect: the second setup sees an unchanged
+      // signature and returns early, so a cancelled first setup must settle
+      // instead of leaving the cards piled at their origin.
+      setPhase((current) => (current === "origin" ? "done" : current));
     };
     // The content signature (not the attempts identity) gates re-runs; the
     // scatter offsets are idempotent for unrelated re-renders.

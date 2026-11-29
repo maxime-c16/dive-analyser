@@ -799,13 +799,20 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       if (current && current.muted) {
         current.muted = false
         // A latched user pause wins over the sound restoration: unmute, but
-        // do not start playback behind the viewer's explicit pause.
+        // do not start playback behind the viewer's explicit pause. During an
+        // active scroll gesture the resume is queued for the gesture-end
+        // flush like every other programmatic start — a pointer or key event
+        // can begin a scroll before any scroll event is observed.
         if (current.paused && !current.ended && !userPausedRef.current) {
-          try {
-            const attempt = current.play()
-            if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
-          } catch {
-            /* leave the native affordance */
+          if (scrollGestureRef.current) {
+            pendingResumeRef.current = true
+          } else {
+            try {
+              const attempt = current.play()
+              if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {})
+            } catch {
+              /* leave the native affordance */
+            }
           }
         }
       }

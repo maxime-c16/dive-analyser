@@ -135,11 +135,16 @@ function DateGroupActions({ sessions, dives }: { sessions: SharedTrainingSession
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const downloadController = useRef<AbortController | null>(null);
   const clipGapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    mounted.current = false;
-    if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
-    if (clipGapTimer.current) clearTimeout(clipGapTimer.current);
-    downloadController.current?.abort();
+  useEffect(() => {
+    // StrictMode replays effects in development: restore liveness on setup,
+    // or the first cleanup's false would suppress feedback forever after.
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
+      if (clipGapTimer.current) clearTimeout(clipGapTimer.current);
+      downloadController.current?.abort();
+    };
   }, []);
   const flash = (state: 'copied' | 'error') => {
     if (!mounted.current) return;
