@@ -474,7 +474,7 @@ export default function ClipTriage() {
     framesVerifiedRef.current = false
     playbackUnverifiedSinceRef.current = null
     if (videoRetry > 0) setUnplayable(false)
-  }, [videoRetry])
+  }, [videoRetry, isMobile])
 
   // Sync draft whenever active clip changes
   const activeCandidateId = active?.id ?? null
@@ -563,7 +563,7 @@ export default function ClipTriage() {
       el.removeEventListener('waiting', onPauseOrBuffering)
       el.removeEventListener('stalled', onPauseOrBuffering)
     }
-  }, [draft?.trimmed_start_s, draft?.trimmed_end_s, speedIdx, videoRetry, activeCandidateId])
+  }, [draft?.trimmed_start_s, draft?.trimmed_end_s, speedIdx, videoRetry, activeCandidateId, isMobile])
 
   const triggerFlash = useCallback((tone: 'kept' | 'rejected' | 'skipped', label: string) => {
     if (flashTimer.current) window.clearTimeout(flashTimer.current)
@@ -1598,6 +1598,17 @@ export default function ClipTriage() {
                         </option>
                       ))}
                     </select>
+                    {sessionsHasMore && (
+                      <button
+                        type="button"
+                        className="app-input min-h-[40px] py-1.5 text-sm font-semibold text-app-accent"
+                        disabled={loadingMoreSessions}
+                        aria-label={t('clipTriage.loadMoreSessions')}
+                        onClick={() => void loadMoreSessions()}
+                      >
+                        + {t('clipTriage.loadMore')}
+                      </button>
+                    )}
                   </div>
                 )}
 

@@ -625,6 +625,17 @@ describe('ClipTriage fast workflow', () => {
       dispatchEvent: vi.fn(),
     }))
     try {
+      vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue({
+        ...sampleSummary,
+        sessions_has_more: true,
+        sessions_next_offset: 1,
+      })
+      const sessionsSpy = vi.spyOn(triageApi, 'listClipTriageSessions').mockResolvedValue({
+        items: [{ session_id: 99, date: '2026-11-10', title: 'Older session', pending: 3, incomplete: 0, extracting: 0, published: 0, rejected: 0 }],
+        total: 2,
+        has_more: false,
+        next_offset: null,
+      })
       const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(
         makeCandidate(10, 120, { diver_id: 1, triage_status: 'kept', extraction_status: 'queued' }),
       )
@@ -645,9 +656,11 @@ describe('ClipTriage fast workflow', () => {
       await user.click(trimBtn)
       expect(screen.getByRole('button', { name: /Reculer le début|Move clip start 1 second earlier/i })).toBeInTheDocument()
 
-      // Open ClipViewer-style slide-up Details sheet and verify code input is accessible
+      // Open ClipViewer-style slide-up Details sheet, verify session pagination control works, and close
       await user.click(screen.getByRole('button', { name: /Détails|Details/i }))
       expect(screen.getByRole('dialog')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: /Charger plus de séances|Load more sessions/i }))
+      await waitFor(() => expect(sessionsSpy).toHaveBeenCalled())
       await user.click(screen.getByRole('button', { name: /Fermer|Close/i }))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
