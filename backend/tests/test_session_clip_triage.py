@@ -2556,3 +2556,42 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     row = db.get(SessionClipCandidate, cand["id"])
     db.refresh(row)
     assert clip_previews.existing_preview(row) is None
+
+
+def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
+    from app.services import clip_previews
+
+    clip_previews._claims.clear()
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "JOB_SCAN_ROWS", 1)
+    monkeypatch.setattr(clip_previews, "JOB_SCAN_PAGES", 2)
+    api_client = TestClient(app)
+    api_client.post(
+        f"/api/v1/session-videos/{clip_env['video_id']}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "springboard",
+            "detector_version": "v1",
+            "candidates": [{"start_s": s, "end_s": s + 14.0} for s in (100.0, 200.0, 300.0)],
+        },
+    )
+    db = clip_env["db"]
+    cands = db.query(SessionClipCandidate).order_by(SessionClipCandidate.start_s).all()
+    # The first two (in triage order) already have previews.
+    for cand in cands[:2]:
+        path = clip_previews.preview_path(cand.id, cand.start_s, cand.end_s)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mp4")
+
+    # Poll 1 scans two rendered single-row pages; poll 2 continues and finds the third.
+    assert clip_previews.next_preview_jobs(db) == []
+    jobs = clip_previews.next_preview_jobs(db)
+    assert [j["candidate_id"] for j in jobs] == [cands[2].id]
+    # At the end the cursor wraps instead of stalling.
+    clip_previews._claims.clear()
+    path = clip_previews.preview_path(cands[2].id, cands[2].start_s, cands[2].end_s)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"mp4")
+    clip_previews.preview_path(cands[0].id, cands[0].start_s, cands[0].end_s).unlink()
+    found = clip_previews.next_preview_jobs(db) or clip_previews.next_preview_jobs(db)
+    assert [j["candidate_id"] for j in found] == [cands[0].id]

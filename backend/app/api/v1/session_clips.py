@@ -875,5 +875,6 @@ def get_clip_preview(
     db.rollback()
     if path is None:
         raise HTTPException(404, "Preview not found")
-    # The URL carries the window/version, so a changed window is a new URL.
-    return _serve_media_file(path, "video/mp4", request, cache_control="private, max-age=86400")
+    # no-cache: the browser may keep the bytes but must revalidate, so every
+    # play re-runs this authorization (nginx answers 304 when unchanged).
+    return _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")

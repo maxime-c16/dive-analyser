@@ -42,14 +42,18 @@ MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
 # best effort; a duplicate render is only wasted work, never a wrong file).
 JOB_CLAIM_TTL_S = 300
 MAX_JOBS_PER_POLL = 4
-# Pending candidates examined per job poll (file-existence checks only).
+# Pending candidates examined per page (file-existence checks only), and pages
+# per poll. A cursor carries the scan past already-rendered pages across polls
+# and wraps at the end, so a rendered head never starves later candidates.
 JOB_SCAN_ROWS = 200
+JOB_SCAN_PAGES = 5
 SOURCE_URL_TTL_S = 900
 STAGING_MAX_AGE_S = 3600
 CLEANUP_BATCH = 100
 
 _NAME_RE = re.compile(r"^(\d+)-(\d+)-(\d+)-v(\d+)\.mp4$")
 _claims: dict[int, float] = {}
+_scan_offset = 0
 _claims_lock = threading.Lock()
 
 
@@ -131,10 +135,11 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
     """Pending candidates without a preview, in triage order (newest recording first)."""
     from app.services import session_videos as sv_service
 
+    global _scan_offset
     limit = max(1, min(int(limit), MAX_JOBS_PER_POLL))
     if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) >= PREVIEW_DISK_BUDGET_BYTES:
         return []
-    rows = db.execute(
+    query = (
         select(
             SessionClipCandidate.id,
             SessionClipCandidate.start_s,
@@ -159,30 +164,41 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
             SessionClipCandidate.id.asc(),
         )
         .limit(JOB_SCAN_ROWS)
-    ).all()
-    db.rollback()  # no connection held while presigning
+    )
     now = time.time()
     jobs: list[dict[str, Any]] = []
-    for cid, start_s, end_s, bucket, key, etag, transfer in rows:
-        if len(jobs) >= limit:
-            break
-        if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
+    wrapped = _scan_offset == 0
+    for _ in range(JOB_SCAN_PAGES):
+        rows = db.execute(query.offset(_scan_offset)).all()
+        db.rollback()  # no connection held while presigning
+        if not rows:
+            if wrapped:
+                break
+            _scan_offset, wrapped = 0, True
             continue
-        try:
-            url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
-        except sv_service.SessionsStorageUnavailable:
-            _release(cid)
-            break
-        jobs.append(
-            {
-                "candidate_id": cid,
-                "start_s": start_s,
-                "end_s": end_s,
-                "color_transfer": transfer,
-                "source_etag": etag,
-                "source_url": url,
-            }
-        )
+        for cid, start_s, end_s, bucket, key, etag, transfer in rows:
+            if len(jobs) >= limit:
+                break
+            if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
+                continue
+            try:
+                url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
+            except sv_service.SessionsStorageUnavailable:
+                _release(cid)
+                return jobs
+            jobs.append(
+                {
+                    "candidate_id": cid,
+                    "start_s": start_s,
+                    "end_s": end_s,
+                    "color_transfer": transfer,
+                    "source_etag": etag,
+                    "source_url": url,
+                }
+            )
+        if jobs:
+            break  # stay on this page: it may still hold unrendered rows
+        _scan_offset += len(rows)
     return jobs
 
 
