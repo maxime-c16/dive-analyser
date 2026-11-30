@@ -1,6 +1,11 @@
 import { api } from './api'
 import { startBrowserDownload } from './clipDownloads'
 
+export type SessionDetectionStatus = {
+  status: 'idle' | 'queued' | 'running' | 'complete' | 'failed' | 'unsupported'
+  count: number | null
+}
+
 export type SessionVideoInfo = {
   id: number
   session_id: number | null
@@ -21,6 +26,7 @@ export type SessionVideoInfo = {
   animated_url?: string
   hidden?: boolean
   can_share: boolean
+  detection?: SessionDetectionStatus
 }
 
 export type SharedSessionVideo = SessionVideoInfo & SharedTrainingSession & {
@@ -36,6 +42,16 @@ export const sessionVideoPaths = (id: number) => ({
   report: `/api/v1/session-videos/${id}/playback-issues`,
   shares: `/api/v1/session-videos/${id}/shares`,
 })
+
+export async function startSessionDetection(id: number): Promise<SessionDetectionStatus> {
+  const { data } = await api.post<SessionDetectionStatus>(`/api/v1/session-videos/${id}/detection`)
+  return data
+}
+
+export async function getSessionDetection(id: number, signal: AbortSignal): Promise<SessionDetectionStatus> {
+  const { data } = await api.get<SessionDetectionStatus>(`/api/v1/session-videos/${id}/detection`, { signal })
+  return data
+}
 
 export class SessionDownloadBusy extends Error {
   readonly retryAfterMs: number

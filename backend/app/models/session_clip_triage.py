@@ -45,6 +45,31 @@ class SessionClipRun(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class SessionDetectionJob(Base):
+    """One idempotent native scan per immutable recording."""
+    __tablename__ = "session_detection_jobs"
+    __table_args__ = (
+        Index("ix_session_detection_queue", "status", "claim_until", "queued_at"),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'complete', 'unsupported', 'failed')",
+            name="ck_session_detection_status",
+        ),
+        {"info": _MIGRATION_ONLY},
+    )
+
+    session_video_id = Column(Integer, ForeignKey("session_videos.id", ondelete="CASCADE"), primary_key=True)
+    requested_by = Column(Integer, ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    source_etag = Column(String(80), nullable=False)
+    status = Column(String(16), nullable=False, default="queued")
+    attempts = Column(Integer, nullable=False, default=0)
+    queued_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    claim_until = Column(DateTime, nullable=True)
+    agent_id = Column(String(100), nullable=True)
+    claim_token = Column(String(36), nullable=True)
+    run_id = Column(Integer, ForeignKey("session_clip_runs.id", ondelete="SET NULL"), nullable=True)
+    proposal_count = Column(Integer, nullable=True)
+
+
 class SessionClipCandidate(Base):
     __tablename__ = "session_clip_candidates"
     __table_args__ = (

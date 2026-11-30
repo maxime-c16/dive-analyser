@@ -1,0 +1,8 @@
+{
+  "id": "session-dive-detection",
+  "date": "2026-11-30",
+  "title": "Detect dives in a full session recording",
+  "body": "When session detection is enabled, start a scan from your recording and review the proposed dives in Assignation. The detector adjusts to familiar camera views automatically.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

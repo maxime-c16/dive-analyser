@@ -36,7 +36,7 @@ def _curl_post(url: str, data: dict, api_key: str, timeout: float, ca_cert_path:
         "-X", "POST",
         "-H", "Content-Type: application/json",
         "-H", f"X-API-Key: {api_key}",
-        "-d", body_json,
+        "--data-binary", "@-",
         "-w", "\n%{http_code}",
         "--max-time", str(int(timeout)),
     ]
@@ -45,6 +45,7 @@ def _curl_post(url: str, data: dict, api_key: str, timeout: float, ca_cert_path:
     cmd.append(url)
     result = subprocess.run(
         cmd,
+        input=body_json,
         capture_output=True,
         text=True,
         timeout=timeout + 5,
@@ -1173,6 +1174,25 @@ class SyncClient:
         ok, data, error = _parse_response(status, body)
         if not ok:
             raise SyncHTTPError(f"clip cut complete failed: {status} {error}", status_code=status)
+        return data
+
+    async def session_detection_request(self, action: str, agent_id: str, **payload) -> dict:
+        if action == "lease":
+            path = action
+        else:
+            video_id = payload.pop("video_id")
+            path = f"{video_id}/{action}"
+        url = f"{self.server_config.url}/api/v1/media/session-detection/{path}"
+        status, body = await asyncio.to_thread(
+            _curl_post, url, {"agent_id": agent_id, **payload},
+            self.server_config.api_key or "", self.server_config.timeout_seconds or 30,
+            self.server_config.ca_cert_path,
+        )
+        if action == "lease" and status == 404:
+            return {}
+        ok, data, _ = _parse_response(status, body)
+        if not ok:
+            raise SyncHTTPError(f"session detection {action} failed (HTTP {status})", status_code=status)
         return data
 
     async def next_clip_preview_jobs(self, agent_id: str, limit: int = 1) -> List[Dict[str, Any]]:
