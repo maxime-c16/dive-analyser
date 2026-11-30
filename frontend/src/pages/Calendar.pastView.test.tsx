@@ -81,11 +81,11 @@ it('names the empty past window even when upcoming sessions are non-empty', asyn
 
 it('handles a failed past window: retries and no empty claim until real data', async () => {
   const user = userEvent.setup()
-  // Only the 90-day past window fails on its first call; the retried call
+  // Only the 92-day past window fails on its first call; the retried call
   // answers with a real (empty) array.
   let pastFails = true
-  vi.mocked(calendarApi.occurrences).mockImplementation(async (from: string) => {
-    if (new Date(from).getTime() <= Date.now() - 30 * 86_400_000) {
+  vi.mocked(calendarApi.occurrences).mockImplementation(async (from: string, to: string) => {
+    if (Date.parse(to) - Date.parse(from) === 92 * 86_400_000) {
       if (pastFails) { pastFails = false; throw new Error('down') }
       return []
     }
