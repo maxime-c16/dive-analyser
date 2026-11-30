@@ -1,4 +1,5 @@
 import { api } from './api'
+import { clearLibraryCache } from './libraryCache'
 
 export type ClipTriageSessionCounts = {
   pending: number
@@ -42,6 +43,8 @@ export type TriageDiver = {
   suggested: boolean
 }
 
+export type ClipApparatus = 'springboard' | 'platform'
+
 export type ClipCandidate = {
   id: number
   session_video_id: number
@@ -78,8 +81,11 @@ export type ClipCandidate = {
   skipped_at: string | null
   diver_id: number | null
   diver_name: string | null
+  sync_partner_id?: number | null
+  sync_partner_name?: string | null
   dive_code: string | null
   height: string | null
+  platform_type?: ClipApparatus | null
   performance: string | null
   phase1_performance: string | null
   phase2_performance: string | null
@@ -91,6 +97,7 @@ export type ClipCandidate = {
   extraction_error: string | null
   cut_revision: number
   dive_id: number | null
+  can_edit_published_details?: boolean
   published_at: string | null
   updated_at: string | null
 }
@@ -112,6 +119,7 @@ export type ClipRunInfo = {
 }
 
 export type CandidatePatch = {
+  published_dive_id?: number
   triage_status?: 'pending' | 'kept' | 'rejected'
   reject_reason?: 'false_positive' | 'duplicate' | 'incomplete' | 'other'
   skip?: boolean
@@ -119,8 +127,11 @@ export type CandidatePatch = {
   trimmed_start_s?: number | null
   trimmed_end_s?: number | null
   diver_id?: number | null
+  sync_partner_id?: number | null
+  additional_diver_ids?: number[]
   dive_code?: string | null
   height?: string | null
+  platform_type?: ClipApparatus | null
   performance?: string | null
   phase1_performance?: string | null
   phase2_performance?: string | null
@@ -155,6 +166,9 @@ export async function listClipTriageCandidates(
     tab?: 'pending' | 'incomplete' | 'recent' | 'all'
     session_id?: number | null
     session_video_id?: number | null
+    diver_id?: number | null
+    chronological?: boolean
+    group_by_diver?: boolean
     limit?: number
     offset?: number
     exclude_ids?: number[]
@@ -174,6 +188,9 @@ export async function listClipTriageCandidates(
   if (params.tab) clean.tab = params.tab
   if (params.session_id != null) clean.session_id = params.session_id
   if (params.session_video_id != null) clean.session_video_id = params.session_video_id
+  if (params.diver_id != null) clean.diver_id = params.diver_id
+  if (params.chronological) clean.chronological = 'true'
+  if (params.group_by_diver) clean.group_by_diver = 'true'
   if (params.limit != null) clean.limit = params.limit
   if (params.cursor) {
     clean.cursor = params.cursor
@@ -210,6 +227,11 @@ export async function listClipTriageDivers(
   return data
 }
 
+export async function createClipTriageDiver(displayName: string): Promise<TriageDiver> {
+  const { data } = await api.post<TriageDiver>('/api/v1/clip-triage/divers', { display_name: displayName })
+  return data
+}
+
 export async function getClipTriageCandidate(
   candidateId: number,
   signal?: AbortSignal,
@@ -223,6 +245,7 @@ export async function patchClipCandidate(
   patch: CandidatePatch,
 ): Promise<ClipCandidate> {
   const { data } = await api.patch<ClipCandidate>(`/api/v1/clip-triage/candidates/${candidateId}`, patch)
+  if (patch.published_dive_id != null) clearLibraryCache()
   return data
 }
 

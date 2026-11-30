@@ -1,19 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
-  ChevronUp,
   Download,
+  ListFilter,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
   Scissors,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Undo2,
   Volume2,
   VolumeX,
@@ -22,20 +23,22 @@ import {
 } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
 import { MobileShellActions } from '../navigation/mobileShellActions'
-import { useBottomAction } from '../navigation/useMobileNavigation'
+import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavigation'
 import { framesRendered } from '../components/session-video/playability'
+import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
+import { useAuth } from '../contexts/AuthContext'
 import {
   downloadVideoGroundTruth,
   formatClipTime,
   getClipTriageCandidate,
   getClipTriageSummary,
   listClipTriageCandidates,
-  listClipTriageDivers,
   listClipTriageSessions,
   patchClipCandidate,
   retryClipExtraction,
   type CandidatePatch,
   type ClipCandidate,
+  type ClipApparatus,
   type ClipTriageSessionSummary,
   type ClipTriageSummary,
   type TriageDiver,
@@ -46,11 +49,14 @@ import { scoreNumber } from '../components/evaluation/scoreFormatting'
 import './ClipTriage.css'
 
 const HEIGHTS = ['1m', '3m', '5m', '7.5m', '10m'] as const
+const APPARATUSES = ['springboard', 'platform'] as const
+const MAX_ASSIGNED_DIVERS = 8
 const LETTERS = ['F', 'B', 'M', 'G', 'P'] as const
 const SPEEDS = [1, 0.5, 1.5] as const
-const CODE_RE = /^(?:[1-5][0-9]{2,3}|6[0-9]{2})[ABCD]$/
+const CODE_RE = /^(?:0[0-9]{2,3}|[1-4][01][0-9]{1,2}|5[1-4][0-9]{1,2}|6[0-5][0-9]{1,2})[ABCD]$/
 const MAX_VIDEO_RETRIES = 3
 const MAX_CLIP_SPAN_S = 60
+const MOBILE_PHASE_CONFIRMATION_MS = 500
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
 
 function useIsMobileTriage(): boolean {
@@ -74,13 +80,17 @@ type UndoEntry = {
   candidate: ClipCandidate
   label: string
   previousTab: TabKey
+  visibleTab?: TabKey
   originGen: number
 }
 
 type Draft = {
   diver_id: number | null
+  other_diver_ids: number[]
+  assignment_mode: 'solo' | 'multiple' | 'synchro'
   dive_code: string
   height: string
+  platform_type: ClipApparatus | null
   phased: boolean
   performance: string | null
   phase1: string | null
@@ -91,18 +101,18 @@ type Draft = {
   trimmed_end_s: number
 }
 
-/** Mobile fast review loops this many seconds either side of the detector's timestamp. */
-const FOCUS_HALF_S = 1
+const ASSIGNMENT_LOOP_HALF_S = 1
+const DETAILS_LOOP_HALF_S = 2
 
-/** Playback loop: ±FOCUS_HALF_S around the detection when focused, else the whole (trimmed) clip. */
+/** Focused playback stays within the trim bounds. A half-width of zero plays the full clip. */
 function playbackWindow(
   detection: number | null | undefined,
   start: number,
   end: number,
-  focus: boolean,
+  halfSeconds: number,
 ): { start: number; end: number } {
-  if (focus && detection != null && detection >= start && detection <= end) {
-    return { start: Math.max(start, detection - FOCUS_HALF_S), end: Math.min(end, detection + FOCUS_HALF_S) }
+  if (halfSeconds > 0 && detection != null && detection >= start && detection <= end) {
+    return { start: Math.max(start, detection - halfSeconds), end: Math.min(end, detection + halfSeconds) }
   }
   return { start, end }
 }
@@ -111,8 +121,11 @@ function draftFromCandidate(c: ClipCandidate): Draft {
   const phased = Boolean(c.phase1_performance && c.phase2_performance)
   return {
     diver_id: c.diver_id,
+    other_diver_ids: c.sync_partner_id != null ? [c.sync_partner_id] : [],
+    assignment_mode: c.sync_partner_id != null ? 'synchro' : 'solo',
     dive_code: c.dive_code ?? '',
     height: c.height ?? '',
+    platform_type: c.platform_type ?? (c.height ? (c.height === '1m' || c.height === '3m' ? 'springboard' : 'platform') : null),
     phased,
     performance: c.performance ?? null,
     phase1: c.phase1_performance ?? null,
@@ -122,6 +135,28 @@ function draftFromCandidate(c: ClipCandidate): Draft {
     trimmed_start_s: c.effective_start_s,
     trimmed_end_s: c.effective_end_s,
   }
+}
+
+function detailChanges(draft: Draft, code: string, original?: ClipCandidate): CandidatePatch {
+  const patch: CandidatePatch = {}
+  if (!original || code !== original.dive_code) patch.dive_code = code || null
+  if (!original || draft.height !== original.height || draft.platform_type !== original.platform_type) {
+    patch.height = draft.height || null
+    patch.platform_type = draft.platform_type
+  }
+  const notes = draft.notes.trim() || null
+  if (!original || notes !== original.notes) patch.notes = notes
+  if (draft.phased && draft.phase1 && draft.phase2) {
+    if (!original || draft.phase1 !== original.phase1_performance || draft.phase2 !== original.phase2_performance) {
+      patch.phase1_performance = draft.phase1
+      patch.phase2_performance = draft.phase2
+    }
+  } else if (!draft.phased && (!original || original.phase1_performance || original.phase2_performance || draft.performance !== original.performance)) {
+    patch.performance = draft.performance
+    patch.phase1_performance = null
+    patch.phase2_performance = null
+  }
+  return patch
 }
 
 function hapticPulse(ms = 12) {
@@ -199,13 +234,51 @@ function withRetryParam(url: string, retry: number): string {
   return `${url}${sep}r=${retry}`
 }
 
+type RecentCode = { code: string; diverIds: number[] }
+type TriageRecents = { divers: TriageDiver[]; codes: RecentCode[] }
+
+function readRecents(storageKey: string | null): TriageRecents {
+  try {
+    if (storageKey) {
+      const stored = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+      if (Array.isArray(stored?.divers) && Array.isArray(stored?.codes)) return stored
+    }
+  } catch {
+    // Triage remains usable when browser storage is unavailable.
+  }
+  return { divers: [], codes: [] }
+}
+
 export default function ClipTriage() {
+  const { user } = useAuth()
+  const scope = user?.is_admin ? 'admin' : user?.divers
+    .filter((item) => item.access_kind === 'OWNER').map((item) => item.diver_id).sort().join(',')
+  const recentsKey = user ? `clip-triage-recents:${user.user_id}:${scope}` : null
+  return <ClipTriageWorkspace key={recentsKey ?? 'anonymous'} recentsKey={recentsKey} canCreateDiver={Boolean(user?.is_admin)} />
+}
+
+function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: string | null; canCreateDiver: boolean }) {
   const { t, i18n } = useTranslation()
   const [search, setSearch] = useSearchParams()
   const rawTab = search.get('tab')
   const tab: TabKey = rawTab === 'incomplete' || rawTab === 'recent' ? rawTab : 'pending'
   const sessionFilter = search.get('session') ? Number(search.get('session')) : null
   const requestedClipId = search.get('clip') ? Number(search.get('clip')) : null
+  const editingRecent = tab === 'recent' && requestedClipId != null
+  const editingDetails = tab === 'incomplete' || editingRecent
+  const diverFilter = tab === 'incomplete' ? Number(search.get('diver')) || null : null
+  const chronological = tab === 'incomplete'
+  const grouping = search.get('order') === 'chronological' ? 'chronological' : 'diver'
+  const groupByDiver = chronological && grouping === 'diver'
+  const queueScope = [tab, sessionFilter, requestedClipId, diverFilter, grouping].join(':')
+  const [recents, setRecents] = useState(() => readRecents(recentsKey))
+  useEffect(() => {
+    try {
+      if (recentsKey) localStorage.setItem(recentsKey, JSON.stringify(recents))
+    } catch {
+      // Recents still work for this visit.
+    }
+  }, [recents, recentsKey])
 
   const [summary, setSummary] = useState<ClipTriageSummary | null>(null)
   const [sessionsList, setSessionsList] = useState<ClipTriageSessionSummary[]>([])
@@ -217,28 +290,37 @@ export default function ClipTriage() {
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [divers, setDivers] = useState<TriageDiver[]>([])
-  const [diversHasMore, setDiversHasMore] = useState(false)
-  const [diverSearch, setDiverSearch] = useState('')
-  const [searchedDivers, setSearchedDivers] = useState<TriageDiver[] | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadedQueueScope, setLoadedQueueScope] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   // Active clip in the fast triage stage (index 0 for pending, or selected clip in incomplete)
   const [activeId, setActiveId] = useState<number | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [draftState, setDraft] = useState<Draft | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [expressMode, setExpressMode] = useState(false)
-  const [detailsOpenMobile, setDetailsOpenMobile] = useState(false)
-  const [mobileTrimOpen, setMobileTrimOpen] = useState(false)
-  const [mobileSheetOpen, setMobileSheetOpen] = useState(false)
-  const [showAllDivers, setShowAllDivers] = useState(false)
+  const [trimOpen, setTrimOpen] = useState(false)
+  const [expandedPlayer, setExpandedPlayer] = useState(false)
+  const [reviewPanelOpen, setReviewPanelOpen] = useState(false)
+  const [mobileRatingPhase, setMobileRatingPhase] = useState<1 | 2>(1)
+  const mobilePhaseAdvanceTimer = useRef<number>()
+  const codeInputRef = useRef<HTMLInputElement>(null)
+  const noteInputRef = useRef<HTMLTextAreaElement>(null)
+  const codeErrorId = useId()
+  const [showDiverSearch, setShowDiverSearch] = useState(false)
+  const [showDiverFilter, setShowDiverFilter] = useState(false)
+  const [filterDiver, setFilterDiver] = useState<TriageDiver | null>(null)
   const isMobile = useIsMobileTriage()
   const [triagedThisSession, setTriagedThisSession] = useState(0)
   const [flash, setFlash] = useState<{ tone: 'kept' | 'rejected' | 'skipped'; label: string } | null>(null)
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null)
+  const [pendingQueueActions, setPendingQueueActions] = useState(0)
 
   // Looping segment player state (reuses one <video> across clips of the same session video)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const mobileDockRef = useRef<HTMLDivElement | null>(null)
+  const reviewControlsRef = useRef<HTMLDivElement>(null)
+  const diverStripRef = useRef<HTMLDivElement | null>(null)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(true)
   const [speedIdx, setSpeedIdx] = useState(0)
@@ -255,6 +337,8 @@ export default function ClipTriage() {
   const pendingPatchesRef = useRef<Map<number, CandidatePatch>>(new Map())
   const candidateChainsRef = useRef<Map<number, Promise<unknown>>>(new Map())
   const inFlightRemovedRef = useRef<Set<number>>(new Set())
+  const automaticTabRef = useRef<TabKey | null>(null)
+  const navigationIntent = useRef(0)
   const trimDirtyRef = useRef<Set<number>>(new Set())
   const itemsRef = useRef<ClipCandidate[]>([])
   const draftRef = useRef<Draft | null>(null)
@@ -266,7 +350,6 @@ export default function ClipTriage() {
   const tabRef = useRef<TabKey>(tab)
 
   itemsRef.current = items
-  draftRef.current = draft
   tabRef.current = tab
 
   const active = useMemo(() => {
@@ -275,15 +358,18 @@ export default function ClipTriage() {
       const found = items.find((item) => item.id === activeId)
       if (found) return found
     }
-    return tab === 'pending' ? items[0] : null
+    return tab === 'recent' ? null : items[0]
   }, [items, activeId, tab])
 
   activeIdRef.current = active?.id ?? null
+  const editingPublished = editingRecent && active?.dive_id != null
 
   // The draft trails `active` by one render after a clip switch; only trust it
   // once it belongs to the active clip, else the source would flip twice.
   const draftOwnerRef = useRef<number | null>(null)
-  const ownDraft = draft && draftOwnerRef.current === active?.id ? draft : null
+  const ownDraft = draftState && draftOwnerRef.current === active?.id ? draftState : null
+  const draft = ownDraft ?? (active ? draftFromCandidate(active) : null)
+  draftRef.current = draft
   const source = active
     ? playbackSource(
         active,
@@ -382,14 +468,31 @@ export default function ClipTriage() {
     setUndoEntry(null)
   }, [])
 
+  const setQueueActionPending = useCallback((id: number, pending: boolean) => {
+    const actions = inFlightRemovedRef.current
+    if (pending) {
+      actions.add(id)
+      setError('')
+    } else {
+      actions.delete(id)
+    }
+    if (mountedRef.current) setPendingQueueActions((count) => count + (pending ? 1 : -1))
+  }, [])
+
   const loadQueue = useCallback(async (signal?: AbortSignal) => {
     const gen = ++generation.current
     loadMoreControllerRef.current?.abort()
     loadMoreControllerRef.current = null
     loadingMoreRef.current = false
     setLoadingMore(false)
-    clearUndo()
+    if (automaticTabRef.current === tab) {
+      setUndoEntry((entry) => entry ? { ...entry, visibleTab: tab, originGen: gen } : null)
+    } else {
+      clearUndo()
+    }
+    automaticTabRef.current = null
     setLoading(true)
+    setLoadedQueueScope(null)
     setItems([])
     setActiveId(null)
     setDraft(null)
@@ -399,14 +502,23 @@ export default function ClipTriage() {
     try {
       const [sum, list] = await Promise.all([
         getClipTriageSummary(signal),
-        listClipTriageCandidates({ tab, session_id: sessionFilter, limit: 50 }, signal),
+        listClipTriageCandidates({ tab, session_id: sessionFilter, diver_id: diverFilter, chronological, group_by_diver: groupByDiver, limit: 50 }, signal),
       ])
       if (signal?.aborted || gen !== generation.current) return
-      let nextItems = list.items
-      let initialActive: number | null = null
-      if (tab === 'pending' && nextItems.length > 0) {
-        initialActive = nextItems[0].id
-      } else if (tab === 'incomplete' && requestedClipId != null) {
+      let nextItems = tab === 'pending' ? list.items.filter((item) => !item.skipped_at) : list.items
+      let initialActive = tab === 'recent' ? null : nextItems[0]?.id ?? null
+      if (editingRecent) {
+        const direct = await getClipTriageCandidate(requestedClipId, signal)
+        if (signal?.aborted || gen !== generation.current) return
+        if (direct.triage_status !== 'kept' || direct.diver_id == null
+          || (sessionFilter != null && direct.session_id !== sessionFilter)
+          || (direct.dive_id != null && !direct.can_edit_published_details)) {
+          setError(t('clipTriage.editUnavailable'))
+          return
+        }
+        nextItems = [direct]
+        initialActive = direct.id
+      } else if (requestedClipId != null && diverFilter == null) {
         const match = nextItems.find((it) => it.id === requestedClipId)
         if (match) {
           initialActive = match.id
@@ -415,12 +527,15 @@ export default function ClipTriage() {
           try {
             const direct = await getClipTriageCandidate(requestedClipId, signal)
             if (signal?.aborted || gen !== generation.current) return
-            if (direct.dive_id == null && direct.triage_status === 'kept') {
+            const belongs = tab === 'pending'
+              ? direct.triage_status === 'pending' && !direct.skipped_at
+              : direct.dive_id == null && direct.triage_status === 'kept' && direct.diver_id != null
+            if (belongs && (sessionFilter == null || direct.session_id === sessionFilter)) {
               nextItems = [direct, ...nextItems]
               initialActive = direct.id
             }
           } catch {
-            // Unavailable/already published -> fall back cleanly to incomplete list.
+            // Continue with the first playable clip if the requested clip is unavailable.
           }
         }
       }
@@ -434,19 +549,18 @@ export default function ClipTriage() {
       setSessionsHasMore(Boolean(sum.sessions_has_more))
       setSessionsNextOffset(sum.sessions_next_offset ?? null)
       setItems(nextItems)
-      setHasMore(Boolean(list.has_more && list.next_cursor))
+      setHasMore(!editingRecent && Boolean(list.has_more && list.next_cursor))
       setNextCursor(list.next_cursor ?? null)
       setDivers(list.divers)
-      setDiversHasMore(Boolean(list.divers_has_more))
-      setSearchedDivers(null)
       setActiveId(initialActive)
+      setLoadedQueueScope(queueScope)
     } catch (err) {
       if (signal?.aborted || (err as { name?: string })?.name === 'AbortError') return
-      setError(t('clipTriage.loadError'))
+      if (gen === generation.current) setError(t(editingRecent ? 'clipTriage.editUnavailable' : 'clipTriage.loadError'))
     } finally {
       if (!signal?.aborted && gen === generation.current) setLoading(false)
     }
-  }, [tab, sessionFilter, requestedClipId, clearUndo, t])
+  }, [tab, sessionFilter, requestedClipId, editingRecent, diverFilter, chronological, groupByDiver, queueScope, clearUndo, t])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -468,12 +582,15 @@ export default function ClipTriage() {
       const collected: ClipCandidate[] = []
       const seen = new Set([...itemsRef.current.map((it) => it.id), ...inFlightRemovedRef.current])
 
-      // Advance keyset cursor cleanly; bound multi-hop skips if pending tail repeats locally skipped items.
+      // Advance across empty pages while retaining a bound on duplicate-page requests.
       for (let hop = 0; hop < 5 && cur; hop += 1) {
         const list = await listClipTriageCandidates(
           {
             tab,
             session_id: sessionFilter,
+            diver_id: diverFilter,
+            chronological,
+            group_by_diver: groupByDiver,
             limit: 50,
             cursor: cur,
           },
@@ -481,7 +598,7 @@ export default function ClipTriage() {
         )
         if (!mountedRef.current || controller.signal.aborted || gen !== generation.current) return
         for (const it of list.items) {
-          if (!seen.has(it.id)) {
+          if (!seen.has(it.id) && (tab !== 'pending' || !it.skipped_at)) {
             seen.add(it.id)
             collected.push(it)
           }
@@ -497,12 +614,6 @@ export default function ClipTriage() {
         setItems((prev) => {
           const prevSeen = new Set([...prev.map((it) => it.id), ...inFlightRemovedRef.current])
           const fresh = collected.filter((it) => !prevSeen.has(it.id))
-          if (tab === 'pending') {
-            // Place newly fetched unskipped clips ahead of locally skipped items at the tail.
-            const unskipped = prev.filter((it) => !it.skipped_at)
-            const skipped = prev.filter((it) => Boolean(it.skipped_at))
-            return [...unskipped, ...fresh, ...skipped]
-          }
           return [...prev, ...fresh]
         })
       }
@@ -520,18 +631,14 @@ export default function ClipTriage() {
         if (mountedRef.current) setLoadingMore(false)
       }
     }
-  }, [hasMore, nextCursor, tab, sessionFilter, t])
+  }, [hasMore, nextCursor, tab, sessionFilter, diverFilter, chronological, groupByDiver, t])
 
-  // Auto-fetch next page in pending mode when unskipped items drop to <= 5 (even if user Skips!)
-  const unskippedPendingCount = useMemo(
-    () => (tab === 'pending' ? items.filter((it) => !it.skipped_at).length : items.length),
-    [tab, items],
-  )
+  // Keep the next page ready as either review queue approaches its end.
   useEffect(() => {
-    if (tab === 'pending' && !loading && hasMore && unskippedPendingCount <= 5) {
+    if (tab !== 'recent' && !loading && hasMore && items.length <= 5) {
       void loadMoreItems()
     }
-  }, [tab, loading, hasMore, unskippedPendingCount, loadMoreItems])
+  }, [tab, loading, hasMore, items.length, loadMoreItems])
 
   // Reset playability tracking whenever the underlying SessionVideo changes.
   // We rely on real <video> events (rendered frames + error retries) rather than
@@ -552,10 +659,10 @@ export default function ClipTriage() {
     if (videoRetry > 0) setUnplayable(false)
   }, [videoRetry, isMobile])
 
-  // Mobile review loops around the detection; opening the trim panel shows the whole clip.
-  const focusPlayback = isMobile && !mobileTrimOpen
+  const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : isMobile ? ASSIGNMENT_LOOP_HALF_S : 0
+  const loopHalf = trimOpen || expandedPlayer ? 0 : defaultLoopHalf
   const loop = draft
-    ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, focusPlayback)
+    ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, loopHalf)
     : null
   const loopStart = loop?.start ?? null
   const loopEnd = loop?.end ?? null
@@ -563,6 +670,13 @@ export default function ClipTriage() {
   // Sync draft whenever active clip changes
   const activeCandidateId = active?.id ?? null
   useEffect(() => {
+    setShowDiverSearch(false)
+    setTrimOpen(false)
+    setExpandedPlayer(false)
+    setReviewPanelOpen(false)
+    setMobileRatingPhase(active?.phase1_performance && !active.phase2_performance ? 2 : 1)
+    if (mobileDockRef.current) mobileDockRef.current.scrollTop = 0
+    if (diverStripRef.current) diverStripRef.current.scrollLeft = 0
     if (!active) {
       setDraft(null)
       setSaveState('idle')
@@ -575,7 +689,7 @@ export default function ClipTriage() {
       active.detection_s,
       active.effective_start_s,
       active.effective_end_s,
-      focusPlayback,
+      defaultLoopHalf,
     ).start
     setCurrentTime(initial)
     // Seamless same-video Range seek without destroying <video>
@@ -595,6 +709,11 @@ export default function ClipTriage() {
     // Wait long enough for frames before calling it unplayable, but stay inside short focus loops.
     const verifyAfter = Math.min(1.5, (end - start) / 3)
     el.playbackRate = SPEEDS[speedIdx]
+    const sourceTime = el.currentTime + offsetRef.current
+    if (el.readyState >= 1 && (sourceTime < start - 0.05 || sourceTime >= end)) {
+      el.currentTime = Math.max(0, start - offsetRef.current)
+      setCurrentTime(start)
+    }
     const syncFrameHealth = () => {
       if (framesRendered(el)) {
         framesVerifiedRef.current = true
@@ -680,14 +799,15 @@ export default function ClipTriage() {
 
   const updateDraft = useCallback((partial: Partial<Draft>, immediatePatch?: CandidatePatch) => {
     const currentActive = active
+    if (!currentActive || inFlightRemovedRef.current.has(currentActive.id)) return
     setDraft((prev) => (prev ? { ...prev, ...partial } : prev))
-    if (currentActive && immediatePatch) {
+    if (immediatePatch && !editingRecent) {
       scheduleAutosave(currentActive.id, immediatePatch)
     }
-  }, [active, scheduleAutosave])
+  }, [active, editingRecent, scheduleAutosave])
 
   const nudgeBound = useCallback((edge: 'start' | 'end', delta: number) => {
-    if (!active || !draft) return
+    if (!active || !draft || editingPublished || inFlightRemovedRef.current.has(active.id)) return
     const maxDur = active.video_duration_seconds ?? draft.trimmed_end_s + 30
     let nextStart = draft.trimmed_start_s
     let nextEnd = draft.trimmed_end_s
@@ -699,14 +819,14 @@ export default function ClipTriage() {
       nextEnd = Math.min(maxEnd, Math.max(nextStart + 1, Math.round((nextEnd + delta) * 10) / 10))
     }
     if (nextStart === draft.trimmed_start_s && nextEnd === draft.trimmed_end_s) return
-    trimDirtyRef.current.add(active.id)
+    if (!editingRecent) trimDirtyRef.current.add(active.id)
     setDraft({ ...draft, trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
     if (videoRef.current && videoRef.current.readyState >= 1) {
       const target = edge === 'start' ? nextStart : Math.max(nextStart, nextEnd - 1.2)
       videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
     }
-    scheduleAutosave(active.id, { trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
-  }, [active, draft, scheduleAutosave])
+    if (!editingRecent) scheduleAutosave(active.id, { trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
+  }, [active, draft, editingRecent, editingPublished, scheduleAutosave])
 
   const setUndo = useCallback((entry: UndoEntry) => {
     if (undoTimer.current) window.clearTimeout(undoTimer.current)
@@ -714,15 +834,29 @@ export default function ClipTriage() {
     undoTimer.current = window.setTimeout(() => setUndoEntry(null), 6500)
   }, [])
 
-  const selectedDiverObj = useMemo(
-    () => (draft?.diver_id != null ? divers.find((d) => d.id === draft.diver_id) ?? null : null),
-    [divers, draft?.diver_id],
-  )
-
+  const roster = useMemo(() => Array.from(new Map(
+    [...recents.divers, ...divers].map((diver) => [diver.id, diver]),
+  ).values()), [recents.divers, divers])
+  const quickOrder = useRef<{ clipId: number | null; ids: number[] }>({ clipId: null, ids: [] })
+  if (quickOrder.current.clipId !== activeCandidateId || !quickOrder.current.ids.length) {
+    quickOrder.current = { clipId: activeCandidateId, ids: roster.slice(0, 6).map((diver) => diver.id) }
+  }
+  const quickDivers = quickOrder.current.ids
+    .map((id) => roster.find((diver) => diver.id === id))
+    .filter((diver): diver is TriageDiver => diver !== undefined)
+  const selectedDiverObj = roster.find((diver) => diver.id === draft?.diver_id)
   const codeClean = (draft?.dive_code ?? '').trim().toUpperCase()
   const codeValid = CODE_RE.test(codeClean)
   const hasRating = draft ? (draft.phased ? Boolean(draft.phase1 && draft.phase2) : Boolean(draft.performance)) : false
-  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft?.height && hasRating)
+  const canAssign = draft?.diver_id != null && (draft.assignment_mode === 'solo' || draft.other_diver_ids.length > 0)
+  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && hasRating)
+
+  const rememberDiver = useCallback((diver: TriageDiver) => {
+    setRecents((previous) => ({
+      ...previous,
+      divers: [diver, ...previous.divers.filter((recent) => recent.id !== diver.id)].slice(0, 12),
+    }))
+  }, [])
 
   const refreshSummary = useCallback(() => {
     void getClipTriageSummary().then((s) => {
@@ -730,95 +864,175 @@ export default function ClipTriage() {
     }).catch(() => {})
   }, [])
 
-  const commitKeep = useCallback(async (overrideDiverId?: number) => {
-    if (!active || !draft) return
-    const diverId = overrideDiverId ?? draft.diver_id
-    if (diverId == null) return
+  const closeRecentEdit = useCallback(() => {
+    setSearch((previous) => {
+      const next = new URLSearchParams(previous)
+      next.delete('clip')
+      return next
+    }, { replace: true })
+  }, [setSearch])
+
+  const commitKeep = useCallback(async (overrideDiver?: TriageDiver) => {
+    if (!active || !draft || draftOwnerRef.current !== active.id || inFlightRemovedRef.current.has(active.id)) return
+    const diverId = overrideDiver?.id ?? draft.diver_id
+    if (diverId == null || (!overrideDiver && !canAssign)) return
+    if (editingDetails && codeClean && !codeValid) {
+      codeInputRef.current?.focus()
+      return
+    }
+    const publishedDiveId = editingRecent ? active.dive_id : null
+    if (publishedDiveId != null && !isCompleteDraft) return
 
     clearCandidateTimer(active.id)
     const buffered = pendingPatchesRef.current.get(active.id) ?? {}
     pendingPatchesRef.current.delete(active.id)
 
-    const diverName = divers.find((d) => d.id === diverId)?.display_name ?? ''
-    const complete = Boolean(diverId && codeValid && draft.height && hasRating)
-    const patch: CandidatePatch = {
-      ...buffered,
-      triage_status: 'kept',
-      diver_id: diverId,
-      notes: draft.notes.trim() || null,
-      visibility: draft.visibility,
+    const diverName = overrideDiver?.display_name ?? selectedDiverObj?.display_name ?? active.diver_name ?? ''
+    const complete = editingDetails && isCompleteDraft
+    const groupAssignment = tab === 'pending' && draft.assignment_mode === 'multiple'
+    const patch: CandidatePatch = publishedDiveId == null
+      ? { ...buffered, triage_status: 'kept' }
+      : { published_dive_id: publishedDiveId }
+    if (tab === 'pending') {
+      patch.diver_id = diverId
+      patch.sync_partner_id = draft.assignment_mode === 'synchro' ? draft.other_diver_ids[0] : null
+      if (groupAssignment) patch.additional_diver_ids = draft.other_diver_ids
+      patch.confirm_publish = false
+    } else {
+      Object.assign(patch, detailChanges(draft, codeClean, publishedDiveId == null ? undefined : active))
+      if (publishedDiveId == null) {
+        patch.visibility = draft.visibility
+        patch.confirm_publish = complete && (!editingRecent || active.publish_requested)
+      }
     }
-    if (trimDirtyRef.current.has(active.id)) {
+    const recentTrimChanged = editingRecent && (
+      draft.trimmed_start_s !== active.effective_start_s || draft.trimmed_end_s !== active.effective_end_s
+    )
+    if (publishedDiveId == null && (trimDirtyRef.current.has(active.id) || recentTrimChanged)) {
       patch.trimmed_start_s = draft.trimmed_start_s
       patch.trimmed_end_s = draft.trimmed_end_s
       trimDirtyRef.current.delete(active.id)
     }
-    if (codeValid) patch.dive_code = codeClean
-    else if (draft.dive_code.trim() === '') patch.dive_code = null
-    if (draft.height) patch.height = draft.height
-    if (draft.phased && draft.phase1 && draft.phase2) {
-      patch.phase1_performance = draft.phase1
-      patch.phase2_performance = draft.phase2
-    } else if (!draft.phased) {
-      patch.performance = draft.performance
-      if (active.phase1_performance || active.phase2_performance) {
-        patch.phase1_performance = null
-        patch.phase2_performance = null
-      }
-    }
-    if (complete) {
-      patch.confirm_publish = true
+    if (publishedDiveId != null && Object.keys(patch).length === 1) {
+      closeRecentEdit()
+      return
     }
 
     const snapshot = active
     const opGen = generation.current
-    const publishesImmediately = Boolean(complete && snapshot.extraction_status === 'ready')
-    const remaining = itemsRef.current.filter((it) => it.id !== snapshot.id)
-    const nextActiveId = tab === 'pending' ? (remaining[0]?.id ?? null) : null
-
-    // Optimistic autoadvance + immediate confirmation cue
-    inFlightRemovedRef.current.add(snapshot.id)
-    hapticPulse(14)
-    triggerFlash(
-      'kept',
-      complete
-        ? t('clipTriage.flashKeptPublished', { code: codeClean, diver: diverName })
-        : t('clipTriage.flashKept', { diver: diverName }),
-    )
-    setTriagedThisSession((n) => n + 1)
-    setItems(remaining)
-    setActiveId(nextActiveId)
-    if (!publishesImmediately) {
-      setUndo({
+    const pending = tab === 'pending'
+    const optimistic = pending && draft.assignment_mode === 'solo'
+    const position = itemsRef.current.findIndex((item) => item.id === snapshot.id)
+    const nextActiveId = itemsRef.current[position + 1]?.id ?? null
+    const advanceAssignment = () => {
+      hapticPulse(14)
+      triggerFlash('kept', t('clipTriage.flashKept', { diver: diverName }))
+      setTriagedThisSession((n) => n + 1)
+      setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
+      setActiveId(nextActiveId)
+    }
+    const undo = !editingRecent && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
+      ? {
         candidate: snapshot,
         label: complete
           ? t('clipTriage.undoKeptComplete', { code: codeClean, diver: diverName })
           : t('clipTriage.undoKeptDraft', { diver: diverName }),
         previousTab: tab,
         originGen: opGen,
-      })
-    } else {
-      clearUndo()
-    }
+      }
+      : null
+    setQueueActionPending(snapshot.id, true)
+    if (optimistic) advanceAssignment()
+    else setSaveState('saving')
+    if (undo && (optimistic || !pending)) setUndo(undo)
+    else clearUndo()
 
     try {
-      await enqueueCandidateOp(snapshot.id, () => patchClipCandidate(snapshot.id, patch))
-      inFlightRemovedRef.current.delete(snapshot.id)
+      await enqueueCandidateOp(snapshot.id, async () => {
+        try {
+          return await patchClipCandidate(snapshot.id, patch)
+        } catch (err) {
+          const status = (err as { response?: { status?: number } })?.response?.status
+          if (status !== 409 || !editingRecent || publishedDiveId != null || !complete || recentTrimChanged
+            || draft.visibility !== snapshot.visibility || !mountedRef.current || opGen !== generation.current) throw err
+          // The worker can publish an already confirmed clip while the editor is open.
+          const published = await getClipTriageCandidate(snapshot.id)
+          if (published.dive_id == null || !published.can_edit_published_details
+            || !mountedRef.current || opGen !== generation.current) throw err
+          const changes = detailChanges(draft, codeClean, snapshot)
+          return Object.keys(changes).length > 0
+            ? patchClipCandidate(snapshot.id, { ...changes, published_dive_id: published.dive_id })
+            : published
+        }
+      })
+      if (!mountedRef.current) return
       refreshSummary()
+      if (!pending && codeValid) {
+        const diverIds = [diverId, ...draft.other_diver_ids]
+        setRecents((previous) => ({
+          ...previous,
+          codes: [
+            { code: codeClean, diverIds },
+            ...previous.codes.filter((item) => item.code !== codeClean || !item.diverIds.some((id) => diverIds.includes(id))),
+          ].slice(0, 60),
+        }))
+      }
+      if (opGen !== generation.current) return
+      if (editingRecent) {
+        closeRecentEdit()
+      } else if (pending) {
+        if (!optimistic) {
+          advanceAssignment()
+          if (undo) setUndo(undo)
+        }
+      } else {
+        // Incomplete drafts remain in storage and can be reopened after this pass.
+        setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
+        if (activeIdRef.current === snapshot.id) {
+          setSaveState('saved')
+          setActiveId(nextActiveId)
+        }
+      }
     } catch {
-      inFlightRemovedRef.current.delete(snapshot.id)
       if (!mountedRef.current || opGen !== generation.current) return
-      // Roll back cleanly (deduped) only if still on the same tab/session generation
-      setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
-      setActiveId(snapshot.id)
-      setTriagedThisSession((n) => Math.max(0, n - 1))
+      if (!editingRecent && patch.trimmed_start_s != null) trimDirtyRef.current.add(snapshot.id)
+      if (optimistic) {
+        setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
+        setActiveId(snapshot.id)
+        setTriagedThisSession((n) => Math.max(0, n - 1))
+      }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
+      setSaveState('error')
       setError(t('clipTriage.saveError'))
+    } finally {
+      setQueueActionPending(snapshot.id, false)
     }
-  }, [active, draft, clearCandidateTimer, clearUndo, divers, codeValid, codeClean, hasRating, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp])
+  }, [active, draft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
+    clearCandidateTimer, enqueueCandidateOp, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending])
+
+  const handleDiverChipClick = useCallback((diver: TriageDiver) => {
+    if (tab !== 'pending' || !draft || inFlightRemovedRef.current.has(activeIdRef.current ?? -1)) return
+    setShowDiverSearch(false)
+    const selected = [draft.diver_id, ...draft.other_diver_ids].filter((id): id is number => id != null)
+    const alreadySelected = selected.includes(diver.id)
+    if (!alreadySelected) rememberDiver(diver)
+    if (expressMode && draft.assignment_mode === 'solo') {
+      void commitKeep(diver)
+      return
+    }
+    if (draft.assignment_mode === 'solo') {
+      updateDraft({ diver_id: alreadySelected ? null : diver.id })
+      return
+    }
+    const limit = draft.assignment_mode === 'synchro' ? 2 : MAX_ASSIGNED_DIVERS
+    const next = alreadySelected
+      ? selected.filter((id) => id !== diver.id)
+      : [...selected, diver.id].slice(0, limit)
+    updateDraft({ diver_id: next[0] ?? null, other_diver_ids: next.slice(1) })
+  }, [tab, draft, expressMode, commitKeep, rememberDiver, updateDraft])
 
   const commitReject = useCallback(async () => {
-    if (!active) return
+    if (!active || editingRecent || inFlightRemovedRef.current.has(active.id)) return
     clearCandidateTimer(active.id)
     pendingPatchesRef.current.delete(active.id)
     trimDirtyRef.current.delete(active.id)
@@ -826,9 +1040,9 @@ export default function ClipTriage() {
     const snapshot = active
     const opGen = generation.current
     const remaining = itemsRef.current.filter((it) => it.id !== snapshot.id)
-    const nextActiveId = tab === 'pending' ? (remaining[0]?.id ?? null) : null
+    const nextActiveId = remaining[0]?.id ?? null
 
-    inFlightRemovedRef.current.add(snapshot.id)
+    setQueueActionPending(snapshot.id, true)
     hapticPulse(10)
     triggerFlash('rejected', t('clipTriage.flashRejected'))
     setTriagedThisSession((n) => n + 1)
@@ -845,102 +1059,98 @@ export default function ClipTriage() {
       await enqueueCandidateOp(snapshot.id, () =>
         patchClipCandidate(snapshot.id, { triage_status: 'rejected', reject_reason: 'false_positive' }),
       )
-      inFlightRemovedRef.current.delete(snapshot.id)
       refreshSummary()
     } catch {
-      inFlightRemovedRef.current.delete(snapshot.id)
       if (!mountedRef.current || opGen !== generation.current) return
       setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
       setActiveId(snapshot.id)
       setTriagedThisSession((n) => Math.max(0, n - 1))
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setError(t('clipTriage.saveError'))
+    } finally {
+      setQueueActionPending(snapshot.id, false)
     }
-  }, [active, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp])
+  }, [active, editingRecent, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp, setQueueActionPending])
 
   const commitSkip = useCallback(async () => {
-    if (!active) return
+    if (tab !== 'pending' || !active || inFlightRemovedRef.current.has(active.id)) return
     const snapshot = active
+    const opGen = generation.current
     flushAutosave(snapshot.id)
+    setQueueActionPending(snapshot.id, true)
     triggerFlash('skipped', t('clipTriage.flashSkipped'))
-    const skippedCopy: ClipCandidate = { ...snapshot, skipped_at: new Date().toISOString() }
-    const rest = itemsRef.current.filter((it) => it.id !== snapshot.id)
-    const next = [...rest, skippedCopy]
-    setItems(next)
-    setActiveId(next[0]?.id ?? null)
+    const remaining = itemsRef.current.filter((item) => item.id !== snapshot.id)
+    setItems(remaining)
+    setActiveId(remaining[0]?.id ?? null)
+    setTriagedThisSession((count) => count + 1)
+    setUndo({ candidate: snapshot, label: t('clipTriage.flashSkipped'), previousTab: tab, originGen: opGen })
     try {
       await enqueueCandidateOp(snapshot.id, () => patchClipCandidate(snapshot.id, { skip: true }))
+      refreshSummary()
     } catch {
-      // Non-critical; order stays usable locally.
+      if (!mountedRef.current || opGen !== generation.current) return
+      setItems((items) => [snapshot, ...items.filter((item) => item.id !== snapshot.id)])
+      setActiveId(snapshot.id)
+      setTriagedThisSession((count) => Math.max(0, count - 1))
+      setUndoEntry((entry) => (entry?.candidate.id === snapshot.id ? null : entry))
+      setError(t('clipTriage.saveError'))
+    } finally {
+      setQueueActionPending(snapshot.id, false)
     }
-  }, [active, flushAutosave, t, triggerFlash, enqueueCandidateOp])
+  }, [active, tab, flushAutosave, t, triggerFlash, enqueueCandidateOp, refreshSummary, setUndo, setQueueActionPending])
 
   const handleUndo = useCallback(async () => {
     if (!undoEntry) return
     const entry = undoEntry
     clearUndo()
-    if (entry.previousTab !== tabRef.current || entry.originGen !== generation.current) return
+    const visibleTab = entry.visibleTab ?? entry.previousTab
+    if (visibleTab !== tabRef.current || entry.originGen !== generation.current) return
     const targetStatus = entry.candidate.triage_status
     const undoPatch: CandidatePatch =
       targetStatus === 'kept'
         ? { triage_status: 'kept', confirm_publish: false }
         : { triage_status: targetStatus }
+    setPendingQueueActions((count) => count + 1)
     try {
       const restored = await enqueueCandidateOp(entry.candidate.id, () =>
         patchClipCandidate(entry.candidate.id, undoPatch),
       )
-      if (!mountedRef.current || entry.originGen !== generation.current || entry.previousTab !== tabRef.current) return
-      setItems((prev) => [restored, ...prev.filter((it) => it.id !== restored.id)])
-      setActiveId(restored.id)
+      if (!mountedRef.current || entry.originGen !== generation.current || visibleTab !== tabRef.current) return
+      if (visibleTab === entry.previousTab) {
+        setItems((prev) => [restored, ...prev.filter((it) => it.id !== restored.id)])
+        setActiveId(restored.id)
+      } else {
+        setSearch((previous) => {
+          const next = new URLSearchParams(previous)
+          if (entry.previousTab === 'pending') next.delete('tab')
+          else next.set('tab', entry.previousTab)
+          next.set('clip', String(restored.id))
+          return next
+        }, { replace: true })
+      }
       setTriagedThisSession((n) => Math.max(0, n - 1))
       refreshSummary()
     } catch {
       if (mountedRef.current && entry.originGen === generation.current) setError(t('clipTriage.saveError'))
+    } finally {
+      if (mountedRef.current) setPendingQueueActions((count) => count - 1)
     }
-  }, [undoEntry, clearUndo, enqueueCandidateOp, refreshSummary, t])
-
-  // Searchable server-side diver lookup when club roster exceeds the initial page
-  useEffect(() => {
-    if (!showAllDivers || (!diversHasMore && !diverSearch.trim())) {
-      setSearchedDivers(null)
-      return
-    }
-    const q = diverSearch.trim()
-    if (!q) {
-      setSearchedDivers(null)
-      return
-    }
-    const controller = new AbortController()
-    const tid = window.setTimeout(() => {
-      void listClipTriageDivers({ q, session_id: sessionFilter, limit: 50, offset: 0 }, controller.signal)
-        .then((res) => {
-          if (!controller.signal.aborted) setSearchedDivers(res.items)
-        })
-        .catch(() => {})
-    }, 180)
-    return () => {
-      window.clearTimeout(tid)
-      controller.abort()
-    }
-  }, [showAllDivers, diversHasMore, diverSearch, sessionFilter])
-
-  const selectableDivers = searchedDivers ?? divers
-
-  // Suggested quick-tap divers (top 6)
-  const quickDivers = useMemo(() => {
-    const preferred = divers.filter((d) => d.is_own || d.suggested)
-    const base = preferred.length ? preferred : divers
-    return base.slice(0, 6)
-  }, [divers])
+  }, [undoEntry, clearUndo, enqueueCandidateOp, refreshSummary, setSearch, t])
 
   // Keyboard shortcuts for desktop fast triage (safely scoped away from controls/modifiers/repeats)
   useEffect(() => {
-    if (loading || (tab !== 'pending' && activeId == null)) return
+    if (loading || !active) return
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
+      if (expandedPlayer && e.key === 'Escape') {
+        e.preventDefault()
+        setExpandedPlayer(false)
+        return
+      }
+      if (expandedPlayer && e.code !== 'Space') return
       const { isFormControl, isCodeInput, isInteractive } = isInteractiveTarget(e.target)
       if (isFormControl) {
-        if (isCodeInput && e.key === 'Enter' && !e.shiftKey && draftRef.current?.diver_id != null) {
+        if (isCodeInput && isCompleteDraft && !e.defaultPrevented && !e.isComposing && e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
           void commitKeep()
         }
@@ -948,21 +1158,16 @@ export default function ClipTriage() {
       }
       if (isInteractive) return
 
-      if (e.key === 'Escape' && tab === 'incomplete' && activeId != null) {
-        flushAutosave(activeId)
-        setActiveId(null)
-        return
-      }
       if (e.code === 'Space') {
         e.preventDefault()
         const el = videoRef.current
         if (!el) return
         if (el.paused) void el.play().catch(() => {})
         else el.pause()
-      } else if (e.key === 'x' || e.key === 'X') {
+      } else if (!editingRecent && (e.key === 'x' || e.key === 'X')) {
         e.preventDefault()
         void commitReject()
-      } else if (e.key === 's' || e.key === 'S' || e.key === 'ArrowRight') {
+      } else if (tab === 'pending' && (e.key === 's' || e.key === 'S' || e.key === 'ArrowRight')) {
         e.preventDefault()
         void commitSkip()
       } else if (e.key === 'Enter' && draftRef.current?.diver_id != null) {
@@ -971,34 +1176,46 @@ export default function ClipTriage() {
       } else if ((e.key === 'z' || e.key === 'Z') && undoEntry) {
         e.preventDefault()
         void handleUndo()
-      } else if (e.key >= '1' && e.key <= '6') {
+      } else if (tab === 'pending' && e.key >= '1' && e.key <= '6') {
         const picked = quickDivers[Number(e.key) - 1]
         if (picked) {
           e.preventDefault()
-          if (expressMode && tab === 'pending') {
-            void commitKeep(picked.id)
-          } else {
-            updateDraft({ diver_id: picked.id }, { diver_id: picked.id })
-          }
+          handleDiverChipClick(picked)
         }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [loading, tab, activeId, commitKeep, commitReject, commitSkip, handleUndo, undoEntry, quickDivers, expressMode, updateDraft, flushAutosave])
+  }, [loading, tab, active, editingRecent, expandedPlayer, isCompleteDraft, commitKeep, commitReject, commitSkip, handleUndo, undoEntry, quickDivers, handleDiverChipClick])
 
-  const setTab = (nextTab: TabKey, clipId?: number) => {
+  const setTab = useCallback(async (nextTab: TabKey, clipId?: number, automatic = false) => {
+    const intent = ++navigationIntent.current
+    const opGen = generation.current
     flushAutosave()
-    clearUndo()
+    if (!automatic) clearUndo()
+    setShowDiverFilter(false)
+    if (tab === 'pending' && nextTab === 'incomplete' && candidateChainsRef.current.size) {
+      await Promise.all(candidateChainsRef.current.values())
+      if (!mountedRef.current || intent !== navigationIntent.current || opGen !== generation.current) return
+    }
+    automaticTabRef.current = automatic ? nextTab : null
     setSearch((prev) => {
       const next = new URLSearchParams(prev)
       if (nextTab === 'pending') next.delete('tab')
       else next.set('tab', nextTab)
-      if (clipId != null) next.set('clip', String(clipId))
-      else next.delete('clip')
+      if (clipId != null) {
+        next.delete('diver')
+        next.set('clip', String(clipId))
+      } else next.delete('clip')
       return next
     }, { replace: true })
-  }
+  }, [tab, clearUndo, flushAutosave, setSearch])
+
+  useEffect(() => {
+    if (tab === 'recent' || loadedQueueScope !== queueScope || !summary?.can_manage
+      || loading || loadingMore || hasMore || items.length || pendingQueueActions || error) return
+    void setTab(tab === 'pending' ? 'incomplete' : 'recent', undefined, true)
+  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, setTab])
 
   const loadMoreSessions = useCallback(async () => {
     if (!sessionsHasMore || sessionsNextOffset == null || loadingMoreSessions) return
@@ -1020,6 +1237,7 @@ export default function ClipTriage() {
   }, [sessionsHasMore, sessionsNextOffset, loadingMoreSessions])
 
   const setSessionId = (id: string) => {
+    navigationIntent.current++
     flushAutosave()
     clearUndo()
     setSearch((prev) => {
@@ -1029,18 +1247,6 @@ export default function ClipTriage() {
       next.delete('clip')
       return next
     }, { replace: true })
-  }
-
-  const closeIncompleteEditor = () => {
-    if (active) flushAutosave(active.id)
-    setActiveId(null)
-    if (search.has('clip')) {
-      setSearch((prev) => {
-        const next = new URLSearchParams(prev)
-        next.delete('clip')
-        return next
-      }, { replace: true })
-    }
   }
 
   const previewScore = useMemo(() => {
@@ -1054,35 +1260,24 @@ export default function ClipTriage() {
   const totalWork = (summary?.pending_count ?? 0) + triagedThisSession
   const progressPct = totalWork > 0 ? Math.min(100, Math.round((triagedThisSession / totalWork) * 100)) : 0
 
-  const showEditor =
-    !loading &&
-    ((tab === 'pending' && active && draft) || (tab === 'incomplete' && activeId != null && active && draft))
+  const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
+  const mobileViewport = useMobileViewport()
+  const keyboardOpen = showMobileFullscreen && mobileViewport.editing && window.innerHeight - mobileViewport.height > 150
 
   useBottomAction(showMobileFullscreen)
 
-  useEffect(() => {
-    setMobileTrimOpen(false)
-    setMobileSheetOpen(false)
-  }, [tab])
+  useEffect(() => () => window.clearTimeout(mobilePhaseAdvanceTimer.current),
+    [activeCandidateId, tab, showMobileFullscreen, expandedPlayer])
 
   useEffect(() => {
-    if (!showMobileFullscreen) return
+    if (!showEditor && !expandedPlayer) return
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
       document.body.style.overflow = prevOverflow
     }
-  }, [showMobileFullscreen])
-
-  useEffect(() => {
-    if (!mobileSheetOpen) return
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileSheetOpen(false)
-    }
-    window.addEventListener('keydown', onEsc)
-    return () => window.removeEventListener('keydown', onEsc)
-  }, [mobileSheetOpen])
+  }, [showEditor, expandedPlayer])
 
   if (loading && !summary) return <PageLoading />
 
@@ -1097,18 +1292,12 @@ export default function ClipTriage() {
     )
   }
 
-  const keepButtonLabel =
-    tab === 'incomplete'
-      ? (isCompleteDraft ? t('clipTriage.publishNow') : t('clipTriage.saveDraft'))
-      : draft?.diver_id == null
-        ? t('clipTriage.keep')
-        : isCompleteDraft
-          ? t('clipTriage.keepAndPublish')
-          : t('clipTriage.keepToCode')
-
-  const hasDraftDetails = Boolean(
-    draft && (draft.dive_code || draft.height || draft.performance || draft.phase1 || draft.phase2 || draft.notes.trim()),
-  )
+  const invalidCode = Boolean(codeClean && !codeValid)
+  const keepButtonLabel = editingDetails
+    ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
+    : t('clipTriage.keepAssignment')
+  const isCommitting = active != null && inFlightRemovedRef.current.has(active.id)
+  const keepDisabled = !canAssign || isCommitting || (editingPublished && !isCompleteDraft && !invalidCode)
   const isTrimmed = Boolean(
     active && draft && (
       Math.abs(draft.trimmed_start_s - active.start_s) > 0.05 ||
@@ -1122,165 +1311,329 @@ export default function ClipTriage() {
     if (el.paused) void el.play().catch(() => {})
     else el.pause()
   }
+  const expandLabel = t(expandedPlayer ? 'clipTriage.exitFullscreen' : 'clipTriage.fullscreen')
+  const expandIcon = expandedPlayer ? <Minimize2 size={18} aria-hidden /> : <Maximize2 size={18} aria-hidden />
 
-  const handleDiverChipClick = (diverId: number) => {
-    if (!active || !draft) return
-    if (expressMode && tab === 'pending') {
-      setMobileSheetOpen(false)
-      void commitKeep(diverId)
-    } else {
-      if (draft.diver_id === diverId && active.triage_status === 'kept') return
-      const nextId = draft.diver_id === diverId ? null : diverId
-      updateDraft({ diver_id: nextId }, { diver_id: nextId })
-    }
+  const assignedIds = [draft?.diver_id, ...(draft?.other_diver_ids ?? [])]
+    .filter((id): id is number => id != null)
+  const assignedNames = active ? [active.diver_name, active.sync_partner_name].filter(Boolean).join(' + ') : ''
+  const selectedPills = assignedIds.map((id) => roster.find((diver) => diver.id === id))
+    .filter((diver): diver is TriageDiver => diver !== undefined)
+  const assignmentPills = Array.from(new Map(
+    [...quickDivers, ...selectedPills]
+      .map((diver) => [diver.id, diver]),
+  ).values())
+  const assignmentNode = tab === 'pending' && active && draft ? (
+    <div className="triage-assignment">
+      <div className={showMobileFullscreen ? 'triage-assignment-modes' : 'triage-assignment-modes triage-panel-only'} role="group" aria-label={t('clipTriage.assignmentMode')}>
+        {(['solo', 'multiple', 'synchro'] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className="triage-seg-btn"
+            aria-pressed={draft.assignment_mode === mode}
+            onClick={() => {
+              if (mode !== 'solo') setExpressMode(false)
+              updateDraft({
+                assignment_mode: mode,
+                other_diver_ids: mode === 'solo' ? [] : draft.other_diver_ids.slice(0, mode === 'synchro' ? 1 : MAX_ASSIGNED_DIVERS - 1),
+              })
+            }}
+          >
+            {t(`clipTriage.assignment_${mode}`)}
+          </button>
+        ))}
+      </div>
+      <div ref={diverStripRef} className="triage-diver-chips" role="group" aria-label={t('clipTriage.diver')}>
+        {(showDiverSearch ? selectedPills : assignmentPills).map((diver) => {
+          const selected = assignedIds.includes(diver.id)
+          return (
+            <button
+              key={diver.id}
+              type="button"
+              className="triage-diver-chip"
+              aria-pressed={selected}
+              disabled={!selected && assignedIds.length >= (draft.assignment_mode === 'synchro' ? 2 : MAX_ASSIGNED_DIVERS)}
+              onClick={() => handleDiverChipClick(diver)}
+            >
+              {diver.display_name}
+            </button>
+          )
+        })}
+      </div>
+      <button
+        type="button"
+        className="triage-diver-chip triage-other-diver"
+        aria-expanded={showDiverSearch}
+        onClick={() => setShowDiverSearch((value) => !value)}
+      >
+        {showDiverSearch ? t('clipTriage.closeSearch') : `+ ${t('clipTriage.otherDiver')}`}
+      </button>
+      {showDiverSearch && (
+        <TriageDiverPicker
+          key={active.id}
+          roster={roster}
+          sessionId={sessionFilter}
+          canCreate={canCreateDiver}
+          onPick={handleDiverChipClick}
+          onClose={() => setShowDiverSearch(false)}
+        />
+      )}
+      {draft.assignment_mode !== 'solo' && assignedIds.length < 2 && (
+        <p className="triage-panel-only text-xs text-app-muted">
+          {t(draft.assignment_mode === 'synchro' ? 'clipTriage.chooseSynchroDivers' : 'clipTriage.chooseTwoDivers')}
+        </p>
+      )}
+    </div>
+  ) : null
+
+  const setReviewFilters = (id: number | null, order: 'diver' | 'chronological') => {
+    flushAutosave()
+    setShowDiverFilter(false)
+    setSearch((previous) => {
+      const next = new URLSearchParams(previous)
+      next.delete('clip')
+      if (id == null) next.delete('diver')
+      else next.set('diver', String(id))
+      if (order === 'diver') next.delete('order')
+      else next.set('order', order)
+      return next
+    }, { replace: true })
+  }
+  const filterName = roster.find(({ id }) => id === diverFilter)?.display_name
+    ?? (items[0]?.diver_id === diverFilter ? items[0]?.diver_name : items[0]?.sync_partner_name)
+    ?? (filterDiver?.id === diverFilter ? filterDiver.display_name : null)
+  const reviewControls = tab === 'incomplete' ? (
+    <div className="triage-review-controls" ref={reviewControlsRef}>
+      <div>
+        <button
+          type="button"
+          className="triage-diver-chip"
+          aria-expanded={showDiverFilter}
+          onClick={() => setShowDiverFilter((value) => !value)}
+        >
+          {diverFilter == null ? t('clipTriage.filterDiver') : (filterName || t('clipTriage.filterDiver'))}
+        </button>
+        {diverFilter != null && (
+          <button
+            type="button"
+            className="touch-target px-2"
+            aria-label={t('clipTriage.clearDiverFilter')}
+            onClick={() => setReviewFilters(null, grouping)}
+          >
+            <X size={16} aria-hidden />
+          </button>
+        )}
+        <select
+          className="app-input min-h-[40px] text-sm"
+          aria-label={t('clipTriage.reviewOrder')}
+          value={grouping}
+          onChange={(event) => setReviewFilters(diverFilter, event.target.value === 'chronological' ? 'chronological' : 'diver')}
+        >
+          <option value="diver">{t('clipTriage.groupByDiver')}</option>
+          <option value="chronological">{t('clipTriage.chronological')}</option>
+        </select>
+      </div>
+      {showDiverFilter && (
+        <TriageDiverPicker
+          roster={roster}
+          sessionId={sessionFilter}
+          onPick={(diver) => {
+            setFilterDiver(diver)
+            setReviewFilters(diver.id, grouping)
+          }}
+          onClose={() => setShowDiverFilter(false)}
+        />
+      )}
+    </div>
+  ) : null
+
+  const recentCodes = Array.from(new Set([
+    ...recents.codes.filter((item) => item.diverIds.some((id) => assignedIds.includes(id))).map((item) => item.code),
+    ...items.filter((item) => item.diver_id != null && assignedIds.includes(item.diver_id)).map((item) => item.dive_code),
+    ...recents.codes.map((item) => item.code),
+    ...items.map((item) => item.dive_code),
+  ].filter((code): code is string => Boolean(code && CODE_RE.test(code)))))
+  const applyCode = (code: string) => {
+    const normalized = code.toUpperCase()
+    updateDraft(
+      { dive_code: normalized },
+      normalized === '' ? { dive_code: null } : CODE_RE.test(normalized) ? { dive_code: normalized } : undefined,
+    )
+  }
+
+  const scheduleMobilePhaseAdvance = (phase: 1 | 2) => {
+    window.clearTimeout(mobilePhaseAdvanceTimer.current)
+    mobilePhaseAdvanceTimer.current = window.setTimeout(() => {
+      mobilePhaseAdvanceTimer.current = undefined
+      setMobileRatingPhase(phase)
+    }, MOBILE_PHASE_CONFIRMATION_MS)
+  }
+
+  const ratingButtons = (phase: 0 | 1 | 2) => {
+    if (!draft) return null
+    const selected = phase === 1 ? draft.phase1 : phase === 2 ? draft.phase2 : draft.performance
+    const label = phase === 1 ? 'phase1' : phase === 2 ? 'phase2' : 'performance'
+    return (
+      <div className="triage-letters" role="group" aria-label={t(`diveManagement.${label}`)}>
+        {LETTERS.map((letter) => (
+          <button
+            key={letter}
+            type="button"
+            className={`triage-letter is-${letter}`}
+            aria-pressed={selected === letter}
+            title={performanceLabel(letter)}
+            onClick={() => {
+              if (phase === 0) {
+                const next = selected === letter ? null : letter
+                updateDraft(
+                  { performance: next, phase1: null, phase2: null },
+                  { performance: next, phase1_performance: null, phase2_performance: null },
+                )
+              } else if (phase === 1) {
+                updateDraft(
+                  { phase1: letter },
+                  draft.phase2 ? { phase1_performance: letter, phase2_performance: draft.phase2 } : undefined,
+                )
+                if (showMobileFullscreen && !draft.phase2) scheduleMobilePhaseAdvance(2)
+              } else {
+                updateDraft(
+                  { phase2: letter },
+                  draft.phase1 ? { phase1_performance: draft.phase1, phase2_performance: letter } : undefined,
+                )
+                if (showMobileFullscreen && !draft.phase1) scheduleMobilePhaseAdvance(1)
+              }
+            }}
+          >
+            {letter}
+          </button>
+        ))}
+      </div>
+    )
   }
 
   const metadataFieldsNode = active && draft ? (
-    <>
-      <div>
-        <div className="triage-field-head">
-          <span className="triage-eyebrow">{t('clipTriage.codeAndHeight')}</span>
-          <span className="triage-field-meta">{t('clipTriage.optional')}</span>
+    <fieldset className="triage-detail-fields" disabled={isCommitting}>
+      {!showMobileFullscreen && <div className="triage-detail-head">
+        <h2 className="triage-detail-diver">{assignedNames || t('clipTriage.unassigned')}</h2>
+        <div className="triage-mode-seg" role="group" aria-label={t('diveManagement.rating')}>
+          <button
+            type="button"
+            aria-pressed={!draft.phased}
+            onClick={() => updateDraft({ phased: false })}
+          >
+            {t('diveManagement.single')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={draft.phased}
+            onClick={() => updateDraft({ phased: true })}
+          >
+            {t('diveManagement.phases')}
+          </button>
         </div>
-        <div className="triage-code-height">
-          <input
-            data-triage-code="true"
-            className="app-input font-mono font-semibold uppercase"
-            placeholder="103B"
-            maxLength={6}
-            aria-label={t('deposits.code')}
-            value={draft.dive_code}
-            onChange={(e) => {
-              const val = e.target.value.toUpperCase()
-              updateDraft(
-                { dive_code: val },
-                val === '' ? { dive_code: null } : CODE_RE.test(val) ? { dive_code: val } : undefined,
-              )
-            }}
-          />
-          <div className="triage-heights" role="group" aria-label={t('deposits.height')}>
-            {HEIGHTS.map((h) => (
+      </div>}
+      <div className="triage-detail-code">
+        <TriageAutocomplete
+          key={active.id}
+          label={t('deposits.code')}
+          placeholder="103B"
+          maxLength={5}
+          inputRef={codeInputRef}
+          value={draft.dive_code}
+          options={codeClean ? recentCodes.filter((code) => code.startsWith(codeClean) && code !== codeClean)
+            .slice(0, 6).map((code) => ({ id: code, label: code })) : []}
+          onChange={applyCode}
+          onPick={applyCode}
+          inputProps={{
+            'data-triage-code': 'true',
+            className: 'app-input w-full font-mono font-semibold uppercase',
+            'aria-invalid': invalidCode,
+            'aria-describedby': invalidCode ? codeErrorId : undefined,
+          }}
+        />
+        <select
+          className="app-input triage-apparatus-select"
+          aria-label={t('clipTriage.apparatusAndHeight')}
+          value={draft.platform_type && draft.height ? `${draft.platform_type}:${draft.height}` : ''}
+          onChange={(event) => {
+            const [platform_type, height] = event.target.value.split(':')
+            if (platform_type === 'springboard' || platform_type === 'platform') {
+              updateDraft({ height, platform_type }, { height, platform_type })
+            } else {
+              updateDraft({ height: '', platform_type: null }, { height: null, platform_type: null })
+            }
+          }}
+        >
+          <option value="">{t(showMobileFullscreen ? 'clipTriage.apparatusShort' : 'clipTriage.apparatusAndHeight')}</option>
+          {APPARATUSES.map((type) => (
+            <optgroup key={type} label={t(`clipTriage.${type}`)}>
+              {(type === 'springboard' ? HEIGHTS.slice(0, 2) : HEIGHTS).map((height) => (
+                <option key={height} value={`${type}:${height}`}>{t(`clipTriage.${type}`)} {height}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        {invalidCode && (
+          <p id={codeErrorId} className="triage-code-error">{t('clipTriage.invalidCode')}</p>
+        )}
+        {recentCodes.length > 0 && (
+          <div className="triage-code-recents" role="group" aria-label={t('clipTriage.recentCodes')}>
+            {recentCodes.slice(0, 5).map((code) => (
               <button
-                key={h}
+                key={code}
                 type="button"
-                className="triage-seg-btn"
-                aria-pressed={draft.height === h}
-                onClick={() => {
-                  const nextH = draft.height === h ? '' : h
-                  updateDraft({ height: nextH }, { height: nextH || null })
-                }}
+                className="triage-seg-btn font-mono"
+                aria-pressed={code === codeClean}
+                onClick={() => applyCode(code)}
               >
-                {h === '7.5m' ? '7.5' : h}
+                {code}
               </button>
             ))}
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <div className="triage-field-head">
-          <span className="triage-eyebrow">{t('diveManagement.rating')}</span>
-          <div className="triage-mode-seg" role="group">
-            <button
-              type="button"
-              aria-pressed={!draft.phased}
-              onClick={() => updateDraft({ phased: false })}
-            >
-              {t('diveManagement.single')}
-            </button>
-            <button
-              type="button"
-              aria-pressed={draft.phased}
-              onClick={() => updateDraft({ phased: true })}
-            >
-              {t('diveManagement.phases')}
-            </button>
-          </div>
-        </div>
-
-        {!draft.phased ? (
-          <div className="triage-letters" role="group" aria-label={t('diveManagement.performance')}>
-            {LETTERS.map((l) => (
-              <button
-                key={l}
-                type="button"
-                className={`triage-letter is-${l}`}
-                aria-pressed={draft.performance === l}
-                title={performanceLabel(l)}
-                onClick={() => {
-                  const next = draft.performance === l ? null : l
-                  updateDraft(
-                    { performance: next, phase1: null, phase2: null },
-                    { performance: next, phase1_performance: null, phase2_performance: null },
-                  )
-                }}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div>
-            <div className="triage-phase-row">
-              <span className="text-xs text-app-muted">{t('diveManagement.phase1')}</span>
-              <div className="triage-letters">
-                {LETTERS.map((l) => (
-                  <button
-                    key={l}
-                    type="button"
-                    className={`triage-letter is-${l}`}
-                    aria-pressed={draft.phase1 === l}
-                    onClick={() => {
-                      const p2 = draft.phase2
-                      updateDraft(
-                        { phase1: l },
-                        p2 ? { phase1_performance: l, phase2_performance: p2 } : undefined,
-                      )
-                    }}
-                  >
-                    {l}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="triage-phase-row">
-              <span className="text-xs text-app-muted">{t('diveManagement.phase2')}</span>
-              <div className="triage-letters">
-                {LETTERS.map((l) => (
-                  <button
-                    key={l}
-                    type="button"
-                    className={`triage-letter is-${l}`}
-                    aria-pressed={draft.phase2 === l}
-                    onClick={() => {
-                      const p1 = draft.phase1
-                      updateDraft(
-                        { phase2: l },
-                        p1 ? { phase1_performance: p1, phase2_performance: l } : undefined,
-                      )
-                    }}
-                  >
-                    {l}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         )}
-
-        <div className="mt-1.5 flex items-center justify-between text-xs text-app-muted">
-          <span>
-            {previewScore != null ? (
-              <>
-                <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
-                {!draft.phased && draft.performance && ` · ${performanceLabel(draft.performance)}`}
-              </>
-            ) : t('clipTriage.noRatingYet')}
-          </span>
-        </div>
       </div>
+      {showMobileFullscreen ? (
+        <div className="triage-mobile-rating">
+          <select
+            className="app-input"
+            aria-label={t('diveManagement.rating')}
+            value={draft.phased ? mobileRatingPhase : 0}
+            onChange={(event) => {
+              window.clearTimeout(mobilePhaseAdvanceTimer.current)
+              const phase = Number(event.target.value)
+              if (phase === 1 || phase === 2) setMobileRatingPhase(phase)
+              updateDraft({ phased: phase !== 0 })
+            }}
+          >
+            <option value={0}>{t('clipTriage.singleRatingShort')}</option>
+            <option value={1}>{t('diveManagement.phase1')}{draft.phase1 && ` · ${draft.phase1}`}</option>
+            <option value={2}>{t('diveManagement.phase2')}{draft.phase2 && ` · ${draft.phase2}`}</option>
+          </select>
+          {ratingButtons(draft.phased ? mobileRatingPhase : 0)}
+        </div>
+      ) : draft.phased ? (
+        <div>
+          <div className="triage-phase-row">
+            <span className="text-xs text-app-muted">{t('diveManagement.phase1')}</span>
+            {ratingButtons(1)}
+          </div>
+          <div className="triage-phase-row">
+            <span className="text-xs text-app-muted">{t('diveManagement.phase2')}</span>
+            {ratingButtons(2)}
+          </div>
+        </div>
+      ) : ratingButtons(0)}
+
+      {previewScore != null && (
+        <p className="text-xs text-app-muted">
+          <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
+          {!draft.phased && draft.performance && ` · ${performanceLabel(draft.performance)}`}
+        </p>
+      )}
 
       <textarea
+        ref={noteInputRef}
         rows={2}
         maxLength={2000}
         className="app-input w-full text-sm"
@@ -1290,7 +1643,7 @@ export default function ClipTriage() {
         onChange={(e) => updateDraft({ notes: e.target.value }, { notes: e.target.value || null })}
       />
 
-      {selectedDiverObj && (
+      {!editingPublished && selectedDiverObj && (
         <div className="triage-deposit-bar">
           {selectedDiverObj.is_own ? (
             <>
@@ -1309,20 +1662,116 @@ export default function ClipTriage() {
           ) : (
             <>
               <span>{t('clipTriage.depositFor', { name: selectedDiverObj.display_name })}</span>
-              <span className="font-semibold text-app-accent">{t('clipTriage.emailHeld')}</span>
+              {selectedDiverObj.has_account && <span className="font-semibold text-app-accent">{t('clipTriage.emailHeld')}</span>}
             </>
           )}
         </div>
       )}
-    </>
+    </fieldset>
   ) : null
+
+  const editorActions = (mobile: boolean) => (
+    <div className={mobile ? 'triage-mobile-actions' : 'triage-dock'}>
+      {editingRecent ? (
+        <button type="button" className={mobile ? 'triage-mobile-btn-skip' : 'triage-ctrl-btn px-3'} disabled={isCommitting} onClick={closeRecentEdit}>
+          {t('common.cancel')}
+        </button>
+      ) : <button
+        type="button"
+        className={mobile ? 'triage-mobile-btn-reject' : 'triage-btn-reject'}
+        disabled={isCommitting}
+        onClick={() => void commitReject()}
+      >
+        {mobile && <X size={18} aria-hidden />}
+        {t('clipTriage.reject')}
+      </button>}
+      {tab === 'pending' && (
+        <button
+          type="button"
+          className={mobile ? 'triage-mobile-btn-skip' : 'triage-btn-skip'}
+          onClick={() => void commitSkip()}
+        >
+          {mobile && <SkipForward size={18} aria-hidden />}
+          {t('clipTriage.skip')}
+        </button>
+      )}
+      {mobile && editingDetails && (
+        <button
+          type="button"
+          className="triage-mobile-btn-note"
+          aria-label={t('clipTriage.notePlaceholder')}
+          onClick={() => {
+            noteInputRef.current?.scrollIntoView?.({ block: 'nearest' })
+            noteInputRef.current?.focus({ preventScroll: true })
+          }}
+        >
+          <MessageSquare size={18} aria-hidden />
+        </button>
+      )}
+      <button
+        type="button"
+        className={mobile ? 'triage-mobile-btn-keep' : 'triage-btn-keep'}
+        disabled={keepDisabled}
+        onClick={() => void commitKeep()}
+      >
+        {mobile && <Check size={18} aria-hidden />}
+        {keepButtonLabel}
+      </button>
+    </div>
+  )
+  const sessionControls = (
+    <>
+          {sessionsList.length > 0 && (
+            <select
+              aria-label={t('clipTriage.filterSession')}
+              className="app-input min-h-[38px] py-1 text-xs"
+              value={sessionFilter ?? ''}
+              onChange={(e) => setSessionId(e.target.value)}
+            >
+              <option value="">{t('clipTriage.allSessions')}</option>
+              {sessionsList.map((s) => (
+                <option key={s.session_id} value={s.session_id}>
+                  {s.title || s.date} ({s.pending})
+                </option>
+              ))}
+            </select>
+          )}
+          {sessionsList.length > 0 && sessionsHasMore && (
+            <button
+              type="button"
+              className="app-input min-h-[38px] py-1 text-xs"
+              disabled={loadingMoreSessions}
+              aria-label={t('clipTriage.loadMoreSessions')}
+              onClick={() => void loadMoreSessions()}
+            >
+              + {t('clipTriage.loadMore')}
+            </button>
+          )}
+    </>
+  )
+
+  const backButton = (mobile: boolean) => {
+    const className = mobile ? 'triage-mobile-icon-btn' : 'triage-ctrl-btn'
+    return editingRecent ? (
+      <button type="button" className={className} onClick={closeRecentEdit} disabled={isCommitting} aria-label={t('clipTriage.tabRecent')}>
+        <ArrowLeft size={18} aria-hidden />
+      </button>
+    ) : (
+      <Link to="/dives" className={className} aria-label={t('notFound.backToLibrary')}>
+        <ArrowLeft size={18} aria-hidden />
+      </Link>
+    )
+  }
 
   if (showMobileFullscreen && active && draft) {
     return (
       <div
         className="triage-mobile-stage"
+        style={keyboardOpen ? { height: mobileViewport.height } : undefined}
+        data-keyboard-open={keyboardOpen}
+        data-expanded={expandedPlayer}
+        data-panel-open={reviewPanelOpen}
         data-flash={flash?.tone}
-        data-dock-expanded={Boolean(mobileTrimOpen || undoEntry) || undefined}
       >
         <MobileShellActions />
 
@@ -1332,184 +1781,211 @@ export default function ClipTriage() {
           </div>
         )}
 
-        {/* Full-bleed edge-to-edge video (library ClipViewer style) */}
-        <video
-          key={`${sourceKey}:${videoRetry}`}
-          ref={videoRef}
-          className="triage-mobile-video"
-          src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
-          poster={active.video_poster_url}
-          playsInline
-          muted={muted}
-          preload="auto"
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onError={() => {
-            if (videoRetry < MAX_VIDEO_RETRIES) {
-              setVideoRetry((r) => r + 1)
-            } else {
-              setUnplayable(true)
-            }
-          }}
-          onClick={togglePlayPause}
-          onLoadedMetadata={(e) => {
-            e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
-            e.currentTarget.playbackRate = SPEEDS[speedIdx]
-            void e.currentTarget.play().catch(() => {})
-          }}
-        />
-        <div className="triage-mobile-shade" aria-hidden="true" />
+        <div className="triage-mobile-player">
+          <header className="triage-mobile-topbar">
+            {backButton(true)}
 
-        {!playing && !unplayable && (
-          <button
-            type="button"
-            className="triage-mobile-play-indicator"
-            aria-label={t('clipTriage.play')}
-            onClick={togglePlayPause}
-          >
-            <Play size={34} fill="currentColor" aria-hidden />
-          </button>
-        )}
-
-        {/* Top floating HUD: Back + Tabs + 1-tap toggle */}
-        <header className="triage-mobile-topbar">
-          {tab === 'incomplete' ? (
-            <button
-              type="button"
-              className="triage-mobile-icon-btn"
-              aria-label={t('clipTriage.backToList')}
-              onClick={closeIncompleteEditor}
-            >
-              <ArrowLeft size={20} aria-hidden />
-            </button>
-          ) : (
-            <Link
-              to="/dives"
-              className="triage-mobile-icon-btn"
-              aria-label={t('notFound.backToLibrary')}
-            >
-              <ArrowLeft size={20} aria-hidden />
-            </Link>
-          )}
-
-          <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
-            <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
-              <span>{t('clipTriage.tabPending')}</span>
-              <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
-            </button>
-            <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
-              <span>{t('clipTriage.tabIncomplete')}</span>
-              <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
-            </button>
-            <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
-              <span>{t('clipTriage.tabRecent')}</span>
-            </button>
-          </div>
-
-          {tab === 'pending' ? (
-            <button
-              type="button"
-              className="triage-mobile-icon-btn"
-              aria-label={t('clipTriage.expressMode')}
-              aria-pressed={expressMode}
-              onClick={() => setExpressMode((v) => !v)}
-              title={t('clipTriage.expressHint')}
-            >
-              <Zap size={18} aria-hidden />
-            </button>
-          ) : (
-            <span className="triage-mobile-icon-spacer" aria-hidden="true" />
-          )}
-        </header>
-
-        {error && (
-          <p role="alert" className="triage-mobile-error">
-            {error}
-          </p>
-        )}
-
-        {unplayable && (
-          <div className="triage-unplayable" role="alert">
-            <p>{t('clipTriage.unplayable')}</p>
-            <a
-              href={active.video_download_url}
-              className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
-            >
-              <Download size={14} aria-hidden />
-              {t('clipTriage.downloadOriginal')}
-            </a>
-          </div>
-        )}
-
-        {flash && (
-          <div className="triage-flash-badge" data-tone={flash.tone}>
-            <span>{flash.label}</span>
-          </div>
-        )}
-
-        {/* Right floating action rail (matches ClipViewer .clip-actions) */}
-        <div className="triage-mobile-rail">
-          <button
-            type="button"
-            className="triage-mobile-rail-btn"
-            aria-label={muted ? t('clipTriage.unmute') : t('clipTriage.mute')}
-            aria-pressed={!muted}
-            onClick={() => setMuted((m) => !m)}
-          >
-            {muted ? <VolumeX size={20} aria-hidden /> : <Volume2 size={20} aria-hidden />}
-            <span>{muted ? 'Off' : 'On'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="triage-mobile-rail-btn"
-            aria-label={t('clipTriage.speed')}
-            aria-pressed={speedIdx !== 0}
-            onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
-          >
-            <span className="font-mono text-sm font-bold">{SPEEDS[speedIdx]}×</span>
-            <span>{t('clipTriage.speed')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="triage-mobile-rail-btn"
-            aria-label={t('clipTriage.trim')}
-            aria-pressed={mobileTrimOpen || isTrimmed}
-            onClick={() => setMobileTrimOpen((v) => !v)}
-          >
-            <Scissors size={20} aria-hidden />
-            <span>{t('clipTriage.trim')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="triage-mobile-rail-btn"
-            aria-label={t('clipTriage.details')}
-            aria-pressed={mobileSheetOpen || hasDraftDetails}
-            onClick={() => setMobileSheetOpen(true)}
-          >
-            <span className="relative inline-flex">
-              <SlidersHorizontal size={20} aria-hidden />
-              {hasDraftDetails && <span className="triage-mobile-dot" aria-hidden="true" />}
-            </span>
-            <span>{t('clipTriage.details')}</span>
-          </button>
-        </div>
-
-        {/* Bottom thumb dock: Undo toast + Trim pill + Scrubber + Divers + Rejeter/Passer/Garder */}
-        <div className="triage-mobile-dock">
-          {undoEntry && (
-            <div className="triage-mobile-undo" role="status">
-              <span className="truncate">{undoEntry.label}</span>
-              <button type="button" onClick={() => void handleUndo()} className="inline-flex shrink-0 items-center gap-1">
-                <Undo2 size={14} aria-hidden />
-                {t('clipTriage.undo')}
+            <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
+              <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
+                <span>{t('clipTriage.tabPendingShort')}</span>
+                <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
+              </button>
+              <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
+                <span>{t('clipTriage.tabIncompleteShort')}</span>
+                <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
+              </button>
+              <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
+                <span>{t('clipTriage.tabRecent')}</span>
               </button>
             </div>
-          )}
 
-          {mobileTrimOpen && (
+            {tab === 'pending' ? (
+              <button
+                type="button"
+                className="triage-mobile-icon-btn"
+                aria-label={t('clipTriage.expressMode')}
+                aria-pressed={expressMode}
+                onClick={() => setExpressMode((v) => !v)}
+                title={t('clipTriage.expressHint')}
+              >
+                <Zap size={18} aria-hidden />
+              </button>
+            ) : tab === 'incomplete' ? (
+              <button
+                type="button"
+                className="triage-mobile-icon-btn"
+                aria-label={t('clipTriage.searchDiver')}
+                onClick={() => {
+                  setShowDiverFilter(true)
+                  reviewControlsRef.current?.scrollIntoView?.({ block: 'start' })
+                }}
+              >
+                <ListFilter size={18} aria-hidden />
+              </button>
+            ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
+          </header>
+
+          <div className="triage-mobile-visual">
+            <video
+              key={`${sourceKey}:${videoRetry}`}
+              ref={videoRef}
+              className="triage-mobile-video"
+              src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
+              poster={active.video_poster_url}
+              playsInline
+              muted={muted}
+              preload="auto"
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onError={() => {
+                if (videoRetry < MAX_VIDEO_RETRIES) {
+                  setVideoRetry((r) => r + 1)
+                } else {
+                  setUnplayable(true)
+                }
+              }}
+              onClick={togglePlayPause}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
+                e.currentTarget.playbackRate = SPEEDS[speedIdx]
+                void e.currentTarget.play().catch(() => {})
+              }}
+            />
+
+            {!playing && !unplayable && (
+              <button
+                type="button"
+                className="triage-mobile-play-indicator"
+                aria-label={t('clipTriage.play')}
+                onClick={togglePlayPause}
+              >
+                <Play size={34} fill="currentColor" aria-hidden />
+              </button>
+            )}
+
+            {error && (
+              <p role="alert" className="triage-mobile-error">
+                {error}
+              </p>
+            )}
+
+            {unplayable && (
+              <div className="triage-unplayable" role="alert">
+                <p>{t('clipTriage.unplayable')}</p>
+                <a
+                  href={active.video_download_url}
+                  className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
+                >
+                  <Download size={14} aria-hidden />
+                  {t('clipTriage.downloadOriginal')}
+                </a>
+              </div>
+            )}
+
+            {flash && (
+              <div className="triage-flash-badge" data-tone={flash.tone}>
+                <span>{flash.label}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="triage-mobile-transport">
+            {undoEntry ? (
+              <div className="triage-mobile-undo" role="status">
+                <span className="sr-only">{undoEntry.label}</span>
+                <button type="button" onClick={() => void handleUndo()}>
+                  <Undo2 size={14} aria-hidden />
+                  {t('clipTriage.undo')}
+                </button>
+              </div>
+            ) : (
+              <span className="triage-mobile-clip-label" title={active.video_filename}>
+                {editingDetails ? assignedNames || t('clipTriage.unassigned') : active.video_filename}
+                {saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
+                {saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
+              </span>
+            )}
+
+            <input
+              type="range"
+              className="triage-seg-range triage-mobile-scrubber"
+              aria-label={t('clipTriage.scrubAria')}
+              min={loop?.start ?? draft.trimmed_start_s}
+              max={Math.max((loop?.start ?? draft.trimmed_start_s) + 0.5, loop?.end ?? draft.trimmed_end_s)}
+              step={0.05}
+              value={Math.max(loop?.start ?? draft.trimmed_start_s, Math.min(loop?.end ?? draft.trimmed_end_s, currentTime))}
+              onChange={(e) => {
+                const target = Number(e.target.value)
+                if (videoRef.current) videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
+                setCurrentTime(target)
+              }}
+            />
+            <span className="triage-mobile-timecode">
+              {formatClipTime(currentTime)} / {formatClipTime(loop?.end ?? draft.trimmed_end_s)}
+            </span>
+          </div>
+
+          <div className="triage-mobile-rail">
+            <button
+              type="button"
+              className="triage-mobile-rail-btn"
+              aria-label={muted ? t('clipTriage.unmute') : t('clipTriage.mute')}
+              aria-pressed={!muted}
+              onClick={() => setMuted((m) => !m)}
+            >
+              {muted ? <VolumeX size={20} aria-hidden /> : <Volume2 size={20} aria-hidden />}
+            </button>
+
+            <button
+              type="button"
+              className="triage-mobile-rail-btn"
+              aria-label={t('clipTriage.speed')}
+              aria-pressed={speedIdx !== 0}
+              onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
+            >
+              <span className="font-mono text-sm font-bold">{SPEEDS[speedIdx]}×</span>
+            </button>
+
+            {!expandedPlayer && !editingPublished && (
+              <button
+                type="button"
+                className="triage-mobile-rail-btn"
+                aria-label={t('clipTriage.trim')}
+                aria-pressed={trimOpen || isTrimmed}
+                onClick={() => {
+                  if (mobileDockRef.current) mobileDockRef.current.scrollTop = 0
+                  setTrimOpen((v) => !v)
+                }}
+              >
+                <Scissors size={20} aria-hidden />
+              </button>
+            )}
+            {!expandedPlayer && tab === 'pending' && (
+              <button
+                type="button"
+                className="triage-mobile-rail-btn"
+                aria-label={t('clipTriage.reviewPanel')}
+                aria-expanded={reviewPanelOpen}
+                onClick={() => setReviewPanelOpen((value) => !value)}
+              >
+                <SlidersHorizontal size={18} aria-hidden />
+              </button>
+            )}
+            <button
+              type="button"
+              className="triage-mobile-rail-btn"
+              aria-label={expandLabel}
+              title={expandLabel}
+              onClick={() => setExpandedPlayer((value) => !value)}
+            >
+              {expandIcon}
+            </button>
+          </div>
+        </div>
+
+        {/* The form scrolls independently of playback. */}
+        <div ref={mobileDockRef} className="triage-mobile-dock">
+          {trimOpen && (
             <div className="triage-mobile-trim">
               <div className="triage-mobile-trim-side">
                 <span>{t('clipTriage.start')}</span>
@@ -1527,209 +2003,28 @@ export default function ClipTriage() {
             </div>
           )}
 
-          <div className="triage-mobile-meta-row">
-            <span className="triage-mobile-clip-label">
-              {active.video_filename} · {Math.round(draft.trimmed_end_s - draft.trimmed_start_s)}s
-              {saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
-              {saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
-            </span>
-            <span className="triage-mobile-timecode">
-              {formatClipTime(currentTime)} / {formatClipTime(loop?.end ?? draft.trimmed_end_s)}
-            </span>
-          </div>
-
-          <input
-            type="range"
-            className="triage-seg-range triage-mobile-scrubber"
-            aria-label={t('clipTriage.scrubAria')}
-            min={loop?.start ?? draft.trimmed_start_s}
-            max={Math.max((loop?.start ?? draft.trimmed_start_s) + 0.5, loop?.end ?? draft.trimmed_end_s)}
-            step={0.05}
-            value={Math.max(loop?.start ?? draft.trimmed_start_s, Math.min(loop?.end ?? draft.trimmed_end_s, currentTime))}
-            onChange={(e) => {
-              const target = Number(e.target.value)
-              if (videoRef.current) videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
-              setCurrentTime(target)
-            }}
-          />
-
-          <div className="triage-mobile-divers" role="group" aria-label={t('clipTriage.diver')}>
-            {quickDivers.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                className="triage-mobile-diver-chip"
-                aria-pressed={draft.diver_id === d.id}
-                onClick={() => handleDiverChipClick(d.id)}
-              >
-                <span className="triage-diver-av">{d.display_name.slice(0, 1).toUpperCase()}</span>
-                <span>{d.display_name}</span>
-              </button>
-            ))}
-            {(divers.length > quickDivers.length || diversHasMore) && (
-              <button
-                type="button"
-                className="triage-mobile-diver-chip is-more"
-                onClick={() => {
-                  setShowAllDivers(true)
-                  setMobileSheetOpen(true)
-                }}
-              >
-                + {t('clipTriage.otherDiver')}
-              </button>
-            )}
-          </div>
-
-          <div className="triage-mobile-actions">
-            <button type="button" className="triage-mobile-btn-reject" onClick={() => void commitReject()}>
-              <X size={18} aria-hidden />
-              <span>{t('clipTriage.reject')}</span>
-            </button>
-            {tab === 'pending' && (
-              <button type="button" className="triage-mobile-btn-skip" onClick={() => void commitSkip()} aria-label={t('clipTriage.skip')}>
-                <SkipForward size={18} aria-hidden />
-                <span>{t('clipTriage.skip')}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="triage-mobile-btn-keep"
-              disabled={draft.diver_id == null}
-              onClick={() => void commitKeep()}
-            >
-              <Check size={18} aria-hidden />
-              <span>{keepButtonLabel}</span>
-            </button>
-          </div>
+          {assignmentNode}
+          {editingDetails && (
+            <div className="triage-mobile-details">
+              {metadataFieldsNode}
+              {reviewControls}
+            </div>
+          )}
+          {tab === 'pending' && sessionsList.length > 0 && (
+            <div className="triage-mobile-session triage-panel-only">{sessionControls}</div>
+          )}
         </div>
+        <div className="triage-mobile-footer">{editorActions(true)}</div>
 
-        {/* Slide-up bottom sheet (ClipViewer .clip-panel style) */}
-        {mobileSheetOpen && (
-          <>
-            <div
-              className="triage-mobile-scrim"
-              aria-hidden="true"
-              onClick={() => setMobileSheetOpen(false)}
-            />
-            <section
-              className="triage-mobile-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('clipTriage.details')}
-            >
-              <div className="triage-mobile-sheet-handle" aria-hidden="true" />
-              <div className="triage-mobile-sheet-head">
-                <h2>{t('clipTriage.details')}</h2>
-                <button
-                  type="button"
-                  className="triage-mobile-sheet-close"
-                  aria-label={t('clipTriage.closeSheet')}
-                  onClick={() => setMobileSheetOpen(false)}
-                >
-                  <X size={20} aria-hidden />
-                </button>
-              </div>
-              <div className="triage-mobile-sheet-body">
-                {(showAllDivers || divers.length > quickDivers.length || diversHasMore) && (
-                  <div className="flex flex-col gap-1.5">
-                    <span className="triage-eyebrow">{t('clipTriage.allDivers')}</span>
-                    {diversHasMore && (
-                      <input
-                        type="search"
-                        aria-label={t('clipTriage.allDivers')}
-                        placeholder={t('clipTriage.pickDiver')}
-                        className="app-input w-full text-base"
-                        value={diverSearch}
-                        onChange={(e) => setDiverSearch(e.target.value)}
-                      />
-                    )}
-                    <select
-                      aria-label={t('clipTriage.allDivers')}
-                      className="app-input w-full text-base"
-                      value={draft.diver_id ?? ''}
-                      onChange={(e) => {
-                        const id = e.target.value ? Number(e.target.value) : null
-                        if (id != null && searchedDivers) {
-                          const found = searchedDivers.find((d) => d.id === id)
-                          if (found) {
-                            setDivers((prev) => (prev.some((d) => d.id === found.id) ? prev : [...prev, found]))
-                          }
-                        }
-                        if (expressMode && id != null && tab === 'pending') {
-                          setMobileSheetOpen(false)
-                          void commitKeep(id)
-                        } else {
-                          updateDraft({ diver_id: id }, { diver_id: id })
-                        }
-                      }}
-                    >
-                      {(active.triage_status !== 'kept' || draft.diver_id == null) && (
-                        <option value="">{t('clipTriage.pickDiver')}</option>
-                      )}
-                      {selectableDivers.map((d) => (
-                        <option key={d.id} value={d.id}>{d.display_name}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {metadataFieldsNode}
-
-                {sessionsList.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
-                    <span className="triage-eyebrow">{t('clipTriage.filterSession')}</span>
-                    <select
-                      aria-label={t('clipTriage.filterSession')}
-                      className="app-input w-full text-base"
-                      value={sessionFilter ?? ''}
-                      onChange={(e) => {
-                        setSessionId(e.target.value)
-                        setMobileSheetOpen(false)
-                      }}
-                    >
-                      <option value="">{t('clipTriage.allSessions')}</option>
-                      {sessionsList.map((s) => (
-                        <option key={s.session_id} value={s.session_id}>
-                          {s.title || s.date} ({s.pending})
-                        </option>
-                      ))}
-                    </select>
-                    {sessionsHasMore && (
-                      <button
-                        type="button"
-                        className="app-input min-h-[40px] py-1.5 text-sm font-semibold text-app-accent"
-                        disabled={loadingMoreSessions}
-                        aria-label={t('clipTriage.loadMoreSessions')}
-                        onClick={() => void loadMoreSessions()}
-                      >
-                        + {t('clipTriage.loadMore')}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  className="triage-mobile-btn-keep mt-1 w-full"
-                  disabled={draft.diver_id == null}
-                  onClick={() => {
-                    setMobileSheetOpen(false)
-                    void commitKeep()
-                  }}
-                >
-                  <Check size={18} aria-hidden />
-                  <span>{keepButtonLabel}</span>
-                </button>
-              </div>
-            </section>
-          </>
-        )}
       </div>
     )
   }
 
   return (
-    <div className="triage-page">
+    <div
+      className={showEditor ? 'triage-page triage-desktop-stage' : 'triage-page'}
+      data-panel-open={reviewPanelOpen}
+    >
       <MobileShellActions />
 
       {triagedThisSession > 0 && (
@@ -1739,6 +2034,7 @@ export default function ClipTriage() {
       )}
 
       <header className="triage-topbar">
+        {(showEditor || editingRecent) && backButton(false)}
         <div className="triage-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
             <span className="triage-tab-inner">
@@ -1779,34 +2075,22 @@ export default function ClipTriage() {
               <span>{t('clipTriage.expressMode')}</span>
             </button>
           )}
-          {sessionsList.length > 0 && (
-            <select
-              aria-label={t('clipTriage.filterSession')}
-              className="app-input min-h-[38px] py-1 text-xs"
-              value={sessionFilter ?? ''}
-              onChange={(e) => setSessionId(e.target.value)}
-            >
-              <option value="">{t('clipTriage.allSessions')}</option>
-              {sessionsList.map((s) => (
-                <option key={s.session_id} value={s.session_id}>
-                  {s.title || s.date} ({s.pending})
-                </option>
-              ))}
-            </select>
-          )}
-          {sessionsList.length > 0 && sessionsHasMore && (
+          {showEditor && tab === 'pending' && (
             <button
               type="button"
-              className="app-input min-h-[38px] py-1 text-xs"
-              disabled={loadingMoreSessions}
-              aria-label={t('clipTriage.loadMoreSessions')}
-              onClick={() => void loadMoreSessions()}
+              className="triage-express-toggle"
+              aria-expanded={reviewPanelOpen}
+              onClick={() => setReviewPanelOpen((value) => !value)}
             >
-              + {t('clipTriage.loadMore')}
+              <SlidersHorizontal size={15} aria-hidden />
+              {t('clipTriage.reviewPanel')}
             </button>
           )}
+          {sessionControls}
         </div>
       </header>
+
+      {!showEditor && !loading && reviewControls}
 
       {error && <p role="alert" className="border-l-2 border-red-400 bg-app-panel px-3 py-2 text-sm text-red-300">{error}</p>}
 
@@ -1824,49 +2108,7 @@ export default function ClipTriage() {
         <div className="triage-workspace">
           {/* LEFT: Looping B2 Segment Stage */}
           <section className="triage-stage-col">
-            {tab === 'incomplete' && (
-              <div>
-                <button
-                  type="button"
-                  onClick={closeIncompleteEditor}
-                  className="touch-target inline-flex items-center gap-1.5 text-sm font-medium text-app-muted hover:text-app-text"
-                >
-                  <ArrowLeft size={15} aria-hidden />
-                  {t('clipTriage.backToList')}
-                </button>
-              </div>
-            )}
-
-            <div className="triage-video-shell" data-flash={flash?.tone}>
-              <video
-                key={`${sourceKey}:${videoRetry}`}
-                ref={videoRef}
-                src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
-                poster={active.video_poster_url}
-                playsInline
-                muted={muted}
-                preload="auto"
-                onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
-                onError={() => {
-                  if (videoRetry < MAX_VIDEO_RETRIES) {
-                    setVideoRetry((r) => r + 1)
-                  } else {
-                    setUnplayable(true)
-                  }
-                }}
-                onClick={() => {
-                  const el = videoRef.current
-                  if (!el) return
-                  if (el.paused) void el.play().catch(() => {})
-                  else el.pause()
-                }}
-                onLoadedMetadata={(e) => {
-                  e.currentTarget.currentTime = Math.max(0, draft.trimmed_start_s - sourceOffset)
-                  e.currentTarget.playbackRate = SPEEDS[speedIdx]
-                  void e.currentTarget.play().catch(() => {})
-                }}
-              />
+            <div className="triage-video-shell" data-flash={flash?.tone} data-expanded={expandedPlayer}>
               <div className="triage-hud-top">
                 <span className="triage-hud-pill">
                   <span className="triage-hud-dot" />
@@ -1879,34 +2121,65 @@ export default function ClipTriage() {
                 )}
               </div>
 
-              {unplayable && (
-                <div className="triage-unplayable" role="alert">
-                  <p>{t('clipTriage.unplayable')}</p>
-                  <a
-                    href={active.video_download_url}
-                    className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
-                  >
-                    <Download size={14} aria-hidden />
-                    {t('clipTriage.downloadOriginal')}
-                  </a>
-                </div>
-              )}
+              <div className="triage-desktop-visual">
+                <video
+                  key={`${sourceKey}:${videoRetry}`}
+                  ref={videoRef}
+                  src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
+                  poster={active.video_poster_url}
+                  playsInline
+                  muted={muted}
+                  preload="auto"
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  onError={() => {
+                    if (videoRetry < MAX_VIDEO_RETRIES) {
+                      setVideoRetry((r) => r + 1)
+                    } else {
+                      setUnplayable(true)
+                    }
+                  }}
+                  onClick={() => {
+                    const el = videoRef.current
+                    if (!el) return
+                    if (el.paused) void el.play().catch(() => {})
+                    else el.pause()
+                  }}
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
+                    e.currentTarget.playbackRate = SPEEDS[speedIdx]
+                    void e.currentTarget.play().catch(() => {})
+                  }}
+                />
+                {unplayable && (
+                  <div className="triage-unplayable" role="alert">
+                    <p>{t('clipTriage.unplayable')}</p>
+                    <a
+                      href={active.video_download_url}
+                      className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
+                    >
+                      <Download size={14} aria-hidden />
+                      {t('clipTriage.downloadOriginal')}
+                    </a>
+                  </div>
+                )}
 
-              {flash && (
-                <div className="triage-flash-badge" data-tone={flash.tone}>
-                  <span>{flash.label}</span>
-                </div>
-              )}
+                {flash && (
+                  <div className="triage-flash-badge" data-tone={flash.tone}>
+                    <span>{flash.label}</span>
+                  </div>
+                )}
+              </div>
 
               <div className="triage-hud-bottom">
                 <input
                   type="range"
                   className="triage-seg-range"
                   aria-label={t('clipTriage.scrubAria')}
-                  min={draft.trimmed_start_s}
-                  max={Math.max(draft.trimmed_start_s + 0.5, draft.trimmed_end_s)}
+                  min={loop?.start ?? draft.trimmed_start_s}
+                  max={Math.max((loop?.start ?? draft.trimmed_start_s) + 0.5, loop?.end ?? draft.trimmed_end_s)}
                   step={0.1}
-                  value={Math.max(draft.trimmed_start_s, Math.min(draft.trimmed_end_s, currentTime))}
+                  value={Math.max(loop?.start ?? draft.trimmed_start_s, Math.min(loop?.end ?? draft.trimmed_end_s, currentTime))}
                   onChange={(e) => {
                     const target = Number(e.target.value)
                     if (videoRef.current) videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
@@ -1944,186 +2217,96 @@ export default function ClipTriage() {
                     >
                       {SPEEDS[speedIdx]}×
                     </button>
+                    {editingDetails && !editingPublished && !expandedPlayer && (
+                      <button
+                        type="button"
+                        className="triage-ctrl-btn"
+                        aria-label={t('clipTriage.trim')}
+                        aria-expanded={trimOpen}
+                        onClick={() => setTrimOpen((value) => !value)}
+                      >
+                        <Scissors size={15} aria-hidden />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="triage-ctrl-btn"
+                      aria-label={expandLabel}
+                      title={expandLabel}
+                      onClick={() => setExpandedPlayer((value) => !value)}
+                    >
+                      {expandIcon}
+                    </button>
                   </div>
                   <span className="triage-hud-pill font-mono">
-                    {formatClipTime(currentTime)} / {formatClipTime(draft.trimmed_end_s)}
+                    {formatClipTime(currentTime)} / {formatClipTime(loop?.end ?? draft.trimmed_end_s)}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="triage-trim-strip">
-              <div className="triage-trim-group">
-                <span>{t('clipTriage.start')}</span>
-                <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeStartEarlier')} onClick={() => nudgeBound('start', -1)}>-1s</button>
-                <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeStartLater')} onClick={() => nudgeBound('start', 1)}>+1s</button>
+            {(tab === 'pending' || trimOpen) && (
+              <div className="triage-trim-strip">
+                <div className="triage-trim-group">
+                  <span>{t('clipTriage.start')}</span>
+                  <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeStartEarlier')} onClick={() => nudgeBound('start', -1)}>-1s</button>
+                  <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeStartLater')} onClick={() => nudgeBound('start', 1)}>+1s</button>
+                </div>
+                <span className="triage-trim-window">
+                  {formatClipTime(draft.trimmed_start_s)}–{formatClipTime(draft.trimmed_end_s)} · {Math.round(draft.trimmed_end_s - draft.trimmed_start_s)}s
+                </span>
+                <div className="triage-trim-group">
+                  <span>{t('clipTriage.end')}</span>
+                  <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeEndEarlier')} onClick={() => nudgeBound('end', -1)}>-1s</button>
+                  <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeEndLater')} onClick={() => nudgeBound('end', 1)}>+1s</button>
+                </div>
               </div>
-              <span className="triage-trim-window">
-                {formatClipTime(draft.trimmed_start_s)}–{formatClipTime(draft.trimmed_end_s)} · {Math.round(draft.trimmed_end_s - draft.trimmed_start_s)}s
-              </span>
-              <div className="triage-trim-group">
-                <span>{t('clipTriage.end')}</span>
-                <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeEndEarlier')} onClick={() => nudgeBound('end', -1)}>-1s</button>
-                <button type="button" className="triage-nudge" aria-label={t('clipTriage.nudgeEndLater')} onClick={() => nudgeBound('end', 1)}>+1s</button>
-              </div>
-            </div>
+            )}
 
             <div className="triage-kbd-bar">
               <span><span className="triage-kbd">{t('clipTriage.kbdSpace')}</span>{t('clipTriage.kbdPlay')}</span>
-              <span><span className="triage-kbd">1–6</span>{t('clipTriage.kbdDiver')}</span>
-              <span><span className="triage-kbd">X</span>{t('clipTriage.reject')}</span>
-              <span><span className="triage-kbd">S</span>{t('clipTriage.skip')}</span>
-              <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{t('clipTriage.keep')}</span>
-              <span><span className="triage-kbd">Z</span>{t('clipTriage.undo')}</span>
+              {tab === 'pending' && <span><span className="triage-kbd">1–6</span>{t('clipTriage.kbdDiver')}</span>}
+              {!editingRecent && <span><span className="triage-kbd">X</span>{t('clipTriage.reject')}</span>}
+              {tab === 'pending' && <span><span className="triage-kbd">S</span>{t('clipTriage.skip')}</span>}
+              <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{keepButtonLabel}</span>
+              {!editingRecent && <span><span className="triage-kbd">Z</span>{t('clipTriage.undo')}</span>}
             </div>
           </section>
 
-          {/* RIGHT: Rapid Assignment + Optional 1-Pass Full Rating */}
           <aside className="triage-panel">
-            <div>
-              <div className="triage-field-head">
-                <span className="triage-eyebrow">{t('clipTriage.diver')}</span>
-                <span className="triage-field-meta">
-                  {expressMode && tab === 'pending' ? t('clipTriage.oneTapActive') : t('clipTriage.required')}
-                </span>
-              </div>
-              <div className="triage-diver-chips">
-                {quickDivers.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    className="triage-diver-chip"
-                    aria-pressed={draft.diver_id === d.id}
-                    onClick={() => {
-                      if (expressMode && tab === 'pending') {
-                        void commitKeep(d.id)
-                      } else {
-                        if (draft.diver_id === d.id && active.triage_status === 'kept') return
-                        const nextId = draft.diver_id === d.id ? null : d.id
-                        updateDraft({ diver_id: nextId }, { diver_id: nextId })
-                      }
-                    }}
-                  >
-                    <span className="triage-diver-av">{d.display_name.slice(0, 1).toUpperCase()}</span>
-                    <span>{d.display_name}</span>
-                  </button>
-                ))}
-                {(divers.length > quickDivers.length || diversHasMore) && (
-                  <button
-                    type="button"
-                    className="triage-diver-chip text-app-muted"
-                    onClick={() => setShowAllDivers((v) => !v)}
-                  >
-                    {showAllDivers ? '−' : '+'} {t('clipTriage.otherDiver')}
-                  </button>
-                )}
-              </div>
-              {showAllDivers && (
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {diversHasMore && (
-                    <input
-                      type="search"
-                      aria-label={t('clipTriage.allDivers')}
-                      placeholder={t('clipTriage.pickDiver')}
-                      className="app-input w-full text-sm"
-                      value={diverSearch}
-                      onChange={(e) => setDiverSearch(e.target.value)}
-                    />
-                  )}
-                  <select
-                    aria-label={t('clipTriage.allDivers')}
-                    className="app-input w-full text-sm"
-                    value={draft.diver_id ?? ''}
-                    onChange={(e) => {
-                      const id = e.target.value ? Number(e.target.value) : null
-                      if (id != null && searchedDivers) {
-                        const found = searchedDivers.find((d) => d.id === id)
-                        if (found) {
-                          setDivers((prev) => (prev.some((d) => d.id === found.id) ? prev : [...prev, found]))
-                        }
-                      }
-                      if (expressMode && id != null && tab === 'pending') {
-                        void commitKeep(id)
-                      } else {
-                        updateDraft({ diver_id: id }, { diver_id: id })
-                      }
-                    }}
-                  >
-                    {(active.triage_status !== 'kept' || draft.diver_id == null) && (
-                      <option value="">{t('clipTriage.pickDiver')}</option>
-                    )}
-                    {selectableDivers.map((d) => (
-                      <option key={d.id} value={d.id}>{d.display_name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            {/* Mobile collapsible optional section (always expanded on desktop or in incomplete tab) */}
-            <button
-              type="button"
-              className="triage-collapse-trigger lg:hidden"
-              aria-expanded={detailsOpenMobile || tab === 'incomplete'}
-              onClick={() => setDetailsOpenMobile((v) => !v)}
-            >
-              <span>{t('clipTriage.optionalMetadata')}</span>
-              {detailsOpenMobile || tab === 'incomplete' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
-
-            <div className={`${detailsOpenMobile || tab === 'incomplete' ? 'flex' : 'hidden lg:flex'} flex-col gap-3.5`}>
-              {metadataFieldsNode}
-            </div>
-
-            <div className="triage-dock">
-              <button type="button" className="triage-btn-reject" onClick={() => void commitReject()}>
-                {t('clipTriage.reject')}
-              </button>
-              {tab === 'pending' && (
-                <button type="button" className="triage-btn-skip" onClick={() => void commitSkip()}>
-                  {t('clipTriage.skip')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="triage-btn-keep"
-                disabled={draft.diver_id == null}
-                onClick={() => void commitKeep()}
-              >
-                {tab === 'incomplete'
-                  ? (isCompleteDraft ? t('clipTriage.publishNow') : t('clipTriage.saveDraft'))
-                  : draft.diver_id == null
-                    ? t('clipTriage.keep')
-                    : isCompleteDraft
-                      ? t('clipTriage.keepAndPublish')
-                      : t('clipTriage.keepToCode')}
-              </button>
-            </div>
+            {assignmentNode}
+            {editingDetails && (
+              <>
+                {metadataFieldsNode}
+                {reviewControls}
+              </>
+            )}
+            {editorActions(false)}
           </aside>
         </div>
-      ) : tab === 'pending' ? (
-        loading || loadingMore || hasMore ? (
-          <PageLoading />
-        ) : (
-          <div className="app-panel py-12 text-center">
-            <Sparkles className="mx-auto h-7 w-7 text-app-accent" aria-hidden />
-            <h2 className="mt-3 text-lg font-semibold text-app-text">{t('clipTriage.allDoneTitle')}</h2>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {(summary?.incomplete_count ?? 0) > 0 && (
-                <button type="button" onClick={() => setTab('incomplete')} className="touch-target border border-app-accent bg-app-accent px-4 text-sm font-bold text-black">
-                  {t('clipTriage.openIncomplete', { count: summary?.incomplete_count })}
-                </button>
-              )}
-              <Link to="/dives" className="touch-target inline-flex items-center border border-app bg-app-panel-elevated px-4 text-sm text-app-text">
-                {t('notFound.backToLibrary')}
-              </Link>
-            </div>
-          </div>
-        )
-      ) : loading ? (
+      ) : loading || loadingMore || (tab !== 'recent' && !error) ? (
         <PageLoading />
+      ) : tab !== 'recent' ? (
+        <div className="app-panel py-10 text-center">
+          <button
+            type="button"
+            className="touch-target border border-app-accent px-4 text-sm font-semibold text-app-accent"
+            onClick={() => {
+              setError('')
+              void (hasMore ? loadMoreItems() : loadQueue())
+            }}
+          >
+            {t('sessionVideo.retry')}
+          </button>
+        </div>
       ) : (
         <div className="triage-queue-list">
+          {!editingRecent && !error && (
+            <Link to="/dives" className="touch-target inline-flex items-center justify-center gap-2 self-end rounded-lg bg-app-accent px-4 text-sm font-bold text-black">
+              <Check size={17} aria-hidden />
+              {t('clipTriage.finishReview')}
+            </Link>
+          )}
           {items.length === 0 && !hasMore ? (
             <div className="app-panel py-10 text-center text-sm text-app-muted">
               {t('clipTriage.emptyList')}
@@ -2136,56 +2319,60 @@ export default function ClipTriage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-app-text">
                         {item.dive_code ? <span className="font-mono">{item.dive_code} · </span> : null}
-                        {item.diver_name || t('clipTriage.unassigned')}
+                        {[item.diver_name, item.sync_partner_name].filter(Boolean).join(' + ') || t('clipTriage.unassigned')}
                       </span>
                       {item.triage_status === 'rejected' && (
                         <span className="triage-pill triage-pill-red">{t('clipTriage.statusRejected')}</span>
                       )}
+                      {item.triage_status === 'pending' && item.skipped_at && (
+                        <span className="triage-pill border-app text-app-muted">{t('clipTriage.flashSkipped')}</span>
+                      )}
                       {item.triage_status === 'kept' && !item.metadata_complete && (
                         <span className="triage-pill triage-pill-amber">{t('clipTriage.statusNeedsCode')}</span>
                       )}
-                      {item.extraction_status === 'queued' && (
+                      {item.triage_status === 'kept' && item.extraction_status === 'queued' && (
                         <span className="triage-pill triage-pill-teal">{t('clipTriage.statusQueued')}</span>
                       )}
-                      {(item.extraction_status === 'claimed' || item.extraction_status === 'extracting') && (
+                      {item.triage_status === 'kept' && (item.extraction_status === 'claimed' || item.extraction_status === 'extracting') && (
                         <span className="triage-pill triage-pill-teal">{t('clipTriage.statusExtracting')}</span>
                       )}
-                      {item.extraction_status === 'ready' && (
+                      {item.triage_status === 'kept' && item.extraction_status === 'ready' && (
                         <span className="triage-pill triage-pill-green">{t('clipTriage.statusClipReady')}</span>
                       )}
-                      {item.extraction_status === 'published' && (
+                      {item.triage_status === 'kept' && item.extraction_status === 'published' && (
                         <span className="triage-pill triage-pill-green">{t('clipTriage.statusPublished')}</span>
                       )}
-                      {item.extraction_status === 'failed' && (
+                      {item.triage_status === 'kept' && item.extraction_status === 'failed' && (
                         <span className="triage-pill triage-pill-red">{t('clipTriage.statusFailed')}</span>
                       )}
                     </div>
                     <p className="mt-1 text-xs text-app-muted">
                       {item.session_title || item.session_date} · {formatClipTime(item.effective_start_s)}–{formatClipTime(item.effective_end_s)} ({Math.round(item.duration_s)}s)
-                      {item.extraction_error ? ` · ${item.extraction_error}` : ''}
+                      {item.triage_status === 'kept' && item.extraction_error ? ` · ${item.extraction_error}` : ''}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {item.dive_id != null ? (
-                      <Link to={`/dives?clip=${item.dive_id}`} className="touch-target inline-flex items-center border border-app bg-app-panel-elevated px-3 text-xs font-semibold text-app-text">
-                        {t('clipTriage.openDive', { id: item.dive_id })}
-                      </Link>
-                    ) : item.triage_status === 'kept' && (!item.metadata_complete || !item.publish_requested || item.extraction_status === 'ready') ? (
-                      <button
-                        type="button"
-                        className="touch-target border border-app-accent px-3 text-xs font-semibold text-app-accent"
-                        onClick={() => {
-                          if (tab === 'incomplete') {
-                            setActiveId(item.id)
-                          } else {
-                            setTab('incomplete', item.id)
-                          }
-                        }}
-                      >
-                        {t('clipTriage.completeNow')}
-                      </button>
-                    ) : item.triage_status === 'rejected' ? (
+                    {item.triage_status === 'kept' && item.diver_id != null ? (
+                      <>
+                        <button
+                          type="button"
+                          className="touch-target border border-app-accent px-3 text-xs font-semibold text-app-accent"
+                          onClick={() => void setTab('recent', item.id)}
+                        >
+                          {t('clipTriage.editDive')}
+                        </button>
+                        {item.dive_id == null && (!item.metadata_complete || !item.publish_requested || item.extraction_status === 'ready') && (
+                          <button
+                            type="button"
+                            className="touch-target border border-app px-3 text-xs font-semibold text-app-text"
+                            onClick={() => void setTab('incomplete', item.id)}
+                          >
+                            {t('clipTriage.completeNow')}
+                          </button>
+                        )}
+                      </>
+                    ) : item.triage_status === 'rejected' || (item.triage_status === 'pending' && item.skipped_at) ? (
                       <button
                         type="button"
                         className="touch-target inline-flex items-center gap-1.5 border border-app px-3 text-xs text-app-muted hover:text-app-text"
@@ -2213,7 +2400,7 @@ export default function ClipTriage() {
                       </button>
                     ) : null}
 
-                    {item.extraction_status === 'failed' && (
+                    {item.triage_status === 'kept' && item.extraction_status === 'failed' && (
                       <button
                         type="button"
                         className="touch-target border border-app px-3 text-xs text-app-text"

@@ -1,0 +1,8 @@
+{
+  "id": "clip-assignment-and-dive-details",
+  "date": "2026-11-30",
+  "title": "Assign divers first, then review their dives",
+  "body": "Assign divers and complete dive details in the same full-screen portrait player. Search and reuse recent names and dive codes, assign several dives from one clip, or keep a synchro pair together. Details are grouped by diver and loop two seconds either side of the detection. Enter lineup codes such as 020C and choose springboard or platform at the right height. Ignored clips leave the queue. Empty queues advance automatically, and Recent lets you correct dives or finish triage.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}
