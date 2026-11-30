@@ -35,7 +35,7 @@ from app.models.session_video import SessionVideo
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_VERSION = 1
+PREVIEW_VERSION = 2
 MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 PREVIEW_DISK_BUDGET_BYTES = 3 * 1024 * 1024 * 1024
 MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
@@ -132,8 +132,26 @@ def _release(candidate_id: int) -> None:
         _claims.pop(candidate_id, None)
 
 
+def _needs_review_preview(candidate):
+    return or_(
+        and_(candidate.triage_status == "pending", candidate.skipped_at.is_(None)),
+        and_(candidate.triage_status == "kept", candidate.dive_id.is_(None)),
+    )
+
+
+def _needs_preview(candidate):
+    assignment = aliased(SessionClipCandidate)
+    return or_(
+        _needs_review_preview(candidate),
+        select(assignment.id).where(
+            assignment.assignment_parent_id == candidate.id,
+            _needs_review_preview(assignment),
+        ).exists(),
+    )
+
+
 def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
-    """Pending candidates without a preview, in triage order (newest recording first)."""
+    """Unfinished review windows without a preview, newest recording first."""
     from app.services import session_videos as sv_service
 
     global _scan_offset
@@ -152,8 +170,7 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
         )
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .where(
-            SessionClipCandidate.triage_status == "pending",
-            SessionClipCandidate.skipped_at.is_(None),
+            _needs_preview(SessionClipCandidate),
             SessionClipCandidate.assignment_parent_id.is_(None),
             SessionVideo.status == "ready",
             SessionVideo.deleted_at.is_(None),
@@ -293,7 +310,6 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
 
     def _flush() -> int:
         ids = list({cid for cid, _ in batch})
-        assignment = aliased(SessionClipCandidate)
         live = {
             cid: (start_s, end_s)
             for cid, start_s, end_s in db.execute(
@@ -302,20 +318,7 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
                 .where(
                     SessionClipCandidate.id.in_(ids),
                     SessionVideo.deleted_at.is_(None),
-                    or_(
-                        SessionClipCandidate.triage_status == "pending",
-                        and_(
-                            SessionClipCandidate.triage_status == "kept",
-                            SessionClipCandidate.dive_id.is_(None),
-                        ),
-                        select(assignment.id).where(
-                            assignment.assignment_parent_id == SessionClipCandidate.id,
-                            or_(
-                                assignment.triage_status == "pending",
-                                and_(assignment.triage_status == "kept", assignment.dive_id.is_(None)),
-                            ),
-                        ).exists(),
-                    ),
+                    _needs_preview(SessionClipCandidate),
                 )
             ).all()
         }

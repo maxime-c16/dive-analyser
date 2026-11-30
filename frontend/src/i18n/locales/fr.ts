@@ -2295,7 +2295,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     kbdEnter: 'Entrée',
     kbdPlay: 'Lecture',
     kbdDiver: 'Plongeur',
-    unplayable: 'Lecture impossible sur ce navigateur.',
+    unplayable: 'La lecture du clip est bloquée.',
     downloadOriginal: 'Télécharger l’original',
     backToList: 'Retour à la liste',
     loadMore: 'Charger plus',

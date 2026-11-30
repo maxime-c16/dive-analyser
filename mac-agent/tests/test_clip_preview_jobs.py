@@ -29,7 +29,8 @@ def test_preview_command_is_small_seekable_and_metadata_free(tmp_path):
     assert cmd.index("-ss") < cmd.index("-i")  # input seek: only the slice is read from B2
     assert cmd[cmd.index("-headers") + 1] == 'If-Match: "etag-1"\r\n'
     assert cmd[cmd.index("-hwaccel") + 1] == "videotoolbox"
-    assert cmd[cmd.index("-g") + 1] == "15" and cmd[cmd.index("-sc_threshold") + 1] == "0"
+    assert cmd[cmd.index("-force_key_frames") + 1] == "expr:gte(t,n_forced*0.5)"
+    assert cmd[cmd.index("-maxrate") + 1] == "4M"
     assert cmd[cmd.index("-map_metadata") + 1] == "-1"
     assert "+faststart" in cmd
     software = clip_preview_jobs.build_preview_ffmpeg_command(
@@ -65,11 +66,13 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
-@pytest.mark.parametrize("size,expected", [("1920x1080", (1280, 720)), ("1080x1920", (720, 1280))])
-async def test_render_preview_real_ffmpeg_720p_with_half_second_keyframes(tmp_path, size, expected):
+@pytest.mark.parametrize("size,expected,fps", [
+    ("1920x1080", (1280, 720), 30), ("1080x1920", (720, 1280), 60),
+])
+async def test_render_preview_real_ffmpeg_preserves_cadence_and_adds_keyframes(tmp_path, size, expected, fps):
     source = tmp_path / "source.mp4"
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=60:d=4",
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d=4",
          "-c:v", "libx264", "-preset", "ultrafast", "-y", str(source)],
         check=True, timeout=60,
     )
@@ -82,7 +85,7 @@ async def test_render_preview_real_ffmpeg_720p_with_half_second_keyframes(tmp_pa
          "stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)],
         capture_output=True, check=True,
     ).stdout)["streams"][0]
-    assert (probe["codec_name"], probe["width"], probe["height"], probe["r_frame_rate"]) == ("h264", *expected, "30/1")
+    assert (probe["codec_name"], probe["width"], probe["height"], probe["r_frame_rate"]) == ("h264", *expected, f"{fps}/1")
     keyframes = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
          "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(path)],

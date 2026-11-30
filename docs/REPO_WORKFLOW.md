@@ -455,3 +455,8 @@ Before merging the assignment and details update to `master`, apply
 been applied before enabling synchro publication. The assignment migration is
 additive and can stay in place on rollback. The existing Mac cut worker
 processes the new assignments with the current lease API.
+
+For smoother triage playback, deploy the backend and Mac worker. The worker
+renders previews for both assignment and dive details, preserving the source
+frame rate up to 60 fps. The backend regenerates previews from the older
+format as review clips become eligible. No additional SQL migration is needed.
