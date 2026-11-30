@@ -7,6 +7,10 @@ ALTER TABLE session_clip_candidates
 
 CREATE INDEX IF NOT EXISTS ix_session_clip_candidates_assignment_parent
     ON session_clip_candidates (assignment_parent_id);
+CREATE INDEX IF NOT EXISTS ix_session_clip_candidates_diver_queue
+    ON session_clip_candidates (diver_id, triage_status, dive_id);
+CREATE INDEX IF NOT EXISTS ix_session_clip_candidates_partner_queue
+    ON session_clip_candidates (sync_partner_id, triage_status, dive_id);
 
 DO $$
 BEGIN

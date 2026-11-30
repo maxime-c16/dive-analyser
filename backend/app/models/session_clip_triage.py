@@ -73,6 +73,8 @@ class SessionClipCandidate(Base):
         Index("ix_session_clip_candidates_trimmed", "session_video_id", "trimmed_start_s", "trimmed_end_s"),
         Index("ix_session_clip_candidates_extract", "extraction_status", "claimed_until", "id"),
         Index("ix_session_clip_candidates_assignment_parent", "assignment_parent_id"),
+        Index("ix_session_clip_candidates_diver_queue", "diver_id", "triage_status", "dive_id"),
+        Index("ix_session_clip_candidates_partner_queue", "sync_partner_id", "triage_status", "dive_id"),
         CheckConstraint(
             "sync_partner_id IS NULL OR (diver_id IS NOT NULL AND sync_partner_id <> diver_id)",
             name="ck_session_clip_sync_partner",
