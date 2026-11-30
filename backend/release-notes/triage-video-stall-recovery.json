@@ -1,0 +1,8 @@
+{
+  "id": "triage-video-stall-recovery",
+  "date": "2026-11-30",
+  "title": "More reliable video playback during dive review",
+  "body": "Clip review resumes automatically when video playback stalls between dives. The sound toggle works on the current video and keeps your place in the clip.",
+  "audience": "all",
+  "components": ["frontend"]
+}

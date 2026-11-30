@@ -2302,7 +2302,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     kbdEnter: 'Enter',
     kbdPlay: 'Play',
     kbdDiver: 'Diver',
-    unplayable: 'This browser cannot decode the recording.',
+    unplayable: 'Clip playback stalled.',
     downloadOriginal: 'Download original',
     backToList: 'Back to list',
     loadMore: 'Load more',

@@ -32,8 +32,7 @@ logger = logging.getLogger(__name__)
 PREVIEW_TIMEOUT_SECONDS = 180
 PREVIEW_MAX_BYTES = 40 * 1024 * 1024  # Matches backend MAX_PREVIEW_BYTES
 PREVIEW_LONG_SIDE = 1280  # 720p either orientation
-PREVIEW_FPS = 30
-PREVIEW_GOP_FRAMES = 15  # keyframe every 0.5 s -> near-instant seeks and loop restarts
+PREVIEW_MAX_FPS = 60
 
 
 def build_preview_ffmpeg_command(
@@ -81,7 +80,7 @@ def build_preview_ffmpeg_command(
         "-map_chapters",
         "-1",
         "-vf",
-        f"{scale},fps={PREVIEW_FPS},format=yuv420p",
+        f"{scale},fps='min(source_fps,{PREVIEW_MAX_FPS})',format=yuv420p",
         "-c:v",
         "libx264",
         "-profile:v",
@@ -89,19 +88,19 @@ def build_preview_ffmpeg_command(
         "-preset",
         "veryfast",
         "-crf",
-        "26",
-        "-g",
-        str(PREVIEW_GOP_FRAMES),
-        "-keyint_min",
-        str(PREVIEW_GOP_FRAMES),
+        "21",
+        "-maxrate",
+        "4M",
+        "-bufsize",
+        "8M",
+        "-force_key_frames",
+        "expr:gte(t,n_forced*0.5)",
         "-sc_threshold",
         "0",
         "-c:a",
         "aac",
         "-b:a",
-        "64k",
-        "-ac",
-        "1",
+        "96k",
         "-movflags",
         "+faststart",
         "-color_primaries",

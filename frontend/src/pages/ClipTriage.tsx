@@ -55,6 +55,7 @@ const LETTERS = ['F', 'B', 'M', 'G', 'P'] as const
 const SPEEDS = [1, 0.5, 1.5] as const
 const CODE_RE = /^(?:0[0-9]{2,3}|[1-4][01][0-9]{1,2}|5[1-4][0-9]{1,2}|6[0-5][0-9]{1,2})[ABCD]$/
 const MAX_VIDEO_RETRIES = 3
+const VIDEO_STALL_MS = 4500
 const MAX_CLIP_SPAN_S = 60
 const MOBILE_PHASE_CONFIRMATION_MS = 500
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
@@ -218,16 +219,6 @@ function playbackSource(
   return { url: c.video_play_url, offset: 0, key: `video:${c.session_video_id}` }
 }
 
-/** Warm the HTTP cache for upcoming previews so the next clip starts without a fetch. */
-const prefetchedPreviews = new Set<string>()
-function prefetchPreview(url: string) {
-  if (prefetchedPreviews.has(url) || typeof fetch !== 'function') return
-  prefetchedPreviews.add(url)
-  void fetch(url, { credentials: 'same-origin' })
-    .then((res) => res.blob())
-    .catch(() => prefetchedPreviews.delete(url))
-}
-
 function withRetryParam(url: string, retry: number): string {
   if (retry <= 0) return url
   const sep = url.includes('?') ? '&' : '?'
@@ -318,6 +309,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // Looping segment player state (reuses one <video> across clips of the same session video)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const loadedMediaUrl = useRef<string>()
   const mobileDockRef = useRef<HTMLDivElement | null>(null)
   const reviewControlsRef = useRef<HTMLDivElement>(null)
   const diverStripRef = useRef<HTMLDivElement | null>(null)
@@ -325,10 +317,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [muted, setMuted] = useState(true)
   const [speedIdx, setSpeedIdx] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
-  const [videoRetry, setVideoRetry] = useState(0)
-  const [unplayable, setUnplayable] = useState(false)
-  const framesVerifiedRef = useRef(false)
-  const playbackUnverifiedSinceRef = useRef<number | null>(null)
+  const [recovery, setRecovery] = useState<{ clip: string; attempt: number; failed?: boolean }>()
 
   // Serialization & buffered patch refs (per-candidate timers + queue prevent race/loss)
   const autosaveTimersRef = useRef<Map<number, number>>(new Map())
@@ -370,30 +359,27 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const ownDraft = draftState && draftOwnerRef.current === active?.id ? draftState : null
   const draft = ownDraft ?? (active ? draftFromCandidate(active) : null)
   draftRef.current = draft
-  const source = active
-    ? playbackSource(
-        active,
-        ownDraft?.trimmed_start_s ?? active.effective_start_s,
-        ownDraft?.trimmed_end_s ?? active.effective_end_s,
-      )
+  const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : isMobile ? ASSIGNMENT_LOOP_HALF_S : 0
+  const loopHalf = ownDraft && (trimOpen || expandedPlayer) ? 0 : defaultLoopHalf
+  const loop = draft
+    ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, loopHalf)
     : null
+  const loopStart = loop?.start ?? null
+  const loopEnd = loop?.end ?? null
+  const preferredSource = active && loop
+    ? playbackSource(active, loop.start, loop.end)
+    : null
+  const recoveryKey = active && preferredSource ? `${active.id}:${preferredSource.url}` : ''
+  const currentRecovery = recovery?.clip === recoveryKey ? recovery : undefined
+  const videoRetry = currentRecovery?.attempt ?? 0
+  const unplayable = Boolean(currentRecovery?.failed)
+  const source = active && videoRetry > 0
+    ? { url: active.video_play_url, offset: 0, key: `video:${active.session_video_id}` }
+    : preferredSource
   const sourceKey = source?.key ?? null
   const sourceOffset = source?.offset ?? 0
   const offsetRef = useRef(0)
   offsetRef.current = sourceOffset
-
-  // Prefetch the next two clips' previews in the queue.
-  const activeIndex = active ? items.indexOf(active) : -1
-  const upcomingPreviews = items
-    .slice(activeIndex + 1, activeIndex + 3)
-    .map((it) => it.preview_url)
-    .filter((u): u is string => Boolean(u))
-    .join('|')
-  useEffect(() => {
-    if (!upcomingPreviews) return
-    const timer = window.setTimeout(() => upcomingPreviews.split('|').forEach(prefetchPreview), 800)
-    return () => window.clearTimeout(timer)
-  }, [upcomingPreviews])
 
   const enqueueCandidateOp = useCallback(<T,>(candidateId: number, op: () => Promise<T>): Promise<T> => {
     const prev = candidateChainsRef.current.get(candidateId) ?? Promise.resolve()
@@ -640,32 +626,22 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
   }, [tab, loading, hasMore, items.length, loadMoreItems])
 
-  // Reset playability tracking whenever the underlying SessionVideo changes.
-  // We rely on real <video> events (rendered frames + error retries) rather than
-  // an eager canPlayType() pre-check, which false-negatives 10-bit HLG HEVC (.MOV)
-  // on Safari even while VideoToolbox decodes it natively.
-  // Reset playability tracking whenever the media file itself changes.
-  const activeVideoId = sourceKey
-  useEffect(() => {
-    setVideoRetry(0)
-    setUnplayable(false)
-    framesVerifiedRef.current = false
-    playbackUnverifiedSinceRef.current = null
-  }, [activeVideoId])
+  const recoverVideo = useCallback((element: HTMLVideoElement) => {
+    if (!recoveryKey || element !== videoRef.current) return
+    setRecovery((previous) => {
+      // An error and the watchdog can report the same attempt.
+      if (previous?.clip === recoveryKey && (previous.attempt !== videoRetry || previous.failed)) return previous
+      return videoRetry < MAX_VIDEO_RETRIES
+        ? { clip: recoveryKey, attempt: videoRetry + 1 }
+        : { clip: recoveryKey, attempt: videoRetry, failed: true }
+    })
+  }, [recoveryKey, videoRetry])
 
   useEffect(() => {
-    framesVerifiedRef.current = false
-    playbackUnverifiedSinceRef.current = null
-    if (videoRetry > 0) setUnplayable(false)
-  }, [videoRetry, isMobile])
+    setRecovery((previous) => previous?.clip === recoveryKey ? previous : undefined)
+  }, [recoveryKey])
 
-  const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : isMobile ? ASSIGNMENT_LOOP_HALF_S : 0
-  const loopHalf = trimOpen || expandedPlayer ? 0 : defaultLoopHalf
-  const loop = draft
-    ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, loopHalf)
-    : null
-  const loopStart = loop?.start ?? null
-  const loopEnd = loop?.end ?? null
+  const retryVideo = () => setRecovery({ clip: recoveryKey, attempt: 0 })
 
   // Sync draft whenever active clip changes
   const activeCandidateId = active?.id ?? null
@@ -694,7 +670,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setCurrentTime(initial)
     // Seamless same-video Range seek without destroying <video>
     const el = videoRef.current
-    if (el && el.readyState >= 1) {
+    if (el && el.readyState >= 1 && loadedMediaUrl.current === el.src) {
       el.currentTime = Math.max(0, initial - offsetRef.current)
       void el.play().catch(() => {})
     }
@@ -706,78 +682,90 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     if (!el || loopStart == null || loopEnd == null) return
     const start = loopStart
     const end = loopEnd
-    // Wait long enough for frames before calling it unplayable, but stay inside short focus loops.
-    const verifyAfter = Math.min(1.5, (end - start) / 3)
+    let stallTimer: number | undefined
+    let frameRequest: number | undefined
+    let hasPresentedFrame = false
+    const usesFrameCallbacks = typeof el.requestVideoFrameCallback === 'function'
+    let lastTime = el.currentTime
+    const clearStall = () => {
+      window.clearTimeout(stallTimer)
+      stallTimer = undefined
+    }
+    const watchForStall = () => {
+      if (stallTimer != null || unplayable || document.hidden) return
+      stallTimer = window.setTimeout(() => {
+        stallTimer = undefined
+        // A paused, decoded video stays paused. A hung seek may report paused.
+        if (!document.hidden && (!el.paused || el.seeking || el.readyState < 2)) recoverVideo(el)
+      }, VIDEO_STALL_MS)
+    }
     el.playbackRate = SPEEDS[speedIdx]
     const sourceTime = el.currentTime + offsetRef.current
-    if (el.readyState >= 1 && (sourceTime < start - 0.05 || sourceTime >= end)) {
+    if (el.readyState >= 1 && loadedMediaUrl.current === el.src && (sourceTime < start - 0.05 || sourceTime >= end)) {
       el.currentTime = Math.max(0, start - offsetRef.current)
       setCurrentTime(start)
     }
-    const syncFrameHealth = () => {
-      if (framesRendered(el)) {
-        framesVerifiedRef.current = true
-        playbackUnverifiedSinceRef.current = null
-        setUnplayable(false)
-        return true
-      }
-      return false
-    }
     const onTimeUpdate = () => {
-      if (el.seeking) return
+      if (el.seeking || loadedMediaUrl.current !== el.src) return
       const now = el.currentTime + offsetRef.current
       setCurrentTime(now)
       if (now >= end || now < start - 0.5) {
         el.currentTime = Math.max(0, start - offsetRef.current)
-        playbackUnverifiedSinceRef.current = null
+        watchForStall()
         return
       }
-      if (framesVerifiedRef.current || syncFrameHealth()) return
-      if (el.paused || el.readyState < 3 || now < start + verifyAfter) {
-        playbackUnverifiedSinceRef.current = null
-        return
+      if (el.readyState >= 2 && el.currentTime !== lastTime && (usesFrameCallbacks ? hasPresentedFrame : framesRendered(el))) {
+        hasPresentedFrame = false
+        clearStall()
+        watchForStall()
       }
-      const wallNow = Date.now()
-      if (playbackUnverifiedSinceRef.current == null) {
-        playbackUnverifiedSinceRef.current = wallNow
-        return
+      lastTime = el.currentTime
+    }
+    const onVideoFrame: VideoFrameRequestCallback = (_, { mediaTime }) => {
+      if (loadedMediaUrl.current === el.src && !el.seeking) {
+        hasPresentedFrame = true
+        if (mediaTime + offsetRef.current >= end) {
+          el.currentTime = Math.max(0, start - offsetRef.current)
+          watchForStall()
+        }
       }
-      if (wallNow - playbackUnverifiedSinceRef.current >= 2500) {
-        setUnplayable(true)
-      }
+      frameRequest = el.requestVideoFrameCallback(onVideoFrame)
     }
     const onEnded = () => {
       el.currentTime = Math.max(0, start - offsetRef.current)
       void el.play().catch(() => {})
+      watchForStall()
     }
-    const onLoadedData = () => {
-      syncFrameHealth()
+    const onPause = () => {
+      if (!el.seeking && el.readyState >= 2) clearStall()
     }
-    const onPlaying = () => {
-      syncFrameHealth()
-    }
-    const onPauseOrBuffering = () => {
-      playbackUnverifiedSinceRef.current = null
+    const onVisibilityChange = () => {
+      if (document.hidden) clearStall()
+      else if (!el.paused || el.seeking || el.readyState < 2) watchForStall()
     }
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('ended', onEnded)
-    el.addEventListener('loadeddata', onLoadedData)
-    el.addEventListener('playing', onPlaying)
-    el.addEventListener('pause', onPauseOrBuffering)
-    el.addEventListener('seeking', onPauseOrBuffering)
-    el.addEventListener('waiting', onPauseOrBuffering)
-    el.addEventListener('stalled', onPauseOrBuffering)
+    el.addEventListener('play', watchForStall)
+    el.addEventListener('pause', onPause)
+    el.addEventListener('seeking', watchForStall)
+    el.addEventListener('waiting', watchForStall)
+    el.addEventListener('stalled', watchForStall)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (usesFrameCallbacks) frameRequest = el.requestVideoFrameCallback(onVideoFrame)
+    watchForStall()
     return () => {
+      clearStall()
+      if (frameRequest != null) el.cancelVideoFrameCallback(frameRequest)
       el.removeEventListener('timeupdate', onTimeUpdate)
       el.removeEventListener('ended', onEnded)
-      el.removeEventListener('loadeddata', onLoadedData)
-      el.removeEventListener('playing', onPlaying)
-      el.removeEventListener('pause', onPauseOrBuffering)
-      el.removeEventListener('seeking', onPauseOrBuffering)
-      el.removeEventListener('waiting', onPauseOrBuffering)
-      el.removeEventListener('stalled', onPauseOrBuffering)
+      el.removeEventListener('play', watchForStall)
+      el.removeEventListener('pause', onPause)
+      el.removeEventListener('seeking', watchForStall)
+      el.removeEventListener('waiting', watchForStall)
+      el.removeEventListener('stalled', watchForStall)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, sourceKey])
+  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, sourceKey, recoverVideo, unplayable])
 
   const triggerFlash = useCallback((tone: 'kept' | 'rejected' | 'skipped', label: string) => {
     if (flashTimer.current) window.clearTimeout(flashTimer.current)
@@ -1311,6 +1299,24 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     if (el.paused) void el.play().catch(() => {})
     else el.pause()
   }
+  const toggleSound = () => {
+    const next = !muted
+    const el = videoRef.current
+    if (el) {
+      const resume = !next && !el.paused
+      // WebKit requires the audible transition to happen in the tap handler.
+      el.muted = next
+      if (resume) void el.play().catch(() => {})
+    }
+    setMuted(next)
+  }
+  const onVideoMetadata = ({ currentTarget: el }: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (!draft) return
+    loadedMediaUrl.current = el.src
+    el.currentTime = Math.max(0, (loopStart ?? draft.trimmed_start_s) - sourceOffset)
+    el.playbackRate = SPEEDS[speedIdx]
+    void el.play().catch(() => {})
+  }
   const expandLabel = t(expandedPlayer ? 'clipTriage.exitFullscreen' : 'clipTriage.fullscreen')
   const expandIcon = expandedPlayer ? <Minimize2 size={18} aria-hidden /> : <Maximize2 size={18} aria-hidden />
 
@@ -1827,7 +1833,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
           <div className="triage-mobile-visual">
             <video
-              key={`${sourceKey}:${videoRetry}`}
+              key={videoRetry}
               ref={videoRef}
               className="triage-mobile-video"
               src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
@@ -1835,21 +1841,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               playsInline
               muted={muted}
               preload="auto"
+              onLoadStart={() => setPlaying(false)}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
-              onError={() => {
-                if (videoRetry < MAX_VIDEO_RETRIES) {
-                  setVideoRetry((r) => r + 1)
-                } else {
-                  setUnplayable(true)
-                }
-              }}
+              onError={(event) => recoverVideo(event.currentTarget)}
               onClick={togglePlayPause}
-              onLoadedMetadata={(e) => {
-                e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
-                e.currentTarget.playbackRate = SPEEDS[speedIdx]
-                void e.currentTarget.play().catch(() => {})
-              }}
+              onLoadedMetadata={onVideoMetadata}
             />
 
             {!playing && !unplayable && (
@@ -1872,6 +1869,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             {unplayable && (
               <div className="triage-unplayable" role="alert">
                 <p>{t('clipTriage.unplayable')}</p>
+                <button type="button" className="touch-target rounded-lg bg-app-accent px-4 text-xs font-semibold text-black" onClick={retryVideo}>
+                  {t('sessionVideo.retry')}
+                </button>
                 <a
                   href={active.video_download_url}
                   className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
@@ -1931,7 +1931,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               className="triage-mobile-rail-btn"
               aria-label={muted ? t('clipTriage.unmute') : t('clipTriage.mute')}
               aria-pressed={!muted}
-              onClick={() => setMuted((m) => !m)}
+              onClick={toggleSound}
             >
               {muted ? <VolumeX size={20} aria-hidden /> : <Volume2 size={20} aria-hidden />}
             </button>
@@ -2123,37 +2123,26 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
               <div className="triage-desktop-visual">
                 <video
-                  key={`${sourceKey}:${videoRetry}`}
+                  key={videoRetry}
                   ref={videoRef}
                   src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
                   poster={active.video_poster_url}
                   playsInline
                   muted={muted}
                   preload="auto"
+                  onLoadStart={() => setPlaying(false)}
                   onPlay={() => setPlaying(true)}
                   onPause={() => setPlaying(false)}
-                  onError={() => {
-                    if (videoRetry < MAX_VIDEO_RETRIES) {
-                      setVideoRetry((r) => r + 1)
-                    } else {
-                      setUnplayable(true)
-                    }
-                  }}
-                  onClick={() => {
-                    const el = videoRef.current
-                    if (!el) return
-                    if (el.paused) void el.play().catch(() => {})
-                    else el.pause()
-                  }}
-                  onLoadedMetadata={(e) => {
-                    e.currentTarget.currentTime = Math.max(0, (loop?.start ?? draft.trimmed_start_s) - sourceOffset)
-                    e.currentTarget.playbackRate = SPEEDS[speedIdx]
-                    void e.currentTarget.play().catch(() => {})
-                  }}
+                  onError={(event) => recoverVideo(event.currentTarget)}
+                  onClick={togglePlayPause}
+                  onLoadedMetadata={onVideoMetadata}
                 />
                 {unplayable && (
                   <div className="triage-unplayable" role="alert">
                     <p>{t('clipTriage.unplayable')}</p>
+                    <button type="button" className="touch-target rounded-lg bg-app-accent px-4 text-xs font-semibold text-black" onClick={retryVideo}>
+                      {t('sessionVideo.retry')}
+                    </button>
                     <a
                       href={active.video_download_url}
                       className="touch-target inline-flex items-center gap-2 rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent"
@@ -2206,7 +2195,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                       className="triage-ctrl-btn"
                       aria-label={muted ? t('clipTriage.unmute') : t('clipTriage.mute')}
                       aria-pressed={!muted}
-                      onClick={() => setMuted((m) => !m)}
+                      onClick={toggleSound}
                     >
                       {muted ? <VolumeX size={14} aria-hidden /> : <Volume2 size={14} aria-hidden />}
                     </button>

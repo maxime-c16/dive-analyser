@@ -2795,6 +2795,35 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     assert clip_previews.existing_preview(row) is None
 
 
+def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monkeypatch):
+    from app.services import clip_previews
+
+    db = clip_env["db"]
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "_claims", {})
+    video_id = clip_env["video_id"]
+    diver_id = clip_env["alice_diver_id"]
+    assigned = SessionClipCandidate(
+        session_video_id=video_id, start_s=10, end_s=24,
+        triage_status="kept", extraction_status="ready", diver_id=diver_id,
+    )
+    ignored = SessionClipCandidate(
+        session_video_id=video_id, start_s=30, end_s=44, skipped_at=datetime.utcnow(),
+    )
+    root = SessionClipCandidate(
+        session_video_id=video_id, start_s=50, end_s=64, triage_status="rejected",
+    )
+    db.add_all([assigned, ignored, root])
+    db.flush()
+    db.add(SessionClipCandidate(
+        session_video_id=video_id, start_s=50, end_s=64,
+        triage_status="kept", diver_id=diver_id, assignment_parent_id=root.id,
+    ))
+    expected = [assigned.id, root.id]
+    db.commit()
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db, limit=2)] == expected
+
+
 def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
     from app.services import clip_previews
 
