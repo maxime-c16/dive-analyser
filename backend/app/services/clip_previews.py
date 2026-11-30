@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.config import get_settings
 from app.models.session_clip_triage import SessionClipCandidate
@@ -74,7 +74,7 @@ def preview_path(candidate_id: int, start_s: float, end_s: float) -> Path:
 
 def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
     """The preview file for the candidate's current raw window, if rendered."""
-    path = preview_path(cand.id, cand.start_s, cand.end_s)
+    path = preview_path(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
     return path if path.is_file() and not path.is_symlink() else None
 
 
@@ -153,11 +153,12 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .where(
             SessionClipCandidate.triage_status == "pending",
+            SessionClipCandidate.skipped_at.is_(None),
+            SessionClipCandidate.assignment_parent_id.is_(None),
             SessionVideo.status == "ready",
             SessionVideo.deleted_at.is_(None),
         )
         .order_by(
-            SessionClipCandidate.skipped_at.is_not(None).asc(),
             SessionVideo.recorded_at.is_(None).asc(),
             SessionVideo.recorded_at.desc(),
             SessionClipCandidate.session_video_id.desc(),
@@ -292,6 +293,7 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
 
     def _flush() -> int:
         ids = list({cid for cid, _ in batch})
+        assignment = aliased(SessionClipCandidate)
         live = {
             cid: (start_s, end_s)
             for cid, start_s, end_s in db.execute(
@@ -306,6 +308,13 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
                             SessionClipCandidate.triage_status == "kept",
                             SessionClipCandidate.dive_id.is_(None),
                         ),
+                        select(assignment.id).where(
+                            assignment.assignment_parent_id == SessionClipCandidate.id,
+                            or_(
+                                assignment.triage_status == "pending",
+                                and_(assignment.triage_status == "kept", assignment.dive_id.is_(None)),
+                            ),
+                        ).exists(),
                     ),
                 )
             ).all()

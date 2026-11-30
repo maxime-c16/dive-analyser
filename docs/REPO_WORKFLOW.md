@@ -446,3 +446,12 @@ working on the migrated schema). Background cutting of kept clips requires:
 3. For `tools/push_clip_candidates.py`, target the LAN/Tailscale-private HTTPS front
    door (e.g. `https://deb-serv:6443`) or local loopback; the public Funnel proxy
    requires a browser session cookie and does not forward machine API keys.
+
+### Multi-diver clip assignment and dive details
+
+Before merging the assignment and details update to `master`, apply
+`backend/migrations/add_session_clip_assignments.sql` after
+`add_session_clip_triage.sql`. Verify that `add_dive_sync_pairs.sql` has also
+been applied before enabling synchro publication. The assignment migration is
+additive and can stay in place on rollback. The existing Mac cut worker
+processes the new assignments with the current lease API.

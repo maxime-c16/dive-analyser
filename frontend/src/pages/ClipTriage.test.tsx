@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
@@ -149,53 +149,91 @@ describe('ClipTriage fast workflow', () => {
     expect(keepCall?.[1].diver_id).toBe(2)
     expect(keepCall?.[1].height).toBeUndefined()
     expect(keepCall?.[1].trimmed_start_s).toBeUndefined()
-    expect(keepCall?.[1].confirm_publish).toBeUndefined()
+    expect(keepCall?.[1].confirm_publish).toBe(false)
   })
 
-  it('merges rapid autosave edits into one patch and sets confirm_publish only on explicit keep & publish', async () => {
-    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
-      ...makeCandidate(id, 120),
-      ...patch,
-    } as ClipCandidate))
-
-    const user = userEvent.setup()
-    render(
-      <MemoryRouter initialEntries={['/triage']}>
-        <ClipTriage />
-      </MemoryRouter>,
-    )
-
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /Maxime/i }))
-    await user.click(screen.getByRole('button', { name: '5m' }))
-    await user.click(screen.getByRole('button', { name: 'G' }))
-
-    await waitFor(() => {
-      expect(patchSpy).toHaveBeenCalledTimes(1)
-    }, { timeout: 1500 })
-    expect(patchSpy).toHaveBeenCalledWith(
-      10,
-      expect.objectContaining({ diver_id: 1, height: '5m', performance: 'G' }),
-    )
-    expect(patchSpy.mock.calls[0][1].confirm_publish).toBeUndefined()
-
-    const codeInput = screen.getByPlaceholderText('103B')
-    await user.type(codeInput, '103B')
-    await user.click(screen.getByRole('button', { name: /Garder & publier|Keep & publish/i }))
-
-    await waitFor(() => {
-      const publishCall = patchSpy.mock.calls.find((c) => c[1].confirm_publish === true)
-      expect(publishCall).toBeTruthy()
-      expect(publishCall?.[1]).toMatchObject({
-        triage_status: 'kept',
-        diver_id: 1,
-        dive_code: '103B',
-        height: '5m',
-        performance: 'G',
-        confirm_publish: true,
-      })
+  it('assigns first, merges detail autosaves, and only publishes on explicit confirmation', async () => {
+    let candidate = makeCandidate(10, 120)
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch, diver_name: 'Maxime', publish_requested: patch.confirm_publish === true }
+      return candidate
     })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Maxime' }))
+    expect(screen.queryByPlaceholderText('103B')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Assign & next/i }))
+    await user.click(await screen.findByRole('tab', { name: /Dive details/i }))
+    await screen.findByRole('combobox', { name: 'Apparatus and height' })
+    expect(screen.queryByRole('button', { name: 'Complete' })).not.toBeInTheDocument()
+
+    expect(screen.queryByRole('button', { name: 'Clip options' })).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Note / feedback…')).toBeInTheDocument()
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Apparatus and height' }), 'platform:3m')
+    await user.click(screen.getByRole('button', { name: 'G' }))
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2), { timeout: 1500 })
+    expect(patchSpy).toHaveBeenNthCalledWith(2, 10, expect.objectContaining({
+      height: '3m', platform_type: 'platform', performance: 'G',
+    }))
+    expect(patchSpy.mock.calls[1][1].confirm_publish).toBeUndefined()
+
+    const code = screen.getByRole('combobox', { name: 'Dive code' })
+    await user.type(code, '999C')
+    await user.click(screen.getByRole('button', { name: 'Fix dive code' }))
+    expect(code).toHaveFocus()
+    expect(code).toHaveAccessibleDescription(/Code not recognized/)
+    expect(patchSpy.mock.calls.some(([, patch]) => patch.confirm_publish)).toBe(false)
+    await user.clear(code)
+    await user.type(code, '020C')
+    await user.click(screen.getByRole('button', { name: /Publish dive/i }))
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      dive_code: '020C', height: '3m', platform_type: 'platform', performance: 'G', confirm_publish: true,
+    })))
+  })
+
+  it('promotes a keyboard autocomplete pick to a recent pill and assigns independent dives or a synchro pair', async () => {
+    const elise = { id: 90, display_name: 'Élise', is_own: false, has_account: false, suggested: false }
+    vi.spyOn(triageApi, 'listClipTriageDivers').mockResolvedValue({
+      items: [elise], total: 1, has_more: false, next_offset: null,
+    })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+      ...makeCandidate(id, id === 10 ? 120 : 240), ...patch,
+    }))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Clip options' }))
+    await user.click(screen.getByRole('button', { name: 'Multiple dives' }))
+    const pills = within(screen.getByRole('group', { name: 'Diver' }))
+    const namesBeforePick = pills.getAllByRole('button').map((button) => button.textContent)
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    expect(pills.getAllByRole('button').map((button) => button.textContent)).toEqual(namesBeforePick)
+    expect(screen.getByRole('button', { name: /Assign & next/i })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '+ Other' }))
+    const search = screen.getByRole('combobox', { name: /Search for a diver/i })
+    await user.type(search, 'elise')
+    await screen.findByRole('option', { name: 'Élise' })
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(screen.getByRole('button', { name: 'Élise' })).toHaveAttribute('aria-pressed', 'true')
+    expect(pills.getAllByRole('button').map((button) => button.textContent)).toEqual([...namesBeforePick, 'Élise'])
+    await user.click(screen.getByRole('button', { name: /Assign & next/i }))
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      diver_id: 1, additional_diver_ids: [90], sync_partner_id: null, confirm_publish: false,
+    })))
+
+    await user.click(await screen.findByRole('button', { name: 'Clip options' }))
+    await user.click(screen.getByRole('button', { name: 'Synchro' }))
+    await user.click(screen.getByRole('button', { name: 'Élise' }))
+    await user.click(screen.getByRole('button', { name: 'Léo' }))
+    expect(screen.getByRole('button', { name: 'Maxime' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /Assign & next/i }))
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(11, expect.objectContaining({
+      diver_id: 90, sync_partner_id: 2, confirm_publish: false,
+    })))
   })
 
   it('uses keyset cursor for pending refill and ignores shortcuts on focused buttons/repeat', async () => {
@@ -287,8 +325,8 @@ describe('ClipTriage fast workflow', () => {
     )
 
     // Loaded directly even though page 1 list was empty!
-    expect(await screen.findByRole('button', { name: /Retour à la liste|Back to list/i })).toBeInTheDocument()
-    expect(screen.getByText(/05:00–05:12/)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Maxime' })).toBeInTheDocument()
+    expect(screen.getByRole('slider')).toHaveAttribute('min', '300')
 
     // Click Publish -> then Undo -> MUST send confirm_publish: false to revoke publish confirmation!
     await user.click(screen.getByRole('button', { name: /Publier|Publish/i }))
@@ -300,7 +338,7 @@ describe('ClipTriage fast workflow', () => {
     })
   })
 
-  it('triggers pending refill when skipping leaves <= 5 unskipped clips even if total list is > 5', async () => {
+  it('refills the assignment queue when ignoring a clip leaves five items', async () => {
     const sixClips = [1, 2, 3, 4, 5, 6].map((id) => makeCandidate(id, id * 30))
     const listSpy = vi.spyOn(triageApi, 'listClipTriageCandidates')
       .mockResolvedValueOnce({
@@ -327,14 +365,49 @@ describe('ClipTriage fast workflow', () => {
     )
 
     expect(await screen.findByText(/00:30–00:42/)).toBeInTheDocument()
-    // 6 unskipped clips initially -> no refill yet
     expect(listSpy).toHaveBeenCalledTimes(1)
 
-    // Skip 1 clip -> unskipped drops to 5 (even though items.length is still 6!) -> triggers refill!
-    await user.click(screen.getByRole('button', { name: /Passer|Skip/i }))
+    await user.click(screen.getByRole('button', { name: 'Ignore' }))
     await waitFor(() => {
       expect(listSpy).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it('restores an ignore that fails, advances empty queues after saving, and offers a way to finish', async () => {
+    const ignored = makeCandidate(9, 60, { skipped_at: '2026-11-25T18:00:00Z' })
+    const pending = makeCandidate(10, 120)
+    const details = makeCandidate(11, 240, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '030C',
+      height: '3m', platform_type: 'platform', performance: 'G',
+    })
+    const list = (items: ClipCandidate[]) => ({ items, has_more: false, next_offset: null, divers: sampleDivers })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async ({ tab }) => (
+      list(tab === 'pending' ? [ignored, pending] : tab === 'incomplete' ? [details] : [ignored])
+    ))
+    let confirmIgnore!: (candidate: ClipCandidate) => void
+    const savedIgnore = new Promise<ClipCandidate>((resolve) => { confirmIgnore = resolve })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate')
+      .mockRejectedValueOnce(new Error('Connection failed'))
+      .mockReturnValueOnce(savedIgnore)
+      .mockResolvedValueOnce({ ...details, dive_id: 100, extraction_status: 'published' })
+
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Ignore' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByText(/02:00–02:12/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Ignore' }))
+    expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true')
+    await act(async () => confirmIgnore({ ...pending, skipped_at: '2026-11-25T18:10:00Z' }))
+    expect(await screen.findByRole('button', { name: 'Publish dive' })).toBeInTheDocument()
+    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+    await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+    expect(await screen.findByRole('link', { name: 'Finish triage' })).toHaveAttribute('href', '/dives')
+    expect(screen.getAllByRole('tab')[2]).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('Ignored')).toBeInTheDocument()
+    expect(patch).toHaveBeenNthCalledWith(2, 10, { skip: true })
+    expect(patch).toHaveBeenNthCalledWith(3, 11, expect.objectContaining({ confirm_publish: true }))
   })
 
   it('clears Undo toast on tab switch so a pending reject can never open in incomplete', async () => {
@@ -381,11 +454,11 @@ describe('ClipTriage fast workflow', () => {
     // Switch to Incomplete tab -> Undo toast MUST disappear immediately!
     const incompleteTab = screen.getAllByRole('tab')[1]
     await user.click(incompleteTab)
-    expect(await screen.findByText(/08:20–08:32/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '500'))
     expect(screen.queryByRole('button', { name: /Annuler|Undo/i })).not.toBeInTheDocument()
   })
 
-  it('paginates incomplete beyond 100 clips using keyset cursors and offers completion on ready recent clips', async () => {
+  it('continues the grouped player across pages and offers completion on ready recent clips', async () => {
     const listSpy = vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async (params) => {
       if (params.tab === 'recent') {
         return {
@@ -429,6 +502,9 @@ describe('ClipTriage fast workflow', () => {
       }
       return { items: [], has_more: false, next_offset: null, next_cursor: null, divers: sampleDivers }
     })
+    vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(
+      makeCandidate(101, 60, { triage_status: 'kept', diver_id: 1 }),
+    )
 
     const user = userEvent.setup()
     render(
@@ -437,11 +513,12 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/01:00–01:12/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Charger plus|Load more/i }))
-    expect(await screen.findByText(/05:00–05:12/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '60'))
+    expect(screen.queryByRole('button', { name: 'Complete' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '300'))
     expect(listSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ tab: 'incomplete', cursor: 'inc-cur-2' }),
+      expect.objectContaining({ tab: 'incomplete', group_by_diver: true, cursor: 'inc-cur-2' }),
       expect.any(AbortSignal),
     )
 
@@ -449,6 +526,57 @@ describe('ClipTriage fast workflow', () => {
     const recentTab = screen.getAllByRole('tab')[2]
     await user.click(recentTab)
     expect(await screen.findByRole('button', { name: /Compléter|Complete/i })).toBeInTheDocument()
+  })
+
+  it.each(['published', 'extracting', 'publishes while editing'] as const)('corrects a kept dive from Recent (%s)', async (status) => {
+    const published = status === 'published'
+    const candidate = makeCandidate(300, 900, {
+      triage_status: 'kept',
+      diver_id: 1,
+      diver_name: 'Maxime',
+      dive_code: '020C',
+      height: '3m',
+      platform_type: 'platform',
+      performance: 'G',
+      metadata_complete: true,
+      publish_requested: true,
+      extraction_status: published ? 'published' : 'extracting',
+      dive_id: published ? 123 : null,
+      can_edit_published_details: published,
+    })
+    const list = () => ({ items: [candidate], has_more: false, next_offset: null, divers: sampleDivers })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => list())
+    const direct = vi.spyOn(triageApi, 'getClipTriageCandidate').mockResolvedValue(candidate)
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, updates) => {
+      if (status === 'publishes while editing' && updates.published_dive_id == null) {
+        candidate.dive_id = 123
+        candidate.can_edit_published_details = true
+        candidate.extraction_status = 'published'
+        throw { response: { status: 409 } }
+      }
+      Object.assign(candidate, updates)
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=recent']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Edit dive' }))
+    const code = await screen.findByRole('combobox', { name: 'Dive code' })
+    expect(direct).toHaveBeenCalledWith(300, expect.any(AbortSignal))
+    expect(code).toHaveValue('020C')
+    expect(screen.getByRole('tab', { name: 'Recent' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument()
+    await user.clear(code)
+    await user.type(code, '030C')
+    expect(patch).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByRole('button', { name: 'Edit dive' })).toBeInTheDocument()
+    expect(screen.getByText(/030C/)).toBeInTheDocument()
+    if (status === 'extracting') {
+      expect(patch).toHaveBeenLastCalledWith(300, expect.objectContaining({ dive_code: '030C', confirm_publish: true }))
+    } else {
+      expect(patch).toHaveBeenLastCalledWith(300, { published_dive_id: 123, dive_code: '030C' })
+    }
   })
 
   it('resets loadingMore across tab switch during pending refill and guards delayed restore on Recent', async () => {
@@ -496,9 +624,11 @@ describe('ClipTriage fast workflow', () => {
         divers: sampleDivers,
       })
     })
-    vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(
-      () => new Promise<ClipCandidate>((res) => { resolveRestore = res }),
-    )
+    vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation((id) => (
+      id === 300
+        ? new Promise<ClipCandidate>((res) => { resolveRestore = res })
+        : Promise.resolve(makeCandidate(id, 120, { triage_status: 'kept', diver_id: 1 }))
+    ))
 
     const user = userEvent.setup()
     render(
@@ -511,12 +641,9 @@ describe('ClipTriage fast workflow', () => {
     expect(await screen.findByText(/01:00–01:12/)).toBeInTheDocument()
     await user.click(screen.getAllByRole('tab')[1])
 
-    // Incomplete's Load more button MUST be enabled and load page 2 cleanly!
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
-    const loadMoreBtn = screen.getByRole('button', { name: /Charger plus|Load more/i })
-    expect(loadMoreBtn).not.toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '120'))
 
-    // Even when the stale pending refill resolves late, Load more remains usable.
+    // A late pending response must not interrupt the grouped details queue.
     resolvePendingRefill({
       items: [makeCandidate(11, 90)],
       has_more: false,
@@ -524,20 +651,20 @@ describe('ClipTriage fast workflow', () => {
       next_cursor: null,
       divers: sampleDivers,
     })
-    await user.click(loadMoreBtn)
-    expect(await screen.findByText(/04:00–04:12/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '240'))
 
     // Switch to Recent, click Restore (delayed), then immediately switch back to Incomplete!
     await user.click(screen.getAllByRole('tab')[2])
     const restoreBtn = await screen.findByRole('button', { name: /Remettre en tri|Move back to triage/i })
     await user.click(restoreBtn)
     await user.click(screen.getAllByRole('tab')[1])
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '120'))
 
     // Delayed restore settles -> MUST NOT overwrite Incomplete with Recent items!
     resolveRestore(makeCandidate(300, 480, { triage_status: 'pending' }))
     await waitFor(() => {
-      expect(screen.getByText(/02:00–02:12/)).toBeInTheDocument()
+      expect(screen.getByRole('slider')).toHaveAttribute('min', '120')
       expect(screen.queryByText(/08:00–08:12/)).not.toBeInTheDocument()
     })
   })
@@ -614,7 +741,7 @@ describe('ClipTriage fast workflow', () => {
     }
   })
 
-  it('renders full-screen ClipViewer-style mobile layout with trim pill, details sheet, and 1-tap keep', async () => {
+  it('keeps mobile diver search beneath the playing clip and supports trim and 1-tap keep', async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query === '(max-width: 959px)',
@@ -651,20 +778,29 @@ describe('ClipTriage fast workflow', () => {
       // Full-screen mobile stage mounts with full-bleed video and floating rail
       expect(await screen.findByText(/IMG_2651\.MOV/)).toBeInTheDocument()
       expect(container.querySelector('.triage-mobile-stage')).toBeTruthy()
+      expect(container.querySelector('.triage-mobile-stage')).toHaveAttribute('data-panel-open', 'false')
       expect(container.querySelector('.triage-mobile-video')).toBeTruthy()
+      const video = container.querySelector('.triage-mobile-video')
+      await user.click(screen.getByRole('button', { name: 'Full screen video' }))
+      expect(container.querySelector('.triage-mobile-stage')).toHaveAttribute('data-expanded', 'true')
+      expect(container.querySelector('.triage-mobile-video')).toBe(video)
+      await user.keyboard('{Escape}')
+      expect(container.querySelector('.triage-mobile-stage')).toHaveAttribute('data-expanded', 'false')
 
       // Toggle floating Trim pill on the right rail and nudge start -1s
       const trimBtn = screen.getByRole('button', { name: /Rogner|Trim/i })
       await user.click(trimBtn)
       expect(screen.getByRole('button', { name: /Reculer le début|Move clip start 1 second earlier/i })).toBeInTheDocument()
 
-      // Open ClipViewer-style slide-up Details sheet, verify session pagination control works, and close
-      await user.click(screen.getByRole('button', { name: /Détails|Details/i }))
-      expect(screen.getByRole('dialog')).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: /Charger plus de séances|Load more sessions/i }))
-      await waitFor(() => expect(sessionsSpy).toHaveBeenCalled())
-      await user.click(screen.getByRole('button', { name: /Fermer|Close/i }))
+      await user.click(screen.getByRole('button', { name: '+ Other' }))
+      const search = screen.getByRole('combobox', { name: /Search for a diver/i })
+      expect(search.closest('.triage-mobile-dock')).toBeTruthy()
+      expect(container.querySelector('.triage-mobile-player video')).toBeTruthy()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Clip options' }))
+      await user.click(screen.getByRole('button', { name: /Load more sessions/i }))
+      await waitFor(() => expect(sessionsSpy).toHaveBeenCalled())
 
       // Enable 1-tap mode and tap diver chip -> keeps immediately in 1 tap!
       await user.click(screen.getByRole('button', { name: /1-tap/i }))
@@ -712,6 +848,112 @@ describe('ClipTriage fast workflow', () => {
       expect(scrubber).toHaveAttribute('max', '132')
     } finally {
       window.matchMedia = origMatchMedia
+    }
+  })
+
+  it('briefly shows the first mobile rating before advancing and publishes both choices', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      const candidate = makeCandidate(10, 120, {
+        triage_status: 'kept',
+        diver_id: 1,
+        diver_name: 'Maxime',
+        dive_code: '020C',
+        platform_type: 'platform',
+        height: '3m',
+      })
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+      })
+      const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(candidate)
+      const user = userEvent.setup()
+      const { container } = render(
+        <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
+          <ClipTriage />
+        </MemoryRouter>,
+      )
+
+      const mode = await screen.findByRole('combobox', { name: 'Rating' })
+      const video = container.querySelector('video')
+      await user.selectOptions(mode, '1')
+      vi.useFakeTimers()
+      const firstRating = within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' })
+      fireEvent.click(firstRating)
+      fireEvent.change(mode, { target: { value: '0' } })
+      fireEvent.change(mode, { target: { value: '1' } })
+      act(() => vi.advanceTimersByTime(500))
+      expect(mode).toHaveValue('1')
+
+      fireEvent.click(firstRating)
+      expect(firstRating).toHaveAttribute('aria-pressed', 'true')
+      act(() => vi.advanceTimersByTime(499))
+      expect(mode).toHaveValue('1')
+      act(() => vi.advanceTimersByTime(1))
+      expect(mode).toHaveValue('2')
+      vi.useRealTimers()
+      await user.click(within(screen.getByRole('group', { name: 'Phase 2' })).getByRole('button', { name: 'M' }))
+      expect(container.querySelector('video')).toBe(video)
+      await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+      await waitFor(() => expect(patch).toHaveBeenCalledWith(10, expect.objectContaining({
+        phase1_performance: 'G', phase2_performance: 'M', confirm_publish: true,
+      })))
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([false, true])('loops dive details ±2s on desktop and mobile (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [makeCandidate(10, 120, {
+          triage_status: 'kept',
+          diver_id: 1,
+          diver_name: 'Maxime',
+          detection_s: 128,
+          preview_url: '/api/v1/clip-triage/candidates/10/preview',
+          preview_start_s: 120,
+          preview_end_s: 132,
+        })],
+        has_more: false,
+        next_offset: null,
+        divers: sampleDivers,
+      })
+      const user = userEvent.setup()
+      const { container } = render(
+        <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
+          <ClipTriage />
+        </MemoryRouter>,
+      )
+      const scrubber = await screen.findByRole('slider')
+      expect(scrubber).toHaveAttribute('min', '126')
+      expect(scrubber).toHaveAttribute('max', '130')
+      const video = container.querySelector('video')!
+      fireEvent.loadedMetadata(video)
+      expect(video.currentTime).toBe(6)
+      video.currentTime = 10
+      fireEvent.timeUpdate(video)
+      expect(video.currentTime).toBe(6)
+
+      const trim = screen.getByRole('button', { name: 'Trim' })
+      await user.click(trim)
+      expect(scrubber).toHaveAttribute('min', '120')
+      expect(scrubber).toHaveAttribute('max', '132')
+      await user.click(trim)
+      await user.click(screen.getByRole('button', { name: 'Full screen video' }))
+      expect(scrubber).toHaveAttribute('min', '120')
+      expect(scrubber).toHaveAttribute('max', '132')
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 

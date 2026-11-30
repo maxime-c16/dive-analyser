@@ -16,13 +16,14 @@ from app.main import app
 from app.services import session_clip_triage as triage_service
 from app.models.deposit_batch import BatchEmailOutbox, EvaluatorNote
 from app.models.dive import Dive
-from app.models.diver import Diver
+from app.models.dive_sync_pair import DiveSyncPair
+from app.models.diver import Diver, DiverAlias
 from app.models.media import MediaAgent, MediaCacheEntry
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
 from app.models.session import Session as TrainingSession
 from app.models.session_clip_triage import SessionClipCandidate
 from app.models.session_video import SessionVideo
-from app.models.user_auth import AppUser
+from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import browser_upload, session_videos as sv_service
 from tests.test_member_dive_visibility import workspace  # noqa: F401
 
@@ -197,6 +198,200 @@ def clip_env(workspace, monkeypatch, tmp_path):
     }
 
 
+def test_grouped_details_keep_each_diver_together_across_cursor_pages(clip_env):
+    db = clip_env["db"]
+    alice = clip_env["alice_diver_id"]
+    bob = clip_env["bob_diver_id"]
+    db.add_all([
+        SessionClipCandidate(session_video_id=clip_env["video_id"], diver_id=diver_id,
+                             start_s=start, end_s=start + 7, triage_status="kept")
+        for diver_id, start in [(alice, 10), (bob, 20), (alice, 30), (alice, 30), (bob, 40)]
+    ])
+    db.commit()
+    client = clip_env["as_user"]("alice")
+    url = "/api/v1/clip-triage/candidates"
+    params = {"tab": "incomplete", "group_by_diver": True, "limit": 2}
+    clips = []
+    for page_number in range(3):
+        response = client.get(url, params=params)
+        assert response.status_code == 200
+        page = response.json()
+        clips.extend(page["items"])
+        assert page["has_more"] == (page_number < 2)
+        params["cursor"] = page["next_cursor"]
+    assert [(clip["diver_id"], clip["start_s"]) for clip in clips] == [
+        (alice, 10), (alice, 30), (alice, 30), (bob, 20), (bob, 40),
+    ]
+    assert len({clip["id"] for clip in clips}) == 5
+
+
+def test_assign_multiple_dives_then_review_by_diver_and_export_one_detection(clip_env):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice, bob = clip_env["alice_diver_id"], clip_env["bob_diver_id"]
+    client = clip_env["as_user"]("alice")
+    url = "/api/v1/clip-triage/candidates"
+    submit = {
+        "detector_name": "DiveSensei", "detector_version": "v1",
+        "candidates": [{"start_s": 10, "end_s": 17, "meta": {"t": 13}}],
+    }
+    run_url = f"/api/v1/session-videos/{video_id}/clip-runs"
+    assert client.post(run_url, headers={"X-API-Key": API_KEY}, json=submit).status_code == 201
+    root_id = client.get(url).json()["items"][0]["id"]
+    update = {"triage_status": "kept", "diver_id": alice, "additional_diver_ids": [bob]}
+    assert client.patch(f"{url}/{root_id}", headers=ORIGIN, json={**update, "additional_diver_ids": [alice]}).status_code == 422
+    for _ in range(2):
+        kept = client.patch(f"{url}/{root_id}", headers=ORIGIN, json=update)
+        assert kept.status_code == 200, kept.text
+    assignments = db.query(SessionClipCandidate).filter_by(session_video_id=video_id).all()
+    assert sorted(row.diver_id for row in assignments) == sorted([alice, bob])
+    assert all(row.extraction_status == "queued" and not row.publish_requested_at for row in assignments)
+    assert len({row.clip_video_uuid for row in assignments}) == 2
+    child = next(row for row in assignments if row.id != root_id)
+    assert (child.assignment_parent_id, child.start_s, child.end_s) == (root_id, 10, 17)
+    child_id = child.id
+
+    params = {"tab": "incomplete", "chronological": True, "limit": 1}
+    page = client.get(url, params=params).json()
+    assert [item["id"] for item in page["items"]] == [root_id]
+    next_page = client.get(url, params={**params, "cursor": page["next_cursor"]}).json()
+    assert [item["id"] for item in next_page["items"]] == [child_id]
+    filtered = client.get(url, params={**params, "diver_id": bob}).json()
+    assert [item["id"] for item in filtered["items"]] == [child_id]
+
+    assert client.patch(f"{url}/{root_id}", headers=ORIGIN, json={"triage_status": "rejected"}).status_code == 200
+    assert client.post(run_url, headers={"X-API-Key": API_KEY}, json=submit).json()["deduped_count"] == 1
+    gt = f"/api/v1/session-videos/{video_id}/clip-gt"
+    for route in (gt, f"{gt}/export"):
+        report = client.get(route, headers={"X-API-Key": API_KEY}).json()
+        assert report["counts"] == {"positives": 1, "negatives": 0, "trimmed": 0}
+        assert report["positives"][0]["candidate_id"] == root_id
+        assert report["runs"][0]["recall"] == 1
+
+
+def test_create_and_search_diver_then_publish_reviewed_synchro_on_low_platform(clip_env):
+    db = clip_env["db"]
+    roster = "/api/v1/clip-triage/divers"
+    name = {"display_name": "  Éloïse   Martin "}
+    assert clip_env["as_user"]("bob").post(roster, headers=ORIGIN, json=name).status_code == 403
+    client = clip_env["as_user"]("alice")
+    created = client.post(roster, headers=ORIGIN, json=name)
+    assert created.status_code == 200, created.text
+    diver = created.json()
+    assert diver["display_name"] == "Éloïse Martin"
+    assert client.post(roster, headers=ORIGIN, json=name).json()["id"] == diver["id"]
+    db.add(DiverAlias(diver_id=diver["id"], alias="Lili", canonical_alias="lili"))
+    db.commit()
+    for q in ("mart eloi", "LILI"):
+        assert client.get(roster, params={"q": q}).json()["items"][0]["id"] == diver["id"]
+
+    candidate = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=20, end_s=27,
+        extraction_status="ready", source_etag="etag-v1",
+    )
+    db.add(candidate)
+    db.commit()
+    candidate_id = candidate.id
+    url = f"/api/v1/clip-triage/candidates/{candidate_id}"
+    first = clip_env["alice_diver_id"]
+    assignment = {"triage_status": "kept", "diver_id": first, "sync_partner_id": diver["id"]}
+    assert client.patch(url, headers=ORIGIN, json={**assignment, "sync_partner_id": first}).status_code == 422
+    kept = client.patch(url, headers=ORIGIN, json=assignment)
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["sync_partner_name"] == "Éloïse Martin"
+    assert kept.json()["dive_id"] is None
+    filtered = client.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete", "diver_id": diver["id"]}).json()
+    assert [item["id"] for item in filtered["items"]] == [candidate_id]
+    assert client.patch(url, headers=ORIGIN, json={"height": "5m", "platform_type": "springboard"}).status_code == 422
+
+    published = client.patch(url, headers=ORIGIN, json={
+        "dive_code": "103B", "height": "3m", "platform_type": "platform",
+        "performance": "G", "confirm_publish": True,
+    })
+    assert published.status_code == 200, published.text
+    dive = db.get(Dive, published.json()["dive_id"])
+    assert (dive.is_sync, dive.platform_type, dive.height) == (True, "platform", "3m")
+    pair = db.get(DiveSyncPair, dive.id)
+    assert (pair.first_diver_id, pair.second_diver_id, pair.complete, pair.source) == (
+        first, diver["id"], True, "reviewed",
+    )
+
+    orphan_candidate = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=36, end_s=43,
+        extraction_status="ready", source_etag="etag-v1",
+    )
+    db.add(orphan_candidate)
+    db.commit()
+    orphan_url = f"/api/v1/clip-triage/candidates/{orphan_candidate.id}"
+    deposited = client.patch(
+        orphan_url, headers=ORIGIN,
+        json={
+            "diver_id": diver["id"], "triage_status": "kept", "dive_code": "103B",
+            "height": "3m", "platform_type": "platform", "performance": "G", "confirm_publish": True,
+        },
+    )
+    assert deposited.status_code == 200, deposited.text
+    orphan_dive = db.get(Dive, deposited.json()["dive_id"])
+    assert orphan_dive.diver_id == diver["id"] and orphan_dive.visibility == "private" and orphan_dive.accepted_at
+    orphan_edit = {"published_dive_id": orphan_dive.id, "dive_code": "104C"}
+    assert client.get(orphan_url).json()["can_edit_published_details"] is True
+    assert client.patch(orphan_url, headers=ORIGIN, json=orphan_edit).status_code == 200
+
+    db.add(UserDiverAccess(user_id=clip_env["bob_user_id"], diver_id=diver["id"], access_kind="OWNER"))
+    db.commit()
+    assert client.get(orphan_url).json()["can_edit_published_details"] is False
+    assert client.patch(orphan_url, headers=ORIGIN, json=orphan_edit).status_code == 404
+
+
+def test_publish_lineup_with_two_phase_grades_on_platform(clip_env):
+    db = clip_env["db"]
+    candidate = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=45, end_s=53,
+        extraction_status="ready", source_etag="etag-v1",
+    )
+    db.add(candidate)
+    db.commit()
+    client = clip_env["as_user"]("alice")
+    url = f"/api/v1/clip-triage/candidates/{candidate.id}"
+    assignment = {"diver_id": clip_env["alice_diver_id"], "triage_status": "kept"}
+    assert client.patch(url, headers=ORIGIN, json=assignment).status_code == 200
+    assert client.patch(url, headers=ORIGIN, json={"dive_code": "020C junk"}).status_code == 422
+    response = client.patch(url, headers=ORIGIN, json={
+        "dive_code": "020C", "height": "5m", "platform_type": "platform",
+        "phase1_performance": "G", "phase2_performance": "M", "confirm_publish": True,
+    })
+    assert response.status_code == 200, response.text
+    dive_id = response.json()["dive_id"]
+    dive = db.get(Dive, dive_id)
+    assert dive.is_lineup is True
+    assert (dive.dive_code, dive.position, dive.direction) == ("020C", "C", None)
+    assert (dive.height, dive.platform_type) == ("5m", "platform")
+    assert (dive.phase1_performance, dive.phase2_performance) == ("G", "M")
+
+    original_video_and_cut = (dive.video_uuid, response.json()["cut_revision"])
+    # A delayed draft autosave cannot mutate a published dive.
+    assert client.patch(url, headers=ORIGIN, json={"dive_code": "103B"}).status_code == 409
+    assert client.patch(url, headers=ORIGIN, json={"published_dive_id": dive_id + 1, "dive_code": "103B"}).status_code == 409
+    assert client.patch(url, headers=ORIGIN, json={"published_dive_id": dive_id, "triage_status": "pending"}).status_code == 422
+
+    assert client.put(f"/api/v1/dives/{dive_id}", headers=ORIGIN, json={"notes": "From the library"}).status_code == 200
+    details = client.get(url).json()
+    assert details["can_edit_published_details"] is True
+    assert details["notes"] == "From the library"
+
+    correction = client.patch(url, headers=ORIGIN, json={
+        "published_dive_id": dive_id, "dive_code": "103B", "height": "3m", "platform_type": "platform",
+        "performance": "B", "phase1_performance": None, "phase2_performance": None,
+    })
+    assert correction.status_code == 200, correction.text
+    dive = db.get(Dive, dive_id)
+    assert (dive.video_uuid, correction.json()["cut_revision"]) == original_video_and_cut
+    assert correction.json()["dive_id"] == dive.id and correction.json()["extraction_status"] == "published"
+    assert (dive.dive_code, dive.dive_number, dive.position, dive.direction, dive.is_lineup) == ("103B", "103", "B", 1, False)
+    assert (dive.height, dive.platform_type, dive.performance, dive.performance_numeric) == ("3m", "platform", "B", 1)
+    assert dive.phase1_performance is None and dive.phase2_performance is None
+    assert dive.notes == "From the library"
+
 def test_submit_dedup_after_aggressive_trim_and_gt_pagination(clip_env):
     video_id = clip_env["video_id"]
     api_client = TestClient(app)
@@ -279,6 +474,48 @@ def test_submit_dedup_after_aggressive_trim_and_gt_pagination(clip_env):
     assert gt_p1["counts"] == {"positives": 1, "negatives": 1, "trimmed": 1}
     assert gt_p1["has_more"] is True
     assert gt_p1["next_offset"] == 1
+
+
+def test_ignored_clips_leave_assignment_and_stay_out_of_detector_negatives(clip_env):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    legacy = SessionClipCandidate(
+        session_video_id=video_id, start_s=5, end_s=10, skipped_at=datetime(2026, 11, 25, 18),
+    )
+    pending = SessionClipCandidate(session_video_id=video_id, start_s=15, end_s=20)
+    rejected = SessionClipCandidate(
+        session_video_id=video_id, start_s=25, end_s=30,
+        triage_status="rejected", reject_reason="false_positive",
+    )
+    db.add_all([legacy, pending, rejected])
+    db.commit()
+    legacy_id, pending_id, rejected_id = legacy.id, pending.id, rejected.id
+    client = clip_env["as_user"]("alice")
+    queue = "/api/v1/clip-triage/candidates"
+    summary_url = "/api/v1/clip-triage/summary"
+    assert [row["id"] for row in client.get(queue).json()["items"]] == [pending_id]
+    assert client.get(summary_url).json()["pending_count"] == 1
+
+    response = client.patch(f"{queue}/{pending_id}", headers=ORIGIN, json={"skip": True})
+    assert response.status_code == 200, response.text
+    skipped = response.json()
+    assert skipped["skipped_at"] and skipped["triage_status"] == "pending"
+    assert skipped["reject_reason"] is None and skipped["extraction_status"] == "none"
+    assert client.get(queue).json()["items"] == []
+    summary = client.get(summary_url).json()
+    assert summary["pending_count"] == summary["sessions"][0]["pending"] == 0
+    assert summary["rejected_count"] == 1
+    recent = {row["id"]: row for row in client.get(queue, params={"tab": "recent"}).json()["items"]}
+    assert recent[legacy_id]["skipped_at"] and recent[pending_id]["skipped_at"]
+    assert recent[rejected_id]["skipped_at"] is None
+
+    gt_path = f"/api/v1/session-videos/{video_id}/clip-gt"
+    gt = client.get(gt_path, headers={"X-API-Key": API_KEY}).json()
+    assert [row["candidate_id"] for row in gt["negatives"]] == [rejected_id]
+
+    restored = client.patch(f"{queue}/{legacy_id}", headers=ORIGIN, json={"triage_status": "pending"})
+    assert restored.status_code == 200 and restored.json()["skipped_at"] is None
+    assert [row["id"] for row in client.get(queue).json()["items"]] == [legacy_id]
 
 
 def test_shrinking_pending_queue_with_exclude_ids_never_skips(clip_env):

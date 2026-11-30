@@ -1,7 +1,4 @@
-"""Session clip auto-detection runs, fast triage candidates, and GT matches.
-
-Tables come from backend/migrations/add_session_clip_triage.sql only.
-"""
+"""Session clip auto-detection runs, triage candidates, and GT matches."""
 from datetime import datetime
 
 from sqlalchemy import (
@@ -75,6 +72,18 @@ class SessionClipCandidate(Base):
         Index("ix_session_clip_candidates_bounds", "session_video_id", "start_s", "end_s"),
         Index("ix_session_clip_candidates_trimmed", "session_video_id", "trimmed_start_s", "trimmed_end_s"),
         Index("ix_session_clip_candidates_extract", "extraction_status", "claimed_until", "id"),
+        Index("ix_session_clip_candidates_assignment_parent", "assignment_parent_id"),
+        Index("ix_session_clip_candidates_diver_queue", "diver_id", "triage_status", "dive_id"),
+        Index("ix_session_clip_candidates_partner_queue", "sync_partner_id", "triage_status", "dive_id"),
+        CheckConstraint(
+            "sync_partner_id IS NULL OR (diver_id IS NOT NULL AND sync_partner_id <> diver_id)",
+            name="ck_session_clip_sync_partner",
+        ),
+        CheckConstraint(
+            "platform_type IS NULL OR (height IS NOT NULL AND (platform_type = 'platform' "
+            "OR (platform_type = 'springboard' AND height IN ('1m', '3m'))))",
+            name="ck_session_clip_platform_type",
+        ),
         {"info": _MIGRATION_ONLY},
     )
 
@@ -105,8 +114,13 @@ class SessionClipCandidate(Base):
     skipped_at = Column(DateTime, nullable=True)
 
     diver_id = Column(Integer, ForeignKey("divers.id", ondelete="SET NULL"), nullable=True)
+    sync_partner_id = Column(Integer, ForeignKey("divers.id"), nullable=True)
+    assignment_parent_id = Column(
+        Integer, ForeignKey("session_clip_candidates.id", ondelete="CASCADE"), nullable=True
+    )
     dive_code = Column(String(10), nullable=True)
     height = Column(String(5), nullable=True)
+    platform_type = Column(String(20), nullable=True)
     performance = Column(String(1), nullable=True)
     phase1_performance = Column(String(1), nullable=True)
     phase2_performance = Column(String(1), nullable=True)

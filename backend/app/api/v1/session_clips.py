@@ -349,6 +349,21 @@ def list_triage_divers(
     )
 
 
+class TriageDiverInput(BaseModel):
+    display_name: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/clip-triage/divers", dependencies=[Depends(require_enabled), Depends(same_origin)])
+def create_triage_diver(
+    response: Response,
+    payload: TriageDiverInput = Depends(_bounded_model_dep(TriageDiverInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return triage.create_triage_diver(db, user, payload.display_name)
+
+
 def _parse_exclude_ids(raw: Optional[str]) -> Optional[list[int]]:
     if not raw:
         return None
@@ -374,6 +389,9 @@ def list_triage_candidates(
     tab: Literal["pending", "incomplete", "recent", "all"] = Query(default="pending"),
     session_id: Optional[int] = Query(default=None),
     session_video_id: Optional[int] = Query(default=None),
+    diver_id: Optional[int] = Query(default=None, gt=0),
+    chronological: bool = Query(default=False),
+    group_by_diver: bool = Query(default=False),
     limit: int = Query(default=triage.DEFAULT_PAGE_LIMIT, ge=1, le=triage.MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     exclude_ids: Optional[str] = Query(default=None, max_length=1200),
@@ -388,6 +406,9 @@ def list_triage_candidates(
         tab=tab,
         session_id=session_id,
         session_video_id=session_video_id,
+        diver_id=diver_id,
+        chronological=chronological,
+        group_by_diver=group_by_diver,
         limit=limit,
         offset=offset,
         exclude_ids=_parse_exclude_ids(exclude_ids),
@@ -407,6 +428,7 @@ def get_triage_candidate(
 
 
 class CandidatePatchInput(BaseModel):
+    published_dive_id: Optional[int] = Field(default=None, gt=0)
     triage_status: Optional[Literal["pending", "kept", "rejected"]] = None
     reject_reason: Optional[Literal["false_positive", "duplicate", "incomplete", "other"]] = None
     skip: Optional[bool] = None
@@ -414,8 +436,11 @@ class CandidatePatchInput(BaseModel):
     trimmed_start_s: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
     trimmed_end_s: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
     diver_id: Optional[int] = None
+    sync_partner_id: Optional[int] = Field(default=None, gt=0)
+    additional_diver_ids: Optional[list[int]] = Field(default=None, max_length=triage.MAX_ASSIGNED_DIVERS - 1)
     dive_code: Optional[str] = Field(default=None, max_length=10)
     height: Optional[str] = Field(default=None, max_length=5)
+    platform_type: Optional[Literal["springboard", "platform"]] = None
     performance: Optional[str] = Field(default=None, max_length=1)
     phase1_performance: Optional[str] = Field(default=None, max_length=1)
     phase2_performance: Optional[str] = Field(default=None, max_length=1)

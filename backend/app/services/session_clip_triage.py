@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -21,12 +22,13 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from sqlalchemy import Float, String, and_, case, cast, exists, func, literal, or_, select, union_all
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models.dd_lookup import DDLookup
 from app.models.deposit_batch import BatchEmailOutbox
 from app.models.dive import Dive
-from app.models.diver import Diver
+from app.models.dive_sync_pair import DiveSyncPair
+from app.models.diver import Diver, DiverAlias
 from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaBlob, MediaBlobLocation, MediaRevision
 from app.models.photos_asset import PhotosAsset
@@ -41,13 +43,14 @@ from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import browser_upload, clip_previews, deposit_batches
 from app.services import session_videos as sv_service
-from app.services.dive_access import CONTEXT_KEY, owned_diver_ids, unscoped_reads
+from app.services.dive_access import can_manage_dive, owned_diver_ids, unscoped_reads
 from app.services.dive_code_parser import DiveCodeParser
-from app.services.diver_identity import invalidate_analysis_cache
+from app.services.diver_identity import canonicalize_name, display_name, invalidate_analysis_cache
 from app.services.media_backbone import commit_verified_ingest
 from app.services.media_keys import build_media_key
 from app.services.performance_scoring import ORDINAL_SCORE
 from app.services.phase_validator import PhaseValidator
+from app.services.sync_participants import caption_hash
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ MAX_CANDIDATES_PER_RUN = 500
 # historical row at most once per bound family).
 MAX_CANDIDATES_PER_VIDEO = 20_000
 MAX_PAGE_LIMIT = 100
+MAX_ASSIGNED_DIVERS = 8
 DEFAULT_PAGE_LIMIT = 50
 MAX_GT_PAGE_LIMIT = 500
 DEDUP_IOU_MIN = 0.35
@@ -68,6 +72,7 @@ MAX_CLIP_SPAN_S = 60.0
 MIN_CLIP_SPAN_S = 0.5
 TRIM_EPSILON_S = 0.01
 VALID_HEIGHTS = {"1m", "3m", "5m", "7.5m", "10m"}
+SPRINGBOARD_HEIGHTS = {"1m", "3m"}
 VALID_RATINGS = {"F", "B", "M", "G", "P"}
 VALID_REJECT_REASONS = {"false_positive", "duplicate", "incomplete", "other"}
 
@@ -110,6 +115,13 @@ def is_metadata_complete(candidate: SessionClipCandidate) -> bool:
         and candidate.dive_code
         and candidate.height
         and candidate.performance
+    )
+
+
+def _pending_assignment_clause():
+    return and_(
+        SessionClipCandidate.triage_status == "pending",
+        SessionClipCandidate.skipped_at.is_(None),
     )
 
 
@@ -286,6 +298,7 @@ def _find_best_db_matches(
             while True:
                 page_q = db.query(SessionClipCandidate.id, start_col).filter(
                     SessionClipCandidate.session_video_id == video_id,
+                    SessionClipCandidate.assignment_parent_id.is_(None),
                     start_col.is_not(None),
                     start_col >= lo,
                     start_col <= hi,
@@ -412,7 +425,10 @@ def submit_clip_run(
 
     existing_count = int(
         db.query(func.count(SessionClipCandidate.id))
-        .filter(SessionClipCandidate.session_video_id == video.id)
+        .filter(
+            SessionClipCandidate.session_video_id == video.id,
+            SessionClipCandidate.assignment_parent_id.is_(None),
+        )
         .scalar()
         or 0
     )
@@ -463,7 +479,7 @@ def submit_clip_run(
 
         if best_candidate is not None:
             deduped_count += 1
-            if best_candidate.triage_status != "pending":
+            if best_candidate.triage_status != "pending" or best_candidate.skipped_at is not None:
                 if best_candidate.id not in matched_in_run:
                     preserved_triaged_count += 1
             else:
@@ -568,15 +584,17 @@ def _triage_counts_for_sessions(
     if not user.is_admin:
         filters.append(SessionVideo.owner_user_id == user.id)
 
+    detected = SessionClipCandidate.assignment_parent_id.is_(None)
+    detection_result = _detection_result()
     try:
         rows = (
             db.query(
                 SessionVideo.session_id,
-                func.sum(case((SessionClipCandidate.triage_status == "pending", 1), else_=0)),
-                func.sum(case((SessionClipCandidate.triage_status == "kept", 1), else_=0)),
+                func.sum(case((_pending_assignment_clause(), 1), else_=0)),
+                func.sum(case((and_(detected, detection_result == "kept"), 1), else_=0)),
                 func.sum(case((_incomplete_clause(), 1), else_=0)),
-                func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
-                func.count(SessionClipCandidate.id),
+                func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
+                func.sum(case((detected, 1), else_=0)),
             )
             .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
             .filter(*filters)
@@ -679,7 +697,7 @@ def list_triage_sessions(
             SessionVideo.session_id,
             table.c.date,
             table.c.calendar_occurrence_id,
-            func.sum(case((SessionClipCandidate.triage_status == "pending", 1), else_=0)),
+            func.sum(case((_pending_assignment_clause(), 1), else_=0)),
             func.sum(case((_incomplete_clause(), 1), else_=0)),
             func.sum(
                 case(
@@ -751,7 +769,7 @@ def get_triage_summary(db: Session, user: AppUser) -> dict[str, Any]:
     # 1. Global totals in a single 1-row SQL aggregate (full scope accurate).
     totals = (
         db.query(
-            func.sum(case((SessionClipCandidate.triage_status == "pending", 1), else_=0)),
+            func.sum(case((_pending_assignment_clause(), 1), else_=0)),
             func.sum(case((_incomplete_clause(), 1), else_=0)),
             func.sum(
                 case(
@@ -787,10 +805,16 @@ MAX_DIVER_PAGE_LIMIT = 100
 DEFAULT_DIVER_PAGE_LIMIT = 50
 MAX_RUNS_PAGE_LIMIT = 100
 DEFAULT_RUNS_PAGE_LIMIT = 50
+PUBLISHED_DETAIL_FIELDS = (
+    "dive_code", "height", "platform_type", "performance", "phase1_performance", "phase2_performance", "notes",
+)
 DIVER_SCOPED_UPDATE_FIELDS = frozenset(
     {
         "dive_code",
         "height",
+        "platform_type",
+        "sync_partner_id",
+        "additional_diver_ids",
         "performance",
         "phase1_performance",
         "phase2_performance",
@@ -799,6 +823,75 @@ DIVER_SCOPED_UPDATE_FIELDS = frozenset(
         "confirm_publish",
     }
 )
+
+
+_NAME_ACCENTS = "àâäçéèêëîïôöùûüÿáãåíñóõú"
+_NAME_BASES = "aaaceeeeiioouuuyaaainoou"
+
+
+def _sqlite_name_pattern(text: str) -> str:
+    def pattern_char(char: str) -> str:
+        if char in "[*?":
+            return f"[{char}]"
+        accented = "".join(a for a, base in zip(_NAME_ACCENTS, _NAME_BASES) if base == char)
+        letters = char + accented
+        uppercase = letters.upper()
+        return f"[{letters}{uppercase}]" if letters != uppercase and len(letters) == len(uppercase) else char
+
+    return "".join(pattern_char(char) for char in text)
+
+
+def _search_words(q: str) -> list[str]:
+    decomposed = unicodedata.normalize("NFD", q.casefold())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).split()[:8]
+
+
+def create_triage_diver(db: Session, user: AppUser, name: str) -> dict[str, Any]:
+    if not user.is_admin or not _user_can_manage_any_video(db, user):
+        raise HTTPException(403, "Only an admin can create a diver for triage")
+    name = display_name(name)
+    canonical = canonicalize_name(name)
+    if not canonical or len(canonical) > 100:
+        raise HTTPException(422, "Enter a diver name of up to 100 characters")
+
+    def matching_rows():
+        return (
+            db.query(Diver.id, Diver.display_name, Diver.active)
+            .filter(or_(
+                Diver.canonical_name == canonical,
+                func.lower(Diver.display_name) == name.lower(),
+                exists().where(
+                    DiverAlias.diver_id == Diver.id,
+                    DiverAlias.canonical_alias == canonical,
+                ),
+            ))
+            .limit(2)
+            .all()
+        )
+
+    with unscoped_reads(db):
+        matches = matching_rows()
+        if not matches:
+            try:
+                with db.begin_nested():
+                    diver = Diver(display_name=name, canonical_name=canonical)
+                    db.add(diver)
+                    db.flush()
+                    diver_id = diver.id
+            except IntegrityError:
+                matches = matching_rows()
+                if not matches:
+                    raise
+        if matches:
+            if len(matches) != 1 or not matches[0].active:
+                raise HTTPException(409, "This diver name already exists or is ambiguous")
+            diver_id, name, _ = matches[0]
+        own = diver_id in owned_diver_ids(db, user.id)
+        has_account = db.query(exists().where(
+            UserDiverAccess.diver_id == diver_id, UserDiverAccess.access_kind == "OWNER",
+        )).scalar()
+        db.commit()
+    return {"id": diver_id, "display_name": name, "is_own": own, "has_account": bool(has_account), "suggested": True}
 
 
 def list_triage_divers(
@@ -816,29 +909,50 @@ def list_triage_divers(
 
     bounded_limit = max(1, min(limit, MAX_DIVER_PAGE_LIMIT))
     bounded_offset = max(0, offset)
-    search_term = (q or "").strip()
+    words = _search_words(q or "")
     own_ids = set(owned_diver_ids(db, user.id))
+    sqlite = db.get_bind().dialect.name == "sqlite"
+
+    def search_name(column):
+        return func.lower(func.translate(column, _NAME_ACCENTS + _NAME_ACCENTS.upper(), _NAME_BASES * 2))
+
+    def contains_word(column, word):
+        if sqlite:
+            return column.bool_op("GLOB")(f"*{_sqlite_name_pattern(word)}*")
+        return search_name(column).contains(word, autoescape=True)
 
     def _search_filter(query):
-        if not search_term:
-            return query
-        escaped = search_term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pat = f"%{escaped}%"
-        return query.filter(
-            or_(
-                Diver.display_name.ilike(pat, escape="\\"),
-                Diver.canonical_name.ilike(pat, escape="\\"),
-            )
-        )
+        for word in words:
+            query = query.filter(or_(
+                contains_word(Diver.display_name, word),
+                exists().where(
+                    DiverAlias.diver_id == Diver.id,
+                    contains_word(DiverAlias.alias, word),
+                ),
+            ))
+        return query
+
+    name_order = []
+    if words:
+        phrase = " ".join(words)
+        if sqlite:
+            pattern = _sqlite_name_pattern(phrase)
+            exact = Diver.display_name.bool_op("GLOB")(pattern)
+            prefix = Diver.display_name.bool_op("GLOB")(f"{pattern}*")
+        else:
+            name = search_name(Diver.display_name)
+            exact = name == phrase
+            prefix = name.startswith(phrase, autoescape=True)
+        name_order.append(case((exact, 0), (prefix, 1), else_=2))
 
     if not user.is_admin:
         if not own_ids:
             return {"items": [], "total": 0, "has_more": False, "next_offset": None}
         with unscoped_reads(db):
-            base_q = _search_filter(db.query(Diver).filter(Diver.id.in_(own_ids)))
+            base_q = _search_filter(db.query(Diver).filter(Diver.id.in_(own_ids), Diver.active.is_(True)))
             total = int(base_q.count() or 0)
             rows = (
-                base_q.order_by(Diver.display_name.asc(), Diver.id.asc())
+                base_q.order_by(*name_order, Diver.display_name.asc(), Diver.id.asc())
                 .offset(bounded_offset)
                 .limit(bounded_limit + 1)
                 .all()
@@ -863,7 +977,7 @@ def list_triage_divers(
 
     suggested_ids: list[int] = []
     with unscoped_reads(db):
-        sess_ids = list(authorized_session_ids or [])
+        sess_ids = [] if words else list(authorized_session_ids or [])
         if sess_ids:
             table = TrainingSession.__table__
             occ_ids = [
@@ -945,12 +1059,13 @@ def list_triage_divers(
                 suggested_ids.insert(0, own_id)
 
         suggested_set = set(suggested_ids)
-        base_q = _search_filter(db.query(Diver))
+        base_q = _search_filter(db.query(Diver).filter(Diver.active.is_(True)))
         total = int(base_q.count() or 0)
-        own_rank = case((Diver.id.in_(own_ids), 0), else_=1) if own_ids else 1
-        sugg_rank = case((Diver.id.in_(suggested_set), 0), else_=1) if suggested_set else 1
+        own_rank = case((Diver.id.in_(own_ids), 0), else_=1) if own_ids else literal(1)
+        sugg_rank = case((Diver.id.in_(suggested_set), 0), else_=1) if suggested_set else literal(1)
         rows = (
             base_q.order_by(
+                *name_order,
                 own_rank,
                 sugg_rank,
                 func.lower(Diver.display_name).asc(),
@@ -1033,6 +1148,7 @@ def serialize_candidate(
     diver_name: Optional[str],
     run_info: Optional[tuple[str, str]],
     mask_diver: bool = False,
+    sync_partner_name: Optional[str] = None,
 ) -> dict[str, Any]:
     return {
         "id": cand.id,
@@ -1066,8 +1182,13 @@ def serialize_candidate(
         "skipped_at": cand.skipped_at.replace(tzinfo=timezone.utc).isoformat() if cand.skipped_at else None,
         "diver_id": None if mask_diver else cand.diver_id,
         "diver_name": None if mask_diver else diver_name,
+        "sync_partner_id": None if mask_diver or sync_partner_name is None else cand.sync_partner_id,
+        "sync_partner_name": None if mask_diver else sync_partner_name,
         "dive_code": None if mask_diver else cand.dive_code,
         "height": None if mask_diver else cand.height,
+        "platform_type": None if mask_diver or not cand.height else (
+            cand.platform_type or DiveCodeParser.HEIGHT_PLATFORM_MAPPING.get(cand.height, "platform")
+        ),
         "performance": None if mask_diver else cand.performance,
         "phase1_performance": None if mask_diver else cand.phase1_performance,
         "phase2_performance": None if mask_diver else cand.phase2_performance,
@@ -1164,6 +1285,9 @@ def list_triage_candidates(
     offset: int = 0,
     exclude_ids: Optional[list[int]] = None,
     cursor: Optional[str] = None,
+    diver_id: Optional[int] = None,
+    chronological: bool = False,
+    group_by_diver: bool = False,
 ) -> dict[str, Any]:
     """Bounded triage queue with keyset cursor pagination and zero leakage to non-managers."""
     if not _user_can_manage_any_video(db, user):
@@ -1187,6 +1311,26 @@ def list_triage_candidates(
         filters.append(SessionVideo.id == session_video_id)
     if bounded_exclude:
         filters.append(SessionClipCandidate.id.notin_(bounded_exclude))
+    visible_diver_ids = None if user.is_admin else owned_diver_ids(db, user.id)
+    grouped = tab == "incomplete" and group_by_diver
+    review_queue = tab == "incomplete" and (grouped or chronological)
+    if diver_id is not None:
+        if visible_diver_ids is not None and diver_id not in visible_diver_ids:
+            raise HTTPException(404, "Diver not found")
+        filters.append(or_(
+            SessionClipCandidate.diver_id == diver_id,
+            SessionClipCandidate.sync_partner_id == diver_id,
+        ))
+    if review_queue:
+        filters.append(SessionClipCandidate.diver_id.is_not(None))
+    if (review_queue or diver_id is not None) and visible_diver_ids is not None:
+        filters.extend([
+            SessionClipCandidate.diver_id.in_(visible_diver_ids),
+            or_(
+                SessionClipCandidate.sync_partner_id.is_(None),
+                SessionClipCandidate.sync_partner_id.in_(visible_diver_ids),
+            ),
+        ])
 
     query = (
         db.query(SessionClipCandidate)
@@ -1194,51 +1338,22 @@ def list_triage_candidates(
         .filter(*filters)
     )
 
-    is_skipped_expr = case((SessionClipCandidate.skipped_at.is_(None), 0), else_=1)
     rec_is_null_expr = case((SessionVideo.recorded_at.is_(None), 1), else_=0)
 
-    cursor_data = _decode_queue_cursor(cursor, tab) if cursor else None
+    sort_by_recording = chronological or grouped
+    cursor_tab = "incomplete-by-diver" if grouped else "incomplete-chronological" if tab == "incomplete" and chronological else tab
+    if diver_id is not None:
+        cursor_tab = f"{cursor_tab}:{diver_id}"
+    cursor_data = _decode_queue_cursor(cursor, cursor_tab) if cursor else None
+    if tab == "incomplete":
+        query = query.filter(_incomplete_clause())
 
     if tab == "pending":
-        query = query.filter(SessionClipCandidate.triage_status == "pending")
-        if cursor_data is not None:
-            try:
-                sk_flag = _parse_cursor_int(cursor_data["sk"])
-                rn_flag = _parse_cursor_int(cursor_data["rn"])
-                vid_val = _parse_cursor_int(cursor_data["vid"])
-                start_val = _parse_cursor_float(cursor_data["s"])
-                cid_val = _parse_cursor_int(cursor_data["id"])
-                if sk_flag not in (0, 1) or rn_flag not in (0, 1):
-                    raise ValueError("invalid bounds")
-            except (KeyError, TypeError, ValueError, OverflowError) as exc:
-                raise HTTPException(422, "Invalid pagination cursor") from exc
-            terms: list[tuple[Any, str, Any]] = [(is_skipped_expr, "asc" if sk_flag == 0 else "eq", sk_flag)]
-            if sk_flag == 1:
-                terms.append((SessionClipCandidate.skipped_at, "asc", _parse_cursor_dt(cursor_data.get("ska"))))
-            terms.append((rec_is_null_expr, "asc" if rn_flag == 0 else "eq", rn_flag))
-            if rn_flag == 0:
-                terms.append((SessionVideo.recorded_at, "desc", _parse_cursor_dt(cursor_data.get("ra"))))
-            terms.extend(
-                [
-                    (SessionClipCandidate.session_video_id, "desc", vid_val),
-                    (SessionClipCandidate.start_s, "asc", start_val),
-                    (SessionClipCandidate.id, "asc", cid_val),
-                ]
-            )
-            query = query.filter(_keyset_after_clause(terms))
-        query = query.order_by(
-            is_skipped_expr.asc(),
-            SessionClipCandidate.skipped_at.asc(),
-            rec_is_null_expr.asc(),
-            SessionVideo.recorded_at.desc(),
-            SessionClipCandidate.session_video_id.desc(),
-            SessionClipCandidate.start_s.asc(),
-            SessionClipCandidate.id.asc(),
-        )
-    elif tab in ("incomplete", "recent"):
-        query = query.filter(
-            _incomplete_clause() if tab == "incomplete" else (SessionClipCandidate.triage_status != "pending")
-        )
+        query = query.filter(_pending_assignment_clause())
+
+    if tab == "recent" or (tab == "incomplete" and not sort_by_recording):
+        if tab == "recent":
+            query = query.filter(~_pending_assignment_clause())
         if cursor_data is not None:
             try:
                 u_dt = _parse_cursor_dt(cursor_data.get("u"))
@@ -1261,11 +1376,13 @@ def list_triage_candidates(
                 vid_val = _parse_cursor_int(cursor_data["vid"])
                 start_val = _parse_cursor_float(cursor_data["s"])
                 cid_val = _parse_cursor_int(cursor_data["id"])
+                group_val = _parse_cursor_int(cursor_data["d"]) if grouped else None
                 if rn_flag not in (0, 1):
                     raise ValueError("invalid bounds")
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(422, "Invalid pagination cursor") from exc
-            terms = [(rec_is_null_expr, "asc" if rn_flag == 0 else "eq", rn_flag)]
+            terms = [(SessionClipCandidate.diver_id, "asc", group_val)] if grouped else []
+            terms.append((rec_is_null_expr, "asc" if rn_flag == 0 else "eq", rn_flag))
             if rn_flag == 0:
                 terms.append((SessionVideo.recorded_at, "desc", _parse_cursor_dt(cursor_data.get("ra"))))
             terms.extend(
@@ -1277,6 +1394,7 @@ def list_triage_candidates(
             )
             query = query.filter(_keyset_after_clause(terms))
         query = query.order_by(
+            *([SessionClipCandidate.diver_id.asc()] if grouped else []),
             rec_is_null_expr.asc(),
             SessionVideo.recorded_at.desc(),
             SessionClipCandidate.session_video_id.desc(),
@@ -1331,11 +1449,10 @@ def list_triage_candidates(
         else {}
     )
 
-    visible_diver_ids = None if user.is_admin else owned_diver_ids(db, user.id)
     diver_ids = [
         did
-        for did in {c.diver_id for c in page if c.diver_id is not None}
-        if visible_diver_ids is None or did in visible_diver_ids
+        for did in {did for c in page for did in (c.diver_id, c.sync_partner_id)}
+        if did is not None and (visible_diver_ids is None or did in visible_diver_ids)
     ]
     with unscoped_reads(db):
         divers_by_id = (
@@ -1351,10 +1468,9 @@ def list_triage_candidates(
     for cand in page:
         video = videos_by_id[cand.session_video_id]
         day = days.get(video.session_id) if video.session_id is not None else None
-        mask_diver = (
-            cand.diver_id is not None
-            and visible_diver_ids is not None
-            and cand.diver_id not in visible_diver_ids
+        mask_diver = visible_diver_ids is not None and any(
+            did is not None and did not in visible_diver_ids
+            for did in (cand.diver_id, cand.sync_partner_id)
         )
         items.append(
             serialize_candidate(
@@ -1365,6 +1481,7 @@ def list_triage_candidates(
                 diver_name=divers_by_id.get(cand.diver_id) if cand.diver_id is not None else None,
                 run_info=runs_by_id.get(cand.latest_run_id or cand.first_run_id),
                 mask_diver=mask_diver,
+                sync_partner_name=divers_by_id.get(cand.sync_partner_id),
             )
         )
 
@@ -1372,23 +1489,10 @@ def list_triage_candidates(
     if has_more and page:
         last_cand = page[-1]
         last_video = videos_by_id[last_cand.session_video_id]
-        if tab == "pending":
+        if tab == "recent" or (tab == "incomplete" and not sort_by_recording):
             next_cursor = _encode_queue_cursor(
                 {
-                    "t": "pending",
-                    "sk": 0 if last_cand.skipped_at is None else 1,
-                    "ska": last_cand.skipped_at.isoformat() if last_cand.skipped_at else None,
-                    "rn": 0 if last_video.recorded_at is not None else 1,
-                    "ra": last_video.recorded_at.isoformat() if last_video.recorded_at else None,
-                    "vid": last_cand.session_video_id,
-                    "s": float(last_cand.start_s),
-                    "id": last_cand.id,
-                }
-            )
-        elif tab in ("incomplete", "recent"):
-            next_cursor = _encode_queue_cursor(
-                {
-                    "t": tab,
+                    "t": cursor_tab,
                     "u": (last_cand.updated_at or last_cand.created_at or datetime.utcnow()).isoformat(),
                     "id": last_cand.id,
                 }
@@ -1396,7 +1500,8 @@ def list_triage_candidates(
         else:
             next_cursor = _encode_queue_cursor(
                 {
-                    "t": tab,
+                    "t": cursor_tab,
+                    **({"d": last_cand.diver_id} if grouped else {}),
                     "rn": 0 if last_video.recorded_at is not None else 1,
                     "ra": last_video.recorded_at.isoformat() if last_video.recorded_at else None,
                     "vid": last_cand.session_video_id,
@@ -1417,6 +1522,28 @@ def list_triage_candidates(
     }
 
 
+def _published_dive_for_edit(
+    db: Session, user: AppUser, cand: SessionClipCandidate, *, lock: bool = False,
+) -> Optional[Dive]:
+    query = db.query(Dive).filter_by(id=cand.dive_id, diver_id=cand.diver_id)
+    if lock:
+        query = query.populate_existing().with_for_update()
+    dive = query.first()
+    if dive is not None and can_manage_dive(db, user, dive):
+        return dive
+    if not user.is_admin:
+        return None
+
+    # The depositor can correct their own triage while the diver has no owner.
+    # Once claimed, the regular dive permissions apply.
+    has_owner = exists().where(and_(
+        UserDiverAccess.diver_id == Dive.diver_id,
+        UserDiverAccess.access_kind == "OWNER",
+    ))
+    with unscoped_reads(db):
+        return query.filter_by(deposited_by_user_id=user.id).filter(~has_owner).first()
+
+
 def get_triage_candidate(db: Session, user: AppUser, candidate_id: int) -> dict[str, Any]:
     """Fetch a single candidate directly under uniform 404 authorization checks."""
     cand = db.get(SessionClipCandidate, candidate_id)
@@ -1430,7 +1557,14 @@ def get_triage_candidate(db: Session, user: AppUser, candidate_id: int) -> dict[
         or not can_manage_video(user, video)
     ):
         raise HTTPException(404, "Clip candidate not found")
-    return _serialize_one_candidate(db, cand, video, viewer=user)
+    result = _serialize_one_candidate(db, cand, video, viewer=user)
+    if result["dive_id"] is not None:
+        dive = _published_dive_for_edit(db, user, cand)
+        result["can_edit_published_details"] = dive is not None
+        if dive is not None:
+            result.update({field: getattr(dive, field) for field in PUBLISHED_DETAIL_FIELDS})
+            result["visibility"] = dive.visibility
+    return result
 
 
 def _serialize_one_candidate(
@@ -1458,28 +1592,20 @@ def _serialize_one_candidate(
         r = db.query(SessionClipRun.detector_name, SessionClipRun.detector_version).filter_by(id=run_id).first()
         if r:
             run_info = (r[0], r[1])
-    diver_name = None
-    mask_diver = False
-    if cand.diver_id is not None:
-        can_see_diver = (
-            viewer is None
-            or viewer.is_admin
-            or cand.diver_id in owned_diver_ids(db, viewer.id)
-        )
-        if can_see_diver:
-            with unscoped_reads(db):
-                d = db.get(Diver, cand.diver_id)
-                diver_name = d.display_name if d else None
-        else:
-            mask_diver = True
+    ids = {did for did in (cand.diver_id, cand.sync_partner_id) if did is not None}
+    owned_ids = None if viewer is None or viewer.is_admin else set(owned_diver_ids(db, viewer.id))
+    visible_ids = ids if owned_ids is None else ids & owned_ids
+    with unscoped_reads(db):
+        names = dict(db.query(Diver.id, Diver.display_name).filter(Diver.id.in_(visible_ids)).all()) if visible_ids else {}
     return serialize_candidate(
         cand,
         video=video,
         session_date=day.date.isoformat() if day else (video.recorded_date.isoformat() if video.recorded_date else None),
         session_title=title,
-        diver_name=diver_name,
+        diver_name=names.get(cand.diver_id),
         run_info=run_info,
-        mask_diver=mask_diver,
+        mask_diver=visible_ids != ids,
+        sync_partner_name=names.get(cand.sync_partner_id),
     )
 
 
@@ -1596,17 +1722,14 @@ def maybe_publish_candidate(
         return None
 
     with unscoped_reads(db):
-        # Lock Diver row so ownership recheck serializes against concurrent admin_users.unbind_diver.
-        diver = (
-            db.query(Diver)
-            .filter(Diver.id == cand.diver_id)
-            .with_for_update()
-            .first()
-        )
-        if diver is None:
+        # Serialize both participants' ownership rechecks against account binding changes.
+        diver_ids = [did for did in (cand.diver_id, cand.sync_partner_id) if did is not None]
+        participants = _lock_divers_in_order(db, diver_ids)
+        diver = participants.get(cand.diver_id)
+        if diver is None or len(participants) != len(diver_ids):
             _clear_invalid_confirmation()
             return None
-        parsed = DiveCodeParser.parse(f"{cand.dive_code} {cand.performance} {cand.height}")
+        parsed = DiveCodeParser.parse(f"{cand.dive_code} {cand.performance} {cand.height}", allow_lineup=True)
         if not parsed.is_valid:
             _clear_invalid_confirmation()
             return None
@@ -1620,8 +1743,9 @@ def maybe_publish_candidate(
         if depositor is None or not can_manage_video(depositor, video):
             _clear_invalid_confirmation()
             return None
-        is_own = cand.diver_id in owned_diver_ids(db, depositor.id)
-        if not is_own and not depositor.is_admin:
+        owned_ids = set(owned_diver_ids(db, depositor.id))
+        is_own = cand.diver_id in owned_ids
+        if not depositor.is_admin and not owned_ids.issuperset(diver_ids):
             _clear_invalid_confirmation()
             return None
 
@@ -1638,9 +1762,10 @@ def maybe_publish_candidate(
 
             session_id = training_session_for(db, dive_dt.date()).id
 
+        platform_type = cand.platform_type or parsed.platform_type
         dd_row = (
             db.query(DDLookup)
-            .filter_by(dive_code=parsed.dive_code, height=cand.height)
+            .filter_by(dive_code=parsed.dive_code, height=cand.height, platform_type=platform_type)
             .first()
         )
         official_dd = dd_row.dd_value if dd_row else None
@@ -1648,69 +1773,76 @@ def maybe_publish_candidate(
         dive_notes = cand.notes if is_own else None
         dive_vis = cand.visibility if is_own else "private"
 
-        context = db.info.get(CONTEXT_KEY)
-        saved_sys = context.get("system_mutation") if context is not None else None
-        if context is not None:
-            context["system_mutation"] = True
-        try:
-            dive = Dive(
-                session_id=session_id,
-                diver_id=diver.id,
-                person_name=diver.display_name,
-                visibility=dive_vis,
-                dive_code=parsed.dive_code,
-                dive_number=parsed.dive_code[:-1],
-                position=parsed.position,
-                direction=parsed.direction if parsed.direction in (1, 2, 3, 4, 5) else None,
-                performance=cand.performance,
-                performance_numeric=ORDINAL_SCORE[cand.performance],
-                phase1_performance=cand.phase1_performance,
-                phase1_numeric=ORDINAL_SCORE[cand.phase1_performance] if cand.phase1_performance else None,
-                phase2_performance=cand.phase2_performance,
-                phase2_numeric=ORDINAL_SCORE[cand.phase2_performance] if cand.phase2_performance else None,
-                height=cand.height,
-                platform_type="springboard" if cand.height in ("1m", "3m") else "platform",
-                notes=dive_notes,
-                video_uuid=cand.clip_video_uuid,
-                video_filename=f"{parsed.dive_code}_{cand.id}.mp4",
-                photos_asset_id=cand.photos_asset_id,
-                official_dd=official_dd,
-                dive_datetime=dive_dt,
-                history_occurred_at=dive_dt,
-            )
-            db.add(dive)
-            db.flush()
+        dive = Dive(
+            session_id=session_id,
+            diver_id=diver.id,
+            person_name=diver.display_name,
+            visibility=dive_vis,
+            dive_code=parsed.dive_code,
+            dive_number=parsed.dive_code[:-1],
+            position=parsed.position,
+            direction=parsed.direction if parsed.direction in (1, 2, 3, 4, 5) else None,
+            is_lineup=parsed.group == 0,
+            performance=cand.performance,
+            performance_numeric=ORDINAL_SCORE[cand.performance],
+            phase1_performance=cand.phase1_performance,
+            phase1_numeric=ORDINAL_SCORE[cand.phase1_performance] if cand.phase1_performance else None,
+            phase2_performance=cand.phase2_performance,
+            phase2_numeric=ORDINAL_SCORE[cand.phase2_performance] if cand.phase2_performance else None,
+            height=cand.height,
+            platform_type=platform_type,
+            is_sync=cand.sync_partner_id is not None,
+            notes=dive_notes,
+            video_uuid=cand.clip_video_uuid,
+            video_filename=f"{parsed.dive_code}_{cand.id}.mp4",
+            photos_asset_id=cand.photos_asset_id,
+            official_dd=official_dd,
+            dive_datetime=dive_dt,
+            history_occurred_at=dive_dt,
+        )
+        db.add(dive)
+        db.flush()
+        if cand.sync_partner_id is not None:
+            digest = caption_hash(None)
+            db.add(DiveSyncPair(
+                dive_id=dive.id,
+                first_diver_id=diver.id,
+                second_diver_id=cand.sync_partner_id,
+                source="reviewed",
+                complete=True,
+                conflict=False,
+                caption_sha256=digest,
+                latest_caption_sha256=digest,
+                evidence={"candidate_id": cand.id},
+            ))
 
-            batch_id = _resolve_batch_id_for_diver(db, video.id, diver.id)
-            pending_diver = deposit_batches.finalize_synced_dive(
+        batch_id = _resolve_batch_id_for_diver(db, video.id, diver.id)
+        pending_diver = deposit_batches.finalize_synced_dive(
+            db,
+            dive,
+            batch_id=batch_id,
+            created=True,
+            depositor=depositor,
+            raw_caption=cand.notes,
+        )
+        if pending_diver is not None:
+            _queue_batch_email_safe(
                 db,
-                dive,
                 batch_id=batch_id,
-                created=True,
-                depositor=depositor,
-                raw_caption=cand.notes,
+                diver_id=pending_diver,
+                exclude_user_id=depositor.id if depositor else None,
             )
-            if pending_diver is not None:
-                _queue_batch_email_safe(
-                    db,
-                    batch_id=batch_id,
-                    diver_id=pending_diver,
-                    exclude_user_id=depositor.id if depositor else None,
-                )
 
-            now = datetime.utcnow()
-            cand.dive_id = dive.id
-            cand.extraction_status = "published"
-            cand.published_at = now
-            cand.updated_at = now
-            invalidate_analysis_cache(db)
-            return dive
-        finally:
-            if context is not None:
-                if saved_sys is None:
-                    context.pop("system_mutation", None)
-                else:
-                    context["system_mutation"] = saved_sys
+        now = datetime.utcnow()
+        cand.dive_id = dive.id
+        cand.extraction_status = "published"
+        cand.published_at = now
+        cand.updated_at = now
+        invalidate_analysis_cache(db)
+        # Flush publication while the already-authorized deposit is unscoped.
+        # An unclaimed diver has no account, so its private deposit is accepted on creation.
+        db.flush()
+        return dive
 
 
 def _invalidate_cut_lease(
@@ -1754,131 +1886,20 @@ def _invalidate_cut_lease(
     return retired_paths
 
 
-def update_candidate(
-    db: Session,
-    user: AppUser,
-    candidate_id: int,
-    updates: dict[str, Any],
-) -> dict[str, Any]:
-    """Fast single-request autosave / keep / reject / skip / undo / trim / publish.
-
-    Locks SessionVideo then SessionClipCandidate in consistent order.
-    """
-    cand_row = db.query(SessionClipCandidate.session_video_id).filter_by(id=candidate_id).first()
-    if cand_row is None:
-        raise HTTPException(404, "Clip candidate not found")
-
-    video = (
-        db.query(SessionVideo)
-        .filter(SessionVideo.id == cand_row[0])
-        .with_for_update()
-        .first()
-    )
-    if video is None or video.status != "ready" or video.deleted_at is not None or not can_manage_video(user, video):
-        raise HTTPException(404, "Clip candidate not found")
-
-    cand = (
-        db.query(SessionClipCandidate)
-        .filter(SessionClipCandidate.id == candidate_id)
-        .with_for_update()
-        .first()
-    )
-    if cand is None:
-        raise HTTPException(404, "Clip candidate not found")
-
-    if cand.dive_id is not None:
-        raise HTTPException(409, "Clip is already published as a dive")
-
-    now = datetime.utcnow()
-    bounds_changed = False
-    before_meta = (
-        cand.diver_id,
-        cand.dive_code,
-        cand.height,
-        cand.performance,
-        cand.phase1_performance,
-        cand.phase2_performance,
-        cand.notes,
-        cand.visibility,
-    )
-
-    # 1. Trim bounds (ignore sub-10ms noise; cap at MAX_CLIP_SPAN_S)
-    if "trimmed_start_s" in updates or "trimmed_end_s" in updates:
-        new_start = updates.get("trimmed_start_s", cand.effective_start_s)
-        new_end = updates.get("trimmed_end_s", cand.effective_end_s)
-        if new_start is None and new_end is None:
-            if cand.trimmed_start_s is not None or cand.trimmed_end_s is not None:
-                cand.trimmed_start_s = None
-                cand.trimmed_end_s = None
-                bounds_changed = True
-        else:
-            if new_start is None or new_end is None:
-                raise HTTPException(422, "Both trimmed_start_s and trimmed_end_s are required")
-            s_val, e_val = _validated_span(new_start, new_end)
-            if video.duration_seconds is not None:
-                e_val = min(e_val, float(video.duration_seconds))
-                if e_val - s_val < MIN_CLIP_SPAN_S:
-                    raise HTTPException(422, "Invalid clip trim bounds")
-            s_val = round(s_val, 2)
-            e_val = round(e_val, 2)
-            if (
-                abs(s_val - cand.effective_start_s) >= TRIM_EPSILON_S
-                or abs(e_val - cand.effective_end_s) >= TRIM_EPSILON_S
-            ):
-                cand.trimmed_start_s = s_val
-                cand.trimmed_end_s = e_val
-                bounds_changed = True
-
-    # 2. Diver assignment & diver-scoping guard: lock involved Diver rows first so ownership
-    # checks serialize against concurrent admin_users.unbind_diver, then verify ORIGINAL assignment.
-    requested_diver_id = (
-        int(updates["diver_id"])
-        if ("diver_id" in updates and updates["diver_id"] is not None)
-        else None
-    )
-    locked_divers = _lock_divers_in_order(db, [cand.diver_id, requested_diver_id])
-    user_owned_divers = None if user.is_admin else owned_diver_ids(db, user.id)
-    was_other_diver = (
-        user_owned_divers is not None
-        and cand.diver_id is not None
-        and cand.diver_id not in user_owned_divers
-    )
-    if was_other_diver and (
-        "diver_id" in updates
-        or (DIVER_SCOPED_UPDATE_FIELDS & updates.keys())
-        or updates.get("triage_status") == "kept"
-    ):
-        raise HTTPException(403, "Cannot edit or reassign another diver's clip")
-
-    if "diver_id" in updates:
-        diver_id = updates["diver_id"]
-        next_triage = updates.get("triage_status", cand.triage_status)
-        if diver_id is None:
-            if next_triage == "kept":
-                raise HTTPException(422, "A kept clip must remain assigned to a diver")
-            cand.diver_id = None
-        else:
-            target_id = int(diver_id)
-            if user_owned_divers is not None and target_id not in user_owned_divers:
-                raise HTTPException(403, "Choose a diver you own")
-            diver = locked_divers.get(target_id)
-            if diver is None:
-                raise HTTPException(404, "Diver not found")
-            cand.diver_id = diver.id
-
-    # 3. Dive code
+def _apply_candidate_metadata(cand: SessionClipCandidate, updates: dict[str, Any]) -> None:
+    # Dive code
     if "dive_code" in updates:
         raw_code = updates["dive_code"]
         if raw_code is None or str(raw_code).strip() == "":
             cand.dive_code = None
         else:
             code = str(raw_code).strip().upper()
-            parsed = DiveCodeParser.parse(f"{code} M 3m")
-            if not parsed.is_valid:
+            parsed = DiveCodeParser.parse(code, allow_lineup=True)
+            if not parsed.is_valid or parsed.dive_code != code:
                 raise HTTPException(422, parsed.error or "Invalid dive code")
             cand.dive_code = parsed.dive_code
 
-    # 4. Height
+    # Height and apparatus
     if "height" in updates:
         raw_h = updates["height"]
         if raw_h is None or str(raw_h).strip() == "":
@@ -1888,8 +1909,18 @@ def update_candidate(
             if h_val not in VALID_HEIGHTS:
                 raise HTTPException(422, "Height must be one of 1m, 3m, 5m, 7.5m, 10m")
             cand.height = h_val
+        if cand.height is None or (cand.platform_type == "springboard" and cand.height not in SPRINGBOARD_HEIGHTS):
+            cand.platform_type = None
+    if "platform_type" in updates:
+        platform_type = updates["platform_type"]
+        if platform_type is not None and (
+            not cand.height or platform_type not in ("springboard", "platform")
+            or (platform_type == "springboard" and cand.height not in SPRINGBOARD_HEIGHTS)
+        ):
+            raise HTTPException(422, "Springboard is available at 1m and 3m only")
+        cand.platform_type = platform_type
 
-    # 5. Scoring (strictly follows docs/SCORING.md)
+    # Scoring (strictly follows docs/SCORING.md)
     phase_keys = {"phase1_performance", "phase2_performance"} & updates.keys()
     if phase_keys:
         p1 = updates.get("phase1_performance", cand.phase1_performance)
@@ -1928,7 +1959,7 @@ def update_candidate(
             cand.phase1_performance = None
             cand.phase2_performance = None
 
-    # 6. Notes & visibility
+    # Notes and visibility
     if "notes" in updates:
         raw_notes = updates["notes"]
         cand.notes = str(raw_notes).strip()[:2000] or None if raw_notes is not None else None
@@ -1938,9 +1969,194 @@ def update_candidate(
             raise HTTPException(422, "Visibility must be private or public")
         cand.visibility = vis
 
-    # 7. Skip action
+
+def _edit_published_candidate(
+    db: Session, user: AppUser, cand: SessionClipCandidate, video: SessionVideo, updates: dict[str, Any],
+) -> dict[str, Any]:
+    if cand.dive_id is None or cand.dive_id != updates["published_dive_id"]:
+        raise HTTPException(409, "The published dive has changed")
+    details = {key: val for key, val in updates.items() if key != "published_dive_id"}
+    if not details or details.keys() - set(PUBLISHED_DETAIL_FIELDS):
+        raise HTTPException(422, "Only published dive details can be corrected")
+
+    _lock_divers_in_order(db, [cand.diver_id, cand.sync_partner_id])
+    dive = _published_dive_for_edit(db, user, cand, lock=True)
+    if dive is None:
+        raise HTTPException(404, "Published dive not found")
+    ownerless_deposit = not can_manage_dive(db, user, dive)
+
+    # The library may have edited this dive since it was first published.
+    for field in PUBLISHED_DETAIL_FIELDS:
+        setattr(cand, field, getattr(dive, field))
+    _apply_candidate_metadata(cand, details)
+    if not is_metadata_complete(cand) or not cand.platform_type:
+        raise HTTPException(422, "Complete the code, apparatus, height and rating")
+
+    code_changed = dive.dive_code != cand.dive_code
+    apparatus_changed = (dive.dive_code, dive.height, dive.platform_type) != (
+        cand.dive_code, cand.height, cand.platform_type,
+    )
+    if apparatus_changed:
+        dd = db.query(DDLookup).filter_by(
+            dive_code=cand.dive_code, height=cand.height, platform_type=cand.platform_type,
+        ).first()
+        dive.official_dd = dd.dd_value if dd else None
+    for field in PUBLISHED_DETAIL_FIELDS:
+        setattr(dive, field, getattr(cand, field))
+    if code_changed:
+        parsed = DiveCodeParser.parse(cand.dive_code, allow_lineup=True)
+        dive.dive_number = cand.dive_code[:-1]
+        dive.position = parsed.position
+        dive.direction = parsed.direction if parsed.direction in (1, 2, 3, 4, 5) else None
+        dive.is_lineup = parsed.group == 0
+    dive.performance_numeric = ORDINAL_SCORE[cand.performance]
+    dive.phase1_numeric = ORDINAL_SCORE.get(cand.phase1_performance)
+    dive.phase2_numeric = ORDINAL_SCORE.get(cand.phase2_performance)
+    cand.updated_at = datetime.utcnow()
+    if ownerless_deposit:
+        # This one locked dive was authorized by the depositor check above.
+        with unscoped_reads(db):
+            db.flush()
+    invalidate_analysis_cache(db)
+    db.commit()
+    return _serialize_one_candidate(db, cand, video, viewer=user)
+
+
+def update_candidate(
+    db: Session,
+    user: AppUser,
+    candidate_id: int,
+    updates: dict[str, Any],
+) -> dict[str, Any]:
+    """Fast single-request autosave / keep / reject / skip / undo / trim / publish.
+
+    Locks SessionVideo then SessionClipCandidate in consistent order.
+    """
+    cand_row = db.query(SessionClipCandidate.session_video_id).filter_by(id=candidate_id).first()
+    if cand_row is None:
+        raise HTTPException(404, "Clip candidate not found")
+
+    video = (
+        db.query(SessionVideo)
+        .filter(SessionVideo.id == cand_row[0])
+        .with_for_update()
+        .first()
+    )
+    if video is None or video.status != "ready" or video.deleted_at is not None or not can_manage_video(user, video):
+        raise HTTPException(404, "Clip candidate not found")
+
+    cand = (
+        db.query(SessionClipCandidate)
+        .filter(SessionClipCandidate.id == candidate_id)
+        .with_for_update()
+        .first()
+    )
+    if cand is None:
+        raise HTTPException(404, "Clip candidate not found")
+
+    if "published_dive_id" in updates:
+        return _edit_published_candidate(db, user, cand, video, updates)
+    if cand.dive_id is not None:
+        raise HTTPException(409, "Clip is already published as a dive")
+
+    now = datetime.utcnow()
+    bounds_changed = False
+    before_meta = (
+        cand.diver_id,
+        cand.sync_partner_id,
+        cand.dive_code,
+        cand.height,
+        cand.platform_type,
+        cand.performance,
+        cand.phase1_performance,
+        cand.phase2_performance,
+        cand.notes,
+        cand.visibility,
+    )
+
+    # 1. Trim bounds (ignore sub-10ms noise; cap at MAX_CLIP_SPAN_S)
+    if "trimmed_start_s" in updates or "trimmed_end_s" in updates:
+        new_start = updates.get("trimmed_start_s", cand.effective_start_s)
+        new_end = updates.get("trimmed_end_s", cand.effective_end_s)
+        if new_start is None and new_end is None:
+            if cand.trimmed_start_s is not None or cand.trimmed_end_s is not None:
+                cand.trimmed_start_s = None
+                cand.trimmed_end_s = None
+                bounds_changed = True
+        else:
+            if new_start is None or new_end is None:
+                raise HTTPException(422, "Both trimmed_start_s and trimmed_end_s are required")
+            s_val, e_val = _validated_span(new_start, new_end)
+            if video.duration_seconds is not None:
+                e_val = min(e_val, float(video.duration_seconds))
+                if e_val - s_val < MIN_CLIP_SPAN_S:
+                    raise HTTPException(422, "Invalid clip trim bounds")
+            s_val = round(s_val, 2)
+            e_val = round(e_val, 2)
+            if (
+                abs(s_val - cand.effective_start_s) >= TRIM_EPSILON_S
+                or abs(e_val - cand.effective_end_s) >= TRIM_EPSILON_S
+            ):
+                cand.trimmed_start_s = s_val
+                cand.trimmed_end_s = e_val
+                bounds_changed = True
+
+    # 2. Diver assignment & diver-scoping guard: lock involved Diver rows first so ownership
+    # checks serialize against concurrent admin_users.unbind_diver, then verify ORIGINAL assignment.
+    next_diver = updates.get("diver_id", cand.diver_id)
+    next_partner = updates.get("sync_partner_id", cand.sync_partner_id)
+    extra_divers = updates.get("additional_diver_ids") or []
+    current_ids = {did for did in (cand.diver_id, cand.sync_partner_id) if did is not None}
+    next_ids = {did for did in (next_diver, next_partner, *extra_divers) if did is not None}
+    locked_divers = _lock_divers_in_order(db, list(current_ids | next_ids))
+    user_owned_divers = None if user.is_admin else set(owned_diver_ids(db, user.id))
+    was_other_diver = user_owned_divers is not None and not user_owned_divers.issuperset(current_ids)
+    if was_other_diver and (
+        "diver_id" in updates
+        or (DIVER_SCOPED_UPDATE_FIELDS & updates.keys())
+        or updates.get("triage_status") == "kept"
+    ):
+        raise HTTPException(403, "Cannot edit or reassign another diver's clip")
+
+    if {"diver_id", "sync_partner_id", "additional_diver_ids"} & updates.keys():
+        next_triage = updates.get("triage_status", cand.triage_status)
+        if next_diver is None and (next_triage == "kept" or next_partner is not None):
+            raise HTTPException(422, "Choose a primary diver")
+        if next_partner is not None and next_partner == next_diver:
+            raise HTTPException(422, "Choose two different divers for synchro")
+        if user_owned_divers is not None and not user_owned_divers.issuperset(next_ids):
+            raise HTTPException(403, "Choose divers you own")
+        if any(did not in locked_divers or not locked_divers[did].active for did in next_ids - current_ids):
+            raise HTTPException(404, "Diver not found")
+        if extra_divers:
+            if (
+                next_triage != "kept" or next_diver is None or next_partner is not None
+                or updates.get("confirm_publish") or cand.assignment_parent_id is not None
+                or len(next_ids) != len(extra_divers) + 1 or len(next_ids) > MAX_ASSIGNED_DIVERS
+            ):
+                raise HTTPException(422, "Multiple dives require distinct divers and a keep action")
+            assigned = {
+                did for (did,) in db.query(SessionClipCandidate.diver_id)
+                .filter(SessionClipCandidate.assignment_parent_id == cand.id)
+                .limit(MAX_ASSIGNED_DIVERS)
+                .all()
+            }
+            if assigned:
+                if cand.triage_status == "kept" and next_diver == cand.diver_id and assigned == set(extra_divers):
+                    return _serialize_one_candidate(db, cand, video, viewer=user)
+                raise HTTPException(409, "This clip already has separate assignments")
+            if cand.triage_status != "pending":
+                raise HTTPException(422, "Assign multiple dives during clip assignment")
+        cand.diver_id = next_diver
+        cand.sync_partner_id = next_partner
+
+    _apply_candidate_metadata(cand, updates)
+
+    # 7. Ignore an unassigned clip without labelling it as a detector result.
     if updates.get("skip"):
-        cand.skipped_at = now
+        if cand.triage_status != "pending" or "triage_status" in updates:
+            raise HTTPException(409, "Only pending clips can be skipped")
+        cand.skipped_at = cand.skipped_at or now
 
     retired_paths: list[Path] = []
 
@@ -2003,8 +2219,10 @@ def update_candidate(
     # 10. Bind publish confirmation strictly to the exact confirmed draft + cut_revision + confirming user.
     after_meta = (
         cand.diver_id,
+        cand.sync_partner_id,
         cand.dive_code,
         cand.height,
+        cand.platform_type,
         cand.performance,
         cand.phase1_performance,
         cand.phase2_performance,
@@ -2030,6 +2248,22 @@ def update_candidate(
             cand.publish_requested_by_user_id = None
 
     cand.updated_at = now
+    for other_diver_id in extra_divers:
+        db.add(SessionClipCandidate(
+            assignment_parent_id=cand.id,
+            session_video_id=video.id,
+            start_s=cand.start_s,
+            end_s=cand.end_s,
+            trimmed_start_s=cand.trimmed_start_s,
+            trimmed_end_s=cand.trimmed_end_s,
+            detector_meta=cand.detector_meta,
+            triage_status="kept",
+            triaged_by_user_id=user.id,
+            triaged_at=now,
+            diver_id=other_diver_id,
+            clip_video_uuid=str(uuid.uuid4()),
+            extraction_status="queued",
+        ))
     db.flush()
 
     maybe_publish_candidate(db, cand, video, actor=user, retired_paths=retired_paths)
@@ -2054,11 +2288,12 @@ def retry_candidate_extraction(db: Session, user: AppUser, candidate_id: int) ->
         raise HTTPException(409, "Only kept clips can be queued for extraction")
     if cand.dive_id is not None:
         raise HTTPException(409, "Clip is already published")
-    _lock_divers_in_order(db, [cand.diver_id])
+    _lock_divers_in_order(db, [cand.diver_id, cand.sync_partner_id])
     if (
         not user.is_admin
-        and cand.diver_id is not None
-        and cand.diver_id not in owned_diver_ids(db, user.id)
+        and not set(owned_diver_ids(db, user.id)).issuperset(
+            did for did in (cand.diver_id, cand.sync_partner_id) if did is not None
+        )
     ):
         raise HTTPException(403, "Cannot retry extraction for another diver's clip")
     retired_paths = _invalidate_cut_lease(db, cand, next_status="queued")
@@ -2068,6 +2303,20 @@ def retry_candidate_extraction(db: Session, user: AppUser, candidate_id: int) ->
         _unlink_replaced_paths(retired_paths)
     db.refresh(cand)
     return _serialize_one_candidate(db, cand, video, viewer=user)
+
+
+def _detection_result():
+    """User decisions for one detector window, regardless of its dive count."""
+    assignment = aliased(SessionClipCandidate)
+    has_kept_assignment = select(assignment.id).where(
+        assignment.assignment_parent_id == SessionClipCandidate.id,
+        assignment.triage_status == "kept",
+    ).exists()
+    return case(
+        (SessionClipCandidate.triage_status == "kept", "kept"),
+        (has_kept_assignment, "kept"),
+        else_=SessionClipCandidate.triage_status,
+    )
 
 
 def list_video_runs(
@@ -2080,6 +2329,7 @@ def list_video_runs(
     """Paginated detector runs with full-scope count and explicit continuation."""
     bounded_limit = max(1, min(limit, MAX_RUNS_PAGE_LIMIT))
     bounded_offset = max(0, offset)
+    result = _detection_result()
     total_runs = int(
         db.query(func.count(SessionClipRun.id))
         .filter(SessionClipRun.session_video_id == video.id)
@@ -2108,7 +2358,8 @@ def list_video_runs(
         db.query(func.count(SessionClipCandidate.id))
         .filter(
             SessionClipCandidate.session_video_id == video.id,
-            SessionClipCandidate.triage_status == "kept",
+            SessionClipCandidate.assignment_parent_id.is_(None),
+            result == "kept",
         )
         .scalar()
         or 0
@@ -2118,9 +2369,9 @@ def list_video_runs(
     match_stats = (
         db.query(
             SessionClipRunMatch.run_id,
-            func.sum(case((SessionClipCandidate.triage_status == "kept", 1), else_=0)),
-            func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
-            func.sum(case((SessionClipCandidate.triage_status == "pending", 1), else_=0)),
+            func.sum(case((result == "kept", 1), else_=0)),
+            func.sum(case((result == "rejected", 1), else_=0)),
+            func.sum(case((result == "pending", 1), else_=0)),
         )
         .join(SessionClipCandidate, SessionClipCandidate.id == SessionClipRunMatch.candidate_id)
         .filter(SessionClipRunMatch.run_id.in_(run_ids))
@@ -2174,17 +2425,18 @@ def export_video_ground_truth(
     """Export human-triaged Ground Truth JSON with full-scope counts and explicit pagination."""
     bounded_limit = max(1, min(limit, MAX_GT_PAGE_LIMIT))
     bounded_offset = max(0, offset)
+    result = _detection_result()
 
     # Full-scope counts in one SQL aggregate (never truncated by page window).
     totals = (
         db.query(
-            func.sum(case((SessionClipCandidate.triage_status == "kept", 1), else_=0)),
-            func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
+            func.sum(case((result == "kept", 1), else_=0)),
+            func.sum(case((result == "rejected", 1), else_=0)),
             func.sum(
                 case(
                     (
                         and_(
-                            SessionClipCandidate.triage_status.in_(("kept", "rejected")),
+                            result.in_(("kept", "rejected")),
                             or_(
                                 SessionClipCandidate.trimmed_start_s.is_not(None),
                                 SessionClipCandidate.trimmed_end_s.is_not(None),
@@ -2196,15 +2448,19 @@ def export_video_ground_truth(
                 )
             ),
         )
-        .filter(SessionClipCandidate.session_video_id == video.id)
+        .filter(
+            SessionClipCandidate.session_video_id == video.id,
+            SessionClipCandidate.assignment_parent_id.is_(None),
+        )
         .one()
     )
 
     rows = (
-        db.query(SessionClipCandidate)
+        db.query(SessionClipCandidate, result)
         .filter(
             SessionClipCandidate.session_video_id == video.id,
-            SessionClipCandidate.triage_status.in_(("kept", "rejected")),
+            SessionClipCandidate.assignment_parent_id.is_(None),
+            result.in_(("kept", "rejected")),
         )
         .order_by(SessionClipCandidate.start_s.asc(), SessionClipCandidate.id.asc())
         .offset(bounded_offset)
@@ -2219,7 +2475,7 @@ def export_video_ground_truth(
     )
     diver_ids = [
         did
-        for did in {c.diver_id for c in candidates if c.diver_id is not None}
+        for did in {c.diver_id for c, status in candidates if c.triage_status == "kept" and c.diver_id is not None}
         if visible_diver_ids is None or did in visible_diver_ids
     ]
     with unscoped_reads(db):
@@ -2234,7 +2490,7 @@ def export_video_ground_truth(
 
     positives = []
     negatives = []
-    for c in candidates:
+    for c, status in candidates:
         was_trimmed = c.trimmed_start_s is not None or c.trimmed_end_s is not None
         entry = {
             "candidate_id": c.id,
@@ -2245,8 +2501,8 @@ def export_video_ground_truth(
             "trimmed": was_trimmed,
             "confidence": c.confidence,
         }
-        if c.triage_status == "kept":
-            mask_diver = (
+        if status == "kept":
+            mask_diver = c.triage_status != "kept" or (
                 c.diver_id is not None
                 and visible_diver_ids is not None
                 and c.diver_id not in visible_diver_ids
@@ -2348,15 +2604,16 @@ def iter_video_ground_truth_json(
     trailer_reserve = 384
     byte_budget = max(512, byte_cap - trailer_reserve)
 
+    result = _detection_result()
     totals = (
         db.query(
-            func.sum(case((SessionClipCandidate.triage_status == "kept", 1), else_=0)),
-            func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
+            func.sum(case((result == "kept", 1), else_=0)),
+            func.sum(case((result == "rejected", 1), else_=0)),
             func.sum(
                 case(
                     (
                         and_(
-                            SessionClipCandidate.triage_status.in_(("kept", "rejected")),
+                            result.in_(("kept", "rejected")),
                             or_(
                                 SessionClipCandidate.trimmed_start_s.is_not(None),
                                 SessionClipCandidate.trimmed_end_s.is_not(None),
@@ -2368,7 +2625,10 @@ def iter_video_ground_truth_json(
                 )
             ),
         )
-        .filter(SessionClipCandidate.session_video_id == video_id)
+        .filter(
+            SessionClipCandidate.session_video_id == video_id,
+            SessionClipCandidate.assignment_parent_id.is_(None),
+        )
         .one()
     )
     total_positives = int(totals[0] or 0)
@@ -2429,7 +2689,8 @@ def iter_video_ground_truth_json(
                     db.query(SessionClipCandidate.id)
                     .filter(
                         SessionClipCandidate.session_video_id == video_id,
-                        SessionClipCandidate.triage_status == "kept",
+                        SessionClipCandidate.assignment_parent_id.is_(None),
+                        result == "kept",
                         *(
                             [
                                 or_(
@@ -2469,9 +2730,11 @@ def iter_video_ground_truth_json(
                 SessionClipCandidate.height,
                 SessionClipCandidate.performance,
                 SessionClipCandidate.dive_id,
+                SessionClipCandidate.triage_status,
             ).filter(
                 SessionClipCandidate.session_video_id == video_id,
-                SessionClipCandidate.triage_status == "kept",
+                SessionClipCandidate.assignment_parent_id.is_(None),
+                result == "kept",
             )
             if last_start_s is not None and last_id is not None:
                 q = q.filter(
@@ -2521,9 +2784,10 @@ def iter_video_ground_truth_json(
                 height,
                 performance,
                 dive_id,
+                triage_status,
             ) in chunk:
                 was_trimmed = trimmed_start_s is not None or trimmed_end_s is not None
-                mask_diver = (
+                mask_diver = triage_status != "kept" or (
                     diver_id is not None
                     and visible_diver_ids is not None
                     and diver_id not in visible_diver_ids
@@ -2587,7 +2851,8 @@ def iter_video_ground_truth_json(
                     db.query(SessionClipCandidate.id)
                     .filter(
                         SessionClipCandidate.session_video_id == video_id,
-                        SessionClipCandidate.triage_status == "rejected",
+                        SessionClipCandidate.assignment_parent_id.is_(None),
+                        result == "rejected",
                         *(
                             [
                                 or_(
@@ -2625,7 +2890,8 @@ def iter_video_ground_truth_json(
                 SessionClipCandidate.reject_reason,
             ).filter(
                 SessionClipCandidate.session_video_id == video_id,
-                SessionClipCandidate.triage_status == "rejected",
+                SessionClipCandidate.assignment_parent_id.is_(None),
+                result == "rejected",
             )
             if last_start_s is not None and last_id is not None:
                 q = q.filter(
@@ -2771,9 +3037,9 @@ def iter_video_ground_truth_json(
             match_stats = (
                 db.query(
                     SessionClipRunMatch.run_id,
-                    func.sum(case((SessionClipCandidate.triage_status == "kept", 1), else_=0)),
-                    func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
-                    func.sum(case((SessionClipCandidate.triage_status == "pending", 1), else_=0)),
+                    func.sum(case((result == "kept", 1), else_=0)),
+                    func.sum(case((result == "rejected", 1), else_=0)),
+                    func.sum(case((result == "pending", 1), else_=0)),
                 )
                 .join(SessionClipCandidate, SessionClipCandidate.id == SessionClipRunMatch.candidate_id)
                 .filter(SessionClipRunMatch.run_id.in_(run_ids))

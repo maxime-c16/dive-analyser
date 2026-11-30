@@ -61,7 +61,7 @@ class DiveCodeParser:
     }
 
     @classmethod
-    def parse(cls, raw_input: str) -> DiveCodeData:
+    def parse(cls, raw_input: str, *, allow_lineup: bool = False) -> DiveCodeData:
         """
         Parse a dive code from app caption format or FINA format.
 
@@ -103,7 +103,7 @@ class DiveCodeParser:
 
         # Extract dive code (first part)
         dive_code = parts[0]
-        dive_code_result = cls._parse_dive_code(dive_code)
+        dive_code_result = cls._parse_dive_code(dive_code, allow_lineup=allow_lineup)
         if not dive_code_result[2]:  # Not valid
             return DiveCodeData(
                 dive_code=dive_code,
@@ -190,7 +190,9 @@ class DiveCodeParser:
         )
 
     @classmethod
-    def _parse_dive_code(cls, dive_code: str) -> Tuple[int, int, str, Optional[str]]:
+    def _parse_dive_code(
+        cls, dive_code: str, *, allow_lineup: bool = False,
+    ) -> Tuple[int, int, str, Optional[str]]:
         """
         Parse FINA dive code structure.
 
@@ -240,6 +242,8 @@ class DiveCodeParser:
 
         # Extract group (first digit)
         group = int(digits[0])
+        if group == 0 and allow_lineup:
+            return group, 0, position, None
         if group < 1 or group > 6:
             return (
                 0,
