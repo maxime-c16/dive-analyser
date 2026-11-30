@@ -447,6 +447,30 @@ working on the migrated schema). Background cutting of kept clips requires:
    door (e.g. `https://deb-serv:6443`) or local loopback; the public Funnel proxy
    requires a browser session cookie and does not forward machine API keys.
 
+### Whole-session dive detection
+
+Apply `backend/migrations/add_session_detection_jobs.sql` before merging the
+feature. Provision the private detector bundle on the Mac through the standard
+ship command:
+
+```bash
+DIVE_DETECTOR_ASSETS=/path/to/private/bundle ci/ship.sh mac --dry-run
+DIVE_DETECTOR_ASSETS=/path/to/private/bundle ci/ship.sh mac
+```
+
+The bundle contains `camera_references.npz` and `crossing_model.npz`. The
+deploy validates both against the target commit's `assets.sha256`. Keep the
+bundle in private storage. Subsequent code-only deploys retain the installed
+bundle, and the worker only accepts jobs when its installed hashes match.
+
+After the Mac is healthy, add `SESSION_DETECTION_ENABLED=true` to deb-serv's
+protected `~/.config/diveanalyzer/sessions.env`, then run
+`ci/ship.sh server --dry-run --force --backend-only` and
+`ci/ship.sh server --force --backend-only`.
+Owners and admins can start a scan from a session recording. The media worker
+leases one scan at a time when the cut queue is idle. Set the flag to false and
+redeploy the backend to disable queuing and claiming.
+
 ### Multi-diver clip assignment and dive details
 
 Before merging the assignment and details update to `master`, apply

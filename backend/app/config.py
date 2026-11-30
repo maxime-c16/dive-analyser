@@ -250,6 +250,7 @@ class Settings(BaseSettings):
     # route 404s and no reconciliation runs. Videos land in a dedicated B2
     # bucket (read-only key, runtime env only, never the prod media key).
     shared_sessions_enabled: bool = os.getenv("SHARED_SESSIONS_ENABLED", "false").lower() == "true"
+    session_detection_enabled: bool = os.getenv("SESSION_DETECTION_ENABLED", "false").lower() == "true"
     shared_sessions_owner_email: str = os.getenv("SHARED_SESSIONS_OWNER_EMAIL", "")
     sessions_b2_bucket: str = os.getenv("SESSIONS_B2_BUCKET", "diveanalyzer-sessions")
     sessions_b2_inbox_prefix: str = os.getenv("SESSIONS_B2_INBOX_PREFIX", "inbox/")

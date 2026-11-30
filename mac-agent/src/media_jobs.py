@@ -589,57 +589,72 @@ async def run_media_job_loop(
 
     from .clip_cut_jobs import process_clip_cut_once
     from .clip_preview_jobs import process_clip_preview_once
+    from .session_detection_jobs import detector_assets, poll_session_detection
+
+    assets = detector_assets()
+    detection_task = None
 
     media_batches_since_clip = 0
-    while not stop_event.is_set():
-        try:
-            processed = await processor.process_once()
-            if processed > 0:
-                media_batches_since_clip += 1
-            should_poll_clips = (
-                processed == 0 or media_batches_since_clip >= CLIP_INTERLEAVE_EVERY_BATCHES
-            )
-            if (
-                should_poll_clips
-                and not stop_event.is_set()
-                and getattr(config.media, "leasing_enabled", True)
-                and sync_client is not None
-                and hasattr(sync_client, "lease_clip_cuts")
-            ):
-                media_batches_since_clip = 0
-                cut_stats = {"leased": 0}
-                cut_poll_ok = False
-                try:
-                    processed += await process_clip_cut_once(
-                        config, sync_client, processor.agent_id, stats=cut_stats
-                    )
-                    cut_poll_ok = True
-                except Exception as exc:
-                    logger.warning("Clip cut polling failed: %s", exc)
-                # Review previews are lowest priority: only when the cut queue was
-                # polled and empty (a failed or deferred cut still means kept clips wait).
+    try:
+        while not stop_event.is_set():
+            try:
+                processed = await processor.process_once()
+                if processed > 0:
+                    media_batches_since_clip += 1
+                should_poll_clips = (
+                    processed == 0 or media_batches_since_clip >= CLIP_INTERLEAVE_EVERY_BATCHES
+                )
                 if (
-                    cut_poll_ok
-                    and cut_stats["leased"] == 0
-                    and processed == 0
-                    and hasattr(sync_client, "next_clip_preview_jobs")
+                    should_poll_clips
+                    and not stop_event.is_set()
+                    and getattr(config.media, "leasing_enabled", True)
+                    and sync_client is not None
+                    and hasattr(sync_client, "lease_clip_cuts")
                 ):
+                    media_batches_since_clip = 0
+                    cut_stats = {"leased": 0}
+                    cut_poll_ok = False
                     try:
-                        processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
+                        processed += await process_clip_cut_once(
+                            config, sync_client, processor.agent_id, stats=cut_stats
+                        )
+                        cut_poll_ok = True
                     except Exception as exc:
-                        logger.warning("Clip preview polling failed: %s", exc)
-            if processed > 0:
-                # Yield so shutdown and the metadata loop remain responsive,
-                # but do not add a polling interval to every queued batch.
-                await asyncio.sleep(0)
-                continue
-        except Exception as e:
-            logger.warning(f"Media job polling failed: {e}")
+                        logger.warning("Clip cut polling failed: %s", exc)
+                    if cut_poll_ok and processed == 0 and cut_stats["leased"] == 0 and assets:
+                        if detection_task is not None and detection_task.done():
+                            await detection_task
+                            detection_task = None
+                        if detection_task is None:
+                            detection_task = await poll_session_detection(config, sync_client, assets)
+                    # Review previews are lowest priority: only when the cut queue was
+                    # polled and empty (a failed or deferred cut still means kept clips wait).
+                    if (
+                        cut_poll_ok
+                        and cut_stats["leased"] == 0
+                        and processed == 0
+                        and hasattr(sync_client, "next_clip_preview_jobs")
+                    ):
+                        try:
+                            processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
+                        except Exception as exc:
+                            logger.warning("Clip preview polling failed: %s", exc)
+                if processed > 0:
+                    # Yield so shutdown and the metadata loop remain responsive,
+                    # but do not add a polling interval to every queued batch.
+                    await asyncio.sleep(0)
+                    continue
+            except Exception as e:
+                logger.warning(f"Media job polling failed: {e}")
 
-        try:
-            await asyncio.wait_for(
-                stop_event.wait(),
-                timeout=config.media.interval_seconds,
-            )
-        except asyncio.TimeoutError:
-            continue
+            try:
+                await asyncio.wait_for(
+                    stop_event.wait(),
+                    timeout=config.media.interval_seconds,
+                )
+            except asyncio.TimeoutError:
+                continue
+    finally:
+        if detection_task is not None:
+            detection_task.cancel()
+            await asyncio.gather(detection_task, return_exceptions=True)

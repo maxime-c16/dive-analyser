@@ -393,9 +393,22 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     owned = set() if not user else {r[0] for r in db.query(SessionVideo.session_id).filter(SessionVideo.session_id.in_(ids), SessionVideo.owner_user_id == user.id).distinct()}
     from app.services.session_clip_triage import _triage_counts_for_sessions
     triage_counts = _triage_counts_for_sessions(db, ids, user) if user and not guest_base else {}
+    detection_jobs = {}
+    detection_enabled = bool(user and not guest_base and len(ids) == 1 and get_settings().session_detection_enabled)
+    if detection_enabled:
+        from app.models.session_clip_triage import SessionDetectionJob
+        from app.services import session_detection
+
+        managed_ids = [v.id for v in rows if can_manage(user, v) and session_detection.eligible(v)]
+        if managed_ids:
+            detection_jobs = {job.session_video_id: job for job in db.query(SessionDetectionJob)
+                              .filter(SessionDetectionJob.session_video_id.in_(managed_ids))}
     grouped = {id: [] for id in ids}
     for v in rows:
         item = serialize(v, can_share=can_manage(user, v))
+        if detection_enabled and item["can_share"] and session_detection.eligible(v):
+            job = detection_jobs.get(v.id)
+            item["detection"] = session_detection.public_status(job if job and job.source_etag == v.etag else None)
         if guest_base:
             item.update(video_url=f'{guest_base}/videos/{v.id}/play', download_url='',
                         poster_url=f'{guest_base}/videos/{v.id}/images/poster',

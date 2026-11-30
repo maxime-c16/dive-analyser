@@ -447,11 +447,17 @@ else
 fi
 
 prev="$(cat "$CODE/.deployed-sha" 2>/dev/null || echo unknown)"
-if [ "$prev" = "$sha" ] && [ "$force" != 1 ]; then
+if [ "$prev" = "$sha" ] && [ "$force" != 1 ] && [ ! -d "$STAGE/mac-agent/detector-assets" ]; then
     echo "✓ mac agent already at ${sha:0:7} — nothing to do (use --force to redeploy)"
     exit 0
 fi
 [ -d "$STAGE/mac-agent/src" ] || { echo "✗ staged code missing at $STAGE"; exit 3; }
+
+if [ -d "$STAGE/mac-agent/detector-assets" ]; then
+    (cd "$STAGE/mac-agent/detector-assets" && shasum -a 256 -c ../src/dive_detector/assets.sha256) \
+        || { echo "✗ detector bundle checksum mismatch — nothing changed"; exit 3; }
+    echo "  detector bundle verified"
+fi
 
 echo "  ${prev:0:7} -> ${sha:0:7}"
 cmp -s "$STAGE/mac-agent/requirements.txt" "$CODE/requirements.txt" && need_pip=0 || need_pip=1
@@ -519,10 +525,21 @@ exit 0
 
 do_mac() {
     ci_step "mac: deploy agent $SHORT"
+    local bundle="${DIVE_DETECTOR_ASSETS:-}" name
+    if [ -n "$bundle" ]; then
+        for name in camera_references.npz crossing_model.npz; do
+            [ -r "$bundle/$name" ] || ci_die "detector bundle is missing $name"
+        done
+    fi
     local stage="/Users/Shared/services/data/diveanalyzer/releases/incoming-$SHORT-$$-$RANDOM"
     git -C "$ROOT" archive --format=tar "$SHA" mac-agent \
         | pipe_to mac "mkdir -p '$stage' && LC_ALL=C tar -x -C '$stage'" \
         || ci_die "could not stage $SHORT on the mac"
+    if [ -n "$bundle" ]; then
+        COPYFILE_DISABLE=1 tar -cf - -C "$bundle" camera_references.npz crossing_model.npz \
+            | pipe_to mac "umask 077; mkdir -p '$stage/mac-agent/detector-assets' && LC_ALL=C tar -x -C '$stage/mac-agent/detector-assets'" \
+            || ci_die "could not stage the detector bundle"
+    fi
     run_on mac "$mac_script" "$SHA" "$DRY_RUN" "$FORCE" "$stage"
 }
 

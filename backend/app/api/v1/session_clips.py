@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews
+from app.services import browser_upload, clip_previews, session_detection
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -292,6 +292,107 @@ def export_clip_gt_stream(
     )
     secure_headers(resp)
     return resp
+
+
+# ----------------------------------------------------- Whole-session detection ---
+
+
+def require_detection_enabled():
+    if not get_settings().session_detection_enabled:
+        raise HTTPException(404, "Not found")
+
+
+_DETECTION_ENABLED = [Depends(require_enabled), Depends(require_detection_enabled)]
+
+
+@router.get("/session-videos/{video_id}/detection", dependencies=_DETECTION_ENABLED)
+def video_detection_status(
+    video_id: int,
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return session_detection.video_status(db, video_id, user)
+
+
+@router.post("/session-videos/{video_id}/detection", status_code=202,
+             dependencies=[*_DETECTION_ENABLED, Depends(same_origin)])
+def start_video_detection(
+    video_id: int,
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return session_detection.queue(db, video_id, user)
+
+
+class DetectionWorker(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=100)
+
+
+class DetectionLease(DetectionWorker):
+    lease_token: str = Field(..., min_length=8, max_length=64)
+
+
+class DetectionFailure(DetectionLease):
+    unsupported: bool = False
+
+
+class DetectionComplete(DetectionLease):
+    camera: str = Field(..., pattern=r"^[a-z0-9-]{1,60}$")
+    events: list[tuple[
+        Annotated[float, Field(ge=0, allow_inf_nan=False)],
+        Annotated[float, Field(ge=0, allow_inf_nan=False)],
+    ]] = Field(..., max_length=session_detection.MAX_EVENTS)
+
+
+@router.post("/media/session-detection/lease", dependencies=_DETECTION_ENABLED)
+def lease_session_detection(
+    response: Response,
+    payload: DetectionWorker = Depends(_bounded_model_dep(DetectionWorker, MAX_CLIP_CONTROL_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    agent = _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
+    secure_headers(response)
+    return {"job": session_detection.lease(db, agent.id)}
+
+
+@router.post("/media/session-detection/{video_id}/heartbeat", dependencies=_DETECTION_ENABLED)
+def heartbeat_session_detection(
+    video_id: int,
+    payload: DetectionLease = Depends(_bounded_model_dep(DetectionLease, MAX_CLIP_CONTROL_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    agent = _worker_agent_auth(db, payload.agent_id, api_key)
+    session_detection.heartbeat(db, video_id, agent.id, payload.lease_token)
+    return {"status": "running"}
+
+
+@router.post("/media/session-detection/{video_id}/fail", dependencies=_DETECTION_ENABLED)
+def fail_session_detection(
+    video_id: int,
+    payload: DetectionFailure = Depends(_bounded_model_dep(DetectionFailure, MAX_CLIP_CONTROL_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    agent = _worker_agent_auth(db, payload.agent_id, api_key)
+    session_detection.fail(db, video_id, agent.id, payload.lease_token, unsupported=payload.unsupported)
+    return {"status": "unsupported" if payload.unsupported else "failed"}
+
+
+@router.post("/media/session-detection/{video_id}/complete", dependencies=_DETECTION_ENABLED)
+def complete_session_detection(
+    video_id: int,
+    payload: DetectionComplete = Depends(_bounded_model_dep(DetectionComplete, MAX_CLIP_RUN_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    agent = _worker_agent_auth(db, payload.agent_id, api_key)
+    return session_detection.complete(db, video_id, agent.id, payload.lease_token, payload.camera, payload.events)
 
 
 # --------------------------------------------------------- Fast Triage UI API ---

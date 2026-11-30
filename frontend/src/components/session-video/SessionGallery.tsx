@@ -10,6 +10,7 @@ import ShareDiveButton from '../clip-viewer/ShareDiveButton'
 import { api } from '../../services/api'
 import { formatBytes, formatDuration, formatRecordingDuration, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
 import { downloadVideoGroundTruth } from '../../services/clipTriageApi'
+import SessionDetectionControl from './SessionDetectionControl'
 import { useSessionDownloads } from './useSessionDownloads'
 import { useSessionHistory } from './useSessionHistory'
 import './sessionVideo.css'
@@ -331,6 +332,9 @@ function GalleryWorkspace({
                 </button>
                 {!singleVideo && fileDownload(item)}
               </div>
+              {!guest && item.detection && (
+                <SessionDetectionControl videoId={item.id} sessionId={session.session_id} initial={item.detection} />
+              )}
               {settings && item.can_share && <div className="session-settings">
                 <button type="button" disabled={busy || !!download} onClick={() => edit(item.id, { hidden: !item.hidden })}>{t(item.hidden ? 'sessionVideo.show' : 'sessionVideo.hide')}</button>
                 {deleteCandidate === item.id ? <div className="session-delete-confirm" role="group" aria-label={t('sessionVideo.confirmDelete')}>

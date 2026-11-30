@@ -2832,3 +2832,72 @@ def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
     clip_previews.preview_path(cands[0].id, cands[0].start_s, cands[0].end_s).unlink()
     found = clip_previews.next_preview_jobs(db) or clip_previews.next_preview_jobs(db)
     assert [j["candidate_id"] for j in found] == [cands[0].id]
+
+
+def test_whole_session_detection_keeps_nearby_dives_and_retries_idempotently(clip_env, monkeypatch):
+    from app.models.session_clip_triage import SessionClipRun, SessionDetectionJob
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    video_id = clip_env["video_id"]
+    detection_url = f"/api/v1/session-videos/{video_id}/detection"
+    worker_url = "/api/v1/media/session-detection"
+    db = clip_env["db"]
+
+    # A previous assignment covered the first detected entry. Its trim and
+    # rejection must survive, even when the new playback windows overlap it.
+    previous = SessionClipCandidate(
+        session_video_id=video_id, start_s=0, end_s=14,
+        trimmed_start_s=0, trimmed_end_s=1, detector_meta={"t_s": 1.1},
+        triage_status="rejected", reject_reason="false_positive",
+    )
+    db.add(previous)
+    db.commit()
+
+    previous_id = previous.id
+    assert clip_env["as_user"]("bob").post(detection_url, headers=ORIGIN).status_code == 404
+    alice = clip_env["as_user"]("alice")
+    assert alice.post(detection_url, headers=ORIGIN).json()["status"] == "queued"
+    assert alice.post(detection_url, headers=ORIGIN).json()["status"] == "queued"
+    assert worker.post(f"{worker_url}/lease", headers={"X-API-Key": OTHER_WORKER_KEY},
+                       json={"agent_id": "mac-media-paused"}).status_code == 403
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    assert job["video_id"] == video_id
+    assert clip_env["presign_calls"][-1]["if_match"] == "etag-v1"
+    assert alice.get(detection_url).json()["status"] == "running"
+    assert worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"] is None
+
+    # Reclaim an expired lease. In-flight output from the previous worker is fenced.
+    expired = db.get(SessionDetectionJob, video_id)
+    expired.claim_until = datetime.utcnow() - timedelta(seconds=1)
+    db.commit()
+    newest = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    heartbeat_url = f"{worker_url}/{video_id}/heartbeat"
+    stale = {"agent_id": "mac-media-01", "lease_token": job["lease_token"]}
+    claims = {"agent_id": "mac-media-01", "lease_token": newest["lease_token"]}
+    assert worker.post(heartbeat_url, headers=headers, json=stale).status_code == 409
+    assert worker.post(heartbeat_url, headers=headers, json=claims).status_code == 200
+    complete_url = f"{worker_url}/{video_id}/complete"
+    events = [[1 + 1.4 * index, 10.1] for index in range(569)]
+    request = {**claims, "camera": "known-view", "events": events}
+    assert worker.post(complete_url, headers=headers, json={**request, **stale}).status_code == 409
+    bad = {**request, "events": [[3.0, 10], [3.0, 11]]}
+    assert worker.post(complete_url, headers=headers, json=bad).status_code == 422
+    for _ in range(2):
+        response = worker.post(complete_url, headers=headers, json=request)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "complete", "count": 569}
+
+    db.expire_all()
+    assert db.query(SessionClipRun).count() == 1
+    assert db.query(SessionClipCandidate).count() == 569
+    previous = db.get(SessionClipCandidate, previous_id)
+    assert (previous.triage_status, previous.trimmed_end_s) == ("rejected", 1.0)
+    assert db.query(SessionClipRun).one().deduped_count == 1
+    rows = alice.get("/api/v1/clip-triage/candidates", params={"session_video_id": video_id, "limit": 10}).json()["items"]
+    assert rows
+    assert rows[0]["detection_s"] == 2.4
+    session = alice.get(f"/api/v1/shared-sessions/{clip_env['session_id']}").json()
+    assert session["videos"][0]["detection"] == {"status": "complete", "count": 569}
+    assert session["clip_triage"]["pending"] == 568

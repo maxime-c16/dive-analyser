@@ -149,3 +149,6 @@ runs/full_action_fax_v2/
 frontend/public/player-review.mp4
 frontend/public/series-review-demo.mp4
 frontend/public/series-review-demo.jpg
+
+# Private session detector assets are provisioned by ci/ship.sh mac.
+mac-agent/detector-assets/
