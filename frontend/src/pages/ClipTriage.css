@@ -614,13 +614,27 @@
 .triage-letter[aria-pressed="true"].is-G { background: var(--app-accent); border-color: var(--app-accent); color: #061814; }
 .triage-letter[aria-pressed="true"].is-P { background: #34d399; border-color: #34d399; color: #061912; }
 
-.triage-phase-row {
+.triage-rating-editor {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
 }
-.triage-phase-row + .triage-phase-row { margin-top: 6px; }
+.triage-rating-slots {
+  display: grid;
+  grid-template-columns: repeat(2, 44px);
+  gap: 4px;
+}
+.triage-rating-slots .triage-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+}
+.triage-rating-slots .triage-seg-btn[aria-pressed="true"] { border-color: var(--app-accent); }
+.triage-rating-slots .triage-seg-btn:disabled { opacity: 0.45; }
+.triage-rating-slot-number { font-size: 0.65rem; color: var(--app-muted); }
 
 .triage-deposit-bar {
   display: flex;
@@ -1026,7 +1040,7 @@
   grid-template-columns: minmax(64px, 0.67fr) minmax(118px, 1.25fr) minmax(0, 1fr);
 }
 .triage-mobile-details .triage-detail-code .triage-autocomplete { display: contents; }
-.triage-mobile-details .triage-detail-code :is(input, select), .triage-mobile-rating select {
+.triage-mobile-details .triage-detail-code :is(input, select) {
   height: 44px;
   padding-block: 0;
 }
@@ -1064,19 +1078,7 @@
 .triage-mobile-details .triage-suggestions button[aria-selected="true"] { border-color: var(--app-accent); }
 .triage-mobile-details .triage-detail-code:has(.triage-suggestions) .triage-code-recents { display: none; }
 .triage-mobile-details :is(.triage-suggestions button, .triage-code-recents button, .triage-letter) { min-height: 44px; }
-.triage-mobile-rating {
-  display: grid;
-  grid-template-columns: minmax(98px, 28%) minmax(0, 1fr);
-  gap: 4px;
-}
-.triage-mobile-rating select {
-  min-width: 0;
-  min-height: 44px;
-  padding-inline: 8px 20px;
-  font-size: 16px;
-  text-overflow: ellipsis;
-}
-.triage-mobile-rating .triage-letters { gap: 4px; }
+.triage-mobile-details .triage-rating-editor .triage-letters { gap: 4px; }
 
 .triage-mobile-undo button {
   display: inline-flex;
@@ -1294,9 +1296,7 @@
 }
 .triage-detail-fields[data-step="code"] .triage-autocomplete input,
 .triage-detail-fields[data-step="apparatus"] .triage-apparatus-select,
-.triage-detail-fields[data-step="rating"] .triage-letters,
-.triage-detail-fields[data-step="phase1"] .triage-phase-row:nth-of-type(1) .triage-letters,
-.triage-detail-fields[data-step="phase2"] .triage-phase-row:nth-of-type(2) .triage-letters {
+.triage-detail-fields[data-step="rating"] .triage-letters {
   outline: 2px solid var(--app-accent);
   outline-offset: 3px;
   border-radius: 8px;

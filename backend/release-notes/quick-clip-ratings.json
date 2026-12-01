@@ -1,0 +1,8 @@
+{
+  "id": "quick-clip-ratings",
+  "date": "2026-12-01",
+  "title": "Rate a dive in one or two steps",
+  "body": "Enter one rating for the whole dive, or enter a second to rate both phases. Select either rating to edit it.",
+  "audience": "all",
+  "components": ["frontend"]
+}

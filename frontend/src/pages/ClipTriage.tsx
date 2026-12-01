@@ -62,7 +62,6 @@ const CODE_RE = /^(?:0[0-9]{2,3}|[1-4][01][0-9]{1,2}|5[1-4][0-9]{1,2}|6[0-5][0-9
 const MAX_VIDEO_RETRIES = 3
 const VIDEO_STALL_MS = 4500
 const MAX_CLIP_SPAN_S = 60
-const MOBILE_PHASE_CONFIRMATION_MS = 500
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
 const PEEK_DELAY_MS = 180
 /** Keyboard heights: 1 and 3 are boards; 5, 7 and 0 (10 m) are platforms. Platform 1/3 m stay in the menu. */
@@ -98,7 +97,8 @@ function useIsMobileTriage(): boolean {
 
 type TabKey = 'pending' | 'incomplete' | 'recent'
 /** The first required detail still empty; the keyboard always works on it. */
-type DetailStep = 'code' | 'apparatus' | 'rating' | 'phase1' | 'phase2' | 'done'
+type DetailStep = 'code' | 'apparatus' | 'rating' | 'done'
+type RatingSlot = 1 | 2
 type Apparatus = { platform_type: ClipApparatus; height: string }
 type UndoEntry = {
   candidate: ClipCandidate
@@ -115,10 +115,8 @@ type Draft = {
   dive_code: string
   height: string
   platform_type: ClipApparatus | null
-  phased: boolean
-  performance: string | null
-  phase1: string | null
-  phase2: string | null
+  firstRating: string | null
+  secondRating: string | null
   notes: string
   visibility: 'private' | 'public'
   trimmed_start_s: number
@@ -150,15 +148,19 @@ function draftFromCandidate(c: ClipCandidate): Draft {
     dive_code: c.dive_code ?? '',
     height: c.height ?? '',
     platform_type: c.platform_type ?? (c.height ? (c.height === '1m' || c.height === '3m' ? 'springboard' : 'platform') : null),
-    phased,
-    performance: c.performance ?? null,
-    phase1: c.phase1_performance ?? null,
-    phase2: c.phase2_performance ?? null,
+    firstRating: (phased ? c.phase1_performance : c.performance) ?? null,
+    secondRating: phased ? c.phase2_performance : null,
     notes: c.notes ?? '',
     visibility: c.visibility ?? 'private',
     trimmed_start_s: c.effective_start_s,
     trimmed_end_s: c.effective_end_s,
   }
+}
+
+function ratingChanges(first: string | null, second: string | null): CandidatePatch {
+  return second
+    ? { phase1_performance: first, phase2_performance: second }
+    : { performance: first, phase1_performance: null, phase2_performance: null }
 }
 
 function detailChanges(draft: Draft, code: string, original?: ClipCandidate): CandidatePatch {
@@ -170,22 +172,11 @@ function detailChanges(draft: Draft, code: string, original?: ClipCandidate): Ca
   }
   const notes = draft.notes.trim() || null
   if (!original || notes !== original.notes) patch.notes = notes
-  if (draft.phased && draft.phase1 && draft.phase2) {
-    if (!original || draft.phase1 !== original.phase1_performance || draft.phase2 !== original.phase2_performance) {
-      patch.phase1_performance = draft.phase1
-      patch.phase2_performance = draft.phase2
-    }
-  } else if (draft.phased) {
-    // A half-typed phase pair is not a rating: an explicit save must also clear both
-    // saved phases (the server validates phases as a pair, never alone).
-    if (!original || original.phase1_performance || original.phase2_performance) {
-      patch.phase1_performance = null
-      patch.phase2_performance = null
-    }
-  } else if (!draft.phased && (!original || original.phase1_performance || original.phase2_performance || draft.performance !== original.performance)) {
-    patch.performance = draft.performance
-    patch.phase1_performance = null
-    patch.phase2_performance = null
+  const originalPair = original?.phase1_performance && original.phase2_performance
+  const originalFirst = originalPair ? original.phase1_performance : original?.performance ?? null
+  const originalSecond = originalPair ? original.phase2_performance : null
+  if (!original || draft.firstRating !== originalFirst || draft.secondRating !== originalSecond) {
+    Object.assign(patch, ratingChanges(draft.firstRating, draft.secondRating))
   }
   return patch
 }
@@ -323,8 +314,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [trimOpen, setTrimOpen] = useState(false)
   const [expandedPlayer, setExpandedPlayer] = useState(false)
   const [reviewPanelOpen, setReviewPanelOpen] = useState(false)
-  const [mobileRatingPhase, setMobileRatingPhase] = useState<1 | 2>(1)
-  const mobilePhaseAdvanceTimer = useRef<number>()
+  const [ratingSlotOverride, setRatingSlotOverride] = useState<RatingSlot | null>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
   const noteInputRef = useRef<HTMLTextAreaElement>(null)
   const codeErrorId = useId()
@@ -739,7 +729,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setTrimOpen(false)
     setExpandedPlayer(false)
     setReviewPanelOpen(false)
-    setMobileRatingPhase(active?.phase1_performance && !active.phase2_performance ? 2 : 1)
+    setRatingSlotOverride(null)
     if (mobileDockRef.current) mobileDockRef.current.scrollTop = 0
     if (diverStripRef.current) diverStripRef.current.scrollLeft = 0
     if (!active) {
@@ -1010,14 +1000,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [])
   const codeClean = (draft?.dive_code ?? '').trim().toUpperCase()
   const codeValid = CODE_RE.test(codeClean)
-  const hasRating = draft ? (draft.phased ? Boolean(draft.phase1 && draft.phase2) : Boolean(draft.performance)) : false
+  const ratingSlot = ratingSlotOverride ?? (draft?.firstRating ? 2 : 1)
   const canAssign = draft?.diver_id != null && (draft.assignment_mode === 'solo' || draft.other_diver_ids.length > 0)
-  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && hasRating)
+  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && draft.firstRating)
   const detailStep: DetailStep | null = !editingDetails || !draft ? null
     : !codeValid ? 'code'
       : !(draft.height && draft.platform_type) ? 'apparatus'
-        : draft.phased ? (!draft.phase1 ? 'phase1' : !draft.phase2 ? 'phase2' : 'done')
-          : !draft.performance ? 'rating' : 'done'
+        : draft.firstRating ? 'done' : 'rating'
   const detailStepRef = useRef(detailStep)
   detailStepRef.current = detailStep
   // Divers repeat a dive and stay on one board, so Enter offers this diver's last code and height.
@@ -1102,7 +1091,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       ...(tab === 'pending' ? {} : {
         code: codeClean || null,
         apparatus: draft.platform_type && draft.height ? `${draft.platform_type}:${draft.height}` : null,
-        phased: draft.phased,
+        phased: Boolean(draft.secondRating),
       }),
     })
     const complete = editingDetails && isCompleteDraft
@@ -1280,41 +1269,24 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     )
   }, [updateDraft, logTriage])
 
-  /** Phase ratings save once both are known; a single rating saves at once. */
-  const applyRating = useCallback((phase: 0 | 1 | 2, letter: string | null) => {
+  const applyRating = useCallback((slot: RatingSlot, letter: string | null) => {
     const current = draftRef.current
-    if (!current) return
-    logTriage('detail_field', { field: phase === 0 ? 'rating' : `phase${phase}`, value: letter })
-    // The server stores phases as a pair: clearing one clears both, atomically, while the
-    // other phase stays in the draft for re-entry.
-    const clearPhases = { phase1_performance: null, phase2_performance: null }
-    if (phase === 0) {
-      updateDraft(
-        { performance: letter, phase1: null, phase2: null },
-        { performance: letter, phase1_performance: null, phase2_performance: null },
-      )
-    } else if (phase === 1) {
-      updateDraft(
-        { phase1: letter },
-        letter && current.phase2 ? { phase1_performance: letter, phase2_performance: current.phase2 } : clearPhases,
-      )
-    } else {
-      updateDraft(
-        { phase2: letter },
-        letter && current.phase1 ? { phase1_performance: current.phase1, phase2_performance: letter } : clearPhases,
-      )
-    }
+    if (!current || (slot === 2 && !current.firstRating)) return
+    const first = slot === 1 ? letter : current.firstRating
+    const second = first ? (slot === 2 ? letter : current.secondRating) : null
+    logTriage('detail_field', { field: slot === 1 && !second ? 'rating' : `phase${slot}`, value: letter })
+    updateDraft({ firstRating: first, secondRating: second }, ratingChanges(first, second))
+    setRatingSlotOverride(null)
   }, [updateDraft, logTriage])
 
-  /** Backspace outside a field reopens the last filled step. */
+  /** Backspace removes the last rating, or reopens the preceding detail. */
   const stepBack = useCallback(() => {
     const current = draftRef.current
     const step = detailStepRef.current
     if (!current || !step || step === 'code') return
     if (step === 'apparatus') codeInputRef.current?.focus()
-    else if (step === 'rating' || step === 'phase1') applyApparatus(null)
-    else if (step === 'phase2') applyRating(1, null)
-    else applyRating(current.phased ? 2 : 0, null)
+    else if (step === 'rating') applyApparatus(null)
+    else applyRating(current.secondRating ? 2 : 1, null)
   }, [applyApparatus, applyRating])
 
   const commitReject = useCallback(async () => {
@@ -1604,10 +1576,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         e.preventDefault()
         applyApparatus(suggestedApparatus)
       } else if ((LETTERS as readonly string[]).includes(letter) && step && step !== 'code' && step !== 'apparatus') {
-        const phased = draftRef.current?.phased
-        if (phased && step === 'done') return
         e.preventDefault()
-        applyRating(!phased ? 0 : step === 'phase1' ? 1 : 2, letter)
+        applyRating(ratingSlot, letter)
       } else if (e.key === 'Enter' && draftRef.current?.diver_id != null) {
         e.preventDefault()
         void commitKeep()
@@ -1699,13 +1669,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }, { replace: true })
   }
 
-  const previewScore = useMemo(() => {
-    if (!draft) return null
-    if (draft.phased) {
-      return draft.phase1 && draft.phase2 ? performanceScore10(null, draft.phase1, draft.phase2) : null
-    }
-    return draft.performance ? performanceScore10(draft.performance) : null
-  }, [draft])
+  const previewScore = draft?.firstRating
+    ? performanceScore10(draft.firstRating, draft.firstRating, draft.secondRating)
+    : null
 
   const totalWork = (summary?.pending_count ?? 0) + triagedThisSession
   const progressPct = totalWork > 0 ? Math.min(100, Math.round((triagedThisSession / totalWork) * 100)) : 0
@@ -1716,9 +1682,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const keyboardOpen = showMobileFullscreen && mobileViewport.editing && window.innerHeight - mobileViewport.height > 150
 
   useBottomAction(showMobileFullscreen)
-
-  useEffect(() => () => window.clearTimeout(mobilePhaseAdvanceTimer.current),
-    [activeCandidateId, tab, showMobileFullscreen, expandedPlayer])
 
   useEffect(() => {
     if (!showEditor && !expandedPlayer) return
@@ -2003,43 +1966,53 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
   }
 
-  const scheduleMobilePhaseAdvance = (phase: 1 | 2) => {
-    window.clearTimeout(mobilePhaseAdvanceTimer.current)
-    mobilePhaseAdvanceTimer.current = window.setTimeout(() => {
-      mobilePhaseAdvanceTimer.current = undefined
-      setMobileRatingPhase(phase)
-    }, MOBILE_PHASE_CONFIRMATION_MS)
-  }
-
-  const ratingButtons = (phase: 0 | 1 | 2) => {
-    if (!draft) return null
-    const selected = phase === 1 ? draft.phase1 : phase === 2 ? draft.phase2 : draft.performance
-    const label = phase === 1 ? 'phase1' : phase === 2 ? 'phase2' : 'performance'
-    return (
-      <div className="triage-letters" role="group" aria-label={t(`diveManagement.${label}`)}>
-        {LETTERS.map((letter) => (
-          <button
-            key={letter}
-            type="button"
-            className={`triage-letter is-${letter}`}
-            aria-pressed={selected === letter}
-            title={performanceLabel(letter)}
-            onClick={() => {
-              if (phase === 0) {
-                applyRating(0, selected === letter ? null : letter)
-              } else {
-                applyRating(phase, letter)
-                const other = phase === 1 ? draft.phase2 : draft.phase1
-                if (showMobileFullscreen && !other) scheduleMobilePhaseAdvance(phase === 1 ? 2 : 1)
-              }
-            }}
-          >
-            {letter}
-          </button>
-        ))}
+  const ratingEditor = draft && (
+    <div className="triage-rating-editor" role="group" aria-label={t('diveManagement.rating')}>
+      <div className="triage-rating-slots">
+        {([1, 2] as const).map((slot) => {
+          const rating = slot === 1 ? draft.firstRating : draft.secondRating
+          const label = t(slot === 1 ? 'clipTriage.firstRating' : 'clipTriage.secondRating')
+          return (
+            <button
+              key={slot}
+              type="button"
+              className="triage-seg-btn"
+              aria-label={rating ? `${label} ${rating}` : label}
+              aria-pressed={ratingSlot === slot}
+              disabled={slot === 2 && !draft.firstRating}
+              onClick={() => setRatingSlotOverride(slot)}
+            >
+              <span className="triage-rating-slot-number">{slot}</span>
+              <strong>{rating ?? (slot === 2 ? '+' : '–')}</strong>
+            </button>
+          )
+        })}
       </div>
-    )
-  }
+      <div className="triage-letters">
+        {LETTERS.map((letter) => {
+          const selected = letter === (ratingSlot === 1 ? draft.firstRating : draft.secondRating)
+          return (
+            <button
+              key={letter}
+              type="button"
+              className={`triage-letter is-${letter}`}
+              aria-pressed={selected}
+              title={performanceLabel(letter)}
+              onClick={() => {
+                if (selected && ratingSlot === 1 && draft.secondRating) {
+                  setRatingSlotOverride(null)
+                  return
+                }
+                applyRating(ratingSlot, selected ? null : letter)
+              }}
+            >
+              {letter}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
 
   const mobileApparatusShortcut = showMobileFullscreen && detailStep === 'apparatus' ? suggestedApparatus : null
 
@@ -2047,22 +2020,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     <fieldset className="triage-detail-fields" disabled={isCommitting} data-step={showMobileFullscreen ? undefined : detailStep ?? undefined}>
       {!showMobileFullscreen && <div className="triage-detail-head">
         <h2 className="triage-detail-diver">{diverNameButton ?? (assignedNames || t('clipTriage.unassigned'))}</h2>
-        <div className="triage-mode-seg" role="group" aria-label={t('diveManagement.rating')}>
-          <button
-            type="button"
-            aria-pressed={!draft.phased}
-            onClick={() => updateDraft({ phased: false })}
-          >
-            {t('diveManagement.single')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={draft.phased}
-            onClick={() => updateDraft({ phased: true })}
-          >
-            {t('diveManagement.phases')}
-          </button>
-        </div>
       </div>}
       {diverEditor ?? <>
       <div className="triage-detail-code">
@@ -2134,42 +2091,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           </div>
         )}
       </div>
-      {showMobileFullscreen ? (
-        <div className="triage-mobile-rating">
-          <select
-            className="app-input"
-            aria-label={t('diveManagement.rating')}
-            value={draft.phased ? mobileRatingPhase : 0}
-            onChange={(event) => {
-              window.clearTimeout(mobilePhaseAdvanceTimer.current)
-              const phase = Number(event.target.value)
-              if (phase === 1 || phase === 2) setMobileRatingPhase(phase)
-              updateDraft({ phased: phase !== 0 })
-            }}
-          >
-            <option value={0}>{t('clipTriage.singleRatingShort')}</option>
-            <option value={1}>{t('diveManagement.phase1')}{draft.phase1 && ` · ${draft.phase1}`}</option>
-            <option value={2}>{t('diveManagement.phase2')}{draft.phase2 && ` · ${draft.phase2}`}</option>
-          </select>
-          {ratingButtons(draft.phased ? mobileRatingPhase : 0)}
-        </div>
-      ) : draft.phased ? (
-        <div>
-          <div className="triage-phase-row">
-            <span className="text-xs text-app-muted">{t('diveManagement.phase1')}</span>
-            {ratingButtons(1)}
-          </div>
-          <div className="triage-phase-row">
-            <span className="text-xs text-app-muted">{t('diveManagement.phase2')}</span>
-            {ratingButtons(2)}
-          </div>
-        </div>
-      ) : ratingButtons(0)}
+      {ratingEditor}
 
       {previewScore != null && (
         <p className="text-xs text-app-muted">
           <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
-          {!draft.phased && draft.performance && ` · ${performanceLabel(draft.performance)}`}
+          {!draft.secondRating && draft.firstRating && ` · ${performanceLabel(draft.firstRating)}`}
         </p>
       )}
 
@@ -2820,10 +2747,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     </span>
                   )}
                 </>
-              ) : detailStep === 'rating' || detailStep === 'phase1' || detailStep === 'phase2' ? (
+              ) : detailStep === 'rating' ? (
                 <span>
                   <span className="triage-kbd">F B M G P</span>
-                  {t(detailStep === 'rating' ? 'diveManagement.rating' : `diveManagement.${detailStep}`)}
+                  {t('diveManagement.rating')}
                 </span>
               ) : detailStep === 'code' ? (
                 <>
@@ -2831,7 +2758,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                   {suggestedCode && <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{suggestedCode}</span>}
                 </>
               ) : (
-                <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{keepButtonLabel}</span>
+                <>
+                  {!draft.secondRating && (
+                    <span><span className="triage-kbd">F B M G P</span>{t('clipTriage.secondRating')}</span>
+                  )}
+                  <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{keepButtonLabel}</span>
+                </>
               )}
               {detailStep && detailStep !== 'code' && <span><span className="triage-kbd">⌫</span>{t('clipTriage.kbdBack')}</span>}
               {detailStep && <span><span className="triage-kbd">N</span>{t('deposits.note')}</span>}
