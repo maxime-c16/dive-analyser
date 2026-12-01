@@ -1231,6 +1231,79 @@ describe('ClipTriage fast workflow', () => {
     expect(chips.getByRole('button', { name: 'Maxime' })).toHaveAttribute('data-highlighted', 'true')
   })
 
+  it.each([false, true])('corrects the diver in Dive details and keeps the draft (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }))
+    const clip = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Sara', dive_code: '103B',
+      height: '3m', platform_type: 'springboard', notes: 'Keep this note',
+    })
+    const next = makeCandidate(11, 240, { triage_status: 'kept', diver_id: 1, diver_name: 'Sara' })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [clip, next],
+      has_more: false, next_offset: null,
+      divers: [
+        { ...sampleDivers[0], display_name: 'Sara' },
+        { ...sampleDivers[1], display_name: 'Juliette' },
+      ],
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate')
+      .mockRejectedValueOnce(new Error('Save failed'))
+      .mockResolvedValue({ ...clip, diver_id: 2, diver_name: 'Juliette' })
+    const user = userEvent.setup()
+    const { container } = render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Change diver (Sara)' }))
+    const video = container.querySelector('video')
+    const search = screen.getByRole('combobox', { name: /Search for a diver/i })
+    expect(search).toHaveFocus()
+    expect(screen.queryByRole('combobox', { name: 'Dive code' })).not.toBeInTheDocument()
+    await user.type(search, 'Juli')
+    if (mobile) await user.click(screen.getByRole('option', { name: 'Juliette' }))
+    else await user.keyboard('{Enter}')
+
+    expect(screen.getByRole('button', { name: 'Change diver (Juliette)' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Dive code' })).toHaveValue('103B')
+    expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('Keep this note')
+    expect(container.querySelector('video')).toBe(video)
+    expect(patch).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Change diver (Juliette)' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await expectActiveClip(240)
+    expect(patch).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      diver_id: 2, dive_code: '103B', height: '3m', notes: 'Keep this note', confirm_publish: false,
+    }))
+  })
+
+  it('can correct the synchro partner independently from the primary diver', async () => {
+    const clip = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', sync_partner_id: 2, sync_partner_name: 'Léo',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [clip], has_more: false, next_offset: null,
+      divers: [...sampleDivers, { ...sampleDivers[1], id: 3, display_name: 'Juliette' }],
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({
+      ...clip, sync_partner_id: 3, sync_partner_name: 'Juliette',
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Change diver (Maxime + Léo)' }))
+    await user.click(screen.getByRole('button', { name: 'Léo' }))
+    expect(screen.queryByRole('option', { name: 'Maxime' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Juliette' }))
+    expect(screen.getByRole('button', { name: 'Change diver (Maxime + Juliette)' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(10, expect.objectContaining({ sync_partner_id: 3 })))
+    expect(patch.mock.calls[0][1]).not.toHaveProperty('diver_id')
+  })
+
   it.each([false, true])('fills details with the last code and board (mobile: %s)', async (mobile) => {
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: mobile,

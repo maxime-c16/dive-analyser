@@ -2322,6 +2322,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     assignment_synchro: 'Synchro',
     chooseTwoDivers: 'Sélectionnez au moins deux plongeurs.',
     chooseSynchroDivers: 'Sélectionnez les deux partenaires.',
+    changeDiver: 'Changer le plongeur ({{name}})',
     searchDiver: 'Rechercher un plongeur…',
     closeSearch: 'Fermer la recherche',
     diverSearchError: 'La recherche est temporairement indisponible.',

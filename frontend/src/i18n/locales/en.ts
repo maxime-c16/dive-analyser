@@ -2320,6 +2320,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     assignment_synchro: 'Synchro',
     chooseTwoDivers: 'Select at least two divers.',
     chooseSynchroDivers: 'Select two partners.',
+    changeDiver: 'Change diver ({{name}})',
     searchDiver: 'Search for a diver…',
     closeSearch: 'Close search',
     diverSearchError: 'Diver search is temporarily unavailable.',

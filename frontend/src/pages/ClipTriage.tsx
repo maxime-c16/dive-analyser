@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Minimize2,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   Scissors,
@@ -328,6 +329,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const noteInputRef = useRef<HTMLTextAreaElement>(null)
   const codeErrorId = useId()
   const [showDiverSearch, setShowDiverSearch] = useState(false)
+  const [diverEdit, setDiverEdit] = useState<{ clipId: number; target: 'primary' | 'partner' } | null>(null)
+  const diverEditButtonRef = useRef<HTMLButtonElement>(null)
   const [pickerSeed, setPickerSeed] = useState('')
   const [typed, setTyped] = useState('')
   const [typedFocus, setTypedFocus] = useState(0)
@@ -394,6 +397,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   activeIdRef.current = active?.id ?? null
   const editingPublished = editingRecent && active?.dive_id != null
+  const canEditDiver = tab === 'incomplete' && active?.diver_id != null && active.dive_id == null
+  const diverEditTarget = canEditDiver && diverEdit?.clipId === active?.id ? diverEdit?.target : undefined
+  const closeDiverEdit = () => {
+    setDiverEdit(null)
+    diverEditButtonRef.current?.focus({ preventScroll: true })
+  }
 
   // The draft trails `active` by one render after a clip switch; only trust it
   // once it belongs to the active clip, else the source would flip twice.
@@ -725,6 +734,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const activeCandidateId = active?.id ?? null
   useEffect(() => {
     setShowDiverSearch(false)
+    setDiverEdit(null)
     setTyped('')
     setTrimOpen(false)
     setExpandedPlayer(false)
@@ -1108,6 +1118,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } else {
       Object.assign(patch, detailChanges(draft, codeClean, publishedDiveId == null ? undefined : active))
       if (publishedDiveId == null) {
+        if (diverId !== active.diver_id) patch.diver_id = diverId
+        const partnerId = draft.other_diver_ids[0] ?? null
+        if (partnerId !== (active.sync_partner_id ?? null)) patch.sync_partner_id = partnerId
         patch.visibility = draft.visibility
         patch.confirm_publish = complete && (!editingRecent || active.publish_requested)
       }
@@ -1429,6 +1442,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       else el.pause()
     }
     const onKey = (e: KeyboardEvent) => {
+      if (diverEditTarget) {
+        if (e.key === 'Escape' && !e.isComposing) closeDiverEdit()
+        return
+      }
       if (e.repeat || e.altKey || e.isComposing) return
       const command = e.metaKey || e.ctrlKey
       lastInputRef.current = `key:${command ? 'cmd+' : ''}${
@@ -1730,7 +1747,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
     : t('clipTriage.keepAssignment')
   const isCommitting = active != null && inFlightRemovedRef.current.has(active.id)
-  const keepDisabled = !canAssign || isCommitting || (editingPublished && !isCompleteDraft && !invalidCode)
+  const keepDisabled = !canAssign || isCommitting || Boolean(diverEditTarget) || (editingPublished && !isCompleteDraft && !invalidCode)
   const isTrimmed = Boolean(
     active && draft && (
       Math.abs(draft.trimmed_start_s - active.start_s) > 0.05 ||
@@ -1763,7 +1780,64 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const assignedIds = [draft?.diver_id, ...(draft?.other_diver_ids ?? [])]
     .filter((id): id is number => id != null)
-  const assignedNames = active ? [active.diver_name, active.sync_partner_name].filter(Boolean).join(' + ') : ''
+  const primaryName = selectedDiverObj?.display_name || active?.diver_name
+  const partnerId = draft?.other_diver_ids[0]
+  const partnerName = roster.find((diver) => diver.id === partnerId)?.display_name || active?.sync_partner_name
+  const assignedNames = [primaryName, partnerName].filter(Boolean).join(' + ')
+  const diverNameButton = canEditDiver && active ? (
+    <button
+      ref={diverEditButtonRef}
+      type="button"
+      className="triage-diver-edit-button"
+      aria-label={t('clipTriage.changeDiver', { name: assignedNames })}
+      aria-expanded={Boolean(diverEditTarget)}
+      disabled={isCommitting}
+      onClick={() => {
+        if (diverEditTarget) closeDiverEdit()
+        else {
+          setExpandedPlayer(false)
+          setDiverEdit({ clipId: active.id, target: 'primary' })
+          if (mobileDockRef.current) mobileDockRef.current.scrollTop = 0
+        }
+      }}
+    >
+      <span>
+        {assignedNames || t('clipTriage.unassigned')}
+        {showMobileFullscreen && saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
+        {showMobileFullscreen && saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
+      </span>
+      <Pencil size={14} aria-hidden />
+    </button>
+  ) : null
+
+  const diverEditor = active && draft && diverEditTarget ? (
+    <div className="triage-diver-editor">
+      {partnerId != null && (
+        <div className="triage-mode-seg triage-diver-editor-target" role="group" aria-label={t('clipTriage.diver')}>
+          <button type="button" aria-pressed={diverEditTarget === 'primary'}
+            onClick={() => setDiverEdit({ clipId: active.id, target: 'primary' })}>{primaryName}</button>
+          <button type="button" aria-pressed={diverEditTarget === 'partner'}
+            onClick={() => setDiverEdit({ clipId: active.id, target: 'partner' })}>{partnerName}</button>
+        </div>
+      )}
+      <TriageDiverPicker
+        key={`${active.id}:${diverEditTarget}`}
+        roster={roster}
+        sessionId={active.session_id}
+        excludeDiverId={diverEditTarget === 'primary' ? partnerId : draft.diver_id ?? undefined}
+        onPick={(diver) => {
+          rememberDiver(diver)
+          updateDraft(diverEditTarget === 'primary' ? { diver_id: diver.id } : { other_diver_ids: [diver.id] })
+          closeDiverEdit()
+        }}
+        onClose={closeDiverEdit}
+      />
+      <button type="button" className="triage-ctrl-btn triage-diver-editor-close"
+        aria-label={t('common.cancel')} onClick={closeDiverEdit}>
+        <X size={18} aria-hidden />
+      </button>
+    </div>
+  ) : null
   const selectedPills = assignedIds.map((id) => roster.find((diver) => diver.id === id))
     .filter((diver): diver is TriageDiver => diver !== undefined)
   const assignmentPills = Array.from(new Map(
@@ -1972,7 +2046,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const metadataFieldsNode = active && draft ? (
     <fieldset className="triage-detail-fields" disabled={isCommitting} data-step={showMobileFullscreen ? undefined : detailStep ?? undefined}>
       {!showMobileFullscreen && <div className="triage-detail-head">
-        <h2 className="triage-detail-diver">{assignedNames || t('clipTriage.unassigned')}</h2>
+        <h2 className="triage-detail-diver">{diverNameButton ?? (assignedNames || t('clipTriage.unassigned'))}</h2>
         <div className="triage-mode-seg" role="group" aria-label={t('diveManagement.rating')}>
           <button
             type="button"
@@ -1990,6 +2064,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           </button>
         </div>
       </div>}
+      {diverEditor ?? <>
       <div className="triage-detail-code">
         <TriageAutocomplete
           key={active.id}
@@ -2133,6 +2208,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           )}
         </div>
       )}
+      </>}
     </fieldset>
   ) : null
 
@@ -2377,13 +2453,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                   {t('clipTriage.undo')}
                 </button>
               </div>
-            ) : (
+            ) : null}
+            {diverNameButton ? (
+              <div className="triage-mobile-clip-label">{diverNameButton}</div>
+            ) : !undoEntry ? (
               <span className="triage-mobile-clip-label" title={active.video_filename}>
                 {editingDetails ? assignedNames || t('clipTriage.unassigned') : active.video_filename}
                 {saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
                 {saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
               </span>
-            )}
+            ) : null}
 
             <input
               type="range"
@@ -2463,8 +2542,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
 
         {/* The form scrolls independently of playback. */}
-        <div ref={mobileDockRef} className="triage-mobile-dock">
-          {trimOpen && (
+        <div ref={mobileDockRef} className="triage-mobile-dock" data-diver-edit={Boolean(diverEditTarget)}>
+          {trimOpen && !diverEditTarget && (
             <div className="triage-mobile-trim">
               <div className="triage-mobile-trim-side">
                 <span>{t('clipTriage.start')}</span>
@@ -2486,7 +2565,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           {editingDetails && (
             <div className="triage-mobile-details">
               {metadataFieldsNode}
-              {reviewControls}
+              {!diverEditTarget && reviewControls}
             </div>
           )}
           {tab === 'pending' && sessionsList.length > 0 && (
@@ -2768,7 +2847,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             {editingDetails && (
               <>
                 {metadataFieldsNode}
-                {reviewControls}
+                {!diverEditTarget && reviewControls}
               </>
             )}
             {editorActions(false)}

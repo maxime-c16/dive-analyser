@@ -1301,3 +1301,34 @@
   outline-offset: 3px;
   border-radius: 8px;
 }
+
+.triage-diver-edit-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  text-align: left;
+}
+
+.triage-diver-edit-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.triage-diver-edit-button svg { flex-shrink: 0; color: var(--app-accent); }
+.triage-diver-edit-button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+.triage-mobile-clip-label .triage-diver-edit-button { min-height: 44px; }
+
+.triage-diver-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+
+.triage-diver-editor-target { grid-column: 1 / -1; }
+.triage-diver-editor-close { min-width: 44px; min-height: 44px; }
+.triage-mobile-dock[data-diver-edit="true"] { height: min(230px, 42vh); }
+.triage-mobile-stage[data-keyboard-open="true"] .triage-mobile-dock[data-diver-edit="true"] { height: 145px; }
+.triage-mobile-dock[data-diver-edit="true"] [role="option"] { min-height: 44px; }
