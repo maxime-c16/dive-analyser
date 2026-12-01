@@ -1,4 +1,6 @@
-import { searchText } from './TriageAutocomplete'
+export function searchText(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
+}
 
 /** Letters a type-ahead query can hold (accents fold away in matching). */
 export function isNameKey(key: string): boolean {

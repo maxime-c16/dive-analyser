@@ -2,9 +2,7 @@ import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type Ref 
 import { useTranslation } from 'react-i18next'
 import { createClipTriageDiver, listClipTriageDivers, type TriageDiver } from '../../services/clipTriageApi'
 
-export function searchText(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
-}
+import { rankDivers, searchText } from './diverTypeAhead'
 
 type Suggestion = { id: string; label: string }
 
@@ -127,10 +125,11 @@ export function TriageDiverPicker({
   const query = value.trim()
   const normalized = searchText(query)
   const response = lookup?.query === query ? lookup : undefined
-  const local = roster.filter((diver) =>
+  const literalMatches = roster.filter((diver) =>
     normalized.split(' ').every((word) => searchText(diver.display_name).includes(word)))
+  const fuzzyMatches = rankDivers(query, roster, 12)
   const items = Array.from(new Map(
-    [...(response?.items ?? local), ...local].map((diver) => [diver.id, diver]),
+    [...(response?.items ?? []), ...fuzzyMatches, ...literalMatches].map((diver) => [diver.id, diver]),
   ).values()).slice(0, 12)
   const exactMatch = items.some((diver) => searchText(diver.display_name) === normalized)
 

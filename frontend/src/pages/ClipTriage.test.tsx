@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import '../i18n'
 import ClipTriage from './ClipTriage'
 import * as triageApi from '../services/clipTriageApi'
@@ -96,6 +96,7 @@ async function expectActiveClip(startS: number) {
 }
 
 describe('ClipTriage fast workflow', () => {
+  afterEach(() => vi.unstubAllGlobals())
   beforeEach(() => {
     vi.restoreAllMocks()
     framesRenderedMock.mockReturnValue(true)
@@ -739,6 +740,52 @@ describe('ClipTriage fast workflow', () => {
     }
   })
 
+  it('keeps a short loop alive while decoded frames arrive without timeupdate events', async () => {
+    let presentFrame: VideoFrameRequestCallback | undefined
+    const prototype = HTMLVideoElement.prototype
+    const originalRequest = Object.getOwnPropertyDescriptor(prototype, 'requestVideoFrameCallback')
+    const originalCancel = Object.getOwnPropertyDescriptor(prototype, 'cancelVideoFrameCallback')
+    Object.defineProperties(prototype, {
+      requestVideoFrameCallback: {
+        configurable: true,
+        value: (callback: VideoFrameRequestCallback) => { presentFrame = callback; return 1 },
+      },
+      cancelVideoFrameCallback: { configurable: true, value: () => { presentFrame = undefined } },
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128 })],
+      has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const { container, unmount } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    try {
+      await expectActiveClip(127)
+      const video = container.querySelector('video')!
+      Object.defineProperties(video, {
+        paused: { configurable: true, value: false },
+        readyState: { configurable: true, value: 3 },
+      })
+      fireEvent.loadedMetadata(video)
+
+      vi.useFakeTimers()
+      fireEvent.pause(video)
+      fireEvent.play(video)
+      for (let second = 0; second < 6; second += 1) {
+        act(() => vi.advanceTimersByTime(1000))
+        act(() => presentFrame!(second * 1000, { mediaTime: 127 + (second % 2) } as VideoFrameCallbackMetadata))
+      }
+      expect(container.querySelector('video')).toBe(video)
+      act(() => vi.advanceTimersByTime(4500))
+      expect(container.querySelector('video')?.src).toContain('r=1')
+    } finally {
+      vi.useRealTimers()
+      unmount()
+      if (originalRequest) Object.defineProperty(prototype, 'requestVideoFrameCallback', originalRequest)
+      else Reflect.deleteProperty(prototype, 'requestVideoFrameCallback')
+      if (originalCancel) Object.defineProperty(prototype, 'cancelVideoFrameCallback', originalCancel)
+      else Reflect.deleteProperty(prototype, 'cancelVideoFrameCallback')
+    }
+  })
+
   it('uses the preview for a covered loop, then falls back to the original timeline if it fails', async () => {
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120, {
@@ -815,6 +862,8 @@ describe('ClipTriage fast workflow', () => {
       expect(search.closest('.triage-mobile-dock')).toBeTruthy()
       expect(container.querySelector('.triage-mobile-player video')).toBeTruthy()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await user.type(search, 'Maxmie')
+      expect(screen.getByRole('option', { name: 'Maxime' })).toBeVisible()
       await user.keyboard('{Escape}')
       await user.click(screen.getByRole('button', { name: 'Clip options' }))
       await user.click(screen.getByRole('button', { name: /Load more sessions/i }))
@@ -1010,7 +1059,12 @@ describe('ClipTriage fast workflow', () => {
     // The next clip has no preview yet: nothing to prefetch, and it would play the original.
     expect(fetchSpy).not.toHaveBeenCalled()
   })
-  it('seeks one upcoming desktop preview and promotes the buffered video on skip', async () => {
+  it.each([false, true])('prepares and promotes one upcoming preview on skip (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
     const preview = (id: number, start: number) => makeCandidate(id, start, {
       detection_s: start + 5,
       preview_url: `/api/v1/clip-triage/candidates/${id}/preview`,
@@ -1033,7 +1087,8 @@ describe('ClipTriage fast workflow', () => {
     fireEvent.loadedMetadata(standby)
     expect(standby.currentTime).toBe(4)
 
-    fireEvent.click(screen.getByRole('button', { name: /skip/i }))
+    if (mobile) fireEvent.click(screen.getByRole('button', { name: 'Ignore' }))
+    else fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight' })
     await expectActiveClip(244)
     expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standby)
     expect(standby.currentTime).toBe(4)
@@ -1125,7 +1180,12 @@ describe('ClipTriage fast workflow', () => {
       dive_code: '103B', height: '3m', platform_type: 'springboard', performance: 'M', confirm_publish: true,
     })))
   })
-  it('suggests whose turn it is from the session rotation and assigns it with Enter', async () => {
+  it.each([false, true])('suggests whose turn it is and assigns via shortcut (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
     const ines: TriageDiver = { id: 3, display_name: 'Inès', is_own: false, has_account: false, suggested: true }
     const turns = [[1, 0], [2, 20], [3, 40], [1, 60], [2, 80]]
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
@@ -1154,19 +1214,27 @@ describe('ClipTriage fast workflow', () => {
     const chips = within(screen.getByRole('group', { name: /Plongeur|Diver/i }))
     expect(chips.getAllByRole('button')[0]).toHaveTextContent('Inès')
     expect(chips.getByRole('button', { name: 'Inès' })).toHaveAttribute('data-highlighted', 'true')
-    await user.keyboard('{Enter}{Enter}')
+    if (mobile) {
+      await user.click(screen.getByRole('button', { name: '1-tap' }))
+      await user.click(chips.getByRole('button', { name: 'Inès' }))
+    } else await user.keyboard('{Enter}{Enter}')
     await expectActiveClip(240)
     expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ triage_status: 'kept', diver_id: 3 }))
     expect(track).toHaveBeenCalledWith('decision', expect.objectContaining({
       candidate_id: 10,
-      data: expect.objectContaining({ action: 'assign', input: 'key:Enter', diver_id: 3, suggested_rank: 0, chip_rank: 0 }),
+      data: expect.objectContaining({ action: 'assign', input: mobile ? 'pointer' : 'key:Enter', diver_id: 3, suggested_rank: 0, chip_rank: 0 }),
     }))
 
     // The dive just assigned counts at once: Maxime is next.
     expect(chips.getByRole('button', { name: 'Maxime' })).toHaveAttribute('data-highlighted', 'true')
   })
 
-  it('offers the diver\'s last code and board, so Enter fills each step', async () => {
+  it.each([false, true])('fills details with the last code and board (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
     let candidate = makeCandidate(10, 120, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
     const earlier = makeCandidate(9, 60, {
       triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '203C', height: '3m', platform_type: 'springboard',
@@ -1182,14 +1250,22 @@ describe('ClipTriage fast workflow', () => {
     render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
 
     const code = await screen.findByRole('combobox', { name: 'Dive code' })
-    await waitFor(() => expect(code).toHaveFocus())
-    expect(screen.getByRole('button', { name: '203C' })).toHaveAttribute('data-highlighted', 'true')
-    await user.keyboard('{Enter}')
+    const repeatCode = screen.getByRole('button', { name: '203C' })
+    expect(repeatCode).toHaveAttribute('data-highlighted', 'true')
+    if (mobile) await user.click(repeatCode)
+    else {
+      await waitFor(() => expect(code).toHaveFocus())
+      await user.keyboard('{Enter}')
+    }
     expect(code).toHaveValue('203C')
     expect(code).not.toHaveFocus()
-    await user.keyboard('{Enter}')
+    if (mobile) await user.click(screen.getByRole('button', { name: 'Springboard 3m' }))
+    else await user.keyboard('{Enter}')
     expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
-    await user.keyboard('b{Enter}')
+    if (mobile) {
+      await user.click(screen.getByRole('button', { name: 'B' }))
+      await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+    } else await user.keyboard('b{Enter}')
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
       dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'B', confirm_publish: true,
     })))

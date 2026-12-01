@@ -184,6 +184,12 @@
 
 .triage-video-shell[data-expanded="true"] .triage-hud-top { display: none; }
 
+.triage-video-standby {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+
 .triage-desktop-visual,
 .triage-mobile-visual {
   position: relative;

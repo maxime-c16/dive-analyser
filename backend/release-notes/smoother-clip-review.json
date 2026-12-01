@@ -1,0 +1,8 @@
+{
+  "id": "smoother-clip-review",
+  "date": "2026-12-01",
+  "title": "Smoother playback between review clips",
+  "body": "Review prepares the next clip while you watch the current one. On mobile, use 1-tap to assign the suggested diver, search names even with a typo, and tap the suggested code and board to fill dive details.",
+  "audience": "admin",
+  "components": ["frontend"]
+}

@@ -424,8 +424,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   offsetRef.current = sourceOffset
 
   const activeMediaUrl = source ? withRetryParam(source.url, videoRetry) : undefined
-  const desktopMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
-  const nextCandidate = !isMobile && active && tab !== 'recent'
+  const activeMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
+  // Keep the standby element keyed by its media so promotion retains its buffer and seek.
+  const nextCandidate = active && tab !== 'recent'
     ? items[items.indexOf(active) + 1] ?? items.find((item) => item.id !== active.id)
     : undefined
   const nextLoop = nextCandidate
@@ -758,6 +759,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   useEffect(() => {
     const el = videoRef.current
     if (!el || loopStart == null || loopEnd == null) return
+    if (el.error) {
+      if (!unplayable) recoverVideo(el)
+      return
+    }
     if (el.readyState >= 1) initializeVideo(el)
     const start = loopStart
     const end = loopEnd
@@ -1904,6 +1909,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   ) : null
 
   const recentCodes = Array.from(new Set([
+    ...(suggestedCode ? [suggestedCode] : []),
     ...recents.codes.filter((item) => item.diverIds.some((id) => assignedIds.includes(id))).map((item) => item.code),
     ...items.filter((item) => item.diver_id != null && assignedIds.includes(item.diver_id)).map((item) => item.dive_code),
     ...recents.codes.map((item) => item.code),
@@ -1917,8 +1923,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       normalized === '' ? { dive_code: null } : complete ? { dive_code: normalized } : undefined,
     )
     if (complete && !codeValid) logTriage('detail_field', { field: 'code', suggested: normalized === suggestedCode })
-    // A code always ends with its position letter, so a valid one is finished: hand the keys to the next step.
-    if (complete && !codeValid && !showMobileFullscreen && document.activeElement === codeInputRef.current) {
+    // A valid code is finished. Release focus for the next desktop shortcut or mobile tap.
+    if (complete && !codeValid && document.activeElement === codeInputRef.current) {
       codeInputRef.current?.blur()
     }
   }
@@ -1960,6 +1966,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       </div>
     )
   }
+
+  const mobileApparatusShortcut = showMobileFullscreen && detailStep === 'apparatus' ? suggestedApparatus : null
 
   const metadataFieldsNode = active && draft ? (
     <fieldset className="triage-detail-fields" disabled={isCommitting} data-step={showMobileFullscreen ? undefined : detailStep ?? undefined}>
@@ -2023,7 +2031,18 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         {invalidCode && (
           <p id={codeErrorId} className="triage-code-error">{t('clipTriage.invalidCode')}</p>
         )}
-        {recentCodes.length > 0 && (
+        {mobileApparatusShortcut ? (
+          <div className="triage-code-recents">
+            <button
+              type="button"
+              className="triage-seg-btn"
+              data-highlighted="true"
+              onClick={() => applyApparatus(mobileApparatusShortcut)}
+            >
+              {t(`clipTriage.${mobileApparatusShortcut.platform_type}`)} {mobileApparatusShortcut.height}
+            </button>
+          </div>
+        ) : recentCodes.length > 0 && (
           <div className="triage-code-recents" role="group" aria-label={t('clipTriage.recentCodes')}>
             {recentCodes.slice(0, 5).map((code) => (
               <button
@@ -2210,6 +2229,40 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     )
   }
 
+  const videoPlayers = active && [
+    { key: activeMediaKey, url: activeMediaUrl, start: null },
+    ...(standby ? [standby] : []),
+  ].map(({ key, url, start }) => {
+    const warmup = start !== null
+    return (
+      <video
+        key={key}
+        ref={warmup ? undefined : videoRef}
+        src={url}
+        poster={warmup ? undefined : active.video_poster_url}
+        aria-hidden={warmup || undefined}
+        className={[
+          showMobileFullscreen && 'triage-mobile-video',
+          warmup && 'triage-video-standby',
+        ].filter(Boolean).join(' ') || undefined}
+        playsInline
+        muted={warmup || muted}
+        preload="auto"
+        onLoadStart={warmup ? undefined : () => setPlaying(false)}
+        onPlay={warmup ? undefined : () => {
+          clipStatsRef.current.plays += 1
+          setPlaying(true)
+        }}
+        onPause={warmup ? undefined : () => setPlaying(false)}
+        onError={warmup ? undefined : (event) => recoverVideo(event.currentTarget)}
+        onClick={warmup ? undefined : togglePlayPause}
+        onLoadedMetadata={warmup ? ({ currentTarget }) => {
+          if (Math.abs(currentTarget.currentTime - start) > 0.01) currentTarget.currentTime = start
+        } : onVideoMetadata}
+      />
+    )
+  })
+
   if (showMobileFullscreen && active && draft) {
     return (
       <div
@@ -2273,25 +2326,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           </header>
 
           <div className="triage-mobile-visual">
-            <video
-              key={videoRetry}
-              ref={videoRef}
-              className="triage-mobile-video"
-              src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
-              poster={active.video_poster_url}
-              playsInline
-              muted={muted}
-              preload="auto"
-              onLoadStart={() => setPlaying(false)}
-              onPlay={() => {
-                clipStatsRef.current.plays += 1
-                setPlaying(true)
-              }}
-              onPause={() => setPlaying(false)}
-              onError={(event) => recoverVideo(event.currentTarget)}
-              onClick={togglePlayPause}
-              onLoadedMetadata={onVideoMetadata}
-            />
+            {videoPlayers}
 
             {!playing && !unplayable && (
               <button
@@ -2566,36 +2601,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               </div>
 
               <div className="triage-desktop-visual">
-                {[
-                  { key: desktopMediaKey, url: activeMediaUrl, start: null },
-                  ...(standby ? [standby] : []),
-                ].map(({ key, url, start }) => {
-                  const warmup = start !== null
-                  return (
-                    <video
-                      key={key}
-                      ref={warmup ? undefined : videoRef}
-                      src={url}
-                      poster={warmup ? undefined : active.video_poster_url}
-                      aria-hidden={warmup || undefined}
-                      className={warmup ? 'triage-video-standby' : undefined}
-                      playsInline
-                      muted={warmup || muted}
-                      preload="auto"
-                      onLoadStart={warmup ? undefined : () => setPlaying(false)}
-                      onPlay={warmup ? undefined : () => {
-                        clipStatsRef.current.plays += 1
-                        setPlaying(true)
-                      }}
-                      onPause={warmup ? undefined : () => setPlaying(false)}
-                      onError={warmup ? undefined : (event) => recoverVideo(event.currentTarget)}
-                      onClick={warmup ? undefined : togglePlayPause}
-                      onLoadedMetadata={warmup ? ({ currentTarget }) => {
-                        if (Math.abs(currentTarget.currentTime - start) > 0.01) currentTarget.currentTime = start
-                      } : onVideoMetadata}
-                    />
-                  )
-                })}
+                {videoPlayers}
                 {unplayable && (
                   <div className="triage-unplayable" role="alert">
                     <p>{t('clipTriage.unplayable')}</p>
