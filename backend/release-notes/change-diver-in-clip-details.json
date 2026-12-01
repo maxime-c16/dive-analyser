@@ -1,0 +1,8 @@
+{
+  "id": "change-diver-in-clip-details",
+  "date": "2026-12-01",
+  "title": "Correct the diver from Dive details",
+  "body": "Tap or click the diver’s name to correct an assignment before saving the draft or publishing. The code, board, rating and notes stay with the clip.",
+  "audience": "all",
+  "components": ["frontend"]
+}

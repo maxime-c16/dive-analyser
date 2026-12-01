@@ -107,9 +107,10 @@ export function TriageAutocomplete({
 }
 
 export function TriageDiverPicker({
-  roster, sessionId, canCreate, initialQuery = '', onPick, onClose,
+  roster, sessionId, canCreate, excludeDiverId, initialQuery = '', onPick, onClose,
 }: {
   roster: TriageDiver[]
+  excludeDiverId?: number
   initialQuery?: string
   sessionId: number | null
   canCreate?: boolean
@@ -129,7 +130,9 @@ export function TriageDiverPicker({
     normalized.split(' ').every((word) => searchText(diver.display_name).includes(word)))
   const fuzzyMatches = rankDivers(query, roster, 12)
   const items = Array.from(new Map(
-    [...(response?.items ?? []), ...fuzzyMatches, ...literalMatches].map((diver) => [diver.id, diver]),
+    [...(response?.items ?? []), ...fuzzyMatches, ...literalMatches]
+      .filter((diver) => diver.id !== excludeDiverId)
+      .map((diver) => [diver.id, diver]),
   ).values()).slice(0, 12)
   const exactMatch = items.some((diver) => searchText(diver.display_name) === normalized)
 

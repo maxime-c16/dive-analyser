@@ -338,7 +338,7 @@ describe('ClipTriage fast workflow', () => {
     )
 
     // Loaded directly even though page 1 list was empty!
-    expect(await screen.findByRole('heading', { name: 'Maxime' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Change diver (Maxime)' })).toBeInTheDocument()
     expect(screen.getByRole('slider')).toHaveAttribute('min', '300')
 
     // Click Publish -> then Undo -> MUST send confirm_publish: false to revoke publish confirmation!
@@ -920,60 +920,42 @@ describe('ClipTriage fast workflow', () => {
     }
   })
 
-  it('briefly shows the first mobile rating before advancing and publishes both choices', async () => {
+  it.each([false, true])('enters ratings in sequence and edits the first (mobile: %s)', async (mobile) => {
     vi.stubGlobal('matchMedia', () => ({
-      matches: true,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
+      matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn(),
     }))
-    try {
-      const candidate = makeCandidate(10, 120, {
-        triage_status: 'kept',
-        diver_id: 1,
-        diver_name: 'Maxime',
-        dive_code: '020C',
-        platform_type: 'platform',
-        height: '3m',
-      })
-      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
-        items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
-      })
-      const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(candidate)
-      const user = userEvent.setup()
-      const { container } = render(
-        <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
-          <ClipTriage />
-        </MemoryRouter>,
-      )
+    const candidate = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime',
+      dive_code: '020C', platform_type: 'platform', height: '3m',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(candidate)
+    const user = userEvent.setup()
+    const { container } = render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
 
-      const mode = await screen.findByRole('combobox', { name: 'Rating' })
-      const video = container.querySelector('video')
-      await user.selectOptions(mode, '1')
-      vi.useFakeTimers()
-      const firstRating = within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' })
-      fireEvent.click(firstRating)
-      fireEvent.change(mode, { target: { value: '0' } })
-      fireEvent.change(mode, { target: { value: '1' } })
-      act(() => vi.advanceTimersByTime(500))
-      expect(mode).toHaveValue('1')
-
-      fireEvent.click(firstRating)
-      expect(firstRating).toHaveAttribute('aria-pressed', 'true')
-      act(() => vi.advanceTimersByTime(499))
-      expect(mode).toHaveValue('1')
-      act(() => vi.advanceTimersByTime(1))
-      expect(mode).toHaveValue('2')
-      vi.useRealTimers()
-      await user.click(within(screen.getByRole('group', { name: 'Phase 2' })).getByRole('button', { name: 'M' }))
-      expect(container.querySelector('video')).toBe(video)
-      await user.click(screen.getByRole('button', { name: 'Publish dive' }))
-      await waitFor(() => expect(patch).toHaveBeenCalledWith(10, expect.objectContaining({
-        phase1_performance: 'G', phase2_performance: 'M', confirm_publish: true,
-      })))
-    } finally {
-      vi.useRealTimers()
-      vi.unstubAllGlobals()
-    }
+    const first = await screen.findByRole('button', { name: 'First rating' })
+    expect(first).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Second rating' })).toBeDisabled()
+    const video = container.querySelector('video')
+    const enter = (rating: string) => mobile
+      ? user.click(screen.getByRole('button', { name: rating }))
+      : user.keyboard(rating.toLowerCase())
+    await enter('G')
+    expect(screen.getByRole('button', { name: 'Publish dive' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Second rating' })).toHaveAttribute('aria-pressed', 'true')
+    await enter('G')
+    expect(screen.getByRole('button', { name: 'Second rating G' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'First rating G' }))
+    await enter('M')
+    expect(screen.getByRole('button', { name: 'First rating M' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Second rating G' })).toBeVisible()
+    expect(container.querySelector('video')).toBe(video)
+    await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+    await waitFor(() => expect(patch).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      phase1_performance: 'M', phase2_performance: 'G', confirm_publish: true,
+    })))
   })
 
   it.each([false, true])('loops dive details ±2s on desktop and mobile (mobile: %s)', async (mobile) => {
@@ -1172,11 +1154,11 @@ describe('ClipTriage fast workflow', () => {
     await user.keyboard('5')
     expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
     await user.keyboard('g')
-    expect(screen.getByRole('button', { name: 'G' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'First rating G' })).toBeVisible()
 
     // Backspace reopens the last filled step.
     await user.keyboard('{Backspace}m')
-    expect(screen.getByRole('button', { name: 'M' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'First rating M' })).toBeVisible()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
       dive_code: '103B', height: '3m', platform_type: 'springboard', performance: 'M', confirm_publish: true,
@@ -1229,6 +1211,79 @@ describe('ClipTriage fast workflow', () => {
 
     // The dive just assigned counts at once: Maxime is next.
     expect(chips.getByRole('button', { name: 'Maxime' })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  it.each([false, true])('corrects the diver in Dive details and keeps the draft (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }))
+    const clip = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Sara', dive_code: '103B',
+      height: '3m', platform_type: 'springboard', notes: 'Keep this note',
+    })
+    const next = makeCandidate(11, 240, { triage_status: 'kept', diver_id: 1, diver_name: 'Sara' })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [clip, next],
+      has_more: false, next_offset: null,
+      divers: [
+        { ...sampleDivers[0], display_name: 'Sara' },
+        { ...sampleDivers[1], display_name: 'Juliette' },
+      ],
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate')
+      .mockRejectedValueOnce(new Error('Save failed'))
+      .mockResolvedValue({ ...clip, diver_id: 2, diver_name: 'Juliette' })
+    const user = userEvent.setup()
+    const { container } = render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Change diver (Sara)' }))
+    const video = container.querySelector('video')
+    const search = screen.getByRole('combobox', { name: /Search for a diver/i })
+    expect(search).toHaveFocus()
+    expect(screen.queryByRole('combobox', { name: 'Dive code' })).not.toBeInTheDocument()
+    await user.type(search, 'Juli')
+    if (mobile) await user.click(screen.getByRole('option', { name: 'Juliette' }))
+    else await user.keyboard('{Enter}')
+
+    expect(screen.getByRole('button', { name: 'Change diver (Juliette)' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Dive code' })).toHaveValue('103B')
+    expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('Keep this note')
+    expect(container.querySelector('video')).toBe(video)
+    expect(patch).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Change diver (Juliette)' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await expectActiveClip(240)
+    expect(patch).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      diver_id: 2, dive_code: '103B', height: '3m', notes: 'Keep this note', confirm_publish: false,
+    }))
+  })
+
+  it('can correct the synchro partner independently from the primary diver', async () => {
+    const clip = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', sync_partner_id: 2, sync_partner_name: 'Léo',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [clip], has_more: false, next_offset: null,
+      divers: [...sampleDivers, { ...sampleDivers[1], id: 3, display_name: 'Juliette' }],
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({
+      ...clip, sync_partner_id: 3, sync_partner_name: 'Juliette',
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'Change diver (Maxime + Léo)' }))
+    await user.click(screen.getByRole('button', { name: 'Léo' }))
+    expect(screen.queryByRole('option', { name: 'Maxime' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Juliette' }))
+    expect(screen.getByRole('button', { name: 'Change diver (Maxime + Juliette)' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(10, expect.objectContaining({ sync_partner_id: 3 })))
+    expect(patch.mock.calls[0][1]).not.toHaveProperty('diver_id')
   })
 
   it.each([false, true])('fills details with the last code and board (mobile: %s)', async (mobile) => {
@@ -1340,7 +1395,7 @@ describe('ClipTriage fast workflow', () => {
     expect(diversSpy).toHaveBeenCalledWith(expect.objectContaining({ q: 'titi' }), expect.anything())
   })
 
-  it('persists an erased phase as an atomic pair clear and keeps the other phase for re-entry', async () => {
+  it('saves the first rating as single when the second rating is removed', async () => {
     let candidate = makeCandidate(10, 120, {
       triage_status: 'kept', diver_id: 1, diver_name: 'Maxime',
       dive_code: '103B', height: '3m', platform_type: 'springboard',
@@ -1355,15 +1410,13 @@ describe('ClipTriage fast workflow', () => {
     })
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
-    await waitFor(() => expect(
-      within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' }),
-    ).toHaveAttribute('aria-pressed', 'true'))
+    expect(await screen.findByRole('button', { name: 'First rating G' })).toBeVisible()
 
-    // Backspace reopens phase 2 locally, and the saved pair is cleared on the server.
     await user.keyboard('{Backspace}')
-    expect(within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'First rating G' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Second rating' })).toHaveAttribute('aria-pressed', 'true')
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
-      phase1_performance: null, phase2_performance: null,
+      performance: 'G', phase1_performance: null, phase2_performance: null,
     })))
 
     // Re-entering the phase saves the pair again, superseding the buffered clear.
@@ -1371,7 +1424,7 @@ describe('ClipTriage fast workflow', () => {
     await waitFor(() => expect(patchSpy).toHaveBeenLastCalledWith(10, expect.objectContaining({
       phase1_performance: 'G', phase2_performance: 'M',
     })))
-    expect(within(screen.getByRole('group', { name: 'Phase 2' })).getByRole('button', { name: 'M' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Second rating M' })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('saves the pair clear when an erased phase rating is saved explicitly', async () => {
@@ -1389,9 +1442,7 @@ describe('ClipTriage fast workflow', () => {
     })
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
-    await waitFor(() => expect(
-      within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' }),
-    ).toHaveAttribute('aria-pressed', 'true'))
+    expect(await screen.findByRole('button', { name: 'First rating G' })).toBeVisible()
 
     // Erase both phases, let the debounced clear reach the server, then save explicitly:
     // with nothing buffered, only detailChanges can put the clear in the save.

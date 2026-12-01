@@ -428,3 +428,7 @@ Validation de la passe : `tests/test_session_clip_triage.py` 49/49 (SQLite) ; fr
 
 - Confirmed on `ef745580` in the [OpenCode review](https://github.com/maxime-c16/dive-analyser/pull/237#issuecomment-7308923793). The `ClipTriage.test.tsx` cleanup hook returned `VitestUtils`, producing TS2322 in the frontend gate. The callback now restores the globals and returns `void`. `npm run --silent typecheck` reproduced the error before the fix and passed afterward.
 - Confirmed on `93247401` in the [OpenCode review](https://github.com/maxime-c16/dive-analyser/pull/237#issuecomment-7309067742). In `_rotation_context`, two assignments of one source clip could fill the candidate cap. The same two database queries now find the eligible videos and select up to 1,000 distinct root clips before joining their bounded assignment rows. Each result includes the root clock and unique visible participants. The endpoint regression with a two-clip budget failed before the fix and passed on SQLite and PostgreSQL 16, including when a participant is outside the reviewer's scope.
+
+## PR #238 — Undo regression test
+
+- Copilot and [OpenCode on `40ace527`](https://github.com/maxime-c16/dive-analyser/pull/238#issuecomment-7312786197) reported that the new button name would make the enclosing heading lookup time out. The original Undo test passed in Vitest, including its publish-cancellation assertion. The test now checks the reassignment button directly, so it no longer depends on how its accessible name contributes to the heading.
