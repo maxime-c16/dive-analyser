@@ -8,7 +8,7 @@ import axios, { AxiosInstance } from 'axios'
 // If VITE_API_URL is set to '/api' (dev proxy), use empty baseURL so
 // axios requests like '/api/v1/...' are sent as-is and handled by the proxy.
 const rawApiUrl = import.meta.env.VITE_API_URL
-const API_URL = rawApiUrl === '/api' ? '' : rawApiUrl || ''
+export const API_URL = rawApiUrl === '/api' ? '' : rawApiUrl || ''
 
 const api: AxiosInstance = axios.create({
   baseURL: API_URL,

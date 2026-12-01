@@ -549,6 +549,33 @@ class CandidatePatchInput(BaseModel):
     visibility: Optional[Literal["private", "public"]] = None
 
 
+class TriageEventInput(BaseModel):
+    seq: int = Field(ge=0, le=10_000_000)
+    at: float = Field(allow_inf_nan=False, description="Client time, epoch milliseconds")
+    event: str = Field(min_length=1, max_length=32, pattern=r"^[a-z_]+$")
+    candidate_id: Optional[int] = Field(default=None, gt=0)
+    session_id: Optional[int] = Field(default=None, gt=0)
+    data: Optional[dict[str, Any]] = None
+
+
+class TriageEventBatch(BaseModel):
+    client_session: str = Field(pattern=r"^[A-Za-z0-9-]{8,36}$")
+    events: list[TriageEventInput] = Field(min_length=1, max_length=triage.MAX_TRIAGE_EVENTS_PER_BATCH)
+
+
+@router.post(
+    "/clip-triage/events",
+    status_code=204,
+    dependencies=[Depends(require_enabled), Depends(same_origin)],
+)
+def record_triage_events(
+    payload: TriageEventBatch = Depends(_bounded_model_dep(TriageEventBatch, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    triage.record_triage_events(db, user, payload.client_session, [event.model_dump() for event in payload.events])
+
+
 @router.patch(
     "/clip-triage/candidates/{candidate_id}",
     dependencies=[Depends(require_enabled), Depends(same_origin)],

@@ -1,3 +1,4 @@
+import type { RotationEntry } from '../components/session-video/diverRotation'
 import { api } from './api'
 import { clearLibraryCache } from './libraryCache'
 
@@ -72,6 +73,9 @@ export type ClipCandidate = {
   preview_url?: string | null
   preview_start_s?: number | null
   preview_end_s?: number | null
+  /** Session clock for diver-rotation suggestions (assignment queue only). */
+  rotation_key?: string
+  rotation_t?: number
   confidence: number | null
   detector_label: string | null
   detector_name: string | null
@@ -183,6 +187,8 @@ export async function listClipTriageCandidates(
   divers: TriageDiver[]
   divers_total?: number
   divers_has_more?: boolean
+  /** Assigned clips around the page, on the same clocks as `rotation_key`/`rotation_t`. */
+  rotation?: RotationEntry[]
 }> {
   const clean: Record<string, string | number> = {}
   if (params.tab) clean.tab = params.tab

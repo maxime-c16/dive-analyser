@@ -2930,3 +2930,133 @@ def test_whole_session_detection_keeps_nearby_dives_and_retries_idempotently(cli
     session = alice.get(f"/api/v1/shared-sessions/{clip_env['session_id']}").json()
     assert session["videos"][0]["detection"] == {"status": "complete", "count": 569}
     assert session["clip_triage"]["pending"] == 568
+
+
+def test_pending_queue_carries_the_session_rotation_across_videos(clip_env):
+    db = clip_env["db"]
+    alice, bob = clip_env["alice_diver_id"], clip_env["bob_diver_id"]
+    client = clip_env["as_user"]("alice")
+    first = db.get(SessionVideo, clip_env["video_id"])
+    second = SessionVideo(
+        session_id=first.session_id, owner_user_id=first.owner_user_id, bucket=first.bucket,
+        object_key="inbox/IMG_2652.MOV", etag="etag-v2", status="ready",
+        recorded_at=first.recorded_at + timedelta(seconds=600), recorded_date=first.recorded_date,
+        duration_seconds=600.0, size_bytes=1, video_codec="hevc", width=1920, height=1080, fps=60.0,
+    )
+    db.add(second)
+    db.flush()
+
+    def clip(video, start, **fields):
+        row = SessionClipCandidate(session_video_id=video.id, start_s=start, end_s=start + 6, **fields)
+        db.add(row)
+        return row
+
+    turn_a = clip(first, 480, triage_status="kept", diver_id=alice)
+    turn_b = clip(first, 540, triage_status="kept", diver_id=bob)
+    clip(first, 560, triage_status="rejected", diver_id=bob)
+    clip(first, 1600, triage_status="kept", diver_id=bob)  # 16 min after the queued clip: outside the window
+    pending = clip(second, 30)
+    db.commit()
+    ids = (turn_a.id, turn_b.id, pending.id)
+    clock = (first.recorded_at - datetime(1970, 1, 1)).total_seconds()
+    session_key = f"s{first.session_id}"
+
+    page = client.get("/api/v1/clip-triage/candidates").json()
+    item = next(it for it in page["items"] if it["id"] == ids[2])
+    assert item["rotation_key"] == session_key
+    assert item["rotation_t"] == clock + 630
+    assert sorted((e["id"], e["t"] - clock, e["diver_ids"][0]) for e in page["rotation"]) == [
+        (ids[0], 480, alice), (ids[1], 540, bob),
+    ]
+    assert client.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()["rotation"] == []
+
+
+def test_rotation_limits_distinct_clips_before_collecting_assignments(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice, bob = clip_env["alice_diver_id"], clip_env["bob_diver_id"]
+    monkeypatch.setattr(triage_service, "ROTATION_MAX_CLIPS", 2)
+
+    def clip(start, **fields):
+        row = SessionClipCandidate(session_video_id=video_id, start_s=start, end_s=start + 6, **fields)
+        db.add(row)
+        db.flush()
+        return row.id
+
+    older_id = clip(10, triage_status="kept", diver_id=alice)
+    solo_id = clip(20, triage_status="kept", diver_id=bob)
+    root_id = clip(30, triage_status="kept", diver_id=alice)
+    clip(30, triage_status="kept", diver_id=bob, sync_partner_id=alice, assignment_parent_id=root_id)
+    clip(40, triage_status="rejected", diver_id=alice)
+    clip(50)
+    db.commit()
+
+    client = clip_env["as_user"]("alice")
+    page = client.get("/api/v1/clip-triage/candidates").json()
+    assert [(entry["id"], entry["diver_ids"]) for entry in page["rotation"]] == [
+        (root_id, [alice, bob]),
+        (solo_id, [bob]),
+    ]
+
+    # Invisible assignments do not use up the cap or leak into a visible clip.
+    db.get(AppUser, clip_env["admin_id"]).is_admin = False
+    db.commit()
+    page = client.get("/api/v1/clip-triage/candidates").json()
+    assert [(entry["id"], entry["diver_ids"]) for entry in page["rotation"]] == [
+        (root_id, [alice]),
+        (older_id, [alice]),
+    ]
+
+
+def test_patch_and_direct_responses_carry_the_rotation_clock(clip_env):
+    """Autosave and Undo replace queue items with PATCH responses, and a ?clip= beyond page 1
+    is fetched directly: both responses must keep the rotation coordinates a reassignment
+    feeds into the live suggestion ranking."""
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    pending = SessionClipCandidate(session_video_id=clip_env["video_id"], start_s=30, end_s=36)
+    db.add(pending)
+    db.commit()
+    pending_id = pending.id
+    clock = (
+        db.get(SessionVideo, clip_env["video_id"]).recorded_at.replace(tzinfo=None) - datetime(1970, 1, 1)
+    ).total_seconds()
+    key = f"s{clip_env['session_id']}"
+
+    saved = client.patch(
+        f"/api/v1/clip-triage/candidates/{pending_id}", headers=ORIGIN, json={"notes": "autosave"}
+    )
+    assert saved.status_code == 200
+    assert saved.json()["rotation_key"] == key
+    assert saved.json()["rotation_t"] == clock + 30
+
+    direct = client.get(f"/api/v1/clip-triage/candidates/{pending_id}")
+    assert direct.status_code == 200
+    assert direct.json()["rotation_key"] == key
+    assert direct.json()["rotation_t"] == clock + 30
+
+
+def test_triage_events_are_idempotent_bounded_and_manager_only(clip_env):
+    from app.models.session_clip_triage import ClipTriageEvent
+
+    db = clip_env["db"]
+    url = "/api/v1/clip-triage/events"
+    now_ms = datetime.utcnow().timestamp() * 1000
+    batch = {"client_session": "c0ffee00-1234", "events": [
+        {"seq": 0, "at": now_ms, "event": "clip_shown", "candidate_id": 5, "session_id": clip_env["session_id"],
+         "data": {"tab": "pending", "suggested": [3, 1]}},
+        {"seq": 1, "at": 1.0, "event": "decision", "data": {"action": "skip", "note": "x" * 5000}},
+    ]}
+    alice = clip_env["as_user"]("alice")
+    for _ in range(2):  # a retried flush must not duplicate
+        assert alice.post(url, headers=ORIGIN, json=batch).status_code == 204
+    rows = db.query(ClipTriageEvent).order_by(ClipTriageEvent.seq).all()
+    assert [(row.seq, row.event) for row in rows] == [(0, "clip_shown"), (1, "decision")]
+    assert rows[0].data == {"tab": "pending", "suggested": [3, 1]}
+    assert rows[1].data == {"truncated": True}
+    assert abs((rows[1].occurred_at - rows[1].received_at).total_seconds()) < 5  # 1970 clock clamped
+
+    assert clip_env["as_user"]("bob").post(url, headers=ORIGIN, json=batch).status_code == 403
+    assert alice.post(url, json=batch).status_code == 403  # cross-origin guard
+    bad = {**batch, "events": [{**batch["events"][0], "event": "Drop Table"}]}
+    assert alice.post(url, headers=ORIGIN, json=bad).status_code == 422
