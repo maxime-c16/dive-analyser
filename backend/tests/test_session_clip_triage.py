@@ -2971,6 +2971,43 @@ def test_pending_queue_carries_the_session_rotation_across_videos(clip_env):
     assert client.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()["rotation"] == []
 
 
+def test_rotation_limits_distinct_clips_before_collecting_assignments(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice, bob = clip_env["alice_diver_id"], clip_env["bob_diver_id"]
+    monkeypatch.setattr(triage_service, "ROTATION_MAX_CLIPS", 2)
+
+    def clip(start, **fields):
+        row = SessionClipCandidate(session_video_id=video_id, start_s=start, end_s=start + 6, **fields)
+        db.add(row)
+        db.flush()
+        return row.id
+
+    older_id = clip(10, triage_status="kept", diver_id=alice)
+    solo_id = clip(20, triage_status="kept", diver_id=bob)
+    root_id = clip(30, triage_status="kept", diver_id=alice)
+    clip(30, triage_status="kept", diver_id=bob, sync_partner_id=alice, assignment_parent_id=root_id)
+    clip(40, triage_status="rejected", diver_id=alice)
+    clip(50)
+    db.commit()
+
+    client = clip_env["as_user"]("alice")
+    page = client.get("/api/v1/clip-triage/candidates").json()
+    assert [(entry["id"], entry["diver_ids"]) for entry in page["rotation"]] == [
+        (root_id, [alice, bob]),
+        (solo_id, [bob]),
+    ]
+
+    # Invisible assignments do not use up the cap or leak into a visible clip.
+    db.get(AppUser, clip_env["admin_id"]).is_admin = False
+    db.commit()
+    page = client.get("/api/v1/clip-triage/candidates").json()
+    assert [(entry["id"], entry["diver_ids"]) for entry in page["rotation"]] == [
+        (root_id, [alice]),
+        (older_id, [alice]),
+    ]
+
+
 def test_patch_and_direct_responses_carry_the_rotation_clock(clip_env):
     """Autosave and Undo replace queue items with PATCH responses, and a ?clip= beyond page 1
     is fetched directly: both responses must keep the rotation coordinates a reassignment

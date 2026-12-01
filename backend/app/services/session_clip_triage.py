@@ -1279,7 +1279,7 @@ def _keyset_after_clause(terms: list[tuple[Any, str, Any]]):
 
 
 ROTATION_WINDOW_S = 900.0
-ROTATION_MAX_ROWS = 1000
+ROTATION_MAX_CLIPS = 1000
 _EPOCH = datetime(1970, 1, 1)
 
 
@@ -1297,7 +1297,7 @@ def _rotation_context(
     videos_by_id: dict[int, SessionVideo],
     visible_diver_ids: Optional[tuple[int, ...]],
 ) -> list[dict[str, Any]]:
-    """Who dived when around the page's clips: one bounded query the client ranks live.
+    """Who dived when around the page's clips, grouped by the original clip.
 
     Divers take turns, so the clip's diver is usually the one who has been out for about one
     round. Only assigned, non-rejected clips within ROTATION_WINDOW_S of the page count.
@@ -1337,34 +1337,62 @@ def _rotation_context(
         ))
     if not clauses:
         return []
+    eligible_assignments = [
+        SessionClipCandidate.diver_id.is_not(None),
+        SessionClipCandidate.triage_status != "rejected",
+    ]
+    if visible_diver_ids is not None:
+        eligible_assignments.append(or_(
+            SessionClipCandidate.diver_id.in_(visible_diver_ids),
+            SessionClipCandidate.sync_partner_id.in_(visible_diver_ids),
+        ))
+
+    root_id = func.coalesce(SessionClipCandidate.assignment_parent_id, SessionClipCandidate.id)
+    latest_assignment_id = func.max(SessionClipCandidate.id)
+    selected_clips = (
+        db.query(root_id.label("id"), latest_assignment_id.label("latest_assignment_id"))
+        .filter(or_(*clauses), *eligible_assignments)
+        .group_by(root_id)
+        .order_by(latest_assignment_id.desc())
+        .limit(ROTATION_MAX_CLIPS)
+        .subquery()
+    )
+    root = aliased(SessionClipCandidate)
+    # Each selected clip has at most MAX_ASSIGNED_DIVERS assignment rows. Use
+    # the original clip's clock even when only a child assignment is visible.
     rows = (
         db.query(
-            SessionClipCandidate.id,
-            SessionClipCandidate.session_video_id,
-            SessionClipCandidate.start_s,
+            root.id.label("id"),
+            root.session_video_id,
+            root.start_s,
             SessionClipCandidate.diver_id,
             SessionClipCandidate.sync_partner_id,
         )
-        .filter(
-            or_(*clauses),
-            SessionClipCandidate.diver_id.is_not(None),
-            SessionClipCandidate.triage_status != "rejected",
-        )
-        .order_by(SessionClipCandidate.id.desc())
-        .limit(ROTATION_MAX_ROWS)
+        .select_from(selected_clips)
+        .join(root, and_(root.id == selected_clips.c.id, root.session_video_id.in_(video_clock)))
+        .join(SessionClipCandidate, and_(
+            SessionClipCandidate.session_video_id == root.session_video_id,
+            or_(SessionClipCandidate.id == root.id, SessionClipCandidate.assignment_parent_id == root.id),
+        ))
+        .filter(*eligible_assignments)
+        .order_by(selected_clips.c.latest_assignment_id.desc(), SessionClipCandidate.id)
         .all()
     )
-    entries = []
+    entries: dict[int, dict[str, Any]] = {}
     for row in rows:
-        diver_ids = [
-            did for did in (row.diver_id, row.sync_partner_id)
-            if did is not None and (visible_diver_ids is None or did in visible_diver_ids)
-        ]
-        if not diver_ids:
-            continue
         key, offset = video_clock[row.session_video_id]
-        entries.append({"id": row.id, "key": key, "t": round(offset + float(row.start_s), 2), "diver_ids": diver_ids})
-    return entries
+        entry = entries.setdefault(
+            row.id,
+            {"id": row.id, "key": key, "t": round(offset + float(row.start_s), 2), "diver_ids": []},
+        )
+        for diver_id in (row.diver_id, row.sync_partner_id):
+            if (
+                diver_id is not None
+                and (visible_diver_ids is None or diver_id in visible_diver_ids)
+                and diver_id not in entry["diver_ids"]
+            ):
+                entry["diver_ids"].append(diver_id)
+    return list(entries.values())
 
 
 def list_triage_candidates(
