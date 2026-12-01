@@ -96,7 +96,9 @@ async function expectActiveClip(startS: number) {
 }
 
 describe('ClipTriage fast workflow', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
   beforeEach(() => {
     vi.restoreAllMocks()
     framesRenderedMock.mockReturnValue(true)
