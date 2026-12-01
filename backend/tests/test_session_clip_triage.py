@@ -2971,6 +2971,34 @@ def test_pending_queue_carries_the_session_rotation_across_videos(clip_env):
     assert client.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()["rotation"] == []
 
 
+def test_patch_and_direct_responses_carry_the_rotation_clock(clip_env):
+    """Autosave and Undo replace queue items with PATCH responses, and a ?clip= beyond page 1
+    is fetched directly: both responses must keep the rotation coordinates a reassignment
+    feeds into the live suggestion ranking."""
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    pending = SessionClipCandidate(session_video_id=clip_env["video_id"], start_s=30, end_s=36)
+    db.add(pending)
+    db.commit()
+    pending_id = pending.id
+    clock = (
+        db.get(SessionVideo, clip_env["video_id"]).recorded_at.replace(tzinfo=None) - datetime(1970, 1, 1)
+    ).total_seconds()
+    key = f"s{clip_env['session_id']}"
+
+    saved = client.patch(
+        f"/api/v1/clip-triage/candidates/{pending_id}", headers=ORIGIN, json={"notes": "autosave"}
+    )
+    assert saved.status_code == 200
+    assert saved.json()["rotation_key"] == key
+    assert saved.json()["rotation_t"] == clock + 30
+
+    direct = client.get(f"/api/v1/clip-triage/candidates/{pending_id}")
+    assert direct.status_code == 200
+    assert direct.json()["rotation_key"] == key
+    assert direct.json()["rotation_t"] == clock + 30
+
+
 def test_triage_events_are_idempotent_bounded_and_manager_only(clip_env):
     from app.models.session_clip_triage import ClipTriageEvent
 

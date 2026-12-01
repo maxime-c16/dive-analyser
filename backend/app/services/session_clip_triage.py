@@ -1151,6 +1151,7 @@ def serialize_candidate(
     mask_diver: bool = False,
     sync_partner_name: Optional[str] = None,
 ) -> dict[str, Any]:
+    rotation_key, rotation_offset = _rotation_timeline(video)
     return {
         "id": cand.id,
         "session_video_id": cand.session_video_id,
@@ -1167,6 +1168,8 @@ def serialize_candidate(
         "video_poster_url": f"/api/v1/session-videos/{video.id}/images/poster",
         "start_s": cand.start_s,
         "end_s": cand.end_s,
+        "rotation_key": rotation_key,
+        "rotation_t": rotation_offset + float(cand.start_s),
         "trimmed_start_s": cand.trimmed_start_s,
         "trimmed_end_s": cand.trimmed_end_s,
         "effective_start_s": cand.effective_start_s,
@@ -1293,22 +1296,21 @@ def _rotation_context(
     page: list[SessionClipCandidate],
     videos_by_id: dict[int, SessionVideo],
     visible_diver_ids: Optional[tuple[int, ...]],
-) -> tuple[dict[int, tuple[str, float]], list[dict[str, Any]]]:
+) -> list[dict[str, Any]]:
     """Who dived when around the page's clips: one bounded query the client ranks live.
 
     Divers take turns, so the clip's diver is usually the one who has been out for about one
     round. Only assigned, non-rejected clips within ROTATION_WINDOW_S of the page count.
     """
-    positions: dict[int, tuple[str, float]] = {}
     spans: dict[str, list[float]] = {}
     for cand in page:
         key, offset = _rotation_timeline(videos_by_id[cand.session_video_id])
-        positions[cand.id] = (key, offset + float(cand.start_s))
+        at = offset + float(cand.start_s)
         span = spans.setdefault(key, [math.inf, -math.inf])
-        span[0] = min(span[0], positions[cand.id][1])
-        span[1] = max(span[1], positions[cand.id][1])
+        span[0] = min(span[0], at)
+        span[1] = max(span[1], at)
     if not spans:
-        return positions, []
+        return []
 
     session_ids = [int(key[1:]) for key in spans if key.startswith("s")]
     video_ids = [int(key[1:]) for key in spans if key.startswith("v")]
@@ -1334,7 +1336,7 @@ def _rotation_context(
             SessionClipCandidate.start_s <= high + ROTATION_WINDOW_S - offset,
         ))
     if not clauses:
-        return positions, []
+        return []
     rows = (
         db.query(
             SessionClipCandidate.id,
@@ -1362,7 +1364,7 @@ def _rotation_context(
             continue
         key, offset = video_clock[row.session_video_id]
         entries.append({"id": row.id, "key": key, "t": round(offset + float(row.start_s), 2), "diver_ids": diver_ids})
-    return positions, entries
+    return entries
 
 
 def list_triage_candidates(
@@ -1556,8 +1558,8 @@ def list_triage_candidates(
             else {}
         )
 
-    positions, rotation = (
-        _rotation_context(db, user, page, videos_by_id, visible_diver_ids) if tab == "pending" else ({}, [])
+    rotation = (
+        _rotation_context(db, user, page, videos_by_id, visible_diver_ids) if tab == "pending" else []
     )
     items = []
     for cand in page:
@@ -1579,8 +1581,6 @@ def list_triage_candidates(
                 sync_partner_name=divers_by_id.get(cand.sync_partner_id),
             )
         )
-        if cand.id in positions:
-            items[-1]["rotation_key"], items[-1]["rotation_t"] = positions[cand.id]
 
     next_cursor: Optional[str] = None
     if has_more and page:

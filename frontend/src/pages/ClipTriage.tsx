@@ -174,6 +174,13 @@ function detailChanges(draft: Draft, code: string, original?: ClipCandidate): Ca
       patch.phase1_performance = draft.phase1
       patch.phase2_performance = draft.phase2
     }
+  } else if (draft.phased) {
+    // A half-typed phase pair is not a rating: an explicit save must also clear both
+    // saved phases (the server validates phases as a pair, never alone).
+    if (!original || original.phase1_performance || original.phase2_performance) {
+      patch.phase1_performance = null
+      patch.phase2_performance = null
+    }
   } else if (!draft.phased && (!original || original.phase1_performance || original.phase2_performance || draft.performance !== original.performance)) {
     patch.performance = draft.performance
     patch.phase1_performance = null
@@ -344,7 +351,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // Looping segment player state (reuses one <video> across clips of the same session video)
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const loadedMediaUrl = useRef<string>()
+  const loadedMedia = useRef<{ element: HTMLVideoElement; url: string }>()
   const mobileDockRef = useRef<HTMLDivElement | null>(null)
   const reviewControlsRef = useRef<HTMLDivElement>(null)
   const diverStripRef = useRef<HTMLDivElement | null>(null)
@@ -415,6 +422,33 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const sourceOffset = source?.offset ?? 0
   const offsetRef = useRef(0)
   offsetRef.current = sourceOffset
+
+  const activeMediaUrl = source ? withRetryParam(source.url, videoRetry) : undefined
+  const desktopMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
+  const nextCandidate = !isMobile && active && tab !== 'recent'
+    ? items[items.indexOf(active) + 1] ?? items.find((item) => item.id !== active.id)
+    : undefined
+  const nextLoop = nextCandidate
+    ? playbackWindow(nextCandidate.detection_s, nextCandidate.effective_start_s, nextCandidate.effective_end_s, defaultLoopHalf)
+    : null
+  const nextSource = nextCandidate && nextLoop ? playbackSource(nextCandidate, nextLoop.start, nextLoop.end) : null
+  const standby = nextSource && nextLoop && nextSource.url === nextCandidate?.preview_url
+    ? {
+      key: JSON.stringify([nextSource.key, nextSource.url]),
+      url: nextSource.url,
+      start: Math.max(0, nextLoop.start - nextSource.offset),
+    }
+    : null
+
+  const initializeVideo = useCallback((element: HTMLVideoElement) => {
+    if (element !== videoRef.current || loopStart == null) return
+    if (loadedMedia.current?.element === element && loadedMedia.current.url === element.src) return
+    loadedMedia.current = { element, url: element.src }
+    const start = Math.max(0, loopStart - sourceOffset)
+    if (Math.abs(element.currentTime - start) > 0.01) element.currentTime = start
+    element.playbackRate = SPEEDS[speedIdx]
+    void element.play().catch(() => {})
+  }, [loopStart, sourceOffset, speedIdx])
 
   const enqueueCandidateOp = useCallback(<T,>(candidateId: number, op: () => Promise<T>): Promise<T> => {
     const prev = candidateChainsRef.current.get(candidateId) ?? Promise.resolve()
@@ -714,7 +748,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setCurrentTime(initial)
     // Seamless same-video Range seek without destroying <video>
     const el = videoRef.current
-    if (el && el.readyState >= 1 && loadedMediaUrl.current === el.src) {
+    if (el && el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.url === el.src) {
       el.currentTime = Math.max(0, initial - offsetRef.current)
       void el.play().catch(() => {})
     }
@@ -724,11 +758,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   useEffect(() => {
     const el = videoRef.current
     if (!el || loopStart == null || loopEnd == null) return
+    if (el.readyState >= 1) initializeVideo(el)
     const start = loopStart
     const end = loopEnd
     let stallTimer: number | undefined
     let frameRequest: number | undefined
-    let hasPresentedFrame = false
     const usesFrameCallbacks = typeof el.requestVideoFrameCallback === 'function'
     let lastTime = el.currentTime
     const clearStall = () => {
@@ -745,12 +779,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
     el.playbackRate = SPEEDS[speedIdx]
     const sourceTime = el.currentTime + offsetRef.current
-    if (el.readyState >= 1 && loadedMediaUrl.current === el.src && (sourceTime < start - 0.05 || sourceTime >= end)) {
+    if (el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.url === el.src && (sourceTime < start - 0.05 || sourceTime >= end)) {
       el.currentTime = Math.max(0, start - offsetRef.current)
       setCurrentTime(start)
     }
     const onTimeUpdate = () => {
-      if (el.seeking || loadedMediaUrl.current !== el.src) return
+      if (el.seeking || loadedMedia.current?.element !== el || loadedMedia.current.url !== el.src) return
       const now = el.currentTime + offsetRef.current
       setCurrentTime(now)
       if (now >= end || now < start - 0.5) {
@@ -758,17 +792,20 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         watchForStall()
         return
       }
-      if (el.readyState >= 2 && el.currentTime !== lastTime && (usesFrameCallbacks ? hasPresentedFrame : framesRendered(el))) {
-        hasPresentedFrame = false
+      if (!usesFrameCallbacks && el.readyState >= 2 && el.currentTime !== lastTime && framesRendered(el)) {
         clearStall()
         watchForStall()
       }
       lastTime = el.currentTime
     }
     const onVideoFrame: VideoFrameRequestCallback = (_, { mediaTime }) => {
-      if (loadedMediaUrl.current === el.src && !el.seeking) {
-        hasPresentedFrame = true
-        if (mediaTime + offsetRef.current >= end) {
+      if (loadedMedia.current?.element === el && loadedMedia.current.url === el.src && !el.seeking) {
+        const now = mediaTime + offsetRef.current
+        if (now >= start - 0.05 && now < end) {
+          clearStall()
+          if (!el.paused) watchForStall()
+        }
+        if (now >= end) {
           el.currentTime = Math.max(0, start - offsetRef.current)
           watchForStall()
         }
@@ -809,7 +846,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       el.removeEventListener('stalled', watchForStall)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, sourceKey, recoverVideo, unplayable])
+  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, activeMediaUrl, initializeVideo, recoverVideo, unplayable])
 
   const triggerFlash = useCallback((tone: 'kept' | 'rejected' | 'skipped', label: string) => {
     if (flashTimer.current) window.clearTimeout(flashTimer.current)
@@ -983,7 +1020,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const typedMatches = useMemo(() => {
     if (!typed) return []
     const remote = remoteMatches?.query === typed ? remoteMatches.items : []
-    return rankDivers(typed, Array.from(new Map([...roster, ...remote].map((diver) => [diver.id, diver])).values()))
+    const ranked = rankDivers(typed, Array.from(new Map([...roster, ...remote].map((diver) => [diver.id, diver])).values()))
+    // Server search also matches aliases, so keep its confirmed hits after the locally ranked ones.
+    const localIds = new Set(ranked.map((diver) => diver.id))
+    return [...ranked, ...remote.filter((diver) => !localIds.has(diver.id))].slice(0, 6)
   }, [typed, roster, remoteMatches])
 
   // Divers outside the session roster still surface while typing.
@@ -1227,6 +1267,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const current = draftRef.current
     if (!current) return
     logTriage('detail_field', { field: phase === 0 ? 'rating' : `phase${phase}`, value: letter })
+    // The server stores phases as a pair: clearing one clears both, atomically, while the
+    // other phase stays in the draft for re-entry.
+    const clearPhases = { phase1_performance: null, phase2_performance: null }
     if (phase === 0) {
       updateDraft(
         { performance: letter, phase1: null, phase2: null },
@@ -1235,12 +1278,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } else if (phase === 1) {
       updateDraft(
         { phase1: letter },
-        letter && current.phase2 ? { phase1_performance: letter, phase2_performance: current.phase2 } : undefined,
+        letter && current.phase2 ? { phase1_performance: letter, phase2_performance: current.phase2 } : clearPhases,
       )
     } else {
       updateDraft(
         { phase2: letter },
-        letter && current.phase1 ? { phase1_performance: current.phase1, phase2_performance: letter } : undefined,
+        letter && current.phase1 ? { phase1_performance: current.phase1, phase2_performance: letter } : clearPhases,
       )
     }
   }, [updateDraft, logTriage])
@@ -1393,6 +1436,31 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (expandedPlayer && e.code !== 'Space') return
       const { isFormControl, isCodeInput, isInteractive } = isInteractiveTarget(e.target)
       if (isFormControl) {
+        // AZERTY's unshifted top row types symbols: a physical digit still enters its digit,
+        // at the caret. Navigation keys, composition and command shortcuts stay native.
+        if (isCodeInput && !command && !e.altKey && !e.isComposing) {
+          const digit = keyDigit(e)
+          if (digit != null && e.key !== digit && e.key.length === 1) {
+            e.preventDefault()
+            const input = e.target instanceof HTMLInputElement ? e.target : null
+            if (input) {
+              const start = input.selectionStart ?? input.value.length
+              const end = input.selectionEnd ?? start
+              const max = input.maxLength < 0 ? Number.POSITIVE_INFINITY : input.maxLength
+              const next = `${input.value.slice(0, start)}${digit}${input.value.slice(end)}`
+              if (next.length <= max) {
+                applyCode(next)
+                // React resets the caret when it commits the controlled value; restore it after the digit.
+                requestAnimationFrame(() => {
+                  if (document.activeElement === input && input.value === next.toUpperCase()) {
+                    input.setSelectionRange(start + 1, start + 1)
+                  }
+                })
+              }
+            }
+            return
+          }
+        }
         const plainEnter = isCodeInput && !command && !e.defaultPrevented && e.key === 'Enter' && !e.shiftKey
         if (plainEnter && isCompleteDraft) {
           e.preventDefault()
@@ -1682,12 +1750,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
     setMuted(next)
   }
-  const onVideoMetadata = ({ currentTarget: el }: React.SyntheticEvent<HTMLVideoElement>) => {
-    if (!draft) return
-    loadedMediaUrl.current = el.src
-    el.currentTime = Math.max(0, (loopStart ?? draft.trimmed_start_s) - sourceOffset)
-    el.playbackRate = SPEEDS[speedIdx]
-    void el.play().catch(() => {})
+  const onVideoMetadata = ({ currentTarget }: React.SyntheticEvent<HTMLVideoElement>) => {
+    initializeVideo(currentTarget)
   }
   const expandLabel = t(expandedPlayer ? 'clipTriage.exitFullscreen' : 'clipTriage.fullscreen')
   const expandIcon = expandedPlayer ? <Minimize2 size={18} aria-hidden /> : <Maximize2 size={18} aria-hidden />
@@ -2502,24 +2566,36 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               </div>
 
               <div className="triage-desktop-visual">
-                <video
-                  key={videoRetry}
-                  ref={videoRef}
-                  src={withRetryParam(source?.url ?? active.video_play_url, videoRetry)}
-                  poster={active.video_poster_url}
-                  playsInline
-                  muted={muted}
-                  preload="auto"
-                  onLoadStart={() => setPlaying(false)}
-                  onPlay={() => {
-                    clipStatsRef.current.plays += 1
-                    setPlaying(true)
-                  }}
-                  onPause={() => setPlaying(false)}
-                  onError={(event) => recoverVideo(event.currentTarget)}
-                  onClick={togglePlayPause}
-                  onLoadedMetadata={onVideoMetadata}
-                />
+                {[
+                  { key: desktopMediaKey, url: activeMediaUrl, start: null },
+                  ...(standby ? [standby] : []),
+                ].map(({ key, url, start }) => {
+                  const warmup = start !== null
+                  return (
+                    <video
+                      key={key}
+                      ref={warmup ? undefined : videoRef}
+                      src={url}
+                      poster={warmup ? undefined : active.video_poster_url}
+                      aria-hidden={warmup || undefined}
+                      className={warmup ? 'triage-video-standby' : undefined}
+                      playsInline
+                      muted={warmup || muted}
+                      preload="auto"
+                      onLoadStart={warmup ? undefined : () => setPlaying(false)}
+                      onPlay={warmup ? undefined : () => {
+                        clipStatsRef.current.plays += 1
+                        setPlaying(true)
+                      }}
+                      onPause={warmup ? undefined : () => setPlaying(false)}
+                      onError={warmup ? undefined : (event) => recoverVideo(event.currentTarget)}
+                      onClick={warmup ? undefined : togglePlayPause}
+                      onLoadedMetadata={warmup ? ({ currentTarget }) => {
+                        if (Math.abs(currentTarget.currentTime - start) > 0.01) currentTarget.currentTime = start
+                      } : onVideoMetadata}
+                    />
+                  )
+                })}
                 {unplayable && (
                   <div className="triage-unplayable" role="alert">
                     <p>{t('clipTriage.unplayable')}</p>

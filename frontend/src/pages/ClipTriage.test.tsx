@@ -1010,6 +1010,37 @@ describe('ClipTriage fast workflow', () => {
     // The next clip has no preview yet: nothing to prefetch, and it would play the original.
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+  it('seeks one upcoming desktop preview and promotes the buffered video on skip', async () => {
+    const preview = (id: number, start: number) => makeCandidate(id, start, {
+      detection_s: start + 5,
+      preview_url: `/api/v1/clip-triage/candidates/${id}/preview`,
+      preview_start_s: start,
+      preview_end_s: start + 12,
+    })
+    const first = preview(10, 120)
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [first, preview(11, 240), preview(12, 360)],
+      has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(first)
+    const { container } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+
+    await expectActiveClip(124)
+    expect(container.querySelectorAll('video')).toHaveLength(2)
+    const standby = container.querySelector<HTMLVideoElement>('video[aria-hidden="true"]')!
+    expect(standby.src).toContain('/11/preview')
+    Object.defineProperty(standby, 'readyState', { configurable: true, value: 3 })
+    fireEvent.loadedMetadata(standby)
+    expect(standby.currentTime).toBe(4)
+
+    fireEvent.click(screen.getByRole('button', { name: /skip/i }))
+    await expectActiveClip(244)
+    expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standby)
+    expect(standby.currentTime).toBe(4)
+    expect(container.querySelector<HTMLVideoElement>('video[aria-hidden="true"]')?.src).toContain('/12/preview')
+    expect(container.querySelectorAll('video')).toHaveLength(2)
+  })
+
   it('loops desktop assignment ±1s around the detection and shows the whole clip while trimming', async () => {
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120, { detection_s: 128 })], has_more: false, next_offset: null, divers: sampleDivers,
@@ -1179,5 +1210,156 @@ describe('ClipTriage fast workflow', () => {
     await waitFor(() => expect(clipScrubber()).toHaveAttribute('min', '120'))
     await user.keyboard('{/Shift}')
     expect(clipScrubber()).toHaveAttribute('min', '127')
+  })
+
+  it('suggests whose turn it is again after Undo restores a clip from its PATCH response', async () => {
+    // A PATCH response replaces queued clips (autosave, undo): it must carry the rotation
+    // clock like the list serializer does, or the restored clip loses its turn suggestion.
+    const ines: TriageDiver = { id: 3, display_name: 'Inès', is_own: false, has_account: false, suggested: true }
+    const turns = [[1, 0], [2, 20], [3, 40], [1, 60], [2, 80]]
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [
+        makeCandidate(10, 120, { rotation_key: 's118', rotation_t: 100 }),
+        makeCandidate(11, 240, { rotation_key: 's118', rotation_t: 120 }),
+      ],
+      has_more: false,
+      next_offset: null,
+      divers: [...sampleDivers, ines],
+      rotation: turns.map(([diver, t], index) => ({ id: 500 + index, key: 's118', t, diver_ids: [diver] })),
+    })
+    vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+      ...makeCandidate(id, id === 10 ? 120 : 240, { rotation_key: 's118', rotation_t: id === 10 ? 100 : 120 }),
+      ...patch,
+    }))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+    const chips = within(screen.getByRole('group', { name: /Plongeur|Diver/i }))
+
+    await user.keyboard('{Enter}{Enter}')
+    await expectActiveClip(240)
+    await user.click(screen.getByRole('button', { name: /Annuler|Undo/i }))
+    await expectActiveClip(120)
+    expect(chips.getByRole('button', { name: 'Inès' })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  it('keeps server alias matches that the local ranking would drop', async () => {
+    const camille = { id: 7, display_name: 'Camille Turner', is_own: false, has_account: false, suggested: false }
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120)], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const diversSpy = vi.spyOn(triageApi, 'listClipTriageDivers').mockResolvedValue({
+      items: [camille], total: 1, has_more: false, next_offset: null,
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+
+    // The roster has no "titi" match; only the server alias search finds Camille.
+    await user.keyboard('titi')
+    const chips = within(screen.getByRole('group', { name: /Plongeur|Diver/i }))
+    await waitFor(() => expect(chips.getByRole('button', { name: 'Camille Turner' })).toBeInTheDocument())
+    expect(diversSpy).toHaveBeenCalledWith(expect.objectContaining({ q: 'titi' }), expect.anything())
+  })
+
+  it('persists an erased phase as an atomic pair clear and keeps the other phase for re-entry', async () => {
+    let candidate = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime',
+      dive_code: '103B', height: '3m', platform_type: 'springboard',
+      phase1_performance: 'G', phase2_performance: 'M', performance: 'M',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch }
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+    await waitFor(() => expect(
+      within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' }),
+    ).toHaveAttribute('aria-pressed', 'true'))
+
+    // Backspace reopens phase 2 locally, and the saved pair is cleared on the server.
+    await user.keyboard('{Backspace}')
+    expect(within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      phase1_performance: null, phase2_performance: null,
+    })))
+
+    // Re-entering the phase saves the pair again, superseding the buffered clear.
+    await user.keyboard('m')
+    await waitFor(() => expect(patchSpy).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      phase1_performance: 'G', phase2_performance: 'M',
+    })))
+    expect(within(screen.getByRole('group', { name: 'Phase 2' })).getByRole('button', { name: 'M' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('saves the pair clear when an erased phase rating is saved explicitly', async () => {
+    let candidate = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime',
+      dive_code: '103B', height: '3m', platform_type: 'springboard',
+      phase1_performance: 'G', phase2_performance: 'M', performance: 'M',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch }
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+    await waitFor(() => expect(
+      within(screen.getByRole('group', { name: 'Phase 1' })).getByRole('button', { name: 'G' }),
+    ).toHaveAttribute('aria-pressed', 'true'))
+
+    // Erase both phases, let the debounced clear reach the server, then save explicitly:
+    // with nothing buffered, only detailChanges can put the clear in the save.
+    await user.keyboard('{Backspace}{Backspace}')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      phase1_performance: null, phase2_performance: null,
+    })))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(patchSpy).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      triage_status: 'kept', phase1_performance: null, phase2_performance: null,
+    })))
+  })
+
+  it('enters physical digits on the focused code input even when the layout types symbols', async () => {
+    let candidate = makeCandidate(10, 120, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch }
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    const code = (await screen.findByRole('combobox', { name: 'Dive code' })) as HTMLInputElement
+    await waitFor(() => expect(code).toHaveFocus())
+    // AZERTY's unshifted top row: physical Digit1 types '&', Digit0 'à'.
+    fireEvent.keyDown(code, { key: '&', code: 'Digit1' })
+    await waitFor(() => expect(code).toHaveValue('1'))
+    fireEvent.keyDown(code, { key: 'à', code: 'Digit0' })
+    await waitFor(() => expect(code).toHaveValue('10'))
+
+    // The digit replaces the selection instead of being appended.
+    code.setSelectionRange(1, 2)
+    fireEvent.keyDown(code, { key: '&', code: 'Digit1' })
+    await waitFor(() => expect(code).toHaveValue('11'))
+
+    // Command shortcuts stay native, and the code still saves through applyCode.
+    fireEvent.keyDown(code, { key: '&', code: 'Digit1', metaKey: true })
+    expect(code).toHaveValue('11')
+    await user.keyboard('3')
+    await user.keyboard('b')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ dive_code: '113B' })))
   })
 })
