@@ -34,6 +34,7 @@ from app.models.media_backbone import MediaBlob, MediaBlobLocation, MediaRevisio
 from app.models.photos_asset import PhotosAsset
 from app.models.session import Session as TrainingSession
 from app.models.session_clip_triage import (
+    ClipTriageEvent,
     SessionClipCandidate,
     SessionClipOrphanObject,
     SessionClipRun,
@@ -1274,6 +1275,96 @@ def _keyset_after_clause(terms: list[tuple[Any, str, Any]]):
     return or_(*branches)
 
 
+ROTATION_WINDOW_S = 900.0
+ROTATION_MAX_ROWS = 1000
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _rotation_timeline(video: SessionVideo) -> tuple[str, float]:
+    """Shared clock for one session's videos, so a diving rotation spans recordings."""
+    if video.recorded_at is not None and video.session_id is not None:
+        return f"s{video.session_id}", (video.recorded_at.replace(tzinfo=None) - _EPOCH).total_seconds()
+    return f"v{video.id}", 0.0
+
+
+def _rotation_context(
+    db: Session,
+    user: AppUser,
+    page: list[SessionClipCandidate],
+    videos_by_id: dict[int, SessionVideo],
+    visible_diver_ids: Optional[tuple[int, ...]],
+) -> tuple[dict[int, tuple[str, float]], list[dict[str, Any]]]:
+    """Who dived when around the page's clips: one bounded query the client ranks live.
+
+    Divers take turns, so the clip's diver is usually the one who has been out for about one
+    round. Only assigned, non-rejected clips within ROTATION_WINDOW_S of the page count.
+    """
+    positions: dict[int, tuple[str, float]] = {}
+    spans: dict[str, list[float]] = {}
+    for cand in page:
+        key, offset = _rotation_timeline(videos_by_id[cand.session_video_id])
+        positions[cand.id] = (key, offset + float(cand.start_s))
+        span = spans.setdefault(key, [math.inf, -math.inf])
+        span[0] = min(span[0], positions[cand.id][1])
+        span[1] = max(span[1], positions[cand.id][1])
+    if not spans:
+        return positions, []
+
+    session_ids = [int(key[1:]) for key in spans if key.startswith("s")]
+    video_ids = [int(key[1:]) for key in spans if key.startswith("v")]
+    scopes = []
+    if session_ids:
+        scopes.append(and_(SessionVideo.session_id.in_(session_ids), SessionVideo.recorded_at.is_not(None)))
+    if video_ids:
+        scopes.append(SessionVideo.id.in_(video_ids))
+    timeline_videos = (
+        db.query(SessionVideo).filter(*_manageable_video_filter(user), or_(*scopes)).limit(200).all()
+    )
+    clauses = []
+    video_clock: dict[int, tuple[str, float]] = {}
+    for video in timeline_videos:
+        key, offset = _rotation_timeline(video)
+        if key not in spans:
+            continue
+        video_clock[video.id] = (key, offset)
+        low, high = spans[key]
+        clauses.append(and_(
+            SessionClipCandidate.session_video_id == video.id,
+            SessionClipCandidate.start_s >= low - ROTATION_WINDOW_S - offset,
+            SessionClipCandidate.start_s <= high + ROTATION_WINDOW_S - offset,
+        ))
+    if not clauses:
+        return positions, []
+    rows = (
+        db.query(
+            SessionClipCandidate.id,
+            SessionClipCandidate.session_video_id,
+            SessionClipCandidate.start_s,
+            SessionClipCandidate.diver_id,
+            SessionClipCandidate.sync_partner_id,
+        )
+        .filter(
+            or_(*clauses),
+            SessionClipCandidate.diver_id.is_not(None),
+            SessionClipCandidate.triage_status != "rejected",
+        )
+        .order_by(SessionClipCandidate.id.desc())
+        .limit(ROTATION_MAX_ROWS)
+        .all()
+    )
+    entries = []
+    for row in rows:
+        diver_ids = [
+            did for did in (row.diver_id, row.sync_partner_id)
+            if did is not None and (visible_diver_ids is None or did in visible_diver_ids)
+        ]
+        if not diver_ids:
+            continue
+        key, offset = video_clock[row.session_video_id]
+        entries.append({"id": row.id, "key": key, "t": round(offset + float(row.start_s), 2), "diver_ids": diver_ids})
+    return positions, entries
+
+
 def list_triage_candidates(
     db: Session,
     user: AppUser,
@@ -1299,6 +1390,7 @@ def list_triage_candidates(
             "divers": [],
             "divers_total": 0,
             "divers_has_more": False,
+            "rotation": [],
         }
 
     bounded_limit = max(1, min(limit, MAX_PAGE_LIMIT))
@@ -1464,6 +1556,9 @@ def list_triage_candidates(
             else {}
         )
 
+    positions, rotation = (
+        _rotation_context(db, user, page, videos_by_id, visible_diver_ids) if tab == "pending" else ({}, [])
+    )
     items = []
     for cand in page:
         video = videos_by_id[cand.session_video_id]
@@ -1484,6 +1579,8 @@ def list_triage_candidates(
                 sync_partner_name=divers_by_id.get(cand.sync_partner_id),
             )
         )
+        if cand.id in positions:
+            items[-1]["rotation_key"], items[-1]["rotation_t"] = positions[cand.id]
 
     next_cursor: Optional[str] = None
     if has_more and page:
@@ -1519,7 +1616,53 @@ def list_triage_candidates(
         "divers": divers_page["items"],
         "divers_total": divers_page["total"],
         "divers_has_more": divers_page["has_more"],
+        "rotation": rotation,
     }
+
+
+MAX_TRIAGE_EVENTS_PER_BATCH = 100
+MAX_TRIAGE_EVENT_DATA_BYTES = 2048
+_EVENT_CLOCK_SKEW = timedelta(days=2)
+
+
+def record_triage_events(db: Session, user: AppUser, client_session: str, events: list[dict[str, Any]]) -> None:
+    """Store reviewer actions; retried batches are idempotent on (client_session, seq)."""
+    if not _user_can_manage_any_video(db, user):
+        raise HTTPException(403, "Only clip managers record triage events")
+    now = datetime.utcnow()
+    rows = []
+    for event in events[:MAX_TRIAGE_EVENTS_PER_BATCH]:
+        data = event.get("data")
+        if data is not None and len(json.dumps(data, separators=(",", ":"))) > MAX_TRIAGE_EVENT_DATA_BYTES:
+            data = {"truncated": True}
+        try:
+            occurred = datetime.utcfromtimestamp(event["at"] / 1000)
+        except (OverflowError, OSError, ValueError):
+            occurred = now
+        # A wrong device clock must not scatter events across the timeline.
+        if abs(occurred - now) > _EVENT_CLOCK_SKEW:
+            occurred = now
+        rows.append({
+            "user_id": user.id, "client_session": client_session, "seq": event["seq"], "event": event["event"],
+            "candidate_id": event.get("candidate_id"), "session_id": event.get("session_id"),
+            "data": data, "occurred_at": occurred, "received_at": now,
+        })
+    if not rows:
+        return
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    try:
+        db.execute(dialect_insert(ClipTriageEvent).values(rows).on_conflict_do_nothing(
+            index_elements=["client_session", "seq"],
+        ))
+        db.commit()
+    except (OperationalError, ProgrammingError):
+        # Before add_clip_triage_events.sql is applied, telemetry is dropped and triage keeps working.
+        db.rollback()
+        logger.warning("clip_triage_events table missing; triage telemetry dropped")
 
 
 def _published_dive_for_edit(

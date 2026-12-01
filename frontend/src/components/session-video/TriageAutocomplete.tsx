@@ -109,16 +109,17 @@ export function TriageAutocomplete({
 }
 
 export function TriageDiverPicker({
-  roster, sessionId, canCreate, onPick, onClose,
+  roster, sessionId, canCreate, initialQuery = '', onPick, onClose,
 }: {
   roster: TriageDiver[]
+  initialQuery?: string
   sessionId: number | null
   canCreate?: boolean
   onPick: (diver: TriageDiver) => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(initialQuery)
   const [lookup, setLookup] = useState<{ query: string; items: TriageDiver[]; failed?: boolean }>()
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState(false)

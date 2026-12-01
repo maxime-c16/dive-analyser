@@ -289,6 +289,14 @@ calendar keeps working unchanged. No flag beyond `CALENDAR_ENABLED`, no
 worker, no nginx/proxy change, and no Mac service. Keep the additive table on
 app rollback.
 
+### Clip triage telemetry
+
+Apply `backend/migrations/add_clip_triage_events.sql` **before** deploying the
+backend that records triage events (additive, idempotent). Without it the
+events endpoint drops events with a warning and triage keeps working. No Mac
+service or worker is required. Event schema and queries:
+[triage telemetry](TRIAGE_TELEMETRY.md).
+
 ### Personal dive series
 
 Apply `backend/migrations/add_dive_series.sql` **before** deploying the

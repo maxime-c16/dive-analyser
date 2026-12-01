@@ -26,6 +26,9 @@ import { MobileShellActions } from '../navigation/mobileShellActions'
 import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavigation'
 import { framesRendered } from '../components/session-video/playability'
 import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
+import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
+import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
+import { triageTelemetry } from '../services/triageTelemetry'
 import { useAuth } from '../contexts/AuthContext'
 import {
   downloadVideoGroundTruth,
@@ -33,6 +36,7 @@ import {
   getClipTriageCandidate,
   getClipTriageSummary,
   listClipTriageCandidates,
+  listClipTriageDivers,
   listClipTriageSessions,
   patchClipCandidate,
   retryClipExtraction,
@@ -59,6 +63,21 @@ const VIDEO_STALL_MS = 4500
 const MAX_CLIP_SPAN_S = 60
 const MOBILE_PHASE_CONFIRMATION_MS = 500
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
+const PEEK_DELAY_MS = 180
+/** Keyboard heights: 1 and 3 are boards; 5, 7 and 0 (10 m) are platforms. Platform 1/3 m stay in the menu. */
+const APPARATUS_KEYS: Record<string, { platform_type: ClipApparatus; height: string }> = {
+  1: { platform_type: 'springboard', height: '1m' },
+  3: { platform_type: 'springboard', height: '3m' },
+  5: { platform_type: 'platform', height: '5m' },
+  7: { platform_type: 'platform', height: '7.5m' },
+  0: { platform_type: 'platform', height: '10m' },
+}
+const COMMAND_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl+'
+
+/** The digit a key stands for on any layout (AZERTY's top row types é, è… without Shift). */
+function keyDigit(e: KeyboardEvent): string | null {
+  return /^(?:Digit|Numpad)(\d)$/.exec(e.code)?.[1] ?? (/^\d$/.test(e.key) ? e.key : null)
+}
 
 function useIsMobileTriage(): boolean {
   const [matches, setMatches] = useState(() => {
@@ -77,6 +96,9 @@ function useIsMobileTriage(): boolean {
 }
 
 type TabKey = 'pending' | 'incomplete' | 'recent'
+/** The first required detail still empty; the keyboard always works on it. */
+type DetailStep = 'code' | 'apparatus' | 'rating' | 'phase1' | 'phase2' | 'done'
+type Apparatus = { platform_type: ClipApparatus; height: string }
 type UndoEntry = {
   candidate: ClipCandidate
   label: string
@@ -299,6 +321,19 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const noteInputRef = useRef<HTMLTextAreaElement>(null)
   const codeErrorId = useId()
   const [showDiverSearch, setShowDiverSearch] = useState(false)
+  const [pickerSeed, setPickerSeed] = useState('')
+  const [typed, setTyped] = useState('')
+  const [typedFocus, setTypedFocus] = useState(0)
+  const [remoteMatches, setRemoteMatches] = useState<{ query: string; items: TriageDiver[] }>()
+  const [apparatusMemory, setApparatusMemory] = useState<{ last: Apparatus | null; byDiver: Record<number, Apparatus> }>(
+    { last: null, byDiver: {} },
+  )
+  const [rotation, setRotation] = useState<Map<number, RotationEntry>>(() => new Map())
+  const [peekFull, setPeekFull] = useState(false)
+  const peekTimer = useRef<number>()
+  // Telemetry: how each clip was decided (see docs/TRIAGE_TELEMETRY.md).
+  const lastInputRef = useRef('pointer')
+  const clipStatsRef = useRef({ id: 0, shownAt: 0, plays: 0, peeks: 0, letters: 0 })
   const [showDiverFilter, setShowDiverFilter] = useState(false)
   const [filterDiver, setFilterDiver] = useState<TriageDiver | null>(null)
   const isMobile = useIsMobileTriage()
@@ -359,8 +394,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const ownDraft = draftState && draftOwnerRef.current === active?.id ? draftState : null
   const draft = ownDraft ?? (active ? draftFromCandidate(active) : null)
   draftRef.current = draft
-  const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : isMobile ? ASSIGNMENT_LOOP_HALF_S : 0
-  const loopHalf = ownDraft && (trimOpen || expandedPlayer) ? 0 : defaultLoopHalf
+  const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : ASSIGNMENT_LOOP_HALF_S
+  const loopHalf = ownDraft && (trimOpen || expandedPlayer || peekFull) ? 0 : defaultLoopHalf
   const loop = draft
     ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, loopHalf)
     : null
@@ -538,6 +573,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setHasMore(!editingRecent && Boolean(list.has_more && list.next_cursor))
       setNextCursor(list.next_cursor ?? null)
       setDivers(list.divers)
+      setRotation(new Map((list.rotation ?? []).map((entry) => [entry.id, entry])))
       setActiveId(initialActive)
       setLoadedQueueScope(queueScope)
     } catch (err) {
@@ -583,6 +619,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           controller.signal,
         )
         if (!mountedRef.current || controller.signal.aborted || gen !== generation.current) return
+        if (list.rotation?.length) {
+          setRotation((previous) => {
+            const next = new Map(previous)
+            for (const entry of list.rotation ?? []) if (!next.has(entry.id)) next.set(entry.id, entry)
+            return next
+          })
+        }
         for (const it of list.items) {
           if (!seen.has(it.id) && (tab !== 'pending' || !it.skipped_at)) {
             seen.add(it.id)
@@ -647,6 +690,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const activeCandidateId = active?.id ?? null
   useEffect(() => {
     setShowDiverSearch(false)
+    setTyped('')
     setTrimOpen(false)
     setExpandedPlayer(false)
     setReviewPanelOpen(false)
@@ -816,6 +860,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     if (!editingRecent) scheduleAutosave(active.id, { trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
   }, [active, draft, editingRecent, editingPublished, scheduleAutosave])
 
+  const forgetRotation = useCallback((candidateId: number) => {
+    setRotation((previous) => {
+      if (!previous.has(candidateId)) return previous
+      const next = new Map(previous)
+      next.delete(candidateId)
+      return next
+    })
+  }, [])
+
   const setUndo = useCallback((entry: UndoEntry) => {
     if (undoTimer.current) window.clearTimeout(undoTimer.current)
     setUndoEntry(entry)
@@ -825,19 +878,130 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const roster = useMemo(() => Array.from(new Map(
     [...recents.divers, ...divers].map((diver) => [diver.id, diver]),
   ).values()), [recents.divers, divers])
-  const quickOrder = useRef<{ clipId: number | null; ids: number[] }>({ clipId: null, ids: [] })
+  const quickOrder = useRef<{ clipId: number | null; ids: number[]; likely: number | null; ranking: number[] }>(
+    { clipId: null, ids: [], likely: null, ranking: [] },
+  )
   if (quickOrder.current.clipId !== activeCandidateId || !quickOrder.current.ids.length) {
-    quickOrder.current = { clipId: activeCandidateId, ids: roster.slice(0, 6).map((diver) => diver.id) }
+    // Likely divers for this turn first, then recent ones; frozen per clip so chips never jump.
+    const rosterIds = new Set(roster.map((diver) => diver.id))
+    const likely = tab === 'pending'
+      ? rankRotation(rotation.values(), active?.rotation_key, active?.rotation_t, active?.id).filter((id) => rosterIds.has(id))
+      : []
+    quickOrder.current = {
+      clipId: activeCandidateId,
+      ids: Array.from(new Set([...likely, ...roster.map((diver) => diver.id)])).slice(0, 6),
+      likely: likely[0] ?? null,
+      ranking: likely,
+    }
   }
   const quickDivers = quickOrder.current.ids
     .map((id) => roster.find((diver) => diver.id === id))
     .filter((diver): diver is TriageDiver => diver !== undefined)
   const selectedDiverObj = roster.find((diver) => diver.id === draft?.diver_id)
+  const telemetryRef = useRef({ active, tab, isMobile, expressMode })
+  telemetryRef.current = { active, tab, isMobile, expressMode }
+  const logTriage = useCallback((event: string, data: Record<string, unknown> = {}) => {
+    const { active: clip, tab: currentTab, isMobile: mobile } = telemetryRef.current
+    const stats = clipStatsRef.current
+    triageTelemetry.track(event, {
+      candidate_id: clip?.id ?? null,
+      session_id: clip?.session_id ?? null,
+      data: {
+        tab: currentTab,
+        mobile,
+        input: lastInputRef.current,
+        ms: stats.id === clip?.id && stats.shownAt ? Math.round(performance.now() - stats.shownAt) : null,
+        ...data,
+      },
+    })
+  }, [])
+  const logDecision = useCallback((action: string, data: Record<string, unknown> = {}) => {
+    const stats = clipStatsRef.current
+    const diverId = data.diver_id as number | undefined
+    logTriage('decision', {
+      action,
+      express: telemetryRef.current.expressMode,
+      plays: stats.plays,
+      peeks: stats.peeks,
+      letters: stats.letters,
+      ...(diverId != null ? {
+        suggested_rank: quickOrder.current.ranking.indexOf(diverId),
+        chip_rank: quickOrder.current.ids.indexOf(diverId),
+      } : {}),
+      ...data,
+    })
+  }, [logTriage])
+
+  /** Enter assigns the diver whose turn it probably is, until another diver is picked. */
+  const likelyDiver = tab === 'pending' && draft && draft.diver_id == null
+    ? roster.find((diver) => diver.id === quickOrder.current.likely) ?? null
+    : null
+
+  useEffect(() => {
+    if (activeCandidateId == null) return
+    clipStatsRef.current = { id: activeCandidateId, shownAt: performance.now(), plays: 0, peeks: 0, letters: 0 }
+    const clip = telemetryRef.current.active
+    logTriage('clip_shown', {
+      suggested: quickOrder.current.ranking.slice(0, 3),
+      queue: itemsRef.current.length,
+      preview: Boolean(clip?.preview_url),
+      detection: clip?.detection_s != null,
+    })
+  }, [activeCandidateId, tab, logTriage])
+
+  useEffect(() => {
+    const onPointer = (event: PointerEvent) => {
+      lastInputRef.current = event.pointerType === 'touch' ? 'touch' : 'pointer'
+    }
+    window.addEventListener('pointerdown', onPointer, true)
+    return () => window.removeEventListener('pointerdown', onPointer, true)
+  }, [])
   const codeClean = (draft?.dive_code ?? '').trim().toUpperCase()
   const codeValid = CODE_RE.test(codeClean)
   const hasRating = draft ? (draft.phased ? Boolean(draft.phase1 && draft.phase2) : Boolean(draft.performance)) : false
   const canAssign = draft?.diver_id != null && (draft.assignment_mode === 'solo' || draft.other_diver_ids.length > 0)
   const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && hasRating)
+  const detailStep: DetailStep | null = !editingDetails || !draft ? null
+    : !codeValid ? 'code'
+      : !(draft.height && draft.platform_type) ? 'apparatus'
+        : draft.phased ? (!draft.phase1 ? 'phase1' : !draft.phase2 ? 'phase2' : 'done')
+          : !draft.performance ? 'rating' : 'done'
+  const detailStepRef = useRef(detailStep)
+  detailStepRef.current = detailStep
+  // Divers repeat a dive and stay on one board, so Enter offers this diver's last code and height.
+  const sameDiverItems = draft?.diver_id == null ? [] : items.filter((item) => item.id !== active?.id && item.diver_id === draft.diver_id)
+  const sameDiverApparatus = sameDiverItems.find((item) => item.height && item.platform_type)
+  const suggestedApparatus: Apparatus | null = (draft?.diver_id != null ? apparatusMemory.byDiver[draft.diver_id] : undefined)
+    ?? (sameDiverApparatus?.height && sameDiverApparatus.platform_type
+      ? { platform_type: sameDiverApparatus.platform_type, height: sameDiverApparatus.height }
+      : apparatusMemory.last)
+  const suggestedCode = detailStep === 'code' && !codeClean && draft?.diver_id != null
+    ? recents.codes.find((item) => item.diverIds.includes(draft.diver_id!))?.code
+      ?? sameDiverItems.map((item) => item.dive_code?.toUpperCase() ?? '').find((code) => CODE_RE.test(code))
+      ?? null
+    : null
+  const typedMatches = useMemo(() => {
+    if (!typed) return []
+    const remote = remoteMatches?.query === typed ? remoteMatches.items : []
+    return rankDivers(typed, Array.from(new Map([...roster, ...remote].map((diver) => [diver.id, diver])).values()))
+  }, [typed, roster, remoteMatches])
+
+  // Divers outside the session roster still surface while typing.
+  useEffect(() => {
+    if (typed.length < 2) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void listClipTriageDivers({ q: typed, session_id: sessionFilter, limit: 12 }, controller.signal)
+        .then(({ items: found }) => {
+          if (!controller.signal.aborted) setRemoteMatches({ query: typed, items: found })
+        })
+        .catch(() => {})
+    }, 150)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [typed, sessionFilter])
 
   const rememberDiver = useCallback((diver: TriageDiver) => {
     setRecents((previous) => ({
@@ -876,6 +1040,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     pendingPatchesRef.current.delete(active.id)
 
     const diverName = overrideDiver?.display_name ?? selectedDiverObj?.display_name ?? active.diver_name ?? ''
+    logDecision(tab === 'pending' ? 'assign' : editingRecent ? 'save_recent' : isCompleteDraft ? 'publish' : 'save_draft', {
+      diver_id: diverId,
+      mode: draft.assignment_mode,
+      extra_divers: draft.other_diver_ids.length,
+      ...(tab === 'pending' ? {} : {
+        code: codeClean || null,
+        apparatus: draft.platform_type && draft.height ? `${draft.platform_type}:${draft.height}` : null,
+        phased: draft.phased,
+      }),
+    })
     const complete = editingDetails && isCompleteDraft
     const groupAssignment = tab === 'pending' && draft.assignment_mode === 'multiple'
     const patch: CandidatePatch = publishedDiveId == null
@@ -912,7 +1086,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const optimistic = pending && draft.assignment_mode === 'solo'
     const position = itemsRef.current.findIndex((item) => item.id === snapshot.id)
     const nextActiveId = itemsRef.current[position + 1]?.id ?? null
+    const rotationEntry: RotationEntry | null = pending && snapshot.rotation_key && snapshot.rotation_t != null
+      ? { id: snapshot.id, key: snapshot.rotation_key, t: snapshot.rotation_t, diver_ids: [diverId, ...draft.other_diver_ids] }
+      : null
     const advanceAssignment = () => {
+      if (rotationEntry) setRotation((previous) => new Map(previous).set(rotationEntry.id, rotationEntry))
       hapticPulse(14)
       triggerFlash('kept', t('clipTriage.flashKept', { diver: diverName }))
       setTriagedThisSession((n) => n + 1)
@@ -988,6 +1166,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
         setActiveId(snapshot.id)
         setTriagedThisSession((n) => Math.max(0, n - 1))
+        forgetRotation(snapshot.id)
       }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setSaveState('error')
@@ -996,7 +1175,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setQueueActionPending(snapshot.id, false)
     }
   }, [active, draft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
-    clearCandidateTimer, enqueueCandidateOp, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending])
+    clearCandidateTimer, enqueueCandidateOp, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
   const handleDiverChipClick = useCallback((diver: TriageDiver) => {
     if (tab !== 'pending' || !draft || inFlightRemovedRef.current.has(activeIdRef.current ?? -1)) return
@@ -1019,8 +1198,67 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     updateDraft({ diver_id: next[0] ?? null, other_diver_ids: next.slice(1) })
   }, [tab, draft, expressMode, commitKeep, rememberDiver, updateDraft])
 
+  /** Keyboard pick: assigns like a tap, but never unassigns the solo diver already chosen. */
+  const pickTyped = useCallback((diver: TriageDiver) => {
+    setTyped('')
+    setTypedFocus(0)
+    if (draft?.assignment_mode === 'solo' && draft.diver_id === diver.id && !expressMode) return
+    handleDiverChipClick(diver)
+  }, [draft, expressMode, handleDiverChipClick])
+
+  const applyApparatus = useCallback((value: { platform_type: ClipApparatus; height: string } | null) => {
+    const diverId = draftRef.current?.diver_id
+    logTriage('detail_field', { field: 'apparatus', value: value ? `${value.platform_type}:${value.height}` : null })
+    if (value) {
+      const remembered = { platform_type: value.platform_type, height: value.height }
+      setApparatusMemory((previous) => ({
+        last: remembered,
+        byDiver: diverId == null ? previous.byDiver : { ...previous.byDiver, [diverId]: remembered },
+      }))
+    }
+    updateDraft(
+      value ? { height: value.height, platform_type: value.platform_type } : { height: '', platform_type: null },
+      value ? { height: value.height, platform_type: value.platform_type } : { height: null, platform_type: null },
+    )
+  }, [updateDraft, logTriage])
+
+  /** Phase ratings save once both are known; a single rating saves at once. */
+  const applyRating = useCallback((phase: 0 | 1 | 2, letter: string | null) => {
+    const current = draftRef.current
+    if (!current) return
+    logTriage('detail_field', { field: phase === 0 ? 'rating' : `phase${phase}`, value: letter })
+    if (phase === 0) {
+      updateDraft(
+        { performance: letter, phase1: null, phase2: null },
+        { performance: letter, phase1_performance: null, phase2_performance: null },
+      )
+    } else if (phase === 1) {
+      updateDraft(
+        { phase1: letter },
+        letter && current.phase2 ? { phase1_performance: letter, phase2_performance: current.phase2 } : undefined,
+      )
+    } else {
+      updateDraft(
+        { phase2: letter },
+        letter && current.phase1 ? { phase1_performance: current.phase1, phase2_performance: letter } : undefined,
+      )
+    }
+  }, [updateDraft, logTriage])
+
+  /** Backspace outside a field reopens the last filled step. */
+  const stepBack = useCallback(() => {
+    const current = draftRef.current
+    const step = detailStepRef.current
+    if (!current || !step || step === 'code') return
+    if (step === 'apparatus') codeInputRef.current?.focus()
+    else if (step === 'rating' || step === 'phase1') applyApparatus(null)
+    else if (step === 'phase2') applyRating(1, null)
+    else applyRating(current.phased ? 2 : 0, null)
+  }, [applyApparatus, applyRating])
+
   const commitReject = useCallback(async () => {
     if (!active || editingRecent || inFlightRemovedRef.current.has(active.id)) return
+    logDecision('reject')
     clearCandidateTimer(active.id)
     pendingPatchesRef.current.delete(active.id)
     trimDirtyRef.current.delete(active.id)
@@ -1058,10 +1296,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       setQueueActionPending(snapshot.id, false)
     }
-  }, [active, editingRecent, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp, setQueueActionPending])
+  }, [active, editingRecent, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp, setQueueActionPending, logDecision])
 
   const commitSkip = useCallback(async () => {
     if (tab !== 'pending' || !active || inFlightRemovedRef.current.has(active.id)) return
+    logDecision('skip', { likely: quickOrder.current.likely })
     const snapshot = active
     const opGen = generation.current
     flushAutosave(snapshot.id)
@@ -1085,11 +1324,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       setQueueActionPending(snapshot.id, false)
     }
-  }, [active, tab, flushAutosave, t, triggerFlash, enqueueCandidateOp, refreshSummary, setUndo, setQueueActionPending])
+  }, [active, tab, flushAutosave, t, triggerFlash, enqueueCandidateOp, refreshSummary, setUndo, setQueueActionPending, logDecision])
 
   const handleUndo = useCallback(async () => {
     if (!undoEntry) return
     const entry = undoEntry
+    triageTelemetry.track('undo', {
+      candidate_id: entry.candidate.id,
+      session_id: entry.candidate.session_id,
+      data: { tab: entry.previousTab, input: lastInputRef.current },
+    })
     clearUndo()
     const visibleTab = entry.visibleTab ?? entry.previousTab
     if (visibleTab !== tabRef.current || entry.originGen !== generation.current) return
@@ -1104,6 +1348,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         patchClipCandidate(entry.candidate.id, undoPatch),
       )
       if (!mountedRef.current || entry.originGen !== generation.current || visibleTab !== tabRef.current) return
+      forgetRotation(restored.id)
       if (visibleTab === entry.previousTab) {
         setItems((prev) => [restored, ...prev.filter((it) => it.id !== restored.id)])
         setActiveId(restored.id)
@@ -1123,14 +1368,24 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       if (mountedRef.current) setPendingQueueActions((count) => count - 1)
     }
-  }, [undoEntry, clearUndo, enqueueCandidateOp, refreshSummary, setSearch, t])
+  }, [undoEntry, clearUndo, enqueueCandidateOp, refreshSummary, setSearch, t, forgetRotation])
 
-  // Keyboard shortcuts for desktop fast triage (safely scoped away from controls/modifiers/repeats)
+  // Keyboard triage, scoped away from fields, modifiers and repeats. Assigning: letters type a
+  // diver name (fuzzy), Enter assigns the highlighted one. Details: keys fill the first empty step.
   useEffect(() => {
     if (loading || !active) return
+    const togglePlayback = () => {
+      const el = videoRef.current
+      if (!el) return
+      if (el.paused) void el.play().catch(() => {})
+      else el.pause()
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
-      if (expandedPlayer && e.key === 'Escape') {
+      if (e.repeat || e.altKey || e.isComposing) return
+      const command = e.metaKey || e.ctrlKey
+      lastInputRef.current = `key:${command ? 'cmd+' : ''}${
+        keyDigit(e) != null ? 'digit' : isNameKey(e.key) ? 'letter' : e.key === ' ' ? 'Space' : e.key}`
+      if (expandedPlayer && e.key === 'Escape' && !command) {
         e.preventDefault()
         setExpandedPlayer(false)
         return
@@ -1138,43 +1393,159 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (expandedPlayer && e.code !== 'Space') return
       const { isFormControl, isCodeInput, isInteractive } = isInteractiveTarget(e.target)
       if (isFormControl) {
-        if (isCodeInput && isCompleteDraft && !e.defaultPrevented && !e.isComposing && e.key === 'Enter' && !e.shiftKey) {
+        const plainEnter = isCodeInput && !command && !e.defaultPrevented && e.key === 'Enter' && !e.shiftKey
+        if (plainEnter && isCompleteDraft) {
           e.preventDefault()
           void commitKeep()
+        } else if (plainEnter && suggestedCode) {
+          e.preventDefault()
+          applyCode(suggestedCode)
+        } else if (e.key === 'Escape' && e.target === noteInputRef.current) {
+          noteInputRef.current?.blur()
         }
         return
       }
-      if (isInteractive) return
+      if (command) {
+        if (e.shiftKey) return
+        if (e.key === 'Backspace' && !editingRecent) {
+          e.preventDefault()
+          void commitReject()
+        } else if ((e.key === 'z' || e.key === 'Z') && undoEntry) {
+          e.preventDefault()
+          void handleUndo()
+        }
+        return
+      }
+      // Shift held on its own shows the whole clip; a Shift used for a capital letter never does.
+      window.clearTimeout(peekTimer.current)
+      if (e.key === 'Shift') {
+        peekTimer.current = window.setTimeout(() => {
+          clipStatsRef.current.peeks += 1
+          setPeekFull(true)
+        }, PEEK_DELAY_MS)
+        return
+      }
+      // A focused button keeps its own Enter, Space and arrows; letters and digits still drive triage.
+      if (isInteractive && (e.key === 'Enter' || e.code === 'Space' || e.key.startsWith('Arrow'))) return
+      const digit = keyDigit(e)
 
       if (e.code === 'Space') {
         e.preventDefault()
-        const el = videoRef.current
-        if (!el) return
-        if (el.paused) void el.play().catch(() => {})
-        else el.pause()
-      } else if (!editingRecent && (e.key === 'x' || e.key === 'X')) {
+        togglePlayback()
+        return
+      }
+
+      if (tab === 'pending') {
+        if (digit == null && isNameKey(e.key)) {
+          e.preventDefault()
+          setTyped((value) => (value + e.key).slice(0, 40))
+          setTypedFocus(0)
+          clipStatsRef.current.letters += 1
+          return
+        }
+        if (typed) {
+          const picked = digit != null ? typedMatches[Number(digit) - 1] : undefined
+          if (e.key === 'Backspace') {
+            setTyped((value) => value.slice(0, -1))
+            setTypedFocus(0)
+          } else if (e.key === 'Escape') {
+            setTyped('')
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            if (!typedMatches.length) return
+            const step = e.key === 'ArrowDown' ? 1 : -1
+            setTypedFocus((index) => (index + step + typedMatches.length) % typedMatches.length)
+          } else if (e.key === 'Enter') {
+            const target = typedMatches[typedFocus]
+            if (target) pickTyped(target)
+            else {
+              // Nothing matches: open the full search, seeded, where a new diver can be created.
+              setPickerSeed(typed)
+              setTyped('')
+              setShowDiverSearch(true)
+            }
+          } else if (picked) {
+            pickTyped(picked)
+          } else return
+          e.preventDefault()
+          return
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          void commitSkip()
+        } else if (e.key === 'Enter' && draftRef.current?.diver_id != null) {
+          e.preventDefault()
+          void commitKeep()
+        } else if (e.key === 'Enter' && likelyDiver) {
+          e.preventDefault()
+          pickTyped(likelyDiver)
+        } else if (digit != null && digit !== '0') {
+          const picked = quickDivers[Number(digit) - 1]
+          if (picked) {
+            e.preventDefault()
+            handleDiverChipClick(picked)
+          }
+        }
+        return
+      }
+
+      const step = detailStepRef.current
+      const letter = e.key.toUpperCase()
+      if (!editingRecent && letter === 'X') {
         e.preventDefault()
         void commitReject()
-      } else if (tab === 'pending' && (e.key === 's' || e.key === 'S' || e.key === 'ArrowRight')) {
+      } else if (letter === 'Z' && undoEntry) {
         e.preventDefault()
-        void commitSkip()
+        void handleUndo()
+      } else if (letter === 'N') {
+        e.preventDefault()
+        noteInputRef.current?.focus()
+      } else if (e.key === 'Backspace') {
+        e.preventDefault()
+        stepBack()
+      } else if (step === 'code' && (digit != null || /^[A-D]$/.test(letter))) {
+        // Typing a code anywhere lands in the code field.
+        e.preventDefault()
+        codeInputRef.current?.focus()
+        applyCode((draftRef.current?.dive_code ?? '') + (digit ?? letter))
+      } else if (step === 'apparatus' && digit != null && APPARATUS_KEYS[digit]) {
+        e.preventDefault()
+        applyApparatus(APPARATUS_KEYS[digit])
+      } else if (step === 'apparatus' && e.key === 'Enter' && suggestedApparatus) {
+        e.preventDefault()
+        applyApparatus(suggestedApparatus)
+      } else if ((LETTERS as readonly string[]).includes(letter) && step && step !== 'code' && step !== 'apparatus') {
+        const phased = draftRef.current?.phased
+        if (phased && step === 'done') return
+        e.preventDefault()
+        applyRating(!phased ? 0 : step === 'phase1' ? 1 : 2, letter)
       } else if (e.key === 'Enter' && draftRef.current?.diver_id != null) {
         e.preventDefault()
         void commitKeep()
-      } else if ((e.key === 'z' || e.key === 'Z') && undoEntry) {
-        e.preventDefault()
-        void handleUndo()
-      } else if (tab === 'pending' && e.key >= '1' && e.key <= '6') {
-        const picked = quickDivers[Number(e.key) - 1]
-        if (picked) {
-          e.preventDefault()
-          handleDiverChipClick(picked)
-        }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [loading, tab, active, editingRecent, expandedPlayer, isCompleteDraft, commitKeep, commitReject, commitSkip, handleUndo, undoEntry, quickDivers, handleDiverChipClick])
+  })
+
+  useEffect(() => {
+    const endPeek = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Shift') return
+      window.clearTimeout(peekTimer.current)
+      setPeekFull(false)
+    }
+    window.addEventListener('keyup', endPeek)
+    window.addEventListener('blur', endPeek)
+    return () => {
+      window.removeEventListener('keyup', endPeek)
+      window.removeEventListener('blur', endPeek)
+      window.clearTimeout(peekTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!editingDetails || isMobile || detailStepRef.current !== 'code') return
+    codeInputRef.current?.focus({ preventScroll: true })
+  }, [activeCandidateId, editingDetails, isMobile])
 
   const setTab = useCallback(async (nextTab: TabKey, clipId?: number, automatic = false) => {
     const intent = ++navigationIntent.current
@@ -1182,6 +1553,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     flushAutosave()
     if (!automatic) clearUndo()
     setShowDiverFilter(false)
+    setTyped('')
     if (tab === 'pending' && nextTab === 'incomplete' && candidateChainsRef.current.size) {
       await Promise.all(candidateChainsRef.current.values())
       if (!mountedRef.current || intent !== navigationIntent.current || opGen !== generation.current) return
@@ -1350,18 +1722,27 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           </button>
         ))}
       </div>
+      {typed && (
+        <p className="triage-typeahead" role="status">
+          <span className="triage-typeahead-query">{typed}</span>
+          {!typedMatches.length && <span>{t('clipTriage.noDiverMatch')}</span>}
+        </p>
+      )}
       <div ref={diverStripRef} className="triage-diver-chips" role="group" aria-label={t('clipTriage.diver')}>
-        {(showDiverSearch ? selectedPills : assignmentPills).map((diver) => {
+        {(typed ? typedMatches : showDiverSearch ? selectedPills : assignmentPills).map((diver, index) => {
           const selected = assignedIds.includes(diver.id)
+          const key = typed ? index : showDiverSearch ? -1 : quickDivers.indexOf(diver)
           return (
             <button
               key={diver.id}
               type="button"
               className="triage-diver-chip"
               aria-pressed={selected}
+              data-highlighted={(typed ? index === typedFocus : likelyDiver?.id === diver.id) ? 'true' : undefined}
               disabled={!selected && assignedIds.length >= (draft.assignment_mode === 'synchro' ? 2 : MAX_ASSIGNED_DIVERS)}
-              onClick={() => handleDiverChipClick(diver)}
+              onClick={() => (typed ? pickTyped(diver) : handleDiverChipClick(diver))}
             >
+              {!showMobileFullscreen && key >= 0 && key < 6 && <span className="triage-chip-key" aria-hidden>{key + 1}</span>}
               {diver.display_name}
             </button>
           )
@@ -1371,13 +1752,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         type="button"
         className="triage-diver-chip triage-other-diver"
         aria-expanded={showDiverSearch}
-        onClick={() => setShowDiverSearch((value) => !value)}
+        onClick={() => {
+          setPickerSeed('')
+          setShowDiverSearch((value) => !value)
+        }}
       >
         {showDiverSearch ? t('clipTriage.closeSearch') : `+ ${t('clipTriage.otherDiver')}`}
       </button>
       {showDiverSearch && (
         <TriageDiverPicker
           key={active.id}
+          initialQuery={pickerSeed}
           roster={roster}
           sessionId={sessionFilter}
           canCreate={canCreateDiver}
@@ -1462,10 +1847,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   ].filter((code): code is string => Boolean(code && CODE_RE.test(code)))))
   const applyCode = (code: string) => {
     const normalized = code.toUpperCase()
+    const complete = CODE_RE.test(normalized)
     updateDraft(
       { dive_code: normalized },
-      normalized === '' ? { dive_code: null } : CODE_RE.test(normalized) ? { dive_code: normalized } : undefined,
+      normalized === '' ? { dive_code: null } : complete ? { dive_code: normalized } : undefined,
     )
+    if (complete && !codeValid) logTriage('detail_field', { field: 'code', suggested: normalized === suggestedCode })
+    // A code always ends with its position letter, so a valid one is finished: hand the keys to the next step.
+    if (complete && !codeValid && !showMobileFullscreen && document.activeElement === codeInputRef.current) {
+      codeInputRef.current?.blur()
+    }
   }
 
   const scheduleMobilePhaseAdvance = (phase: 1 | 2) => {
@@ -1491,23 +1882,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             title={performanceLabel(letter)}
             onClick={() => {
               if (phase === 0) {
-                const next = selected === letter ? null : letter
-                updateDraft(
-                  { performance: next, phase1: null, phase2: null },
-                  { performance: next, phase1_performance: null, phase2_performance: null },
-                )
-              } else if (phase === 1) {
-                updateDraft(
-                  { phase1: letter },
-                  draft.phase2 ? { phase1_performance: letter, phase2_performance: draft.phase2 } : undefined,
-                )
-                if (showMobileFullscreen && !draft.phase2) scheduleMobilePhaseAdvance(2)
+                applyRating(0, selected === letter ? null : letter)
               } else {
-                updateDraft(
-                  { phase2: letter },
-                  draft.phase1 ? { phase1_performance: draft.phase1, phase2_performance: letter } : undefined,
-                )
-                if (showMobileFullscreen && !draft.phase1) scheduleMobilePhaseAdvance(1)
+                applyRating(phase, letter)
+                const other = phase === 1 ? draft.phase2 : draft.phase1
+                if (showMobileFullscreen && !other) scheduleMobilePhaseAdvance(phase === 1 ? 2 : 1)
               }
             }}
           >
@@ -1519,7 +1898,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }
 
   const metadataFieldsNode = active && draft ? (
-    <fieldset className="triage-detail-fields" disabled={isCommitting}>
+    <fieldset className="triage-detail-fields" disabled={isCommitting} data-step={showMobileFullscreen ? undefined : detailStep ?? undefined}>
       {!showMobileFullscreen && <div className="triage-detail-head">
         <h2 className="triage-detail-diver">{assignedNames || t('clipTriage.unassigned')}</h2>
         <div className="triage-mode-seg" role="group" aria-label={t('diveManagement.rating')}>
@@ -1564,11 +1943,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           value={draft.platform_type && draft.height ? `${draft.platform_type}:${draft.height}` : ''}
           onChange={(event) => {
             const [platform_type, height] = event.target.value.split(':')
-            if (platform_type === 'springboard' || platform_type === 'platform') {
-              updateDraft({ height, platform_type }, { height, platform_type })
-            } else {
-              updateDraft({ height: '', platform_type: null }, { height: null, platform_type: null })
-            }
+            applyApparatus(platform_type === 'springboard' || platform_type === 'platform' ? { platform_type, height } : null)
+            if (!showMobileFullscreen) event.currentTarget.blur()
           }}
         >
           <option value="">{t(showMobileFullscreen ? 'clipTriage.apparatusShort' : 'clipTriage.apparatusAndHeight')}</option>
@@ -1591,6 +1967,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                 type="button"
                 className="triage-seg-btn font-mono"
                 aria-pressed={code === codeClean}
+                data-highlighted={code === suggestedCode ? 'true' : undefined}
                 onClick={() => applyCode(code)}
               >
                 {code}
@@ -1842,7 +2219,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               muted={muted}
               preload="auto"
               onLoadStart={() => setPlaying(false)}
-              onPlay={() => setPlaying(true)}
+              onPlay={() => {
+                clipStatsRef.current.plays += 1
+                setPlaying(true)
+              }}
               onPause={() => setPlaying(false)}
               onError={(event) => recoverVideo(event.currentTarget)}
               onClick={togglePlayPause}
@@ -2131,7 +2511,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                   muted={muted}
                   preload="auto"
                   onLoadStart={() => setPlaying(false)}
-                  onPlay={() => setPlaying(true)}
+                  onPlay={() => {
+                    clipStatsRef.current.plays += 1
+                    setPlaying(true)
+                  }}
                   onPause={() => setPlaying(false)}
                   onError={(event) => recoverVideo(event.currentTarget)}
                   onClick={togglePlayPause}
@@ -2206,7 +2589,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     >
                       {SPEEDS[speedIdx]}×
                     </button>
-                    {editingDetails && !editingPublished && !expandedPlayer && (
+                    {!editingPublished && !expandedPlayer && (
                       <button
                         type="button"
                         className="triage-ctrl-btn"
@@ -2234,7 +2617,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               </div>
             </div>
 
-            {(tab === 'pending' || trimOpen) && (
+            {trimOpen && (
               <div className="triage-trim-strip">
                 <div className="triage-trim-group">
                   <span>{t('clipTriage.start')}</span>
@@ -2253,12 +2636,48 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             )}
 
             <div className="triage-kbd-bar">
+              {tab === 'pending' ? (
+                <>
+                  <span><span className="triage-kbd">A–Z</span>{t('clipTriage.kbdTypeName')}</span>
+                  <span><span className="triage-kbd">1–6</span>{t('clipTriage.kbdDiver')}</span>
+                  <span>
+                    <span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>
+                    {typed ? t('clipTriage.kbdAssign') : likelyDiver ? likelyDiver.display_name : keepButtonLabel}
+                  </span>
+                  {typed
+                    ? <span><span className="triage-kbd">Esc</span>{t('clipTriage.kbdClear')}</span>
+                    : <span><span className="triage-kbd">→</span>{t('clipTriage.skip')}</span>}
+                </>
+              ) : detailStep === 'apparatus' ? (
+                <>
+                  <span><span className="triage-kbd">1 3</span>{t('clipTriage.springboard')}</span>
+                  <span><span className="triage-kbd">5 7 0</span>{t('clipTriage.platform')}</span>
+                  {suggestedApparatus && (
+                    <span>
+                      <span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>
+                      {t(`clipTriage.${suggestedApparatus.platform_type}`)} {suggestedApparatus.height}
+                    </span>
+                  )}
+                </>
+              ) : detailStep === 'rating' || detailStep === 'phase1' || detailStep === 'phase2' ? (
+                <span>
+                  <span className="triage-kbd">F B M G P</span>
+                  {t(detailStep === 'rating' ? 'diveManagement.rating' : `diveManagement.${detailStep}`)}
+                </span>
+              ) : detailStep === 'code' ? (
+                <>
+                  <span><span className="triage-kbd">0–9 A–D</span>{t('deposits.code')}</span>
+                  {suggestedCode && <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{suggestedCode}</span>}
+                </>
+              ) : (
+                <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{keepButtonLabel}</span>
+              )}
+              {detailStep && detailStep !== 'code' && <span><span className="triage-kbd">⌫</span>{t('clipTriage.kbdBack')}</span>}
+              {detailStep && <span><span className="triage-kbd">N</span>{t('deposits.note')}</span>}
               <span><span className="triage-kbd">{t('clipTriage.kbdSpace')}</span>{t('clipTriage.kbdPlay')}</span>
-              {tab === 'pending' && <span><span className="triage-kbd">1–6</span>{t('clipTriage.kbdDiver')}</span>}
-              {!editingRecent && <span><span className="triage-kbd">X</span>{t('clipTriage.reject')}</span>}
-              {tab === 'pending' && <span><span className="triage-kbd">S</span>{t('clipTriage.skip')}</span>}
-              <span><span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>{keepButtonLabel}</span>
-              {!editingRecent && <span><span className="triage-kbd">Z</span>{t('clipTriage.undo')}</span>}
+              <span><span className="triage-kbd">⇧</span>{t('clipTriage.kbdWholeClip')}</span>
+              {!editingRecent && <span><span className="triage-kbd">{COMMAND_KEY}⌫</span>{t('clipTriage.reject')}</span>}
+              {!editingRecent && <span><span className="triage-kbd">{COMMAND_KEY}Z</span>{t('clipTriage.undo')}</span>}
             </div>
           </section>
 

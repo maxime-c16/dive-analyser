@@ -70,6 +70,29 @@ class SessionDetectionJob(Base):
     proposal_count = Column(Integer, nullable=True)
 
 
+class ClipTriageEvent(Base):
+    """One reviewer action in the triage screen, kept to study how clips really get triaged."""
+    __tablename__ = "clip_triage_events"
+    __table_args__ = (
+        UniqueConstraint("client_session", "seq", name="uq_clip_triage_events_client_seq"),
+        Index("ix_clip_triage_events_user_time", "user_id", "occurred_at"),
+        Index("ix_clip_triage_events_session_time", "session_id", "occurred_at"),
+        {"info": _MIGRATION_ONLY},
+    )
+
+    # SQLite only autoincrements INTEGER primary keys (tests); Postgres keeps BIGSERIAL.
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False)
+    client_session = Column(String(36), nullable=False)
+    seq = Column(Integer, nullable=False)
+    event = Column(String(32), nullable=False)
+    candidate_id = Column(Integer, nullable=True)
+    session_id = Column(Integer, nullable=True)
+    data = Column(JSON, nullable=True)
+    occurred_at = Column(DateTime, nullable=False)
+    received_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class SessionClipCandidate(Base):
     __tablename__ = "session_clip_candidates"
     __table_args__ = (

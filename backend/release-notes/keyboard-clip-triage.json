@@ -1,0 +1,8 @@
+{
+  "id": "keyboard-clip-triage",
+  "date": "2026-12-01",
+  "title": "Faster clip triage: keyboard flow and turn-based diver suggestions",
+  "body": "The diver whose turn it probably is now comes first, so one Enter assigns most clips. On desktop, type a few letters of any name to find it. In Dive details, Enter repeats the diver's last code and board, and one key sets the height or rating. Review loops one second around the entry; hold Shift to see the whole clip.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

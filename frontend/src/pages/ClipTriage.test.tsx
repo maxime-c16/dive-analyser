@@ -5,6 +5,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import '../i18n'
 import ClipTriage from './ClipTriage'
 import * as triageApi from '../services/clipTriageApi'
+import { triageTelemetry } from '../services/triageTelemetry'
 import type { ClipCandidate, ClipTriageSummary, TriageDiver } from '../services/clipTriageApi'
 
 vi.mock('../navigation/mobileShellActions', () => ({
@@ -85,6 +86,15 @@ function makeCandidate(id: number, start_s: number, overrides: Partial<ClipCandi
   }
 }
 
+/** The player scrubber spans the active clip, so its start identifies which clip is on screen. */
+function clipScrubber() {
+  return screen.getByRole('slider', { name: /./ })
+}
+
+async function expectActiveClip(startS: number) {
+  await waitFor(() => expect(clipScrubber()).toHaveAttribute('min', String(startS)))
+}
+
 describe('ClipTriage fast workflow', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -126,11 +136,11 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
 
     // Reject starts (held in flight); immediately clicking Undo must wait for reject to finish first!
     await user.click(screen.getByRole('button', { name: /Rejeter|Reject/i }))
-    expect(await screen.findByText(/04:00–04:12/)).toBeInTheDocument()
+    await expectActiveClip(240)
     await user.click(screen.getByRole('button', { name: /Annuler|Undo/i }))
     expect(order).toEqual(['reject-start'])
 
@@ -138,12 +148,12 @@ describe('ClipTriage fast workflow', () => {
     await waitFor(() => {
       expect(order).toEqual(['reject-start', 'reject-end', 'patch-10-pending'])
     })
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
 
     // Turn on 1-tap express mode -> single click on Léo keeps without fabricating 3m height or trimmed bounds!
     await user.click(screen.getByRole('button', { name: /1-tap/i }))
     await user.click(screen.getByRole('button', { name: /Léo/i }))
-    expect(await screen.findByText(/04:00–04:12/)).toBeInTheDocument()
+    await expectActiveClip(240)
     const keepCall = patchSpy.mock.calls.find((c) => c[0] === 10 && c[1].triage_status === 'kept')
     expect(keepCall).toBeTruthy()
     expect(keepCall?.[1].diver_id).toBe(2)
@@ -260,7 +270,7 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
     // Pending refill MUST use keyset cursor (never drifting offset or capped exclude_ids!)
     await waitFor(() => {
       expect(listSpy).toHaveBeenCalledWith(
@@ -286,13 +296,13 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
     await user.click(screen.getByRole('button', { name: /1-tap/i }))
     await user.click(screen.getByRole('button', { name: /Maxime/i }))
 
     // Rolls back to clip #10, shows alert, and clears stale Undo toast
     expect(await screen.findByRole('alert')).toBeInTheDocument()
-    expect(screen.getByText(/02:00–02:12/)).toBeInTheDocument()
+    expect(clipScrubber()).toHaveAttribute('min', '120')
     expect(screen.queryByRole('button', { name: /Annuler|Undo/i })).not.toBeInTheDocument()
   })
 
@@ -364,7 +374,7 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/00:30–00:42/)).toBeInTheDocument()
+    await expectActiveClip(30)
     expect(listSpy).toHaveBeenCalledTimes(1)
 
     await user.click(screen.getByRole('button', { name: 'Ignore' }))
@@ -393,10 +403,10 @@ describe('ClipTriage fast workflow', () => {
 
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
     await user.click(screen.getByRole('button', { name: 'Ignore' }))
     expect(await screen.findByRole('alert')).toBeInTheDocument()
-    expect(screen.getByText(/02:00–02:12/)).toBeInTheDocument()
+    expect(clipScrubber()).toHaveAttribute('min', '120')
     await user.click(screen.getByRole('button', { name: 'Ignore' }))
     expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true')
     await act(async () => confirmIgnore({ ...pending, skipped_at: '2026-11-25T18:10:00Z' }))
@@ -447,7 +457,7 @@ describe('ClipTriage fast workflow', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
     await user.click(screen.getByRole('button', { name: /Rejeter|Reject/i }))
     expect(await screen.findByRole('button', { name: /Annuler|Undo/i })).toBeInTheDocument()
 
@@ -638,7 +648,7 @@ describe('ClipTriage fast workflow', () => {
     )
 
     // Pending loads 1 clip and triggers auto-refill (still in flight). Switch to Incomplete!
-    expect(await screen.findByText(/01:00–01:12/)).toBeInTheDocument()
+    await expectActiveClip(60)
     await user.click(screen.getAllByRole('tab')[1])
 
     await waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('min', '120'))
@@ -665,7 +675,7 @@ describe('ClipTriage fast workflow', () => {
     resolveRestore(makeCandidate(300, 480, { triage_status: 'pending' }))
     await waitFor(() => {
       expect(screen.getByRole('slider')).toHaveAttribute('min', '120')
-      expect(screen.queryByText(/08:00–08:12/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('slider')?.getAttribute('min')).not.toBe('480')
     })
   })
 
@@ -985,7 +995,7 @@ describe('ClipTriage fast workflow', () => {
         <ClipTriage />
       </MemoryRouter>,
     )
-    expect(await screen.findByText(/02:00–02:12/)).toBeInTheDocument()
+    await expectActiveClip(120)
     const video = container.querySelector('video') as HTMLVideoElement
     expect(video.getAttribute('src')).toBe('/api/v1/clip-triage/candidates/10/preview?w=120000-132000-v1')
 
@@ -999,5 +1009,175 @@ describe('ClipTriage fast workflow', () => {
 
     // The next clip has no preview yet: nothing to prefetch, and it would play the original.
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+  it('loops desktop assignment ±1s around the detection and shows the whole clip while trimming', async () => {
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128 })], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(127)
+    expect(clipScrubber()).toHaveAttribute('max', '129')
+    expect(screen.queryByRole('button', { name: /Start 1 s earlier|earlier/i })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Rogner|Trim/i }))
+    expect(clipScrubber()).toHaveAttribute('min', '120')
+    expect(clipScrubber()).toHaveAttribute('max', '132')
+  })
+
+  it('assigns a typed diver name with Enter, so letters never reject or skip', async () => {
+    const roster: TriageDiver[] = [
+      ...sampleDivers,
+      { id: 3, display_name: 'Samuel Xavier', is_own: false, has_account: false, suggested: true },
+    ]
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120), makeCandidate(11, 240)], has_more: false, next_offset: null, divers: roster,
+    })
+    vi.spyOn(triageApi, 'listClipTriageDivers').mockResolvedValue({ items: [], total: 0, has_more: false, next_offset: null })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+      ...makeCandidate(id, id === 10 ? 120 : 240),
+      triage_status: (patch.triage_status ?? 'pending') as ClipCandidate['triage_status'],
+      diver_id: patch.diver_id ?? null,
+    }))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+
+    // "sx": S and X are names now, not skip and reject; initials find Samuel Xavier.
+    await user.keyboard('sx')
+    expect(screen.getByText('sx')).toHaveClass('triage-typeahead-query')
+    expect(screen.getByRole('button', { name: 'Samuel Xavier' })).toHaveAttribute('data-highlighted', 'true')
+    expect(patchSpy).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Samuel Xavier' })).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('{Enter}')
+    await expectActiveClip(240)
+    expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ triage_status: 'kept', diver_id: 3 }))
+
+    // Typos are forgiven; a number picks among the matches; the command key rejects.
+    await user.keyboard('lo{Escape}')
+    expect(screen.queryByText('lo')).not.toBeInTheDocument()
+    await user.keyboard('mxa1')
+    expect(screen.getByRole('button', { name: 'Maxime' })).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('{Meta>}{Backspace}{/Meta}')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(11, expect.objectContaining({ triage_status: 'rejected' })))
+  })
+
+  it('fills dive details from the keyboard, one empty step at a time', async () => {
+    let candidate = makeCandidate(10, 120, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch }
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    const code = await screen.findByRole('combobox', { name: 'Dive code' })
+    await waitFor(() => expect(code).toHaveFocus())
+    await user.keyboard('103b')
+    expect(code).not.toHaveFocus()
+    await user.keyboard('3')
+    expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
+    await user.keyboard('5')
+    expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
+    await user.keyboard('g')
+    expect(screen.getByRole('button', { name: 'G' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Backspace reopens the last filled step.
+    await user.keyboard('{Backspace}m')
+    expect(screen.getByRole('button', { name: 'M' })).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      dive_code: '103B', height: '3m', platform_type: 'springboard', performance: 'M', confirm_publish: true,
+    })))
+  })
+  it('suggests whose turn it is from the session rotation and assigns it with Enter', async () => {
+    const ines: TriageDiver = { id: 3, display_name: 'Inès', is_own: false, has_account: false, suggested: true }
+    const turns = [[1, 0], [2, 20], [3, 40], [1, 60], [2, 80]]
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [
+        makeCandidate(10, 120, { rotation_key: 's118', rotation_t: 100 }),
+        makeCandidate(11, 240, { rotation_key: 's118', rotation_t: 120 }),
+      ],
+      has_more: false,
+      next_offset: null,
+      divers: [...sampleDivers, ines],
+      rotation: turns.map(([diver, t], index) => ({ id: 500 + index, key: 's118', t, diver_ids: [diver] })),
+    })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+      ...makeCandidate(id, id === 10 ? 120 : 240),
+      triage_status: (patch.triage_status ?? 'pending') as ClipCandidate['triage_status'],
+      diver_id: patch.diver_id ?? null,
+    }))
+    const track = vi.spyOn(triageTelemetry, 'track')
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+    expect(track).toHaveBeenCalledWith('clip_shown', expect.objectContaining({
+      candidate_id: 10, data: expect.objectContaining({ tab: 'pending', suggested: [3, 1, 2] }),
+    }))
+
+    const chips = within(screen.getByRole('group', { name: /Plongeur|Diver/i }))
+    expect(chips.getAllByRole('button')[0]).toHaveTextContent('Inès')
+    expect(chips.getByRole('button', { name: 'Inès' })).toHaveAttribute('data-highlighted', 'true')
+    await user.keyboard('{Enter}{Enter}')
+    await expectActiveClip(240)
+    expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ triage_status: 'kept', diver_id: 3 }))
+    expect(track).toHaveBeenCalledWith('decision', expect.objectContaining({
+      candidate_id: 10,
+      data: expect.objectContaining({ action: 'assign', input: 'key:Enter', diver_id: 3, suggested_rank: 0, chip_rank: 0 }),
+    }))
+
+    // The dive just assigned counts at once: Maxime is next.
+    expect(chips.getByRole('button', { name: 'Maxime' })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  it('offers the diver\'s last code and board, so Enter fills each step', async () => {
+    let candidate = makeCandidate(10, 120, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
+    const earlier = makeCandidate(9, 60, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '203C', height: '3m', platform_type: 'springboard',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async () => ({
+      items: [candidate, earlier], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (_, patch) => {
+      candidate = { ...candidate, ...patch }
+      return candidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    const code = await screen.findByRole('combobox', { name: 'Dive code' })
+    await waitFor(() => expect(code).toHaveFocus())
+    expect(screen.getByRole('button', { name: '203C' })).toHaveAttribute('data-highlighted', 'true')
+    await user.keyboard('{Enter}')
+    expect(code).toHaveValue('203C')
+    expect(code).not.toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('combobox', { name: 'Apparatus and height' })).toHaveValue('springboard:3m')
+    await user.keyboard('b{Enter}')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
+      dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'B', confirm_publish: true,
+    })))
+  })
+
+  it('shows the whole clip while Shift is held alone', async () => {
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128 })], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(127)
+
+    // A capital letter does not peek.
+    await user.keyboard('{Shift>}M{/Shift}')
+    expect(clipScrubber()).toHaveAttribute('min', '127')
+    await user.keyboard('{Escape}{Shift>}')
+    await waitFor(() => expect(clipScrubber()).toHaveAttribute('min', '120'))
+    await user.keyboard('{/Shift}')
+    expect(clipScrubber()).toHaveAttribute('min', '127')
   })
 })
