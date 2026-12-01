@@ -338,7 +338,7 @@ describe('ClipTriage fast workflow', () => {
     )
 
     // Loaded directly even though page 1 list was empty!
-    expect(await screen.findByRole('heading', { name: 'Maxime' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Change diver (Maxime)' })).toBeInTheDocument()
     expect(screen.getByRole('slider')).toHaveAttribute('min', '300')
 
     // Click Publish -> then Undo -> MUST send confirm_publish: false to revoke publish confirmation!
