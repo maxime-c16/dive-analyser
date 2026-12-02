@@ -525,12 +525,28 @@ def act(
                 room.playlist = playlist(db, room, user, payload.source, payload.code)
             else:
                 # Recheck public visibility and media at start, never trust the lobby snapshot.
-                for dive in room.playlist:
-                    row = db.get(Dive, dive["id"])
-                    if row is None or row.club_members_only or not is_club_visible(db, row):
-                        raise HTTPException(409, "Playlist visibility changed")
-                if not room.playlist:
+                # Bulk-check the playlist IDs in fixed-size batches: one SQL
+                # statement per batch instead of one visibility query per entry.
+                playlist_ids = [dive["id"] for dive in room.playlist]
+                if not playlist_ids:
                     raise HTTPException(422, "No playable public dives")
+                visible_ids: set[int] = set()
+                for i in range(0, len(playlist_ids), 50):
+                    chunk = playlist_ids[i : i + 50]
+                    if not chunk:
+                        continue
+                    visible_ids.update(
+                        r[0]
+                        for r in db.query(Dive.id)
+                        .filter(
+                            Dive.id.in_(chunk),
+                            Dive.club_members_only.is_(False),
+                            club_visible_clause(),
+                        )
+                        .all()
+                    )
+                if len(visible_ids) != len(set(playlist_ids)):
+                    raise HTTPException(409, "Playlist visibility changed")
                 db.add(JudgeRoomResult(id=room.game_id, code=room.code, mode=room.mode))
                 db.commit()
                 room.assign_mole()

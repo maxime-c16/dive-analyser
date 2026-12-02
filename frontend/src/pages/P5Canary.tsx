@@ -100,14 +100,26 @@ function P5Canary() {
       if (me.ok) {
         const body = await me.json();
         setUser({ email: body.email });
-        const list = await fetch("/api/v1/media/playback/canary/revisions", {
-          credentials: "same-origin",
-        });
-        if (list.ok) {
+        const all: CanaryRevision[] = [];
+        let after = 0;
+        for (let page = 0; page < 50; page += 1) {
+          const list = await fetch(
+            `/api/v1/media/playback/canary/revisions?after=${after}&limit=200`,
+            {
+              credentials: "same-origin",
+            },
+          );
+          if (!list.ok) {
+            setRevisions([]);
+            break;
+          }
           const data = await list.json();
-          setRevisions(data.revisions ?? []);
-        } else {
-          setRevisions([]);
+          all.push(...(data.revisions ?? []));
+          if (data.next_after == null) {
+            setRevisions(all);
+            break;
+          }
+          after = data.next_after;
         }
       } else {
         setUser(null);

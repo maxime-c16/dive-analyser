@@ -49,7 +49,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select, text, union_all
 from sqlalchemy.orm import Session
@@ -287,25 +287,34 @@ def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict
 def list_canary_revisions(
     db: Session = Depends(get_db),
     user: AppUser = Depends(get_current_user),
+    after: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
 ):
-    """Bounded listing: media revisions the current user may access.
+    """Paged canary listing: media revisions the current user may access.
 
     Privacy-safe: ids, source availability booleans and coarse ids only.
     ``b2_ready`` reports a single verified PROD B2 location (the P5 cohort
     rule); ``legacy_available`` reports whether an authorized legacy
     source resolves — used by the P6 default-playback cohort to record the
     per-revision source decision without exposing storage identities.
+
+    Explicit continuation: order is ``id DESC``; pass ``next_after`` as
+    ``after`` to fetch the next page. ``next_after`` null means complete.
+    Auth + storage run in fixed-size batches per page so no statement grows
+    with the catalog (see docs/AGENT_ENGINEERING.md).
     """
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
-    revisions = db.query(MediaRevision).order_by(MediaRevision.id.desc()).all()
+    page_query = db.query(MediaRevision).order_by(MediaRevision.id.desc())
+    if after:
+        page_query = page_query.filter(MediaRevision.id < after)
+    page = page_query.limit(limit + 1).all()
+    revisions = page[:limit]
+    next_after = revisions[-1].id if len(page) > limit else None
     # Auth + storage in fixed-size batches so no statement grows with the
-    # catalog (see docs/AGENT_ENGINEERING.md): Dive/OWNER/opt-out/cache loads
-    # and B2 probes run per 50-key batch, then in-memory checks. Query count
-    # grows as O(revisions / batch), not O(revisions); retained rows and the
-    # response still cover the full canary set (diagnostic cohort, no silent
-    # truncation). Filesystem existence probes stay per allowed revision
-    # (local IO, not SQL).
+    # catalog (see docs/AGENT_ENGINEERING.md). Each page retains at most
+    # ``limit`` rows; callers follow ``next_after`` for the complete set.
+    # Filesystem existence probes stay per allowed revision (local IO, not SQL).
     video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))
     dives_by_uuid: dict[str, Dive] = {}
     for chunk in _canary_chunks(video_uuids, _CANARY_SQL_BATCH):
@@ -339,7 +348,7 @@ def list_canary_revisions(
                 "legacy_available": legacy_available,
             }
         )
-    return {"revisions": out}
+    return {"revisions": out, "next_after": next_after}
 
 
 def _deny(db: Session, user_id: int, revision_id: int | None, reason: str):
