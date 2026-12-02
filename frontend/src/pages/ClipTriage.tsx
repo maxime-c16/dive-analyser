@@ -44,6 +44,7 @@ import {
   type CandidatePatch,
   type ClipCandidate,
   type ClipApparatus,
+  type ClipModifier,
   type ClipTriageSessionSummary,
   type ClipTriageSummary,
   type TriageDiver,
@@ -51,10 +52,12 @@ import {
 import { performanceLabel } from '../utils/attemptPresentation'
 import { performanceScore10 } from '../utils/performanceScoring'
 import { scoreNumber } from '../components/evaluation/scoreFormatting'
+import { queueProgress } from './clipTriageProgress'
 import './ClipTriage.css'
 
 const HEIGHTS = ['1m', '3m', '5m', '7.5m', '10m'] as const
 const APPARATUSES = ['springboard', 'platform'] as const
+const TRIAGE_MODIFIERS: readonly ClipModifier[] = ['DB', 'HU', 'SD']
 const MAX_ASSIGNED_DIVERS = 8
 const LETTERS = ['F', 'B', 'M', 'G', 'P'] as const
 const SPEEDS = [1, 0.5, 1.5] as const
@@ -64,10 +67,17 @@ const VIDEO_STALL_MS = 4500
 const MAX_CLIP_SPAN_S = 60
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
 const PEEK_DELAY_MS = 180
-/** Keyboard heights: 1 and 3 are boards; 5, 7 and 0 (10 m) are platforms. Platform 1/3 m stay in the menu. */
+/** Keyboard heights: 1 and 3 are boards; 5, 7 and 0 (10 m) are platforms. Prefix P selects any platform height (P+1, P+3, P+5, P+7, P+0). */
 const APPARATUS_KEYS: Record<string, { platform_type: ClipApparatus; height: string }> = {
   1: { platform_type: 'springboard', height: '1m' },
   3: { platform_type: 'springboard', height: '3m' },
+  5: { platform_type: 'platform', height: '5m' },
+  7: { platform_type: 'platform', height: '7.5m' },
+  0: { platform_type: 'platform', height: '10m' },
+}
+const PLATFORM_KEYS: Record<string, { platform_type: ClipApparatus; height: string }> = {
+  1: { platform_type: 'platform', height: '1m' },
+  3: { platform_type: 'platform', height: '3m' },
   5: { platform_type: 'platform', height: '5m' },
   7: { platform_type: 'platform', height: '7.5m' },
   0: { platform_type: 'platform', height: '10m' },
@@ -106,6 +116,7 @@ type UndoEntry = {
   previousTab: TabKey
   visibleTab?: TabKey
   originGen: number
+  wasIncompleteDraft?: boolean
 }
 
 type Draft = {
@@ -117,6 +128,7 @@ type Draft = {
   platform_type: ClipApparatus | null
   firstRating: string | null
   secondRating: string | null
+  modifiers: ClipModifier[]
   notes: string
   visibility: 'private' | 'public'
   trimmed_start_s: number
@@ -140,7 +152,8 @@ function playbackWindow(
 }
 
 function draftFromCandidate(c: ClipCandidate): Draft {
-  const phased = Boolean(c.phase1_performance && c.phase2_performance)
+  const synchro = c.sync_partner_id != null
+  const phased = !synchro && Boolean(c.phase1_performance && c.phase2_performance)
   return {
     diver_id: c.diver_id,
     other_diver_ids: c.sync_partner_id != null ? [c.sync_partner_id] : [],
@@ -148,8 +161,10 @@ function draftFromCandidate(c: ClipCandidate): Draft {
     dive_code: c.dive_code ?? '',
     height: c.height ?? '',
     platform_type: c.platform_type ?? (c.height ? (c.height === '1m' || c.height === '3m' ? 'springboard' : 'platform') : null),
+    // Synchro: one letter per diver (primary, then partner). Solo: one letter or two phases.
     firstRating: (phased ? c.phase1_performance : c.performance) ?? null,
-    secondRating: phased ? c.phase2_performance : null,
+    secondRating: (synchro ? c.partner_performance : phased ? c.phase2_performance : null) ?? null,
+    modifiers: TRIAGE_MODIFIERS.filter((code) => c.modifiers?.includes(code)),
     notes: c.notes ?? '',
     visibility: c.visibility ?? 'private',
     trimmed_start_s: c.effective_start_s,
@@ -157,11 +172,27 @@ function draftFromCandidate(c: ClipCandidate): Draft {
   }
 }
 
-function ratingChanges(first: string | null, second: string | null): CandidatePatch {
+function ratingChanges(
+  first: string | null,
+  second: string | null,
+  synchro = false,
+  before?: { first: string | null; second: string | null },
+): CandidatePatch {
+  // A synchro partner's letter never enters the primary diver's score
+  // (docs/SCORING.md); send only the letter that changed so a partner edit
+  // never touches the primary diver's own rating or phases.
+  if (synchro) {
+    const patch: CandidatePatch = {}
+    if (!before || first !== before.first) patch.performance = first
+    if (!before || second !== before.second) patch.partner_performance = second
+    return patch
+  }
   return second
     ? { phase1_performance: first, phase2_performance: second }
     : { performance: first, phase1_performance: null, phase2_performance: null }
 }
+
+const isSynchroDraft = (draft: Draft) => draft.assignment_mode === 'synchro' && draft.other_diver_ids.length > 0
 
 function detailChanges(draft: Draft, code: string, original?: ClipCandidate): CandidatePatch {
   const patch: CandidatePatch = {}
@@ -172,11 +203,18 @@ function detailChanges(draft: Draft, code: string, original?: ClipCandidate): Ca
   }
   const notes = draft.notes.trim() || null
   if (!original || notes !== original.notes) patch.notes = notes
-  const originalPair = original?.phase1_performance && original.phase2_performance
-  const originalFirst = originalPair ? original.phase1_performance : original?.performance ?? null
-  const originalSecond = originalPair ? original.phase2_performance : null
-  if (!original || draft.firstRating !== originalFirst || draft.secondRating !== originalSecond) {
-    Object.assign(patch, ratingChanges(draft.firstRating, draft.secondRating))
+  const synchro = isSynchroDraft(draft)
+  const originalDraft = original ? draftFromCandidate(original) : null
+  if (!originalDraft || draft.firstRating !== originalDraft.firstRating || draft.secondRating !== originalDraft.secondRating) {
+    Object.assign(patch, ratingChanges(draft.firstRating, draft.secondRating, synchro, originalDraft
+      ? { first: originalDraft.firstRating, second: originalDraft.secondRating }
+      : undefined))
+  }
+  const originalMods = original?.modifiers ?? []
+  const modsChanged = draft.modifiers.length !== originalMods.length
+    || draft.modifiers.some((code, index) => code !== originalMods[index])
+  if (modsChanged) {
+    patch.modifiers = draft.modifiers
   }
   return patch
 }
@@ -294,6 +332,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const [summary, setSummary] = useState<ClipTriageSummary | null>(null)
   const [sessionsList, setSessionsList] = useState<ClipTriageSessionSummary[]>([])
+  /** Every summary refresh also refreshes per-session counts (the session progress bar reads them). */
+  const applySummary = useCallback((sum: ClipTriageSummary) => {
+    setSummary(sum)
+    setSessionsList((prev) => {
+      if (prev.length <= sum.sessions.length) return sum.sessions
+      const byId = new Map(sum.sessions.map((s) => [s.session_id, s]))
+      return [...sum.sessions, ...prev.filter((s) => !byId.has(s.session_id))]
+    })
+  }, [])
   const [sessionsHasMore, setSessionsHasMore] = useState(false)
   const [sessionsNextOffset, setSessionsNextOffset] = useState<number | null>(null)
   const [loadingMoreSessions, setLoadingMoreSessions] = useState(false)
@@ -337,7 +384,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [showDiverFilter, setShowDiverFilter] = useState(false)
   const [filterDiver, setFilterDiver] = useState<TriageDiver | null>(null)
   const isMobile = useIsMobileTriage()
-  const [triagedThisSession, setTriagedThisSession] = useState(0)
+  const [triagedByTab, setTriagedByTab] = useState<{ pending: number; incomplete: number }>({ pending: 0, incomplete: 0 })
+  const [deferredDraftsInPass, setDeferredDraftsInPass] = useState(0)
+  // Exact queue size for the loaded scope, and how many clips were already done then.
+  const [scopeTotal, setScopeTotal] = useState<{ tab: string; value: number; doneBase: number } | null>(null)
+  const triagedRef = useRef(triagedByTab)
+  triagedRef.current = triagedByTab
+  const [platformPrefix, setPlatformPrefix] = useState(false)
   const [flash, setFlash] = useState<{ tone: 'kept' | 'rejected' | 'skipped'; label: string } | null>(null)
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null)
   const [pendingQueueActions, setPendingQueueActions] = useState(0)
@@ -594,13 +647,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           }
         }
       }
-      setSummary(sum)
-      setSessionsList((prev) => {
-        if (prev.length <= sum.sessions.length) return sum.sessions
-        const byId = new Map(sum.sessions.map((s) => [s.session_id, s]))
-        const extra = prev.filter((s) => !byId.has(s.session_id))
-        return [...sum.sessions, ...extra]
-      })
+      applySummary(sum)
+      const doneBase = tab === 'pending' ? triagedRef.current.pending : tab === 'incomplete' ? triagedRef.current.incomplete : 0
+      setScopeTotal(!editingRecent && typeof list.total === 'number' ? { tab, value: list.total, doneBase } : null)
       setSessionsHasMore(Boolean(sum.sessions_has_more))
       setSessionsNextOffset(sum.sessions_next_offset ?? null)
       setItems(nextItems)
@@ -1000,13 +1049,21 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [])
   const codeClean = (draft?.dive_code ?? '').trim().toUpperCase()
   const codeValid = CODE_RE.test(codeClean)
+  const isSynchro = Boolean(draft?.assignment_mode === 'synchro' && draft.other_diver_ids.length > 0)
   const ratingSlot = ratingSlotOverride ?? (draft?.firstRating ? 2 : 1)
   const canAssign = draft?.diver_id != null && (draft.assignment_mode === 'solo' || draft.other_diver_ids.length > 0)
-  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && draft.firstRating)
+  // A synchro pair published before per-diver ratings keeps its single
+  // letter for unrelated corrections; changing it needs both divers' letters.
+  const legacySynchroRating = Boolean(isSynchro && active?.dive_id != null && !active.partner_performance
+    && draft?.firstRating && draft.firstRating === active.performance && !draft.secondRating)
+  const hasRequiredRating = isSynchro
+    ? Boolean(draft?.firstRating && (draft?.secondRating || legacySynchroRating))
+    : Boolean(draft?.firstRating)
+  const isCompleteDraft = Boolean(draft?.diver_id && codeValid && draft.height && draft.platform_type && hasRequiredRating)
   const detailStep: DetailStep | null = !editingDetails || !draft ? null
     : !codeValid ? 'code'
       : !(draft.height && draft.platform_type) ? 'apparatus'
-        : draft.firstRating ? 'done' : 'rating'
+        : hasRequiredRating ? 'done' : 'rating'
   const detailStepRef = useRef(detailStep)
   detailStepRef.current = detailStep
   // Divers repeat a dive and stay on one board, so Enter offers this diver's last code and height.
@@ -1056,9 +1113,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const refreshSummary = useCallback(() => {
     void getClipTriageSummary().then((s) => {
-      if (mountedRef.current) setSummary(s)
+      if (mountedRef.current) applySummary(s)
     }).catch(() => {})
-  }, [])
+  }, [applySummary])
 
   const closeRecentEdit = useCallback(() => {
     setSearch((previous) => {
@@ -1140,7 +1197,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (rotationEntry) setRotation((previous) => new Map(previous).set(rotationEntry.id, rotationEntry))
       hapticPulse(14)
       triggerFlash('kept', t('clipTriage.flashKept', { diver: diverName }))
-      setTriagedThisSession((n) => n + 1)
+      setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
       setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
       setActiveId(nextActiveId)
     }
@@ -1152,6 +1209,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           : t('clipTriage.undoKeptDraft', { diver: diverName }),
         previousTab: tab,
         originGen: opGen,
+        wasIncompleteDraft: !pending && !complete,
       }
       : null
     setQueueActionPending(snapshot.id, true)
@@ -1180,6 +1238,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       })
       if (!mountedRef.current) return
       refreshSummary()
+      if (!pending && draft.height && draft.platform_type) {
+        const remembered: Apparatus = { platform_type: draft.platform_type, height: draft.height }
+        setApparatusMemory((previous) => ({
+          last: remembered,
+          byDiver: { ...previous.byDiver, [diverId]: remembered },
+        }))
+      }
       if (!pending && codeValid) {
         const diverIds = [diverId, ...draft.other_diver_ids]
         setRecents((previous) => ({
@@ -1200,6 +1265,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         }
       } else {
         // Incomplete drafts remain in storage and can be reopened after this pass.
+        setTriagedByTab((prev) => ({ ...prev, incomplete: prev.incomplete + 1 }))
+        if (!complete) setDeferredDraftsInPass((n) => n + 1)
         setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
         if (activeIdRef.current === snapshot.id) {
           setSaveState('saved')
@@ -1212,7 +1279,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (optimistic) {
         setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
         setActiveId(snapshot.id)
-        setTriagedThisSession((n) => Math.max(0, n - 1))
+        setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
         forgetRotation(snapshot.id)
       }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
@@ -1274,8 +1341,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     if (!current || (slot === 2 && !current.firstRating)) return
     const first = slot === 1 ? letter : current.firstRating
     const second = first ? (slot === 2 ? letter : current.secondRating) : null
-    logTriage('detail_field', { field: slot === 1 && !second ? 'rating' : `phase${slot}`, value: letter })
-    updateDraft({ firstRating: first, secondRating: second }, ratingChanges(first, second))
+    const synchro = isSynchroDraft(current)
+    logTriage('detail_field', { field: synchro ? `diver${slot}` : slot === 1 && !second ? 'rating' : `phase${slot}`, value: letter })
+    updateDraft(
+      { firstRating: first, secondRating: second },
+      ratingChanges(first, second, synchro, { first: current.firstRating, second: current.secondRating }),
+    )
     setRatingSlotOverride(null)
   }, [updateDraft, logTriage])
 
@@ -1285,8 +1356,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const step = detailStepRef.current
     if (!current || !step || step === 'code') return
     if (step === 'apparatus') codeInputRef.current?.focus()
-    else if (step === 'rating') applyApparatus(null)
-    else applyRating(current.secondRating ? 2 : 1, null)
+    // Synchro waits on the partner's letter in this step: clear diver 1 first.
+    else if (step === 'rating') {
+      if (current.firstRating) applyRating(1, null)
+      else applyApparatus(null)
+    } else applyRating(current.secondRating ? 2 : 1, null)
   }, [applyApparatus, applyRating])
 
   const commitReject = useCallback(async () => {
@@ -1301,10 +1375,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const remaining = itemsRef.current.filter((it) => it.id !== snapshot.id)
     const nextActiveId = remaining[0]?.id ?? null
 
+    const rejectTab: 'pending' | 'incomplete' = tab === 'incomplete' ? 'incomplete' : 'pending'
     setQueueActionPending(snapshot.id, true)
     hapticPulse(10)
     triggerFlash('rejected', t('clipTriage.flashRejected'))
-    setTriagedThisSession((n) => n + 1)
+    setTriagedByTab((prev) => ({ ...prev, [rejectTab]: prev[rejectTab] + 1 }))
     setItems(remaining)
     setActiveId(nextActiveId)
     setUndo({
@@ -1323,7 +1398,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (!mountedRef.current || opGen !== generation.current) return
       setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
       setActiveId(snapshot.id)
-      setTriagedThisSession((n) => Math.max(0, n - 1))
+      setTriagedByTab((prev) => ({ ...prev, [rejectTab]: Math.max(0, prev[rejectTab] - 1) }))
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setError(t('clipTriage.saveError'))
     } finally {
@@ -1342,7 +1417,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const remaining = itemsRef.current.filter((item) => item.id !== snapshot.id)
     setItems(remaining)
     setActiveId(remaining[0]?.id ?? null)
-    setTriagedThisSession((count) => count + 1)
+    setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
     setUndo({ candidate: snapshot, label: t('clipTriage.flashSkipped'), previousTab: tab, originGen: opGen })
     try {
       await enqueueCandidateOp(snapshot.id, () => patchClipCandidate(snapshot.id, { skip: true }))
@@ -1351,7 +1426,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (!mountedRef.current || opGen !== generation.current) return
       setItems((items) => [snapshot, ...items.filter((item) => item.id !== snapshot.id)])
       setActiveId(snapshot.id)
-      setTriagedThisSession((count) => Math.max(0, count - 1))
+      setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
       setUndoEntry((entry) => (entry?.candidate.id === snapshot.id ? null : entry))
       setError(t('clipTriage.saveError'))
     } finally {
@@ -1394,7 +1469,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           return next
         }, { replace: true })
       }
-      setTriagedThisSession((n) => Math.max(0, n - 1))
+      if (entry.previousTab === 'pending' || entry.previousTab === 'incomplete') {
+        const undoTab = entry.previousTab
+        setTriagedByTab((prev) => ({ ...prev, [undoTab]: Math.max(0, prev[undoTab] - 1) }))
+      }
+      if (entry.wasIncompleteDraft) {
+        setDeferredDraftsInPass((n) => Math.max(0, n - 1))
+      }
       refreshSummary()
     } catch {
       if (mountedRef.current && entry.originGen === generation.current) setError(t('clipTriage.saveError'))
@@ -1552,6 +1633,20 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
       const step = detailStepRef.current
       const letter = e.key.toUpperCase()
+      if (step === 'apparatus' && platformPrefix) {
+        if (digit != null && PLATFORM_KEYS[digit]) {
+          e.preventDefault()
+          setPlatformPrefix(false)
+          applyApparatus(PLATFORM_KEYS[digit])
+          return
+        }
+        if (letter === 'P' || e.key === 'Escape' || e.key === 'Backspace') {
+          e.preventDefault()
+          setPlatformPrefix(false)
+          return
+        }
+        setPlatformPrefix(false)
+      }
       if (!editingRecent && letter === 'X') {
         e.preventDefault()
         void commitReject()
@@ -1569,6 +1664,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         e.preventDefault()
         codeInputRef.current?.focus()
         applyCode((draftRef.current?.dive_code ?? '') + (digit ?? letter))
+      } else if (step === 'apparatus' && letter === 'P') {
+        e.preventDefault()
+        setPlatformPrefix(true)
       } else if (step === 'apparatus' && digit != null && APPARATUS_KEYS[digit]) {
         e.preventDefault()
         applyApparatus(APPARATUS_KEYS[digit])
@@ -1601,6 +1699,24 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       window.clearTimeout(peekTimer.current)
     }
   }, [])
+
+  useEffect(() => {
+    setPlatformPrefix(false)
+  }, [activeCandidateId, detailStep, tab])
+
+  useEffect(() => {
+    setTriagedByTab({ pending: 0, incomplete: 0 })
+    setDeferredDraftsInPass(0)
+  }, [sessionFilter])
+
+  useEffect(() => {
+    setDeferredDraftsInPass(0)
+  }, [diverFilter, tab])
+
+  useEffect(() => {
+    // Another diver's queue starts its own pass.
+    setTriagedByTab((prev) => (prev.incomplete ? { ...prev, incomplete: 0 } : prev))
+  }, [diverFilter])
 
   useEffect(() => {
     if (!editingDetails || isMobile || detailStepRef.current !== 'code') return
@@ -1669,12 +1785,26 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }, { replace: true })
   }
 
-  const previewScore = draft?.firstRating
+  // Two divers' letters are never blended into one score; each shows on its own slot.
+  const previewScore = draft?.firstRating && !isSynchro
     ? performanceScore10(draft.firstRating, draft.firstRating, draft.secondRating)
     : null
 
-  const totalWork = (summary?.pending_count ?? 0) + triagedThisSession
-  const progressPct = totalWork > 0 ? Math.min(100, Math.round((triagedThisSession / totalWork) * 100)) : 0
+  const activeSessionCounts = sessionFilter != null
+    ? sessionsList.find((session) => session.session_id === sessionFilter) ?? null
+    : null
+  const { done: activeTabDone, total: totalWork } = queueProgress({
+    tab,
+    triaged: triagedByTab,
+    deferred: deferredDraftsInPass,
+    scopeTotal,
+    sessionCounts: activeSessionCounts,
+    summary,
+    diverFiltered: diverFilter != null,
+    loadedItems: items.length,
+  })
+  const progressPct = totalWork > 0 ? Math.min(100, Math.round((activeTabDone / totalWork) * 100)) : 0
+  const showProgress = !editingRecent && (tab === 'pending' || tab === 'incomplete') && totalWork > 0
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
@@ -1966,12 +2096,37 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
   }
 
+  const primaryDiverName = selectedDiverObj?.display_name ?? active?.diver_name ?? t('clipTriage.synchroDiver1')
+  const partnerDiverName = (
+    draft?.other_diver_ids[0] != null
+      ? roster.find((d) => d.id === draft.other_diver_ids[0])?.display_name
+      : null
+  ) ?? active?.sync_partner_name ?? t('clipTriage.synchroDiver2')
+
+  const toggleModifier = (code: ClipModifier) => {
+    const current = draftRef.current
+    if (!current) return
+    const next = current.modifiers.includes(code)
+      ? current.modifiers.filter((item) => item !== code)
+      : TRIAGE_MODIFIERS.filter((item) => item === code || current.modifiers.includes(item))
+    logTriage('detail_field', { field: 'modifiers', value: next.join(',') || null })
+    updateDraft({ modifiers: next }, { modifiers: next })
+  }
+
   const ratingEditor = draft && (
-    <div className="triage-rating-editor" role="group" aria-label={t('diveManagement.rating')}>
+    <div
+      className="triage-rating-editor"
+      data-synchro={isSynchro ? 'true' : undefined}
+      role="group"
+      aria-label={t('diveManagement.rating')}
+    >
       <div className="triage-rating-slots">
         {([1, 2] as const).map((slot) => {
           const rating = slot === 1 ? draft.firstRating : draft.secondRating
-          const label = t(slot === 1 ? 'clipTriage.firstRating' : 'clipTriage.secondRating')
+          const diverLabel = slot === 1 ? primaryDiverName : partnerDiverName
+          const label = isSynchro
+            ? t('clipTriage.synchroRatingFor', { name: diverLabel })
+            : t(slot === 1 ? 'clipTriage.firstRating' : 'clipTriage.secondRating')
           return (
             <button
               key={slot}
@@ -1982,8 +2137,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               disabled={slot === 2 && !draft.firstRating}
               onClick={() => setRatingSlotOverride(slot)}
             >
-              <span className="triage-rating-slot-number">{slot}</span>
-              <strong>{rating ?? (slot === 2 ? '+' : '–')}</strong>
+              {isSynchro
+                ? <span className="triage-rating-slot-name">{diverLabel}</span>
+                : <span className="triage-rating-slot-number">{slot}</span>}
+              <strong>{rating ?? (slot === 2 && !isSynchro ? '+' : '–')}</strong>
             </button>
           )
         })}
@@ -2014,7 +2171,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     </div>
   )
 
-  const mobileApparatusShortcut = showMobileFullscreen && detailStep === 'apparatus' ? suggestedApparatus : null
+  const apparatusShortcut = detailStep === 'apparatus' ? suggestedApparatus : null
 
   const metadataFieldsNode = active && draft ? (
     <fieldset className="triage-detail-fields" disabled={isCommitting} data-step={showMobileFullscreen ? undefined : detailStep ?? undefined}>
@@ -2063,15 +2220,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         {invalidCode && (
           <p id={codeErrorId} className="triage-code-error">{t('clipTriage.invalidCode')}</p>
         )}
-        {mobileApparatusShortcut ? (
+        {apparatusShortcut ? (
           <div className="triage-code-recents">
             <button
               type="button"
               className="triage-seg-btn"
               data-highlighted="true"
-              onClick={() => applyApparatus(mobileApparatusShortcut)}
+              onClick={() => applyApparatus(apparatusShortcut)}
             >
-              {t(`clipTriage.${mobileApparatusShortcut.platform_type}`)} {mobileApparatusShortcut.height}
+              {!showMobileFullscreen && <span className="triage-chip-key">{t('clipTriage.kbdEnter')}</span>}
+              <span>{t(`clipTriage.${apparatusShortcut.platform_type}`)} {apparatusShortcut.height}</span>
             </button>
           </div>
         ) : recentCodes.length > 0 && (
@@ -2093,12 +2251,33 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       </div>
       {ratingEditor}
 
-      {previewScore != null && (
-        <p className="text-xs text-app-muted">
-          <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
-          {!draft.secondRating && draft.firstRating && ` · ${performanceLabel(draft.firstRating)}`}
-        </p>
-      )}
+      <div className="triage-modifiers-row">
+        <div className="triage-modifiers" role="group" aria-label={t('analysis.modifiers')}>
+          {TRIAGE_MODIFIERS.map((code) => {
+            const activeMod = draft.modifiers.includes(code)
+            const name = t(`dives.modifierNames.${code}`)
+            return (
+              <button
+                key={code}
+                type="button"
+                className="triage-modifier-pill"
+                aria-pressed={activeMod}
+                aria-label={`${code} — ${name}`}
+                title={name}
+                onClick={() => toggleModifier(code)}
+              >
+                {code}
+              </button>
+            )
+          })}
+        </div>
+        {previewScore != null && (
+          <p className="text-xs text-app-muted">
+            <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
+            {!draft.secondRating && draft.firstRating && ` · ${performanceLabel(draft.firstRating)}`}
+          </p>
+        )}
+      </div>
 
       <textarea
         ref={noteInputRef}
@@ -2266,6 +2445,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     )
   })
 
+  const platformAnnouncement = (
+    <span className="sr-only" aria-live="polite">{platformPrefix ? t('clipTriage.kbdPlatformPick') : ''}</span>
+  )
+
   if (showMobileFullscreen && active && draft) {
     return (
       <div
@@ -2277,56 +2460,65 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         data-flash={flash?.tone}
       >
         <MobileShellActions />
-
-        {triagedThisSession > 0 && (
-          <div className="triage-mobile-progress" aria-hidden="true">
-            <div className="triage-progress-fill" style={{ width: `${progressPct}%` }} />
-          </div>
-        )}
+        {platformAnnouncement}
 
         <div className="triage-mobile-player">
-          <header className="triage-mobile-topbar">
-            {backButton(true)}
+          <div className="triage-mobile-top">
+            <header className="triage-mobile-topbar">
+              {backButton(true)}
 
-            <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
-              <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
-                <span>{t('clipTriage.tabPendingShort')}</span>
-                <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
-              </button>
-              <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
-                <span>{t('clipTriage.tabIncompleteShort')}</span>
-                <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
-              </button>
-              <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
-                <span>{t('clipTriage.tabRecent')}</span>
-              </button>
-            </div>
+              <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
+                <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
+                  <span>{t('clipTriage.tabPendingShort')}</span>
+                  <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
+                </button>
+                <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
+                  <span>{t('clipTriage.tabIncompleteShort')}</span>
+                  <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
+                </button>
+                <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
+                  <span>{t('clipTriage.tabRecent')}</span>
+                </button>
+              </div>
 
-            {tab === 'pending' ? (
-              <button
-                type="button"
-                className="triage-mobile-icon-btn"
-                aria-label={t('clipTriage.expressMode')}
-                aria-pressed={expressMode}
-                onClick={() => setExpressMode((v) => !v)}
-                title={t('clipTriage.expressHint')}
+              {tab === 'pending' ? (
+                <button
+                  type="button"
+                  className="triage-mobile-icon-btn"
+                  aria-label={t('clipTriage.expressMode')}
+                  aria-pressed={expressMode}
+                  onClick={() => setExpressMode((v) => !v)}
+                  title={t('clipTriage.expressHint')}
+                >
+                  <Zap size={18} aria-hidden />
+                </button>
+              ) : tab === 'incomplete' ? (
+                <button
+                  type="button"
+                  className="triage-mobile-icon-btn"
+                  aria-label={t('clipTriage.searchDiver')}
+                  onClick={() => {
+                    setShowDiverFilter(true)
+                    reviewControlsRef.current?.scrollIntoView?.({ block: 'start' })
+                  }}
+                >
+                  <ListFilter size={18} aria-hidden />
+                </button>
+              ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
+            </header>
+            {showProgress && (
+              <div
+                className="triage-mobile-progress"
+                role="progressbar"
+                aria-label={t('clipTriage.progressAria', { pct: progressPct })}
+                aria-valuenow={progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
               >
-                <Zap size={18} aria-hidden />
-              </button>
-            ) : tab === 'incomplete' ? (
-              <button
-                type="button"
-                className="triage-mobile-icon-btn"
-                aria-label={t('clipTriage.searchDiver')}
-                onClick={() => {
-                  setShowDiverFilter(true)
-                  reviewControlsRef.current?.scrollIntoView?.({ block: 'start' })
-                }}
-              >
-                <ListFilter size={18} aria-hidden />
-              </button>
-            ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
-          </header>
+                <div className="triage-progress-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+            )}
+          </div>
 
           <div className="triage-mobile-visual">
             {videoPlayers}
@@ -2511,9 +2703,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       data-panel-open={reviewPanelOpen}
     >
       <MobileShellActions />
+      {platformAnnouncement}
 
-      {triagedThisSession > 0 && (
-        <div className="triage-progress-track" aria-hidden="true">
+      {showProgress && (
+        <div
+          className="triage-progress-track"
+          role="progressbar"
+          aria-label={t('clipTriage.progressAria', { pct: progressPct })}
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
           <div className="triage-progress-fill" style={{ width: `${progressPct}%` }} />
         </div>
       )}
@@ -2737,20 +2937,34 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     : <span><span className="triage-kbd">→</span>{t('clipTriage.skip')}</span>}
                 </>
               ) : detailStep === 'apparatus' ? (
-                <>
-                  <span><span className="triage-kbd">1 3</span>{t('clipTriage.springboard')}</span>
-                  <span><span className="triage-kbd">5 7 0</span>{t('clipTriage.platform')}</span>
-                  {suggestedApparatus && (
+                platformPrefix ? (
+                  <>
                     <span>
-                      <span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>
-                      {t(`clipTriage.${suggestedApparatus.platform_type}`)} {suggestedApparatus.height}
+                      <span className="triage-kbd triage-kbd-active">P</span>
+                      <span className="triage-kbd">1 3 5 7 0</span>
+                      {t('clipTriage.kbdPlatformPick')}
                     </span>
-                  )}
-                </>
+                    <span><span className="triage-kbd">Esc</span>{t('common.cancel')}</span>
+                  </>
+                ) : (
+                  <>
+                    <span><span className="triage-kbd">1 3</span>{t('clipTriage.springboard')}</span>
+                    <span><span className="triage-kbd">5 7 0</span>{t('clipTriage.platform')}</span>
+                    <span><span className="triage-kbd">P 1/3</span>{t('clipTriage.kbdPlatformLow')}</span>
+                    {suggestedApparatus && (
+                      <span>
+                        <span className="triage-kbd">{t('clipTriage.kbdEnter')}</span>
+                        {t(`clipTriage.${suggestedApparatus.platform_type}`)} {suggestedApparatus.height}
+                      </span>
+                    )}
+                  </>
+                )
               ) : detailStep === 'rating' ? (
                 <span>
                   <span className="triage-kbd">F B M G P</span>
-                  {t('diveManagement.rating')}
+                  {isSynchro
+                    ? t('clipTriage.synchroRatingFor', { name: ratingSlot === 1 ? primaryDiverName : partnerDiverName })
+                    : t('diveManagement.rating')}
                 </span>
               ) : detailStep === 'code' ? (
                 <>

@@ -9,8 +9,9 @@ Ownership rules:
 - Preference checks default to DEFAULTS when no row exists; a disabled
   type returns None without writing (anti-spam).
 """
+import json
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Dict, List, Optional, Sequence
 
 from fastapi import BackgroundTasks
@@ -62,12 +63,84 @@ CALENDAR_DEFAULTS: Dict[str, bool] = {
     "calendar_follow": True,
 }
 CALENDAR_TYPES = frozenset(CALENDAR_DEFAULTS)
-# Shared sessions: owner-only "new session video" alert (no preference UI).
-SESSION_DEFAULTS: Dict[str, bool] = {"session_video": True}
+# Shared sessions: owner/session alerts (no preference UI).
+SESSION_DEFAULTS: Dict[str, bool] = {
+    "session_video": True,
+    "session_detection": True,
+}
 # Types the preferences API must never expose for editing: kept at their
 # default (enabled) for every account, stored override rows ignored.
 _NON_EDITABLE_TYPES = frozenset(SESSION_DEFAULTS)
 _ALL_DEFAULTS: Dict[str, bool] = {**DEFAULTS, **CALENDAR_DEFAULTS, **SESSION_DEFAULTS}
+
+DETECTION_OUTCOMES = frozenset({"ready", "empty", "failed"})
+
+
+def encode_detection_notification(
+    *,
+    outcome: str,
+    count: int,
+    session_date: Optional[date] = None,
+) -> tuple[str, str]:
+    """Build canonical structured storage (title, body) for a session_detection row."""
+    clean_outcome = outcome if outcome in DETECTION_OUTCOMES else "empty"
+    payload = {
+        "outcome": clean_outcome,
+        "count": max(0, int(count)),
+        "date": session_date.isoformat() if session_date else None,
+    }
+    return f"session_detection:{clean_outcome}", json.dumps(payload, separators=(",", ":"))
+
+
+def parse_detection_payload(row: Notification) -> Optional[dict]:
+    """Decode structured session_detection metadata stored in row.body (or None for legacy text)."""
+    if row.type != "session_detection" or not row.body:
+        return None
+    raw = row.body.strip()
+    if not raw.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    outcome = parsed.get("outcome")
+    if outcome not in DETECTION_OUTCOMES:
+        return None
+    try:
+        count = max(0, int(parsed.get("count") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    raw_date = parsed.get("date")
+    iso_date = raw_date if isinstance(raw_date, str) and len(raw_date) == 10 else None
+    return {"outcome": outcome, "count": count, "date": iso_date}
+
+
+def render_detection_notification(row: Notification) -> tuple[str, Optional[str], Optional[dict]]:
+    """Render human-readable (title, body, structured_meta) for inbox API and Web Push."""
+    meta = parse_detection_payload(row)
+    if meta is None:
+        return row.title, row.body, None
+    date_prefix = ""
+    if meta["date"]:
+        try:
+            date_prefix = f"{date.fromisoformat(meta['date']).strftime('%d/%m/%Y')} · "
+        except ValueError:
+            date_prefix = ""
+    outcome = meta["outcome"]
+    count = meta["count"]
+    if outcome == "ready":
+        title = "Détection terminée — tri prêt"
+        noun = "plongeon" if count == 1 else "plongeons"
+        body = f"{date_prefix}{count} {noun} à trier"
+    elif outcome == "failed":
+        title = "Détection échouée"
+        body = f"{date_prefix}Impossible d'analyser la session"
+    else:
+        title = "Détection terminée"
+        body = f"{date_prefix}Aucun plongeon détecté"
+    return title, body, meta
 
 _MAX_LIST_LIMIT = 100
 _TITLE_MAX = 200

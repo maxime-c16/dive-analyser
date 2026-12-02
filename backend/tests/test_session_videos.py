@@ -2,7 +2,7 @@
 import hashlib
 import hmac
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import pytest
@@ -386,3 +386,267 @@ def test_prepare_session_download_reports_saturation(sessions_env):
     finally:
         for _ in range(4):
             slots.release()
+
+
+def test_ingest_auto_queues_detection_when_enabled_and_stays_idempotent(sessions_env, monkeypatch):
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, _, _, b2, _ = sessions_env
+    settings = get_settings()
+    for extra in ('inbox/disabled.mov', 'inbox/manual.mov', 'inbox/resilient.mov'):
+        b2.objects[extra] = 3338404955
+
+    # Detection disabled -> no job auto-queued
+    monkeypatch.setattr(settings, 'session_detection_enabled', False)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+    v_off = service.ingest_object(db, 'inbox/disabled.mov')
+    assert v_off is not None and v_off.status == 'ready'
+    assert db.get(SessionDetectionJob, v_off.id) is None
+
+    # Detection enabled, auto_start disabled -> no job auto-queued
+    monkeypatch.setattr(settings, 'session_detection_enabled', True)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', False)
+    v_manual = service.ingest_object(db, 'inbox/manual.mov')
+    assert v_manual is not None and v_manual.status == 'ready'
+    assert db.get(SessionDetectionJob, v_manual.id) is None
+
+    # Both enabled -> newly ingested video is automatically queued for detection
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+    video = service.ingest_object(db, KEY)
+    job = db.get(SessionDetectionJob, video.id)
+    assert job is not None
+    assert job.status == 'queued'
+    assert job.source_etag == video.etag
+    assert job.requested_by == video.owner_user_id
+
+    # Marking the job failed and re-running auto_queue / ingest must never loop-retry
+    job.status = 'failed'
+    db.commit()
+    assert session_detection.auto_queue(db, video.id) is None
+    assert db.get(SessionDetectionJob, video.id).status == 'failed'
+
+    def failed_enqueue(db, video):
+        raise RuntimeError('queue unavailable')
+
+    # Failure inside the actual initial enqueue path must never break ingestion.
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', failed_enqueue)
+    v_resilient = service.ingest_object(db, 'inbox/resilient.mov')
+    assert v_resilient is not None and v_resilient.status == 'ready'
+    assert db.get(SessionDetectionJob, v_resilient.id) is None
+
+
+def test_transient_enqueue_failure_marks_retry_and_recovers_without_reprobe(sessions_env, monkeypatch):
+    """Copilot r4768276493: a transient auto-enqueue failure must not strand a ready video."""
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, _, users, b2, probes = sessions_env
+    b2.objects['inbox/retry.mov'] = 100
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'session_detection_enabled', True)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+
+    real_enqueue = session_detection.enqueue_in_transaction
+
+    def flaky_enqueue(db, video):
+        raise RuntimeError('queue unavailable')
+
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', flaky_enqueue)
+    video = service.ingest_object(db, 'inbox/retry.mov')
+    video_id = video.id
+    assert video.status == 'ready'
+    db.expire_all()
+    assert db.get(SessionVideo, video_id).detection_retry_at is not None
+    assert db.get(SessionDetectionJob, video_id) is None
+    assert len(probes) == 1
+    # The arrival went out once; the triage-ready alert is held while retryable.
+    assert db.query(Notification).filter_by(type='session_video').count() == 1
+    assert db.query(Notification).filter_by(type='session_detection').count() == 0
+
+    # A duplicate B2 delivery neither re-probes nor replays the arrival.
+    again = service.ingest_object(db, 'inbox/retry.mov')
+    assert again.id == video_id and len(probes) == 1
+    db.expire_all()
+    assert db.get(SessionVideo, video_id).detection_retry_at is not None
+    assert db.query(Notification).filter_by(type='session_video').count() == 1
+    assert db.query(Notification).filter_by(type='session_detection').count() == 0
+
+    # Recovery needs no new event and no re-probe.
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', real_enqueue)
+    assert session_detection.retry_pending_auto_starts(db) == 1
+    job = db.get(SessionDetectionJob, video_id)
+    assert job is not None and job.status == 'queued' and job.source_etag == video.etag
+    db.expire_all()
+    assert db.get(SessionVideo, video_id).detection_retry_at is None
+    assert len(probes) == 1
+    assert session_detection.retry_pending_auto_starts(db) == 0
+
+    # The scan still settles and notifies exactly once.
+    leased = session_detection.lease(db, 'mac-media-01')
+    assert leased['video_id'] == video_id
+    session_detection.complete(db, video_id, 'mac-media-01', leased['lease_token'], 'test', [(10.0, 9.5)])
+    assert db.query(Notification).filter_by(type='session_detection').count() == 1
+    assert db.query(Notification).filter_by(type='session_video').count() == 1
+
+
+def test_enqueue_retry_backoff_avoids_starvation_and_respects_auto_start(sessions_env, monkeypatch):
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, _, users, b2, probes = sessions_env
+    b2.objects['inbox/poison.mov'] = 100
+    b2.objects['inbox/healthy.mov'] = 100
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'session_detection_enabled', True)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+
+    real_enqueue = session_detection.enqueue_in_transaction
+
+    def fail_all(db, video):
+        raise RuntimeError('queue unavailable')
+
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', fail_all)
+    poison = service.ingest_object(db, 'inbox/poison.mov')
+    healthy = service.ingest_object(db, 'inbox/healthy.mov')
+    assert poison.detection_retry_at is not None and healthy.detection_retry_at is not None
+
+    failing = {'inbox/poison.mov'}
+
+    def selective(db, video):
+        if video.object_key in failing:
+            raise RuntimeError('queue unavailable')
+        return real_enqueue(db, video)
+
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', selective)
+    # The poison head fails and backs off instead of burning the pass budget.
+    assert session_detection.retry_pending_auto_starts(db, limit=1) == 0
+    assert db.get(SessionDetectionJob, poison.id) is None
+    db.expire_all()
+    assert db.get(SessionVideo, poison.id).detection_retry_at > datetime.utcnow()
+    # The next bounded pass skips the backed-off video and recovers the healthy one.
+    assert session_detection.retry_pending_auto_starts(db, limit=1) == 1
+    assert db.get(SessionDetectionJob, healthy.id) is not None
+    assert db.get(SessionDetectionJob, poison.id) is None
+
+    # While auto-start is on, the poison retry still holds the session alert.
+    leased = session_detection.lease(db, 'mac-media-01')
+    assert leased['video_id'] == healthy.id
+    session_detection.complete(db, healthy.id, 'mac-media-01', leased['lease_token'], 'test', [(10.0, 9.5)])
+    assert db.query(Notification).filter_by(type='session_detection').count() == 0
+
+    # Disabled auto-start releases the hold instead of waiting on the retry.
+    monkeypatch.setattr(settings, 'session_detection_auto_start', False)
+    assert session_detection.retry_pending_auto_starts(db) == 0
+    rows = session_detection.notify_session_ready_if_settled(
+        db, session_id=healthy.session_id, owner_user_id=healthy.owner_user_id,
+        recorded_date=healthy.recorded_date,
+    )
+    assert len(rows) == 1
+    assert db.query(Notification).filter_by(type='session_detection').count() == 1
+
+    # Re-enabling recovers the still-marked video once it is due again.
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', real_enqueue)
+    later = datetime.utcnow() + timedelta(minutes=6)
+    assert session_detection.retry_pending_auto_starts(db, now=later) == 1
+    assert db.get(SessionDetectionJob, poison.id) is not None
+
+
+def test_reconcile_tick_recovers_pending_auto_starts(sessions_env, monkeypatch):
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, _, users, b2, probes = sessions_env
+    b2.objects['inbox/tick.mov'] = 100
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'session_detection_enabled', True)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+
+    real_enqueue = session_detection.enqueue_in_transaction
+
+    def fail_all(db, video):
+        raise RuntimeError('queue unavailable')
+
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', fail_all)
+    video = service.ingest_object(db, 'inbox/tick.mov')
+    assert db.get(SessionDetectionJob, video.id) is None
+    db.expire_all()
+    assert db.get(SessionVideo, video.id).detection_retry_at is not None
+
+    # The advisory-locked tick recovers the marker without B2 replay or re-probe.
+    monkeypatch.setattr(session_detection, 'enqueue_in_transaction', real_enqueue)
+    service._reconcile_tick()
+    assert db.get(SessionDetectionJob, video.id) is not None
+    db.expire_all()
+    assert db.get(SessionVideo, video.id).detection_retry_at is None
+
+
+@pytest.mark.parametrize("probe_fails", [False, True])
+def test_real_probe_holds_detection_alert_until_upload_settles(sessions_env, monkeypatch, probe_fails):
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, _, users, b2, _ = sessions_env
+    monkeypatch.setattr(get_settings(), 'session_detection_enabled', True)
+    monkeypatch.setattr(get_settings(), 'session_detection_auto_start', False)
+    first = service.ingest_object(db, KEY)
+    first_id = first.id
+    session_detection.queue(db, first_id, users['alice'])
+    # The scan has already been leased while the next video starts probing.
+    job = db.get(SessionDetectionJob, first_id)
+    job.status, job.agent_id, job.claim_token = 'running', 'test-worker', 'lease'
+    job.claim_until = datetime.utcnow() + timedelta(minutes=5)
+    db.commit()
+    b2.objects['inbox/second.mov'] = 100
+
+    def run_probe(_):
+        second = db.query(SessionVideo).filter_by(object_key='inbox/second.mov').one()
+        assert second.status == 'probing' and second.session_id is None
+        session_detection.complete(db, first_id, 'test-worker', 'lease', 'test', [(10.0, 9.5)])
+        assert db.query(Notification).filter_by(type='session_detection').count() == 0
+        if probe_fails:
+            raise RuntimeError('probe failed')
+        return PROBE
+
+    monkeypatch.setattr(service, 'run_ffprobe', run_probe)
+    second = service.ingest_object(db, 'inbox/second.mov')
+    assert second.status == ('failed' if probe_fails else 'ready')
+    assert db.get(SessionDetectionJob, second.id) is None
+    assert session_detection.sweep_settlements(db) == int(probe_fails)
+    assert db.query(Notification).filter_by(type='session_detection').count() == 1
+
+
+def test_training_detection_progress_includes_later_pages_and_respects_ownership(sessions_env, monkeypatch):
+    from app.models.session_clip_triage import SessionDetectionJob
+
+    db, login, users, _, _ = sessions_env
+    monkeypatch.setattr(get_settings(), 'session_detection_enabled', True)
+    monkeypatch.setattr(get_settings(), 'session_detection_auto_start', False)
+    first = service.ingest_object(db, KEY)
+    session_id, first_id = first.session_id, first.id
+    db.add_all([
+        SessionVideo(
+            session_id=session_id, owner_user_id=users['alice'].id, bucket=first.bucket,
+            object_key=f'inbox/{index}.mov', status='ready', duration_seconds=first.duration_seconds,
+            size_bytes=1000, etag='recording',
+        ) for index in range(100)
+    ])
+    db.flush()
+    last = db.query(SessionVideo).order_by(SessionVideo.id.desc()).first()
+    db.add_all([
+        SessionDetectionJob(session_video_id=first_id, source_etag=first.etag, status='complete'),
+        SessionDetectionJob(session_video_id=last.id, source_etag=last.etag, status='running',
+                            progress=0.5, claim_until=datetime.utcnow() + timedelta(minutes=1)),
+    ])
+    last_id = last.id
+    db.commit()
+    root = f'/api/v1/shared-sessions/{session_id}'
+    alice = login('alice')
+    result = alice.get(root).json()
+    assert len(result['videos']) == 100
+    assert all(v['id'] != last_id for v in result['videos'])
+    summary = result['detection_progress']
+    assert summary == {'done': 1, 'total': 2, 'progress': 0.75, 'etaSeconds': 339}
+    assert alice.get(f'{root}/detection-progress').json() == summary
+    assert login('viewer').get(f'{root}/detection-progress').json() is None

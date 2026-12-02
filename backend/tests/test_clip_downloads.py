@@ -43,7 +43,7 @@ def test_b2_download_redirects_and_share_stream_is_same_origin(workspace, monkey
     signer = Mock(return_value=SimpleNamespace(url='https://provider.test/signed'))
     monkeypatch.setattr(b2_presign, 'presign_get', signer)
     stream_calls = []
-    async def share_stream(bucket, key, filename):
+    async def share_stream(bucket, key, filename, **_kwargs):
         stream_calls.append((bucket, key, filename))
         return Response(b'video bytes', media_type='video/quicktime')
     monkeypatch.setattr(clip_downloads, '_share_file', share_stream)
@@ -70,6 +70,55 @@ def test_ambiguous_storage_never_downloads_or_falls_back(workspace, monkeypatch)
     response = login('alice').get(f"/api/v1/dives/{dives['alice-private']}/download")
     assert response.status_code == 404
     signer.assert_not_called()
+
+
+def test_provider_failure_cannot_fall_back_to_a_replaced_attachment(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from app.api.v1 import clip_downloads
+    from app.models.dive import Dive
+    db, login, dives, _, _ = workspace
+    dive_id = dives['alice-private']
+    monkeypatch.setattr(get_settings(), 'b2_playback_canary_enabled', True)
+    monkeypatch.setattr(b2_presign, 'head_is_cached', lambda *args: False)
+    location = SimpleNamespace(id=1, bucket='prod', object_key='original.mov')
+    monkeypatch.setattr(clip_downloads, '_resolve_verified_prod_location', lambda *args: (location, None))
+
+    def failed_head(**kwargs):
+        db.get(Dive, dive_id).video_uuid = 'replacement'
+        db.commit()
+        raise b2_presign.PresignUnavailable('origin unavailable')
+
+    monkeypatch.setattr(b2_presign, 'head_object', failed_head)
+    response = login('alice').get(f'/api/v1/dives/{dive_id}/download', follow_redirects=False)
+    assert response.status_code == 404 and b'cached test video' not in response.content
+
+
+async def test_cancelled_download_waits_for_request_database_work(monkeypatch):
+    import asyncio
+    from threading import Event
+    from app.api.v1 import clip_downloads
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = Event()
+
+    def resolve(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    monkeypatch.setattr(clip_downloads, '_resolve_download_plan', resolve)
+    task = asyncio.create_task(clip_downloads.download_clip(
+        9, None, for_share=False, quality='original', db=object(), user=object(),
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 async def test_share_proxy_streams_and_closes_connections(monkeypatch):
@@ -187,3 +236,100 @@ def test_browser_upload_never_falls_back_to_an_untyped_original(workspace, monke
         assert response.status_code == 404
     signer.assert_not_called()
     opener.assert_not_called()
+
+
+def test_b2_download_heads_each_object_once_then_reuses_the_cached_proof(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.responses import Response
+    from app.api.v1 import clip_downloads
+    _, login, dives, _, _ = workspace
+    monkeypatch.setattr(get_settings(), 'b2_playback_canary_enabled', True)
+    monkeypatch.setattr(clip_downloads, '_resolve_verified_prod_location', lambda *args: (SimpleNamespace(id=7, bucket='prod', object_key='original.mov'), None))
+    head = Mock()
+    monkeypatch.setattr(b2_presign, 'head_object', head)
+    cached = {'value': False}
+    monkeypatch.setattr(b2_presign, 'head_is_cached', lambda bucket, key: cached['value'])
+    signer = Mock(return_value=SimpleNamespace(url='https://provider.test/signed'))
+    monkeypatch.setattr(b2_presign, 'presign_get', signer)
+    share_calls = []
+
+    async def share_stream(bucket, key, filename, **kwargs):
+        share_calls.append(kwargs)
+        await kwargs['on_opened']()  # access is re-checked once the object is open
+        return Response(b'share bytes', media_type='video/quicktime')
+    monkeypatch.setattr(clip_downloads, '_share_file', share_stream)
+
+    path = f"/api/v1/dives/{dives['alice-private']}/download"
+    # A credential probe on another object never proves this one exists.
+    monkeypatch.setattr(b2_presign, 'credential_proven', lambda: True)
+    res = login('alice').get(path, follow_redirects=False)
+    assert res.status_code == 302 and res.headers['location'] == 'https://provider.test/signed'
+    assert signer.call_args.kwargs['ttl_seconds'] == b2_presign.MAX_TTL_SECONDS
+    assert head.call_count == 1
+
+    cached['value'] = True
+    assert login('alice').get(path, follow_redirects=False).status_code == 302
+    assert head.call_count == 1
+
+    # The share stream opens the object itself (that GET proves it exists).
+    res_share = login('alice').get(path + '?for_share=true')
+    assert res_share.status_code == 200 and res_share.content == b'share bytes'
+    assert head.call_count == 1 and share_calls[0]['quality_header'] == 'original'
+
+
+def test_b2_download_rechecks_access_after_the_provider_round_trip(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from app.api.v1 import clip_downloads
+    _, login, dives, _, _ = workspace
+    monkeypatch.setattr(get_settings(), 'b2_playback_canary_enabled', True)
+    locations = iter([
+        (SimpleNamespace(id=7, bucket='prod', object_key='original.mov'), None),
+        (SimpleNamespace(id=8, bucket='prod', object_key='replaced.mov'), None),
+    ])
+    monkeypatch.setattr(clip_downloads, '_resolve_verified_prod_location', lambda *args: next(locations))
+    monkeypatch.setattr(b2_presign, 'head_is_cached', lambda bucket, key: False)
+    monkeypatch.setattr(b2_presign, 'head_object', Mock())
+    signer = Mock(return_value=SimpleNamespace(url='https://provider.test/signed'))
+    monkeypatch.setattr(b2_presign, 'presign_get', signer)
+
+    res = login('alice').get(f"/api/v1/dives/{dives['alice-private']}/download", follow_redirects=False)
+    assert res.status_code == 404  # the source changed during the HEAD: no stale grant
+    signer.assert_not_called()
+
+
+def test_quality_light_uses_verified_derivative_and_reports_the_original_fallback(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from app.api.v1 import clip_downloads
+    _, login, dives, _, _ = workspace
+    monkeypatch.setattr(get_settings(), 'b2_playback_canary_enabled', True)
+    monkeypatch.setattr(b2_presign, 'head_is_cached', lambda bucket, key: True)
+    monkeypatch.setattr(
+        clip_downloads,
+        '_resolve_verified_prod_location',
+        lambda *args: (SimpleNamespace(id=1, bucket='prod', object_key='original.mov'), None),
+    )
+    monkeypatch.setattr(
+        clip_downloads,
+        '_resolve_light_prod_location',
+        lambda *args: (SimpleNamespace(id=2, bucket='prod', object_key='derived/light-blob'), None),
+    )
+    signer = Mock(return_value=SimpleNamespace(url='https://provider.test/light-signed'))
+    monkeypatch.setattr(b2_presign, 'presign_get', signer)
+
+    path = f"/api/v1/dives/{dives['alice-private']}/download"
+    res_light = login('alice').get(path + '?quality=light', follow_redirects=False)
+    assert res_light.status_code == 302 and res_light.headers['x-download-quality'] == 'light'
+    assert signer.call_args.kwargs['object_key'] == 'derived/light-blob'
+    assert signer.call_args.kwargs['download_filename'].endswith('.mp4')
+
+    # Default quality=original stays on the camera original
+    res_orig = login('alice').get(path, follow_redirects=False)
+    assert res_orig.status_code == 302 and res_orig.headers['x-download-quality'] == 'original'
+    assert signer.call_args.kwargs['object_key'] == 'original.mov'
+    assert signer.call_args.kwargs['download_filename'].endswith('.mov')
+
+    # No ready light rendition: the original is served and labelled as such.
+    monkeypatch.setattr(clip_downloads, '_resolve_light_prod_location', lambda *args: (None, None))
+    res_fallback = login('alice').get(path + '?quality=light', follow_redirects=False)
+    assert res_fallback.status_code == 302 and res_fallback.headers['x-download-quality'] == 'original'
+    assert signer.call_args.kwargs['object_key'] == 'original.mov'

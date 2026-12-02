@@ -20,6 +20,8 @@ export type NotificationType =
   | 'calendar_reminder'
   | 'calendar_group_reminder'
   | 'calendar_follow'
+  | 'session_video'
+  | 'session_detection'
 
 /** Calendar alert view, resolved by the server for the reader at read time.
  * `redacted` rows carry no title, details or link (access was lost). */
@@ -73,6 +75,8 @@ export type AppNotification = {
   /** The dive's real session date (new_video rows only, from the server). */
   dive_date?: string | null
   calendar?: CalendarNotificationView
+  /** Structured session_detection outcome; the client renders it in the reader's language. */
+  detection?: { outcome: 'ready' | 'empty' | 'failed'; count: number; date: string | null }
   read_at: string | null
   created_at: string | null
 }

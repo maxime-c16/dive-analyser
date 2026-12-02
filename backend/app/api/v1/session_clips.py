@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews, session_detection
+from app.services import browser_upload, clip_previews, notification_service, session_detection
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -336,6 +336,10 @@ class DetectionLease(DetectionWorker):
     lease_token: str = Field(..., min_length=8, max_length=64)
 
 
+class DetectionHeartbeat(DetectionLease):
+    progress: Optional[float] = Field(default=None, ge=0, le=1)
+
+
 class DetectionFailure(DetectionLease):
     unsupported: bool = False
 
@@ -351,48 +355,74 @@ class DetectionComplete(DetectionLease):
 @router.post("/media/session-detection/lease", dependencies=_DETECTION_ENABLED)
 def lease_session_detection(
     response: Response,
+    background_tasks: BackgroundTasks,
     payload: DetectionWorker = Depends(_bounded_model_dep(DetectionWorker, MAX_CLIP_CONTROL_JSON_BYTES)),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
     agent = _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
     secure_headers(response)
-    return {"job": session_detection.lease(db, agent.id)}
+    notifs: list = []
+    job = session_detection.lease(db, agent.id, notifications=notifs)
+    notification_service.schedule_push(background_tasks, notifs)
+    return {"job": job}
 
 
 @router.post("/media/session-detection/{video_id}/heartbeat", dependencies=_DETECTION_ENABLED)
 def heartbeat_session_detection(
     video_id: int,
-    payload: DetectionLease = Depends(_bounded_model_dep(DetectionLease, MAX_CLIP_CONTROL_JSON_BYTES)),
+    payload: DetectionHeartbeat = Depends(_bounded_model_dep(DetectionHeartbeat, MAX_CLIP_CONTROL_JSON_BYTES)),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
     agent = _worker_agent_auth(db, payload.agent_id, api_key)
-    session_detection.heartbeat(db, video_id, agent.id, payload.lease_token)
+    session_detection.heartbeat(db, video_id, agent.id, payload.lease_token, progress=payload.progress)
     return {"status": "running"}
 
 
 @router.post("/media/session-detection/{video_id}/fail", dependencies=_DETECTION_ENABLED)
 def fail_session_detection(
     video_id: int,
+    background_tasks: BackgroundTasks,
     payload: DetectionFailure = Depends(_bounded_model_dep(DetectionFailure, MAX_CLIP_CONTROL_JSON_BYTES)),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
     agent = _worker_agent_auth(db, payload.agent_id, api_key)
-    session_detection.fail(db, video_id, agent.id, payload.lease_token, unsupported=payload.unsupported)
+    notifs: list = []
+    session_detection.fail(
+        db,
+        video_id,
+        agent.id,
+        payload.lease_token,
+        unsupported=payload.unsupported,
+        notifications=notifs,
+    )
+    notification_service.schedule_push(background_tasks, notifs)
     return {"status": "unsupported" if payload.unsupported else "failed"}
 
 
 @router.post("/media/session-detection/{video_id}/complete", dependencies=_DETECTION_ENABLED)
 def complete_session_detection(
     video_id: int,
+    background_tasks: BackgroundTasks,
     payload: DetectionComplete = Depends(_bounded_model_dep(DetectionComplete, MAX_CLIP_RUN_JSON_BYTES)),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
     agent = _worker_agent_auth(db, payload.agent_id, api_key)
-    return session_detection.complete(db, video_id, agent.id, payload.lease_token, payload.camera, payload.events)
+    notifs: list = []
+    result = session_detection.complete(
+        db,
+        video_id,
+        agent.id,
+        payload.lease_token,
+        payload.camera,
+        payload.events,
+        notifications=notifs,
+    )
+    notification_service.schedule_push(background_tasks, notifs)
+    return result
 
 
 # --------------------------------------------------------- Fast Triage UI API ---
@@ -545,6 +575,8 @@ class CandidatePatchInput(BaseModel):
     performance: Optional[str] = Field(default=None, max_length=1)
     phase1_performance: Optional[str] = Field(default=None, max_length=1)
     phase2_performance: Optional[str] = Field(default=None, max_length=1)
+    partner_performance: Optional[str] = Field(default=None, max_length=1)
+    modifiers: Optional[list[Annotated[str, Field(max_length=8)]]] = Field(default=None, max_length=3)
     notes: Optional[str] = Field(default=None, max_length=2000)
     visibility: Optional[Literal["private", "public"]] = None
 

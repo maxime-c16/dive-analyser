@@ -45,6 +45,7 @@ export type TriageDiver = {
 }
 
 export type ClipApparatus = 'springboard' | 'platform'
+export type ClipModifier = 'DB' | 'HU' | 'SD'
 
 export type ClipCandidate = {
   id: number
@@ -93,6 +94,9 @@ export type ClipCandidate = {
   performance: string | null
   phase1_performance: string | null
   phase2_performance: string | null
+  /** Synchro only: the partner's own letter (the primary diver's is `performance`). */
+  partner_performance?: string | null
+  modifiers?: ClipModifier[]
   notes: string | null
   visibility: 'private' | 'public'
   metadata_complete: boolean
@@ -139,6 +143,8 @@ export type CandidatePatch = {
   performance?: string | null
   phase1_performance?: string | null
   phase2_performance?: string | null
+  partner_performance?: string | null
+  modifiers?: ClipModifier[]
   notes?: string | null
   visibility?: 'private' | 'public'
 }
@@ -181,6 +187,8 @@ export async function listClipTriageCandidates(
   signal?: AbortSignal,
 ): Promise<{
   items: ClipCandidate[]
+  /** Exact count for this tab + session + diver scope, before paging. */
+  total?: number
   has_more: boolean
   next_offset: number | null
   next_cursor?: string | null

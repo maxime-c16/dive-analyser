@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../services/api'
-import { SessionDownloadBusy, startSessionDownload, type SessionVideoInfo, type SharedTrainingSession } from '../../services/sessionVideosApi'
+import { SessionDownloadBusy, prepareSessionDownload, startSessionDownload, type SessionVideoInfo, type SharedTrainingSession } from '../../services/sessionVideosApi'
+import { TransferMeter, TransferUnavailable, canStreamToDisk, downloadToFolder, pickDownloadFolder } from '../../services/transfers'
+import { startBrowserDownload } from '../../services/clipDownloads'
 
-type Download = { kind: 'file'; id: number } | { kind: 'batch'; requested: number }
+/** Bytes written so far when the batch streams to a folder (Chromium); null otherwise. */
+export type DownloadBytes = { received: number; total: number; etaSeconds: number | null }
+type Download = { kind: 'file'; id: number } | { kind: 'batch'; requested: number; bytes: DownloadBytes | null }
 
 function waitForNextDownload(signal: AbortSignal, delay = 1000) {
   if (signal.aborted) return Promise.resolve()
@@ -17,11 +21,12 @@ function waitForNextDownload(signal: AbortSignal, delay = 1000) {
   })
 }
 
-export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[], next: number | null | undefined, total: number) {
+export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[], next: number | null | undefined, total: number, totalBytes = 0) {
   const active = useRef<AbortController | null>(null)
   // A batch is resumable until every request has been handed to the browser.
   // A later, deliberate "Download all" starts a fresh batch.
-  const sent = useRef<Set<number> | null>(null)
+  // A number is the bytes written to a folder. A browser handoff is unobservable.
+  const sent = useRef<Map<number, number | null> | null>(null)
   const [requestedCount, setRequestedCount] = useState(0)
   const [download, setDownload] = useState<Download | null>(null)
   const [failed, setFailed] = useState<Set<number>>(() => new Set())
@@ -44,29 +49,78 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
     const controller = new AbortController()
     const { signal } = controller
     active.current = controller
-    const batch = item ? sent.current : (sent.current ??= new Set())
-    setDownload(item ? { kind: 'file', id: item.id } : { kind: 'batch', requested: batch?.size ?? 0 })
+    // Chromium can write a whole training to a chosen folder, so the page sees
+    // every byte (progress + time left). The picker needs this click's activation.
+    const destination = !item && canStreamToDisk() ? await pickDownloadFolder() : null
+    if (signal.aborted) return
+    if (destination === 'cancelled') {
+      active.current = null
+      return
+    }
+    const folder = destination
+    const batch = item ? sent.current : (sent.current ??= new Map<number, number | null>())
+    const meter = new TransferMeter()
+    let hasBrowserHandoff = false
+    let written = 0
+    for (const previous of batch?.values() ?? []) {
+      if (previous == null) hasBrowserHandoff = true
+      else written += previous
+    }
+    const bytes = (): DownloadBytes | null => folder && !hasBrowserHandoff && totalBytes > 0
+      ? { received: written, total: totalBytes, etaSeconds: meter.eta(Math.max(0, totalBytes - written)) }
+      : null
+    setDownload(item ? { kind: 'file', id: item.id } : { kind: 'batch', requested: batch?.size ?? 0, bytes: bytes() })
 
-    async function attempt(id: number) {
+    async function transfer(file: SessionVideoInfo) {
+      if (!folder) {
+        await startSessionDownload(file.id, signal)
+        return null
+      }
+      const url = await prepareSessionDownload(file.id, signal)
+      let fileBytes = 0
       try {
-        await startSessionDownload(id, signal)
+        await downloadToFolder(folder, url, file.filename, signal, (_state, chunk) => {
+          if (signal.aborted) return
+          fileBytes += chunk
+          written += chunk
+          if (chunk) meter.add(chunk)
+          setDownload({ kind: 'batch', requested: batch?.size ?? 0, bytes: bytes() })
+        })
+        return fileBytes
       } catch (error) {
-        if (item || !(error instanceof SessionDownloadBusy)) throw error
-        await waitForNextDownload(signal, error.retryAfterMs)
-        await startSessionDownload(id, signal)
+        written -= fileBytes  // a retried file starts over
+        // Storage this origin cannot read: the browser downloads it instead.
+        if (error instanceof TransferUnavailable && error.browserCanFetch && fileBytes === 0 && !signal.aborted) {
+          startBrowserDownload(url)
+          return null
+        }
+        throw error
       }
     }
 
-    async function request(id: number) {
-      let failure: 'busy' | 'failed' | undefined
+    async function attempt(file: SessionVideoInfo) {
       try {
-        await attempt(id)
+        return await transfer(file)
+      } catch (error) {
+        if (item || !(error instanceof SessionDownloadBusy)) throw error
+        await waitForNextDownload(signal, error.retryAfterMs)
+        return transfer(file)
+      }
+    }
+
+    async function request(file: SessionVideoInfo) {
+      const id = file.id
+      let failure: 'busy' | 'failed' | undefined
+      let received: number | null = null
+      try {
+        received = await attempt(file)
       } catch (error) {
         failure = error instanceof SessionDownloadBusy ? 'busy' : 'failed'
       }
       if (signal.aborted) return failure
       if (!failure && batch) {
-        batch.add(id)
+        batch.set(id, received)
+        if (received == null) hasBrowserHandoff = true
         setRequestedCount(batch.size)
       }
       setFailed(current => {
@@ -80,7 +134,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
 
     try {
       if (item) {
-        const failure = await request(item.id)
+        const failure = await request(item)
         if (signal.aborted) return
         if (failure) onError(failure === 'busy' ? 'busy' : undefined)
         else if (batch && batch.size === total) {
@@ -100,10 +154,10 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
           if (batch.has(file.id) || seen.has(file.id)) continue
           if (seen.size) await waitForNextDownload(signal)
           if (signal.aborted) return
-          if (await request(file.id)) failures++
+          if (await request(file)) failures++
           if (signal.aborted) return
           seen.add(file.id)
-          setDownload({ kind: 'batch', requested: batch.size })
+          setDownload({ kind: 'batch', requested: batch.size, bytes: bytes() })
         }
         if (cursor == null || signal.aborted) break
         const { data } = await api.get<SharedTrainingSession>(pageUrl, { params: { after: cursor }, signal })

@@ -25,11 +25,15 @@ router = APIRouter()
 
 
 def _payload(row, overrides: dict | None = None) -> dict:
+    title, body = row.title, row.body
+    detection = None
+    if row.type == "session_detection":
+        title, body, detection = notification_service.render_detection_notification(row)
     out = {
         "id": row.id,
         "type": row.type,
-        "title": row.title,
-        "body": row.body,
+        "title": title,
+        "body": body,
         "dive_id": row.dive_id,
         "dive_date": None,
         "conversation_id": row.conversation_id,
@@ -37,6 +41,8 @@ def _payload(row, overrides: dict | None = None) -> dict:
         "read_at": row.read_at.isoformat() + "Z" if row.read_at else None,
         "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
     }
+    if detection is not None:
+        out["detection"] = detection
     if overrides:
         out.update(overrides)
     return out

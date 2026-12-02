@@ -16,8 +16,10 @@ from .session_source import download_session_source
 from .sync_client import SyncHTTPError
 
 logger = logging.getLogger(__name__)
-HEARTBEAT_S = 45
+HEARTBEAT_S = 20
 MAX_SCAN_S = 4 * 3600
+# Share of the progress bar for fetching the original; the scan fills the rest.
+DOWNLOAD_SHARE = 0.15
 
 
 def detector_assets() -> Path | None:
@@ -38,21 +40,45 @@ def detector_assets() -> Path | None:
     return assets
 
 
-async def _scan(config, source: Path, assets: Path) -> dict | None:
+def parse_progress_line(line: bytes) -> float | None:
+    """`PROGRESS 0.4200` from the detector; anything else (errors) is ignored."""
+    parts = line.decode("utf-8", "replace").split()
+    if len(parts) != 2 or parts[0] != "PROGRESS":
+        return None
+    try:
+        value = float(parts[1])
+    except ValueError:
+        return None
+    return min(1.0, max(0.0, value)) if value == value else None
+
+
+async def _read_progress(stream, on_progress) -> None:
+    while line := await stream.readline():
+        fraction = parse_progress_line(line)
+        if fraction is not None:
+            on_progress(fraction)
+
+
+async def _scan(config, source: Path, assets: Path, on_progress=None) -> dict | None:
     command = [
         "nice", "-n", "8", sys.executable, "-m", "src.dive_detector", str(source),
         "--assets", str(assets), "--ffmpeg", config.media.ffmpeg_path, "--ffprobe", config.media.ffprobe_path,
+        "--progress",
     ]
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=Path(__file__).resolve().parents[1],
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
     try:
         async with asyncio.timeout(MAX_SCAN_S):
-            output, _ = await process.communicate()
+            output, _ = await asyncio.gather(
+                process.stdout.read(),
+                _read_progress(process.stderr, on_progress or (lambda _fraction: None)),
+            )
+            await process.wait()
     finally:
         if process.returncode is None:
             try:
@@ -67,12 +93,15 @@ async def _scan(config, source: Path, assets: Path) -> dict | None:
     return json.loads(output)
 
 
-async def _heartbeat(request) -> None:
+async def _heartbeat(request, progress=None) -> None:
     last_success = time.monotonic()
     while True:
         await asyncio.sleep(HEARTBEAT_S)
         try:
-            await request("heartbeat")
+            if progress is None:
+                await request("heartbeat")
+            else:
+                await request("heartbeat", progress=round(progress(), 4))
         except SyncHTTPError as exc:
             if exc.status_code in {401, 403, 404, 409}:
                 raise
@@ -110,13 +139,19 @@ async def run_session_detection(config, sync_client, assets: Path, job: dict) ->
             action, config.agent.id, video_id=video_id, lease_token=job["lease_token"], **options
         )
 
+    state = {"progress": 0.0}
+
+    def scan_progress(fraction: float) -> None:
+        state["progress"] = DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * fraction
+
     async def process():
         started = time.monotonic()
         parent = Path(config.media.temp_dir).expanduser().resolve()
         with tempfile.TemporaryDirectory(prefix="session-detect-", dir=parent) as work:
             source = await download_session_source(job, Path(work))
             downloaded = time.monotonic()
-            result = await _scan(config, source, assets)
+            state["progress"] = DOWNLOAD_SHARE
+            result = await _scan(config, source, assets, scan_progress)
         await _publish(request, result)
         logger.info(
             "Session detection %s: %s in %.1fs (download %.1fs)",
@@ -125,7 +160,7 @@ async def run_session_detection(config, sync_client, assets: Path, job: dict) ->
         )
 
     scan_task = asyncio.create_task(process())
-    heartbeat_task = asyncio.create_task(_heartbeat(request))
+    heartbeat_task = asyncio.create_task(_heartbeat(request, lambda: state["progress"]))
     try:
         done, _ = await asyncio.wait((scan_task, heartbeat_task), return_when=asyncio.FIRST_COMPLETED)
         if scan_task in done:

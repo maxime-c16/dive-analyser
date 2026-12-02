@@ -8,6 +8,7 @@ import { NotificationsButton, NotificationsProvider } from './Notifications'
 import NotificationsPage from '../pages/Notifications'
 
 import { storeBootstrapSeed } from '../services/bootstrap'
+import type { AppNotification } from '../services/notificationsApi'
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { user_id: 7, email: 'alex@example.com', is_admin: false } }),
 }))
@@ -794,4 +795,34 @@ it('renders the bell from the session bootstrap without a first request', async 
   renderBell()
   expect(await screen.findByRole('link', { name: 'Open notifications, 1 unread' })).toBeInTheDocument()
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it('renders session detection notifications with a direct triage link and localized copy', async () => {
+  const detectionRow: AppNotification = {
+    id: 99,
+    type: 'session_detection',
+    title: 'Détection terminée — tri prêt',
+    body: '{"outcome":"ready","count":8,"date":"2026-12-02"}',
+    detection: { outcome: 'ready', count: 8, date: '2026-12-02' },
+    dive_id: null,
+    session_id: 42,
+    read_at: null,
+    created_at: '2026-12-02T09:00:00Z',
+  }
+  vi.mocked(fetch).mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({ items: [detectionRow], unread_count: 1, has_more: false }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ),
+  )
+  render(
+    <MemoryRouter initialEntries={['/notifications']}>
+      <NotificationsProvider>
+        <NotificationsPage />
+      </NotificationsProvider>
+    </MemoryRouter>,
+  )
+  expect(await screen.findByRole('heading', { name: 'Detection finished — triage ready' })).toBeInTheDocument()
+  expect(screen.getByText('Dec 2 · 8 dives to triage')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Open triage' })).toHaveAttribute('href', '/triage?session=42')
 })

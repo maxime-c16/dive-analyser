@@ -4,6 +4,42 @@ import { startBrowserDownload } from './clipDownloads'
 export type SessionDetectionStatus = {
   status: 'idle' | 'queued' | 'running' | 'complete' | 'failed' | 'unsupported'
   count: number | null
+  /** 0..1 while running (worker heartbeat). */
+  progress?: number | null
+  /** Server estimate from measured scan speed; queued jobs count their own work only. */
+  eta_seconds?: number | null
+}
+
+export type TrainingDetectionProgress = {
+  done: number
+  total: number
+  progress: number | null
+  etaSeconds: number | null
+}
+
+export async function getTrainingDetectionProgress(sessionId: number, signal: AbortSignal): Promise<TrainingDetectionProgress | null> {
+  const { data } = await api.get<TrainingDetectionProgress | null>(`/api/v1/shared-sessions/${sessionId}/detection-progress`, { signal })
+  return data
+}
+
+/** One bar for a training's recordings: scans run one after another on the Mac. */
+export function aggregateDetection(statuses: SessionDetectionStatus[], durations: number[]) {
+  const tracked = statuses.map((status, index) => ({ status, weight: Math.max(1, durations[index] || 1) }))
+    .filter(({ status }) => status.status !== 'idle')
+  const active = tracked.filter(({ status }) => status.status === 'queued' || status.status === 'running')
+  if (!active.length) return null
+  const totalWeight = tracked.reduce((sum, item) => sum + item.weight, 0)
+  const doneWeight = tracked.reduce((sum, { status, weight }) => {
+    if (status.status === 'running') return sum + weight * (status.progress ?? 0)
+    return status.status === 'queued' ? sum : sum + weight
+  }, 0)
+  const etas = active.map(({ status }) => status.eta_seconds)
+  return {
+    done: tracked.length - active.length,
+    total: tracked.length,
+    progress: totalWeight ? doneWeight / totalWeight : 0,
+    etaSeconds: etas.every(value => value != null) ? etas.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null,
+  }
 }
 
 export type SessionVideoInfo = {
@@ -64,6 +100,11 @@ export class SessionDownloadBusy extends Error {
 }
 
 export async function startSessionDownload(id: number, signal: AbortSignal): Promise<void> {
+  startBrowserDownload(await prepareSessionDownload(id, signal))
+}
+
+/** Short-lived signed attachment URL for one recording (rate-limited by the server). */
+export async function prepareSessionDownload(id: number, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
   const prepareUrl = `${sessionVideoPaths(id).download}/prepare`
   const check = new AbortController()
@@ -81,7 +122,7 @@ export async function startSessionDownload(id: number, signal: AbortSignal): Pro
     const attachment = new URL(url)
     if (attachment.protocol !== 'https:' && attachment.protocol !== 'http:') throw new Error('Invalid attachment URL')
     check.signal.throwIfAborted()
-    startBrowserDownload(attachment.href)
+    return attachment.href
   } finally {
     clearTimeout(deadline)
     signal.removeEventListener('abort', abortCheck)
@@ -147,6 +188,7 @@ export function formatSessionDate(video: SessionVideoInfo, locale: string): stri
 import type { ClipTriageSessionCounts } from './clipTriageApi'
 
 export type SharedTrainingSession = {
+  detection_progress?: TrainingDetectionProgress | null
   title?: string | null; can_manage?: boolean; session_id: number; date: string; videos: SessionVideoInfo[]; video_count: number;
   total_duration: number; total_bytes: number; has_more: boolean; next_video_id?: number | null;
   clip_triage?: ClipTriageSessionCounts | null

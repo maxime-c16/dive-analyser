@@ -403,12 +403,15 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
         if managed_ids:
             detection_jobs = {job.session_video_id: job for job in db.query(SessionDetectionJob)
                               .filter(SessionDetectionJob.session_video_id.in_(managed_ids))}
+    detection_rate = (session_detection.seconds_per_footage_second(db)
+                      if any(job.status in ('queued', 'running') for job in detection_jobs.values()) else None)
     grouped = {id: [] for id in ids}
     for v in rows:
         item = serialize(v, can_share=can_manage(user, v))
         if detection_enabled and item["can_share"] and session_detection.eligible(v):
             job = detection_jobs.get(v.id)
-            item["detection"] = session_detection.public_status(job if job and job.source_etag == v.etag else None)
+            current = job if job and job.source_etag == v.etag else None
+            item["detection"] = session_detection.public_status(current, v, rate=detection_rate)
         if guest_base:
             item.update(video_url=f'{guest_base}/videos/{v.id}/play', download_url='',
                         poster_url=f'{guest_base}/videos/{v.id}/images/poster',
@@ -443,7 +446,18 @@ def session_feed(response: Response, before: int | None = None, user: AppUser = 
 @router.get('/shared-sessions/{session_id}', dependencies=[Depends(require_enabled)])
 def session_detail(session_id: int, response: Response, after: int = 0, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
     secure_headers(response)
-    return session_payload(db, session_id, user=user, after=after)
+    result = session_payload(db, session_id, user=user, after=after)
+    if after == 0 and result["can_manage"] and get_settings().session_detection_enabled:
+        from app.services.session_detection import training_progress
+        result["detection_progress"] = training_progress(db, session_id, user)
+    return result
+
+
+@router.get('/shared-sessions/{session_id}/detection-progress', dependencies=[Depends(require_enabled)])
+def session_detection_progress(session_id: int, response: Response, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.session_detection import training_progress
+    secure_headers(response)
+    return training_progress(db, session_id, user) if get_settings().session_detection_enabled else None
 
 
 class VideoSettings(BaseModel):
@@ -454,9 +468,9 @@ class VideoSettings(BaseModel):
 
 @router.patch('/session-videos/{video_id}', dependencies=[Depends(require_enabled), Depends(same_origin)])
 def edit_video(video_id: int, payload: VideoSettings, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    from app.models.session import Session as TrainingSession
     from datetime import date
-    video = db.query(SessionVideo).filter_by(id=video_id).with_for_update().first()
+    query = db.query(SessionVideo).filter_by(id=video_id)
+    video = query.first() if payload.date else query.with_for_update().first()
     if video is None or not can_manage(user, video):
         raise HTTPException(403, 'Owner required')
     if payload.date:
@@ -464,8 +478,17 @@ def edit_video(video_id: int, payload: VideoSettings, user: AppUser = Depends(ge
             day = date.fromisoformat(payload.date)
         except ValueError:
             raise HTTPException(422, 'Invalid date') from None
-        from app.services.session_videos import training_session_for
-        video.session_id = training_session_for(db, day).id
+        from app.services.session_detection import lock_training_session
+        previous_id = video.session_id
+        target_id = service.training_session_for(db, day).id
+        for session_id in sorted({sid for sid in (previous_id, target_id) if sid is not None}):
+            lock_training_session(db, session_id)
+        video = query.populate_existing().with_for_update().first()
+        if video is None or not can_manage(user, video):
+            raise HTTPException(403, 'Owner required')
+        if video.session_id != previous_id:
+            raise HTTPException(409, 'Recording moved')
+        video.session_id = target_id
     if payload.hidden is not None:
         video.hidden = payload.hidden
     if payload.delete:

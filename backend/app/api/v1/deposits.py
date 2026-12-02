@@ -196,10 +196,28 @@ def save_download_batch(
     db.commit()
     # All clips are accepted together; download manifests are bounded pages.
     dives = query.filter(Dive.video_uuid.is_not(None)).order_by(Dive.id).offset(offset).limit(501).all()
+    page = dives[:500]
+    light_uuids: set[str] = set()
+    if page and get_settings().b2_playback_canary_enabled:
+        from app.services.derivative_read import ready_light_video_uuids
+
+        light_uuids = ready_light_video_uuids(db, [d.video_uuid for d in page if d.video_uuid])
     return {
         "batch_id": batch_id,
         "diver_id": diver_id,
-        "clips": [{"id": d.id, "name": download_filename(d), "url": f"/api/v1/dives/{d.id}/download"} for d in dives[:500]],
+        "clips": [
+            {
+                "id": d.id,
+                "name": download_filename(d),
+                "url": f"/api/v1/dives/{d.id}/download",
+                **(
+                    {"light_url": f"/api/v1/dives/{d.id}/download?quality=light"}
+                    if d.video_uuid in light_uuids
+                    else {}
+                ),
+            }
+            for d in page
+        ],
         "next_offset": offset + 500 if len(dives) > 500 else None,
     }
 

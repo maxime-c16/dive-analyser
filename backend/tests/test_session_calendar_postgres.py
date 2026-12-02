@@ -91,3 +91,54 @@ def test_migration_preserves_answers_and_concurrent_first_arrival(monkeypatch):
         assert len(emails) == 1
         assert {r.state for r in db.query(OccurrenceInterest)} == {'interested', 'maybe'}
     engine.dispose()
+
+
+def test_concurrent_recordings_join_existing_training_and_queue_detection(monkeypatch):
+    from app.models.session import Session as TrainingSession
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services.session_detection import training_progress
+    from tests.test_calendar_domain import make_engine
+    from tests.test_session_videos import FakeB2, PROBE
+
+    engine = make_engine()
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as db:
+        owner = AppUser(email='recordings@test.invalid', display_name='Owner', role='diver')
+        training = TrainingSession(date=date(2026, 10, 17))
+        db.add_all([owner, training])
+        db.commit()
+        owner_id, training_id = owner.id, training.id
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'calendar_enabled', False)
+    monkeypatch.setattr(settings, 'shared_sessions_owner_email', 'recordings@test.invalid')
+    monkeypatch.setattr(settings, 'session_detection_enabled', True)
+    monkeypatch.setattr(settings, 'session_detection_auto_start', True)
+    b2 = FakeB2()
+    keys = ('inbox/a.mov', 'inbox/b.mov')
+    b2.objects.update(dict.fromkeys(keys, 1000))
+    monkeypatch.setattr(service, 'storage_client', lambda: b2)
+    monkeypatch.setattr(service, '_notify_once', lambda *_: None)
+    monkeypatch.setattr('app.services.session_images.extract_images', lambda *_: None)
+    barrier = Barrier(2)
+
+    def probe(_):
+        barrier.wait(timeout=10)
+        return PROBE
+
+    def ingest(key):
+        with factory() as db:
+            row = service.ingest_object(db, key)
+            return row.session_id, row.status
+
+    monkeypatch.setattr(service, 'run_ffprobe', probe)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(ingest, keys)) == [(training_id, 'ready')] * 2
+        with factory() as db:
+            jobs = db.query(SessionDetectionJob).all()
+            assert len(jobs) == 2 and all(job.status == 'queued' for job in jobs)
+            summary = training_progress(db, training_id, db.get(AppUser, owner_id))
+            assert summary == {'done': 0, 'total': 2, 'progress': 0, 'etaSeconds': 1356}
+    finally:
+        engine.dispose()

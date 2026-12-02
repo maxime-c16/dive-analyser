@@ -7,6 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean, BigInteger, Column, Date, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint,
+    text,
 )
 
 from app.database import Base
@@ -19,6 +20,11 @@ class SessionVideo(Base):
     __table_args__ = (
         UniqueConstraint("bucket", "object_key", name="uq_session_videos_object"),
         Index("ix_session_videos_recorded", "recorded_at"),
+        Index(
+            "ix_session_videos_detection_retry", "detection_retry_at", "id",
+            postgresql_where=text("detection_retry_at IS NOT NULL"),
+            sqlite_where=text("detection_retry_at IS NOT NULL"),
+        ),
         {"info": _MIGRATION_ONLY},
     )
 
@@ -36,6 +42,12 @@ class SessionVideo(Base):
     attempts = Column(Integer, nullable=False, default=0)
     claimed_at = Column(DateTime, nullable=True)
     last_error = Column(String(200), nullable=True)
+    # Retry marker for a transient auto-detection enqueue failure: ingestion
+    # still commits `ready`, and the bounded reconciliation pass recovers the
+    # missing job without re-probing. NULL = no retry pending. Set to the
+    # earliest retry time; pushed back while the retry still fails so one
+    # poison video cannot starve later ones.
+    detection_retry_at = Column(DateTime, nullable=True)
     recorded_at = Column(DateTime, nullable=True)  # UTC
     recorded_date = Column(Date, nullable=True)  # Europe/Paris day
     duration_seconds = Column(Float, nullable=True)

@@ -823,7 +823,7 @@ export default function ClipViewer({
     <ShareDiveButton key={attempt.id} id={attempt.id} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
   );
   const downloadButton = user && attempt.video_uuid && (
-    <DownloadDiveButton key={`download-${attempt.id}`} id={attempt.id} />
+    <DownloadDiveButton key={`download-${attempt.id}`} id={attempt.id} videoUuid={attempt.video_uuid} />
   );
   // Inside the code's own analysis the same action returns to it on this dive.
   const analysisLink = onAnalyse ? (

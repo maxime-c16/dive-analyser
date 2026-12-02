@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session, aliased
 from app.models.dd_lookup import DDLookup
 from app.models.deposit_batch import BatchEmailOutbox
 from app.models.dive import Dive
+from app.models.dive_modifier import DiveModifier
 from app.models.dive_sync_pair import DiveSyncPair
 from app.models.diver import Diver, DiverAlias
 from app.models.media import MediaCacheEntry
@@ -110,12 +111,170 @@ def _intervals_match(a_start: float, a_end: float, b_start: float, b_end: float)
     return False, iou
 
 
+VALID_MODIFIERS = ("DB", "HU", "SD")
+_VALID_MODIFIER_SET = frozenset(VALID_MODIFIERS)
+# Reserved namespace inside detector_meta for human-authored triage drafts
+# (drill tags, the synchro partner's rating). Detector-submitted keys with this
+# prefix are dropped on ingest, so detector JSON never leaks into dives.
+_TRIAGE_META_PREFIX = "_triage_"
+_TRIAGE_MODIFIERS_KEY = "_triage_modifiers"
+_TRIAGE_PARTNER_RATING_KEY = "_triage_partner_performance"
+
+
+def _detector_only_meta(meta: Any) -> Any:
+    """detector_meta without human-authored triage keys (for ingest and sibling copies)."""
+    if not isinstance(meta, dict):
+        return meta
+    return {k: v for k, v in meta.items() if not str(k).startswith(_TRIAGE_META_PREFIX)} or None
+
+
+def _candidate_partner_rating(candidate: SessionClipCandidate) -> str | None:
+    """Synchro partner's own letter (diver 2). The primary diver's letter is `performance`."""
+    if candidate.sync_partner_id is None or not isinstance(candidate.detector_meta, dict):
+        return None
+    raw = candidate.detector_meta.get(_TRIAGE_PARTNER_RATING_KEY)
+    value = str(raw).strip().upper() if raw else None
+    return value if value in VALID_RATINGS else None
+
+
+def _set_candidate_partner_rating(candidate: SessionClipCandidate, rating: str | None) -> None:
+    meta = dict(candidate.detector_meta) if isinstance(candidate.detector_meta, dict) else {}
+    if rating:
+        meta[_TRIAGE_PARTNER_RATING_KEY] = rating
+    else:
+        meta.pop(_TRIAGE_PARTNER_RATING_KEY, None)
+    candidate.detector_meta = meta or None
+
+
+def _partner_rating_clause():
+    """SQL twin of `_candidate_partner_rating(...) is not None` (JSON key present and non-empty)."""
+    value = SessionClipCandidate.detector_meta[_TRIAGE_PARTNER_RATING_KEY].as_string()
+    return and_(value.is_not(None), value != "")
+
+
+def _pair_partner_rating(pair: DiveSyncPair | None) -> str | None:
+    if pair is None or not isinstance(pair.evidence, dict):
+        return None
+    raw = pair.evidence.get("second_diver_performance")
+    value = str(raw).strip().upper() if raw else None
+    return value if value in VALID_RATINGS else None
+
+
+def _record_pair_ratings(pair: DiveSyncPair, first: str | None, second: str | None) -> None:
+    """Per-diver synchro letters live on the pair, never in the primary dive's phase columns."""
+    evidence = dict(pair.evidence) if isinstance(pair.evidence, dict) else {}
+    evidence.update({
+        "rating_mode": "per_diver",
+        "first_diver_performance": first,
+        "second_diver_performance": second,
+    })
+    pair.evidence = evidence
+
+
+def _normalize_modifiers(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(422, "Modifiers must be a list of DB, HU, SD")
+    seen: set[str] = set()
+    for item in raw:
+        code = str(item or "").strip().upper()
+        if code not in _VALID_MODIFIER_SET:
+            raise HTTPException(422, "Invalid modifier (expected DB, HU, SD)")
+        seen.add(code)
+    return [code for code in VALID_MODIFIERS if code in seen]
+
+
+def _candidate_modifiers(candidate: SessionClipCandidate) -> list[str]:
+    meta = candidate.detector_meta
+    if not isinstance(meta, dict):
+        return []
+    raw = meta.get(_TRIAGE_MODIFIERS_KEY)
+    if not isinstance(raw, list):
+        return []
+    seen = {str(item).strip().upper() for item in raw if str(item).strip().upper() in _VALID_MODIFIER_SET}
+    return [code for code in VALID_MODIFIERS if code in seen]
+
+
+def _set_candidate_modifiers(candidate: SessionClipCandidate, modifiers: list[str]) -> None:
+    meta = dict(candidate.detector_meta) if isinstance(candidate.detector_meta, dict) else {}
+    if modifiers:
+        meta[_TRIAGE_MODIFIERS_KEY] = modifiers
+    else:
+        meta.pop(_TRIAGE_MODIFIERS_KEY, None)
+    candidate.detector_meta = meta or None
+
+
+def _dive_drill_modifiers(db: Session, dive: Dive, *, unscoped: bool = False) -> list[str]:
+    """Read canonical drill modifier codes (DB/HU/SD) for one dive."""
+    def _query():
+        rows = (
+            db.query(DiveModifier.modifier_code)
+            .filter(
+                DiveModifier.dive_id == dive.id,
+                DiveModifier.modifier_code.in_(VALID_MODIFIERS),
+            )
+            .all()
+        )
+        present = {code for (code,) in rows}
+        return [code for code in VALID_MODIFIERS if code in present]
+
+    if unscoped:
+        with unscoped_reads(db):
+            return _query()
+    return _query()
+
+
+def _sync_dive_modifiers(db: Session, dive: Dive, modifiers: list[str], *, unscoped: bool = False) -> None:
+    """Apply set-difference to DB/HU/SD drill modifiers on a dive, preserving retained rows and provenance.
+
+    Does not call db.flush() so callers with ownerless_deposit keep one flush boundary.
+    """
+    desired = set(modifiers)
+
+    def _load_existing():
+        return (
+            db.query(DiveModifier)
+            .filter(
+                DiveModifier.dive_id == dive.id,
+                DiveModifier.modifier_code.in_(VALID_MODIFIERS),
+            )
+            .all()
+        )
+
+    existing = _load_existing() if not unscoped else None
+    if unscoped:
+        with unscoped_reads(db):
+            existing = _load_existing()
+
+    kept_codes: set[str] = set()
+    for row in existing or []:
+        if row.modifier_code not in desired:
+            db.delete(row)
+        else:
+            kept_codes.add(row.modifier_code)
+    for code in modifiers:
+        if code not in kept_codes:
+            db.add(
+                DiveModifier(
+                    dive_id=dive.id,
+                    modifier_code=code,
+                    modifier_type="drill",
+                    source="triage",
+                )
+            )
+
+
 def is_metadata_complete(candidate: SessionClipCandidate) -> bool:
+    # Synchro: one letter per diver, both mandatory (docs/SCORING.md).
+    has_rating = bool(candidate.performance) and (
+        candidate.sync_partner_id is None or _candidate_partner_rating(candidate) is not None
+    )
     return bool(
         candidate.diver_id is not None
         and candidate.dive_code
         and candidate.height
-        and candidate.performance
+        and has_rating
     )
 
 
@@ -136,6 +295,10 @@ def _incomplete_clause():
             SessionClipCandidate.dive_code.is_(None),
             SessionClipCandidate.height.is_(None),
             SessionClipCandidate.performance.is_(None),
+            and_(
+                SessionClipCandidate.sync_partner_id.is_not(None),
+                ~_partner_rating_clause(),
+            ),
             SessionClipCandidate.publish_requested_at.is_(None),
             SessionClipCandidate.publish_requested_by_user_id.is_(None),
             SessionClipCandidate.extraction_status == "ready",
@@ -524,7 +687,7 @@ def submit_clip_run(
             end_s=end_s,
             confidence=conf_val,
             detector_label=label,
-            detector_meta=meta,
+            detector_meta=_detector_only_meta(meta),
             triage_status="pending",
             extraction_status="none",
             visibility="private",
@@ -809,6 +972,8 @@ DEFAULT_RUNS_PAGE_LIMIT = 50
 PUBLISHED_DETAIL_FIELDS = (
     "dive_code", "height", "platform_type", "performance", "phase1_performance", "phase2_performance", "notes",
 )
+PUBLISHED_EDITABLE_FIELDS = frozenset((*PUBLISHED_DETAIL_FIELDS, "partner_performance", "modifiers"))
+RATING_FIELDS = frozenset({"performance", "phase1_performance", "phase2_performance", "partner_performance"})
 DIVER_SCOPED_UPDATE_FIELDS = frozenset(
     {
         "dive_code",
@@ -819,6 +984,8 @@ DIVER_SCOPED_UPDATE_FIELDS = frozenset(
         "performance",
         "phase1_performance",
         "phase2_performance",
+        "partner_performance",
+        "modifiers",
         "notes",
         "visibility",
         "confirm_publish",
@@ -1196,6 +1363,8 @@ def serialize_candidate(
         "performance": None if mask_diver else cand.performance,
         "phase1_performance": None if mask_diver else cand.phase1_performance,
         "phase2_performance": None if mask_diver else cand.phase2_performance,
+        "partner_performance": None if mask_diver else _candidate_partner_rating(cand),
+        "modifiers": [] if mask_diver else _candidate_modifiers(cand),
         "notes": None if mask_diver else cand.notes,
         "visibility": "private" if mask_diver else cand.visibility,
         "metadata_complete": False if mask_diver else is_metadata_complete(cand),
@@ -1473,9 +1642,15 @@ def list_triage_candidates(
     if tab == "pending":
         query = query.filter(_pending_assignment_clause())
 
+    if tab == "recent":
+        query = query.filter(~_pending_assignment_clause())
+
+    # Exact size of the Assign/Details queue scope (tab + session + diver) for
+    # the progress bar, counted once on the first page only.
+    first_page = cursor_data is None and not offset
+    scope_total = int(query.count()) if tab in ("pending", "incomplete") and first_page else None
+
     if tab == "recent" or (tab == "incomplete" and not sort_by_recording):
-        if tab == "recent":
-            query = query.filter(~_pending_assignment_clause())
         if cursor_data is not None:
             try:
                 u_dt = _parse_cursor_dt(cursor_data.get("u"))
@@ -1638,6 +1813,7 @@ def list_triage_candidates(
     divers_page = _suggested_and_all_divers(db, user, authorized_sess_ids)
     return {
         "items": items,
+        "total": scope_total,
         "has_more": has_more,
         "next_offset": (effective_offset + bounded_limit) if has_more else None,
         "next_cursor": next_cursor,
@@ -1733,8 +1909,12 @@ def get_triage_candidate(db: Session, user: AppUser, candidate_id: int) -> dict[
         dive = _published_dive_for_edit(db, user, cand)
         result["can_edit_published_details"] = dive is not None
         if dive is not None:
+            ownerless_deposit = not can_manage_dive(db, user, dive)
             result.update({field: getattr(dive, field) for field in PUBLISHED_DETAIL_FIELDS})
             result["visibility"] = dive.visibility
+            result["modifiers"] = _dive_drill_modifiers(db, dive, unscoped=ownerless_deposit)
+            if cand.sync_partner_id is not None:
+                result["partner_performance"] = _pair_partner_rating(db.get(DiveSyncPair, dive.id))
     return result
 
 
@@ -1973,6 +2153,9 @@ def maybe_publish_candidate(
         )
         db.add(dive)
         db.flush()
+        cand_mods = _candidate_modifiers(cand)
+        if cand_mods:
+            _sync_dive_modifiers(db, dive, cand_mods)
         if cand.sync_partner_id is not None:
             digest = caption_hash(None)
             db.add(DiveSyncPair(
@@ -1984,7 +2167,12 @@ def maybe_publish_candidate(
                 conflict=False,
                 caption_sha256=digest,
                 latest_caption_sha256=digest,
-                evidence={"candidate_id": cand.id},
+                evidence={
+                    "candidate_id": cand.id,
+                    "rating_mode": "per_diver",
+                    "first_diver_performance": cand.performance,
+                    "second_diver_performance": _candidate_partner_rating(cand),
+                },
             ))
 
         batch_id = _resolve_batch_id_for_diver(db, video.id, diver.id)
@@ -2126,9 +2314,30 @@ def _apply_candidate_metadata(cand: SessionClipCandidate, updates: dict[str, Any
             perf = str(raw_perf).strip().upper()
             if perf not in VALID_RATINGS:
                 raise HTTPException(422, "Invalid rating")
-            cand.performance = perf
-            cand.phase1_performance = None
-            cand.phase2_performance = None
+            # Re-sending the same letter (e.g. alongside a partner rating)
+            # keeps the diver's flight/entry phases and score unchanged.
+            if perf != cand.performance:
+                cand.performance = perf
+                cand.phase1_performance = None
+                cand.phase2_performance = None
+
+    # Synchro: one letter per diver. The primary diver's own letter is
+    # `performance` (phases, when the library set them, stay that diver's
+    # flight/entry); the partner's letter never enters the primary's score.
+    if "partner_performance" in updates:
+        raw_partner = updates["partner_performance"]
+        partner = str(raw_partner).strip().upper() if raw_partner else None
+        if partner is not None and partner not in VALID_RATINGS:
+            raise HTTPException(422, "Invalid rating")
+        if partner is not None and cand.sync_partner_id is None:
+            raise HTTPException(422, "Only synchronized dives have a partner rating")
+        _set_candidate_partner_rating(cand, partner)
+    elif cand.sync_partner_id is None and _TRIAGE_PARTNER_RATING_KEY in (cand.detector_meta or {}):
+        _set_candidate_partner_rating(cand, None)
+
+    # Drill modifiers (DB, HU, SD)
+    if "modifiers" in updates:
+        _set_candidate_modifiers(cand, _normalize_modifiers(updates["modifiers"]))
 
     # Notes and visibility
     if "notes" in updates:
@@ -2147,7 +2356,7 @@ def _edit_published_candidate(
     if cand.dive_id is None or cand.dive_id != updates["published_dive_id"]:
         raise HTTPException(409, "The published dive has changed")
     details = {key: val for key, val in updates.items() if key != "published_dive_id"}
-    if not details or details.keys() - set(PUBLISHED_DETAIL_FIELDS):
+    if not details or details.keys() - PUBLISHED_EDITABLE_FIELDS:
         raise HTTPException(422, "Only published dive details can be corrected")
 
     _lock_divers_in_order(db, [cand.diver_id, cand.sync_partner_id])
@@ -2159,8 +2368,24 @@ def _edit_published_candidate(
     # The library may have edited this dive since it was first published.
     for field in PUBLISHED_DETAIL_FIELDS:
         setattr(cand, field, getattr(dive, field))
+    _set_candidate_modifiers(cand, _dive_drill_modifiers(db, dive, unscoped=ownerless_deposit))
+    pair = db.get(DiveSyncPair, dive.id) if cand.sync_partner_id is not None else None
+    _set_candidate_partner_rating(cand, _pair_partner_rating(pair))
+    # A synchro dive published before per-diver ratings has no partner letter:
+    # unrelated corrections (notes, tags, code) still save; changing its
+    # rating then requires both divers' letters.
+    legacy_single_synchro = bool(
+        pair is not None
+        and _pair_partner_rating(pair) is None
+        and not (RATING_FIELDS & details.keys())
+    )
     _apply_candidate_metadata(cand, details)
-    if not is_metadata_complete(cand) or not cand.platform_type:
+    complete = (
+        bool(cand.diver_id is not None and cand.dive_code and cand.height and cand.performance)
+        if legacy_single_synchro
+        else is_metadata_complete(cand)
+    )
+    if not complete or not cand.platform_type:
         raise HTTPException(422, "Complete the code, apparatus, height and rating")
 
     code_changed = dive.dive_code != cand.dive_code
@@ -2174,6 +2399,10 @@ def _edit_published_candidate(
         dive.official_dd = dd.dd_value if dd else None
     for field in PUBLISHED_DETAIL_FIELDS:
         setattr(dive, field, getattr(cand, field))
+    if "modifiers" in details:
+        _sync_dive_modifiers(db, dive, _candidate_modifiers(cand), unscoped=ownerless_deposit)
+    if pair is not None and RATING_FIELDS & details.keys():
+        _record_pair_ratings(pair, cand.performance, _candidate_partner_rating(cand))
     if code_changed:
         parsed = DiveCodeParser.parse(cand.dive_code, allow_lineup=True)
         dive.dive_number = cand.dive_code[:-1]
@@ -2241,6 +2470,8 @@ def update_candidate(
         cand.performance,
         cand.phase1_performance,
         cand.phase2_performance,
+        tuple(_candidate_modifiers(cand)),
+        _candidate_partner_rating(cand),
         cand.notes,
         cand.visibility,
     )
@@ -2318,8 +2549,14 @@ def update_candidate(
                 raise HTTPException(409, "This clip already has separate assignments")
             if cand.triage_status != "pending":
                 raise HTTPException(422, "Assign multiple dives during clip assignment")
+        prev_partner = cand.sync_partner_id
         cand.diver_id = next_diver
         cand.sync_partner_id = next_partner
+        # `performance` always rates the clip's primary diver, so it survives a
+        # corrected name. The partner's letter belongs to that partner: drop it
+        # when the partner changes unless a fresh one arrives in this patch.
+        if next_partner != prev_partner and "partner_performance" not in updates:
+            _set_candidate_partner_rating(cand, None)
 
     _apply_candidate_metadata(cand, updates)
 
@@ -2397,6 +2634,8 @@ def update_candidate(
         cand.performance,
         cand.phase1_performance,
         cand.phase2_performance,
+        tuple(_candidate_modifiers(cand)),
+        _candidate_partner_rating(cand),
         cand.notes,
         cand.visibility,
     )
@@ -2419,6 +2658,9 @@ def update_candidate(
             cand.publish_requested_by_user_id = None
 
     cand.updated_at = now
+    # Drill modifiers (DB/HU/SD) belong to one diver's dive only; sibling
+    # multi-diver assignment copies start without inheriting the primary diver's tags.
+    child_meta = _detector_only_meta(cand.detector_meta)
     for other_diver_id in extra_divers:
         db.add(SessionClipCandidate(
             assignment_parent_id=cand.id,
@@ -2427,7 +2669,7 @@ def update_candidate(
             end_s=cand.end_s,
             trimmed_start_s=cand.trimmed_start_s,
             trimmed_end_s=cand.trimmed_end_s,
-            detector_meta=cand.detector_meta,
+            detector_meta=dict(child_meta) if isinstance(child_meta, dict) else child_meta,
             triage_status="kept",
             triaged_by_user_id=user.id,
             triaged_at=now,
@@ -3706,6 +3948,8 @@ def lease_clip_cuts(db: Session, *, agent_id: str, limit: int = 1) -> list[dict[
                 "end_s": cand.effective_end_s,
                 "source_filename": PurePosixPath(video.object_key).name,
                 "color_transfer": video.color_transfer,
+                "video_width": video.width,
+                "video_height": video.height,
                 "source_etag": video.etag,
                 "_bucket": video.bucket,
                 "_object_key": video.object_key,

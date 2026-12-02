@@ -125,7 +125,7 @@ function NotificationRow({
     ? (calendarView.kind === 'cancellation' && !calendarView.event_cancelled && calendarView.status !== 'cancelled'
         ? 'change' : calendarView.kind)
     : null
-  const generated = notificationText(item, t)
+  const generated = notificationText(item, t, i18n.language)
   const title = calendar
     ? calendarView
       ? `${t(`notifications.calendar.${displayKind}`)} · ${calendarView.event_title}`
@@ -177,6 +177,15 @@ function NotificationRow({
           >
             <Film className="h-4 w-4" aria-hidden />
             {t('nav.dives')}
+          </Link>
+        )}
+        {item.type === 'session_detection' && (
+          <Link
+            to={item.session_id ? `/triage?session=${item.session_id}` : '/triage'}
+            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+          >
+            <Film className="h-4 w-4" aria-hidden />
+            {t('notifications.openTriage')}
           </Link>
         )}
         {item.dive_id != null && (

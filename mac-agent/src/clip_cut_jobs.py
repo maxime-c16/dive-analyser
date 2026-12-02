@@ -28,7 +28,11 @@ MAX_CLIP_UPLOAD_BYTES = 250 * 1024 * 1024  # Matches backend MAX_CUT_UPLOAD_BYTE
 TARGET_MAX_CLIP_BYTES = 220 * 1024 * 1024  # ~88% ceiling leaves headroom for VBV & container muxing
 FALLBACK_TARGET_CLIP_BYTES = 180 * 1024 * 1024
 AUDIO_BITRATE_KBPS = 128
-MAX_VIDEO_BITRATE_KBPS = 40_000
+DEFAULT_CUT_CRF = 23
+FALLBACK_CUT_CRF = 26
+MAX_VIDEO_BITRATE_KBPS_HD = 10_000
+MAX_VIDEO_BITRATE_KBPS_UHD = 25_000
+MAX_VIDEO_BITRATE_KBPS = MAX_VIDEO_BITRATE_KBPS_HD
 MIN_VIDEO_BITRATE_KBPS = 500
 MAX_UPLOAD_RETRY_ATTEMPTS = 3
 UPLOAD_RETRY_BACKOFF_S = 2.0
@@ -36,12 +40,35 @@ HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
-def compute_max_video_kbps(duration_s: float, target_bytes: int = TARGET_MAX_CLIP_BYTES) -> int:
+def _bitrate_ceiling_for_resolution(
+    video_width: int | None = None,
+    video_height: int | None = None,
+    max_width: int | None = None,
+) -> int:
+    """Tier the VBV bitrate ceiling by resolution so 1080p clips stay light (~4-5 MB)
+    while 4K/2160p analysis sources keep higher frame-by-frame fidelity."""
+    if max_width is not None and max_width <= 1920:
+        return MAX_VIDEO_BITRATE_KBPS_HD
+    dims = [int(d) for d in (video_width, video_height) if isinstance(d, (int, float)) and d > 0]
+    if dims and max(dims) > 1920:
+        return MAX_VIDEO_BITRATE_KBPS_UHD
+    return MAX_VIDEO_BITRATE_KBPS_HD
+
+
+def compute_max_video_kbps(
+    duration_s: float,
+    target_bytes: int = TARGET_MAX_CLIP_BYTES,
+    *,
+    video_width: int | None = None,
+    video_height: int | None = None,
+    max_width: int | None = None,
+) -> int:
     """Compute a VBV video bitrate ceiling (kbps) so the encoded MP4 fits within target_bytes."""
     safe_dur = max(MIN_CLIP_SPAN_S, float(duration_s))
     total_kbps = int((target_bytes * 8) / (safe_dur * 1000.0))
     video_kbps = total_kbps - AUDIO_BITRATE_KBPS
-    return max(MIN_VIDEO_BITRATE_KBPS, min(MAX_VIDEO_BITRATE_KBPS, video_kbps))
+    ceiling = _bitrate_ceiling_for_resolution(video_width, video_height, max_width)
+    return max(MIN_VIDEO_BITRATE_KBPS, min(ceiling, video_kbps))
 
 
 def sanitize_cut_error(message: str, source_url: str | None = None) -> str:
@@ -91,16 +118,24 @@ def build_cut_ffmpeg_command(
     mp4_path: Path,
     color_transfer: str | None = None,
     source_etag: str | None = None,
-    crf: int = 19,
+    crf: int = DEFAULT_CUT_CRF,
     max_output_bytes: int = TARGET_MAX_CLIP_BYTES,
     max_width: int | None = None,
+    video_width: int | None = None,
+    video_height: int | None = None,
 ) -> list[str]:
     """Build the ffmpeg command for cutting a web-safe SDR MP4 bounded to fit MAX_CLIP_UPLOAD_BYTES."""
     start, end = validate_cut_window(start_s, end_s)
     duration = end - start
     is_hdr = (color_transfer or "").strip().lower() in HDR_TRANSFERS
-    max_video_kbps = compute_max_video_kbps(duration, max_output_bytes)
-    bufsize_kbps = max(2000, min(max_video_kbps * 2, 60_000))
+    max_video_kbps = compute_max_video_kbps(
+        duration,
+        max_output_bytes,
+        video_width=video_width,
+        video_height=video_height,
+        max_width=max_width,
+    )
+    bufsize_kbps = max(2000, min(max_video_kbps * 2, MAX_VIDEO_BITRATE_KBPS_UHD * 2))
 
     filters: list[str] = []
     color_args: list[str] = []
@@ -276,6 +311,8 @@ async def _cut_clip_async(
     out_dir: Path,
     color_transfer: str | None = None,
     source_etag: str | None = None,
+    video_width: int | None = None,
+    video_height: int | None = None,
 ) -> Path:
     """Cut `[start_s, end_s]` from a presigned HTTP Range URL into a <=250 MiB H.264 SDR MP4."""
     start, end = validate_cut_window(start_s, end_s)
@@ -298,6 +335,8 @@ async def _cut_clip_async(
         mp4_path=mp4_path,
         color_transfer=transfer,
         source_etag=source_etag,
+        video_width=video_width,
+        video_height=video_height,
     )
     await _run_ffmpeg_to_path(cmd, mp4_path, source_url)
 
@@ -319,7 +358,7 @@ async def _cut_clip_async(
             mp4_path=fitted_path,
             color_transfer="bt709",
             source_etag=None,
-            crf=24,
+            crf=FALLBACK_CUT_CRF,
             max_output_bytes=FALLBACK_TARGET_CLIP_BYTES,
             max_width=1920,
         )
@@ -504,6 +543,8 @@ async def process_clip_cut_once(
                 out_dir=out_dir,
                 color_transfer=job.get("color_transfer"),
                 source_etag=source_etag,
+                video_width=job.get("video_width"),
+                video_height=job.get("video_height"),
             )
             if lease_lost.is_set():
                 logger.warning("Clip cut %s lease lost mid-cut; abandoning upload", candidate_id)

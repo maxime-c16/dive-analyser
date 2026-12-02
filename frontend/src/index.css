@@ -376,3 +376,17 @@ select:not([multiple]):not([size]) {
     border-radius: 0.625rem;
   }
 }
+
+/* Shared progress bar for downloads and detection (ProgressMeter.tsx). */
+.progress-meter { display: grid; gap: 6px; width: 100%; min-width: 0; }
+.progress-meter-text { display: flex; justify-content: space-between; gap: 12px; font-size: 0.8125rem; color: var(--app-muted); }
+.progress-meter-text > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text); }
+.progress-meter-eta { flex: none; font-variant-numeric: tabular-nums; }
+.progress-meter-track { position: relative; height: 6px; overflow: hidden; border-radius: 999px; background: var(--app-panel-elevated); }
+.progress-meter-fill { height: 100%; border-radius: inherit; background: var(--app-accent); transition: width 300ms ease; }
+.progress-meter-indeterminate { width: 35%; animation: progress-meter-slide 1.4s ease-in-out infinite; }
+@keyframes progress-meter-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) {
+  .progress-meter-fill { transition: none; }
+  .progress-meter-indeterminate { animation: none; width: 100%; opacity: 0.4; }
+}

@@ -506,3 +506,241 @@ def safe_resolve_clip_derivatives(
     else:
         savepoint.commit()
         return clip
+
+
+def resolve_light_prod_location(
+    db: Session,
+    video_uuid: str,
+    *,
+    environment: str = "prod",
+):
+    """Resolve one clip's current, verified PROD `light` derivative location.
+
+    Returns ``(location, None)`` when a current verified ``light`` rendition is
+    ready, ``(None, "ambiguous_location")`` if verified storage is ambiguous
+    (fail-closed), or ``(None, None)`` when unavailable or on a pre-D1 schema.
+    Never substitutes ``hq`` for ``light`` and makes no redundant revision lookup.
+    """
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+    from app.services.derivative_publisher import MissingSourceError, resolve_canonical_source_revision
+
+    savepoint = db.begin_nested()
+    try:
+        try:
+            source_rev, _source_blob, _source_location = resolve_canonical_source_revision(db, video_uuid)
+        except MissingSourceError:
+            savepoint.commit()
+            return None, None
+        except ValueError:
+            savepoint.commit()
+            return None, None
+        source_sha = source_rev.blob_sha256
+        if not source_sha:
+            savepoint.commit()
+            return None, None
+        versions = _served_transform_versions()
+        rows, revisions, locations = _preload_clip_rows(
+            db, video_uuid, source_sha, versions, environment
+        )
+        def verified_locations():
+            for ver in versions:
+                row = rows.get(("light", ver))
+                if row is None:
+                    continue
+                decision = _decide_role("light", row, revisions, locations, source_rev.id)
+                if decision.state == "ready":
+                    yield locations.get(row.derivative_blob_sha256, (None, None))
+                elif decision.reason == "ambiguous_location":
+                    yield None, decision.reason
+
+        result = _select_light_location(verified_locations())
+    except (OperationalError, ProgrammingError) as exc:
+        savepoint.rollback()
+        if _is_missing_ledger_table(exc):
+            return None, None
+        raise
+    else:
+        savepoint.commit()
+        return result
+
+
+def _select_light_location(options):
+    """Walk backed versions in serving order, stopping on ambiguous replicas."""
+    for location, deny in options:
+        if deny in ("ambiguous", "ambiguous_location"):
+            return None, "ambiguous_location"
+        if location is not None:
+            return location, None
+    return None, None
+
+
+def ready_light_video_uuids(
+    db: Session,
+    video_uuids,
+    *,
+    environment: str = "prod",
+) -> set[str]:
+    """Bounded bulk check of which clips currently have a verified PROD `light` rendition.
+
+    Enforces the same D5 contract as :func:`resolve_clip_derivatives`: current
+    canonical original source SHA, served transform version, ``status == 'ready'``,
+    backing ``derived_light`` revision, and a single verified location in the
+    allowlisted bucket. Old-schema tolerant via SAVEPOINT.
+    """
+    from sqlalchemy import select, union_all
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+    from app.models.media_backbone import MediaBlob, MediaBlobLocation, MediaDerivative, MediaRevision
+    from app.services.derivative_publisher import TRANSCODED_SOURCE_SEMANTICS
+    from app.services.matchmaking import verified_original_clause
+    from app.services.media_backbone import (
+        DERIVATIVE_ROLE_TO_SEMANTICS,
+        TRUSTED_REPLICA_PROBE,
+        derived_semantics_exclusion_clause,
+        evaluate_trusted_replicas,
+    )
+
+    unique_uuids = list(dict.fromkeys(u for u in video_uuids if u))[:500]
+    if not unique_uuids:
+        return set()
+
+    savepoint = db.begin_nested()
+    try:
+        # Canonical camera-original source per requested UUID: the same
+        # filters and `id DESC` order as resolve_canonical_source_revision
+        # (derived_* and the already-transcoded browser_playback proxy
+        # excluded, exactly one verified PROD replica in the allowlisted
+        # bucket). Each UUID rides one correlated top-one scalar probe in
+        # the SELECT list (50 per statement, well under SQLite/PG
+        # parameter limits), so a full 500-UUID page costs at most 10
+        # source statements: each probe stops at the newest qualifying
+        # revision, so per-UUID work does not grow with revision history.
+        # Scalar probes keep both dialects portable -- SQLite rejects
+        # column-aliased VALUES drivers and per-branch LIMIT under UNION
+        # ALL. The blob existence the canonical resolver requires is
+        # covered by a single batched fetch below, so the per-clip and
+        # bulk lookups cannot disagree on the source.
+        transcodeds = tuple(TRANSCODED_SOURCE_SEMANTICS)
+        verified = verified_original_clause()
+        not_derived = derived_semantics_exclusion_clause(MediaRevision.rendition_semantics)
+        candidates: dict[str, str] = {}
+        for offset in range(0, len(unique_uuids), 50):
+            chunk = unique_uuids[offset:offset + 50]
+            probes = [
+                select(MediaRevision.blob_sha256)
+                .where(
+                    MediaRevision.video_uuid == uuid,
+                    not_derived,
+                    MediaRevision.rendition_semantics.notin_(transcodeds),
+                    verified,
+                )
+                .order_by(MediaRevision.id.desc())
+                .limit(1)
+                .scalar_subquery()
+                .label(f"u{index}")
+                for index, uuid in enumerate(chunk)
+            ]
+            for uuid, sha in zip(chunk, db.execute(select(*probes)).one()):
+                if sha is not None:
+                    candidates[uuid] = sha
+        if not candidates:
+            savepoint.commit()
+            return set()
+        backed_shas = {
+            row[0]
+            for row in db.execute(
+                select(MediaBlob.sha256).where(MediaBlob.sha256.in_(list(candidates.values())))
+            ).all()
+        }
+        newest_rows = {uuid: sha for uuid, sha in candidates.items() if sha in backed_shas}
+        if not newest_rows:
+            savepoint.commit()
+            return set()
+
+        versions = _served_transform_versions()
+        version_rank = {version: rank for rank, version in enumerate(versions)}
+        # The (video_uuid, source_sha, role, version) unique ledger key
+        # bounds this fetch to at most one row per UUID and version: no
+        # window ranking over ledger history is needed.
+        candidates: dict[str, list[tuple[int, str]]] = {}
+        backed_keys: set[tuple[str, str]] = set()
+        if newest_rows:
+            ledger_rows = (
+                db.query(MediaDerivative)
+                .filter(
+                    MediaDerivative.video_uuid.in_(list(newest_rows)),
+                    MediaDerivative.role == "light",
+                    MediaDerivative.transform_version.in_(versions),
+                )
+                .all()
+            )
+            wanted = {
+                (row.video_uuid, row.derivative_blob_sha256)
+                for row in ledger_rows
+                if row.status == "ready"
+                and row.source_blob_sha256 == newest_rows.get(row.video_uuid)
+            }
+            if wanted:
+                backing = (
+                    db.query(MediaRevision.video_uuid, MediaRevision.blob_sha256)
+                    .filter(
+                        MediaRevision.video_uuid.in_([uuid for uuid, _ in wanted]),
+                        MediaRevision.blob_sha256.in_([sha for _, sha in wanted]),
+                        MediaRevision.rendition_semantics == DERIVATIVE_ROLE_TO_SEMANTICS["light"],
+                    )
+                    .all()
+                )
+                # The backing proof must belong to the same clip: a
+                # content-addressed SHA collision across clips must never
+                # mark a clip ready from another clip's revision.
+                backed_keys = {(uuid, sha) for uuid, sha in backing} & wanted
+            for row in ledger_rows:
+                if row.status != "ready":
+                    continue
+                if row.source_blob_sha256 != newest_rows.get(row.video_uuid):
+                    continue
+                if (row.video_uuid, row.derivative_blob_sha256) not in backed_keys:
+                    continue
+                candidates.setdefault(row.video_uuid, []).append(
+                    (version_rank[row.transform_version], row.derivative_blob_sha256)
+                )
+        if not candidates:
+            savepoint.commit()
+            return set()
+
+        # Each per-blob index probe is capped. Chunk set operations to stay
+        # below SQLite's compound SELECT limit even on a full download page.
+        shas = sorted({sha for options in candidates.values() for _, sha in options})
+        by_sha: dict[str, list] = {}
+        for offset in range(0, len(shas), 100):
+            per_blob = [
+                select(MediaBlobLocation.id)
+                .where(
+                    MediaBlobLocation.blob_sha256 == sha,
+                    MediaBlobLocation.environment == environment,
+                    MediaBlobLocation.verified.is_(True),
+                )
+                .order_by(MediaBlobLocation.id.asc())
+                .limit(TRUSTED_REPLICA_PROBE + 1)
+                .subquery()
+                for sha in shas[offset:offset + 100]
+            ]
+            bounded_ids = union_all(*(select(sub.c.id) for sub in per_blob)).subquery()
+            for location in db.query(MediaBlobLocation).filter(
+                MediaBlobLocation.id.in_(select(bounded_ids.c.id)),
+            ).order_by(MediaBlobLocation.id.asc()):
+                by_sha.setdefault(location.blob_sha256, []).append(location)
+        settings = get_settings()
+        bucket = settings.media_backbone_prod_bucket if environment == "prod" else settings.media_backbone_dev_bucket
+        verdict = {sha: evaluate_trusted_replicas(by_sha.get(sha, []), bucket) for sha in shas}
+        ready = {
+            video_uuid for video_uuid, options in candidates.items()
+            if _select_light_location(verdict[sha] for _, sha in sorted(options))[0] is not None
+        }
+    except (OperationalError, ProgrammingError) as exc:
+        savepoint.rollback()
+        if _is_missing_ledger_table(exc):
+            return set()
+        raise
+    else:
+        savepoint.commit()
+        return ready

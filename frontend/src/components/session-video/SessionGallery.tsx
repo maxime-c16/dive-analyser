@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, Lock, Play, Settings, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -8,7 +8,8 @@ import SessionViewer from './SessionViewer'
 import SessionDownloadAccess from './SessionDownloadAccess'
 import ShareDiveButton from '../clip-viewer/ShareDiveButton'
 import { api } from '../../services/api'
-import { formatBytes, formatDuration, formatRecordingDuration, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
+import { aggregateDetection, formatBytes, formatDuration, formatRecordingDuration, getTrainingDetectionProgress, type SessionDetectionStatus, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
+import ProgressMeter from '../ProgressMeter'
 import { downloadVideoGroundTruth } from '../../services/clipTriageApi'
 import SessionDetectionControl from './SessionDetectionControl'
 import { useSessionDownloads } from './useSessionDownloads'
@@ -70,7 +71,12 @@ function GalleryWorkspace({
   const fileDescription = useId()
   const pageUrl = guest ? `${guestBase}/recordings` : `/api/v1/shared-sessions/${session.session_id}`
   const videoCount = Math.max(totals.video_count, videos.length)
-  const { download, failed, requestedCount, reset, start, stop } = useSessionDownloads(pageUrl, videos, next, videoCount)
+  const { download, failed, requestedCount, reset, start, stop } = useSessionDownloads(pageUrl, videos, next, videoCount, totals.total_bytes)
+  const [detections, setDetections] = useState<Record<number, SessionDetectionStatus>>({})
+  const [wholeTrainingProgress, setWholeTrainingProgress] = useState(session.detection_progress)
+  const trackDetection = useCallback((videoId: number, status: SessionDetectionStatus) => {
+    setDetections(current => current[videoId] === status ? current : { ...current, [videoId]: status })
+  }, [])
   const batch = download?.kind === 'batch' ? download : null
   const marker = location.state?.sessionViewer
   const accessMarker = location.state?.sessionDownloadAccess
@@ -95,7 +101,31 @@ function GalleryWorkspace({
     reset()
     setLoadingMore(false); setBusy(false); setDeleteCandidate(null); setError(''); setDownloadError(undefined)
     setVideos(session.videos); setNext(session.next_video_id); setTotals(session); setLoadedPages(1)
+    setDetections({})
+    setWholeTrainingProgress(session.detection_progress)
   }, [session, reset])
+  const localProgress = multipleVideos ? aggregateDetection(
+    videos.map(item => detections[item.id] ?? item.detection ?? { status: 'idle', count: null }),
+    videos.map(item => item.duration_seconds ?? 0),
+  ) : null
+  const pollDetection = !guest && !suspended && multipleVideos && Boolean(wholeTrainingProgress || localProgress)
+    && wholeTrainingProgress !== undefined
+  useEffect(() => {
+    if (!pollDetection) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async () => {
+      try {
+        const progress = await getTrainingDetectionProgress(session.session_id, controller.signal)
+        if (!controller.signal.aborted) setWholeTrainingProgress(progress)
+      } catch {
+        // A dropped request leaves the previous progress visible until the next refresh.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(refresh, 8000)
+    }
+    void refresh()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [pollDetection, session])
   useLayoutEffect(() => {
     const footer = dock.current
     const section = gallery.current
@@ -225,7 +255,15 @@ function GalleryWorkspace({
       {(fallback || (variant === 'header' && singleVideo)) && size && <span>{size}</span>}
     </button>
   }
-  const progress = batch && <p className="session-download-progress" role="status">{t('sessionVideo.downloadProgress', { current: batch.requested, total: videoCount })}</p>
+  const progress = batch && <div className="session-download-progress">
+    {batch.bytes
+      ? <ProgressMeter value={batch.bytes.received / batch.bytes.total} etaSeconds={batch.bytes.etaSeconds}
+          announcementLabel={t('sessionVideo.downloadAll')}
+          label={t('sessionVideo.downloadBytes', { current: formatBytes(batch.bytes.received, i18n.language), total: formatBytes(batch.bytes.total, i18n.language) })} />
+      : <ProgressMeter value={videoCount ? batch.requested / videoCount : null}
+          label={t('sessionVideo.downloadProgress', { current: batch.requested, total: videoCount })} />}
+  </div>
+  const detectionSummary = multipleVideos && (wholeTrainingProgress === undefined ? localProgress : wholeTrainingProgress)
   const galleryError = !video && (error || downloadError?.message)
   const retryOnLaterPage = next != null && downloadError && [...failed].some(id => id > next)
   const alert = galleryError && <p className="session-gallery-error" role="alert">
@@ -307,6 +345,10 @@ function GalleryWorkspace({
           <h2>{t('sessionVideo.recordings', { count: videoCount })}</h2>
           {totals.total_duration > 0 && <span>{formatDuration(totals.total_duration)}</span>}
         </div>}
+        {detectionSummary && <div className="session-detection-summary">
+          <ProgressMeter value={detectionSummary.progress} etaSeconds={detectionSummary.etaSeconds}
+            label={t('sessionVideo.detectionSessionProgress', { done: detectionSummary.done, total: detectionSummary.total })} />
+        </div>}
         <ul className={singleVideo ? 'session-feature' : 'session-file-list'}>
           {videos.map(item => {
             const time = item.recorded_at ? new Date(item.recorded_at).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) : ''
@@ -333,7 +375,7 @@ function GalleryWorkspace({
                 {!singleVideo && fileDownload(item)}
               </div>
               {!guest && item.detection && (
-                <SessionDetectionControl videoId={item.id} sessionId={session.session_id} initial={item.detection} />
+                <SessionDetectionControl videoId={item.id} sessionId={session.session_id} initial={item.detection} onChange={trackDetection} />
               )}
               {settings && item.can_share && <div className="session-settings">
                 <button type="button" disabled={busy || !!download} onClick={() => edit(item.id, { hidden: !item.hidden })}>{t(item.hidden ? 'sessionVideo.show' : 'sessionVideo.hide')}</button>

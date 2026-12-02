@@ -46,7 +46,12 @@ def decoder_profiles(stream, *, mac, use_fast=True):
     return [hardware, software]
 
 
-def scan(args):
+def report_progress(fraction):
+    """One stderr line per decoded chunk; the worker turns it into a progress bar."""
+    print(f"PROGRESS {min(1.0, max(0.0, fraction)):.4f}", file=sys.stderr, flush=True)
+
+
+def scan(args, on_progress=None):
     probe = json.loads(subprocess.check_output([
         args.ffprobe, "-v", "error", "-show_streams", "-show_format",
         "-of", "json", str(args.video),
@@ -79,6 +84,7 @@ def scan(args):
         spacing=math.ceil(min(1.4 if camera in NOVEMBER_VISUAL_THRESHOLDS else 2.4, end) * FPS),
         stable_camera=camera in NOVEMBER_VISUAL_THRESHOLDS or camera == "insep-nov24",
         alignment=alignment,
+        on_progress=on_progress,
     )
     return {
         "camera": camera,
@@ -94,9 +100,10 @@ def main():
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--standard-decode", action="store_true")
+    parser.add_argument("--progress", action="store_true", help="Report PROGRESS lines on stderr")
     args = parser.parse_args()
     try:
-        print(json.dumps(scan(args), allow_nan=False))
+        print(json.dumps(scan(args, report_progress if args.progress else None), allow_nan=False))
     except UnknownCamera:
         return 2
     except (OSError, ValueError, RuntimeError, StopIteration, KeyError, subprocess.SubprocessError) as exc:
