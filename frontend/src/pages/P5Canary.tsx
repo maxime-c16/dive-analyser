@@ -92,7 +92,40 @@ function P5Canary() {
   const [checked, setChecked] = useState(false);
   const [user, setUser] = useState<{ email: string } | null>(null);
   const [revisions, setRevisions] = useState<CanaryRevision[]>([]);
+  const [nextAfter, setNextAfter] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadPage = async (after: number, append: boolean) => {
+    setLoadingPage(true);
+    try {
+      const list = await fetch(
+        `/api/v1/media/playback/canary/revisions?after=${after}&limit=200`,
+        {
+          credentials: "same-origin",
+        },
+      );
+      if (!list.ok) {
+        if (!append) {
+          setRevisions([]);
+          setNextAfter(null);
+          setHasMore(false);
+          setLoadedOnce(true);
+        }
+        return;
+      }
+      const data = await list.json();
+      const page: CanaryRevision[] = data.revisions ?? [];
+      setRevisions((prev) => (append ? [...prev, ...page] : page));
+      setNextAfter(data.next_after ?? null);
+      setHasMore(data.next_after != null);
+      setLoadedOnce(true);
+    } finally {
+      setLoadingPage(false);
+    }
+  };
 
   const refresh = async () => {
     try {
@@ -100,27 +133,11 @@ function P5Canary() {
       if (me.ok) {
         const body = await me.json();
         setUser({ email: body.email });
-        const all: CanaryRevision[] = [];
-        let after = 0;
-        for (let page = 0; page < 50; page += 1) {
-          const list = await fetch(
-            `/api/v1/media/playback/canary/revisions?after=${after}&limit=200`,
-            {
-              credentials: "same-origin",
-            },
-          );
-          if (!list.ok) {
-            setRevisions([]);
-            break;
-          }
-          const data = await list.json();
-          all.push(...(data.revisions ?? []));
-          if (data.next_after == null) {
-            setRevisions(all);
-            break;
-          }
-          after = data.next_after;
-        }
+        setRevisions([]);
+        setNextAfter(null);
+        setHasMore(false);
+        setLoadedOnce(false);
+        await loadPage(0, false);
       } else {
         setUser(null);
       }
@@ -156,6 +173,9 @@ function P5Canary() {
             }));
             setUser(null);
             setRevisions([]);
+            setNextAfter(null);
+            setHasMore(false);
+            setLoadedOnce(false);
           }}
           className="touch-target inline-flex items-center gap-2 border border-app bg-app-panel px-3 py-2 text-sm"
         >
@@ -165,7 +185,7 @@ function P5Canary() {
 
       {error && <div className="text-sm text-red-400">{error}</div>}
 
-      {revisions.length === 0 ? (
+      {loadedOnce && revisions.length === 0 && !hasMore ? (
         <div className="border border-app bg-app-panel p-4 text-sm text-app-muted">
           No media.
         </div>
@@ -190,6 +210,16 @@ function P5Canary() {
               />
             </div>
           ))}
+          {hasMore && nextAfter != null && (
+            <button
+              type="button"
+              disabled={loadingPage}
+              onClick={() => loadPage(nextAfter, true)}
+              className="touch-target inline-flex items-center justify-center border border-app bg-app-panel px-3 py-2 text-sm"
+            >
+              {loadingPage ? "Loading…" : "Show more"}
+            </button>
+          )}
         </div>
       )}
     </div>

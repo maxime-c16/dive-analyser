@@ -51,7 +51,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select, text, union_all
+from sqlalchemy import case, func, select, text, union_all
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -203,27 +203,57 @@ def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environme
 def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
     """Same contract as resolve_legacy_media_source, without per-revision queries.
 
-    Ready cache entries load in fixed-size UUID batches; legacy file
-    candidates reuse the already-loaded dives (no Dive re-query). Filesystem
-    existence checks stay per revision: they are local IO, not SQL.
+    One preferred playable cache candidate per UUID loads in SQL fixed-size
+    batches (ranked by the legacy resolver's rendition preference, then
+    newest first), so refresh history cannot grow the fetched rows; legacy
+    file candidates reuse the already-loaded dives (no Dive re-query).
+    Filesystem existence checks stay per revision: they are local IO, not SQL.
     """
     import os
 
     uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
     entries_by_uuid: dict[str, list] = {}
+    # Same ordering as legacy_media.resolve_legacy_media_source: original >
+    # proxy_720p > proxy_360p, newest generation wins ties.
+    preference = case(
+        (MediaCacheEntry.rendition == "original", 0),
+        (MediaCacheEntry.rendition == "proxy_720p", 1),
+        (MediaCacheEntry.rendition == "proxy_360p", 2),
+        else_=99,
+    )
     for chunk in _canary_chunks(uuids, _CANARY_SQL_BATCH):
         if not chunk:
             continue
+        ranked = (
+            select(
+                MediaCacheEntry.id,
+                func.row_number()
+                .over(
+                    partition_by=PhotosAsset.video_uuid,
+                    order_by=(
+                        preference,
+                        MediaCacheEntry.created_at.desc(),
+                        MediaCacheEntry.id.desc(),
+                    ),
+                )
+                .label("rn"),
+            )
+            .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
+            .where(
+                PhotosAsset.video_uuid.in_(chunk),
+                MediaCacheEntry.status == "ready",
+                MediaCacheEntry.rendition.notin_(["poster", "animated"]),
+                MediaCacheEntry.storage_path.is_not(None),
+                MediaCacheEntry.storage_path != "",
+            )
+            .subquery()
+        )
         rows = (
             db.execute(
                 select(MediaCacheEntry, PhotosAsset.video_uuid)
                 .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
-                .where(
-                    PhotosAsset.video_uuid.in_(chunk),
-                    MediaCacheEntry.status == "ready",
-                    MediaCacheEntry.rendition != "animated",
-                )
-                .order_by(MediaCacheEntry.created_at.desc())
+                .join(ranked, MediaCacheEntry.id == ranked.c.id)
+                .where(ranked.c.rn == 1)
             ).all()
         )
         for entry, vuuid in rows:
