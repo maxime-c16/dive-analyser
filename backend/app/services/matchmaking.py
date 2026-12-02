@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from app.models.dive import Dive
+from app.services.user_access import club_visible_clause
 from app.models.diver import Diver
 from app.models.photos_asset import PhotosAsset
 from app.models.user_auth import AppUser, UserDiverAccess
@@ -54,7 +55,7 @@ def eligible(db, user):
         UserDiverAccess.diver_id == Dive.diver_id, UserDiverAccess.access_kind == 'OWNER', AppUser.is_active.is_(True)))
     bound_owner = exists(select(1).where(UserDiverAccess.diver_id == Dive.diver_id, UserDiverAccess.access_kind == 'OWNER'))
     excluded = exists(select(1).where(ReviewExclusion.dive_id == Dive.id, ReviewExclusion.excluded.is_(True)))
-    return db.query(Dive).filter(Dive.visibility == 'public', Dive.diver_id.isnot(None), Dive.video_uuid.isnot(None),
+    return db.query(Dive).filter(club_visible_clause(), Dive.video_uuid.isnot(None),
         ~Dive.diver_id.in_(owned_diver_ids(db, user.id)), (active_owner | ~bound_owner), ~excluded)
 
 

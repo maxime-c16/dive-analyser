@@ -22,7 +22,7 @@ from app.models.user_auth import UserDiverAccess
 from app.models.notification import Notification
 from app.models.direct_message import DirectMessage
 from app.services import sessions
-from app.services.user_access import user_has_diver_access
+from app.services.user_access import club_visible_clause, user_has_diver_access
 
 CONTEXT_KEY = "member_access"
 
@@ -64,7 +64,7 @@ def lock_diver_for_ownership_change(db: Session, diver_id: int) -> Optional[Dive
 
 def visible_dive_clause(ids: tuple[int, ...], is_admin: bool = False, depositor_user_id=None):
     clauses = [Dive.diver_id.in_(ids),
-               (Dive.visibility == "public") & Dive.diver_id.is_not(None),
+               club_visible_clause(),
                Dive.diver_id.is_(None) if is_admin else False]
     if depositor_user_id is not None:
         # A depositor keeps access to their own deposits while they are

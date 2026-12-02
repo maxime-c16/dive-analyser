@@ -7,6 +7,7 @@ Unlinked media always denies. App administration does not imply ownership.
 from dataclasses import dataclass
 from typing import Optional
 
+from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
@@ -77,6 +78,34 @@ def is_friend_user(user: Optional[AppUser]) -> bool:
     )
 
 
+def library_sharing_clause():
+    """Anyone bound as an owner can keep a jointly owned library private."""
+    opted_out = exists(
+        select(1).select_from(UserDiverAccess)
+        .join(AppUser, AppUser.id == UserDiverAccess.user_id)
+        .where(
+            UserDiverAccess.diver_id == Dive.diver_id,
+            UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
+            AppUser.library_sharing_enabled.is_(False),
+        )
+        .correlate_except(UserDiverAccess, AppUser)
+    )
+    return ~opted_out
+
+
+def club_visible_clause():
+    return (
+        (Dive.visibility == "public")
+        & Dive.diver_id.is_not(None)
+        & or_(Dive.batch_id.is_(None), Dive.accepted_at.is_not(None))
+        & library_sharing_clause()
+    )
+
+
+def is_club_visible(db: Session, dive: Dive) -> bool:
+    return db.scalar(select(Dive.id).where(Dive.id == dive.id, club_visible_clause())) is not None
+
+
 def _dive_access(db: Session, user: AppUser, dive: Optional[Dive]) -> MediaAccessDecision:
     if user is None or not user.is_active:
         return MediaAccessDecision(False, DENY_NO_OWNER_ACCESS)
@@ -84,7 +113,7 @@ def _dive_access(db: Session, user: AppUser, dive: Optional[Dive]) -> MediaAcces
         return MediaAccessDecision(False, DENY_NO_DIVER_CHAIN)
     if dive.diver_id is None:
         return MediaAccessDecision(bool(user.is_admin), "allowed" if user.is_admin else DENY_NO_DIVER_CHAIN)
-    allowed = dive.visibility == "public" or user_has_diver_access(db, user.id, dive.diver_id)
+    allowed = user_has_diver_access(db, user.id, dive.diver_id) or is_club_visible(db, dive)
     if not allowed:
         # The depositor may watch their own deposits while they are still
         # pending (same rule as dive_access.is_pending, inlined here:

@@ -401,3 +401,46 @@ def test_signed_status_urls_follow_request_visibility_before_signing(workspace, 
     assert former_owner.post('/api/v1/media/status/batch', json={
         'video_uuids': ['alice-private-video']}).status_code == 401
     assert signed_paths == []
+
+
+def test_account_sharing_revokes_club_access_and_preserves_dive_choices(workspace):
+    db, login, dives, _, _ = workspace
+    public_id, private_id = dives['alice-public'], dives['alice-private']
+    path = '/api/v1/users/me/library-sharing'
+    assert login('alice').get('/api/v1/auth/me').json()['library_sharing_enabled'] is True
+    viewer = login('viewer')
+    assert viewer.get(f'/api/v1/dives/{public_id}').status_code == 200
+    review_status = f'/api/v1/evaluations/automatic/{public_id}/media/status'
+    assert viewer.get(review_status).status_code == 200
+
+    owner = login('alice')
+    assert owner.put(path, json={'enabled': False}, headers={'Origin': 'https://other.invalid'}).status_code == 403
+    response = owner.put(path, json={'enabled': False})
+    assert response.status_code == 200, response.text
+    assert owner.get('/api/v1/auth/me').json()['library_sharing_enabled'] is False
+    assert owner.get(f'/api/v1/dives/{public_id}').status_code == 200
+    assert db.get(Dive, public_id).visibility == 'public'
+
+    viewer = login('viewer')
+    assert viewer.get(f'/api/v1/dives/{public_id}').status_code == 404
+    assert viewer.get('/api/v1/videos/check/alice-public-video').status_code == 404
+    assert viewer.get(review_status).status_code == 404
+    assert viewer.get('/api/v1/analytics/overall?diver_scope=all').json()['total_dives'] == 1
+    assert not can_user_access_video(db, db.query(AppUser).filter_by(display_name='viewer').one(),
+                                     'alice-public-video').allowed
+
+    assert login('alice').put(path, json={'enabled': True}).json() == {'enabled': True}
+    viewer = login('viewer')
+    assert viewer.get(f'/api/v1/dives/{public_id}').status_code == 200
+    assert viewer.get(f'/api/v1/dives/{private_id}').status_code == 404
+
+
+def test_any_joint_owner_can_hide_a_library_from_other_members(workspace):
+    db, login, dives, users, _ = workspace
+    dive_id = dives['alice-public']
+    db.add(UserDiverAccess(user_id=users['bob'].id, diver_id=db.get(Dive, dive_id).diver_id))
+    db.commit()
+
+    assert login('bob').put('/api/v1/users/me/library-sharing', json={'enabled': False}).status_code == 200
+    assert login('viewer').get(f'/api/v1/dives/{dive_id}').status_code == 404
+    assert login('alice').get(f'/api/v1/dives/{dive_id}').status_code == 200

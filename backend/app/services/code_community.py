@@ -15,6 +15,7 @@ import math
 from collections import defaultdict, deque
 
 from app.models.dive import Dive
+from app.services.user_access import club_visible_clause
 from app.models.diver import Diver
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services.code_summaries import SPARK_ATTEMPTS, SPARK_WINDOW, _rolling_median, _round, _score_value
@@ -55,7 +56,7 @@ def community_for_code(db, base_query, dive_code: str, own_diver_ids: tuple[int,
     """Per-diver medians, middle halves, recent series and best attempt ids for one code."""
     query = base_query.filter(
         Dive.dive_code == dive_code, Dive.diver_id.is_not(None),
-        Dive.visibility == "public", Dive.is_lineup.is_(False),
+        club_visible_clause(), Dive.is_lineup.is_(False),
     )
     if own_diver_ids:
         query = query.filter(Dive.diver_id.not_in(own_diver_ids))

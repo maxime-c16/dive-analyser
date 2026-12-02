@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
+from app.services.user_access import is_club_visible
 from app.models.evaluation import EvaluationRating
 from app.models.matchmaking import AutomaticRating, ReviewExclusion
 from app.services import evaluation_access, evaluation_ratings, matchmaking
@@ -56,7 +57,7 @@ def context(db: Session, user, dive: Dive) -> dict:
         if request_active:
             return {**out, "state": "owner", "circuit": "request", "prompt": request_row.prompt,
                     "results": evaluation_ratings._results_payload(db, request_row, user.id)}
-        if dive.visibility == "public":
+        if is_club_visible(db, dive):
             return {**out, "state": "owner", "circuit": "automatic",
                     "results": matchmaking.results(db, user, dive.id),
                     "automatic_excluded": _automatic_excluded(db, dive)}

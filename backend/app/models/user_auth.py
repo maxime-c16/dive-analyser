@@ -59,6 +59,7 @@ class AppUser(Base):
     avatar = deferred(Column(LargeBinary, nullable=True))
     avatar_updated_at = Column(DateTime, nullable=True)
     avatar_hud = Column(String(16), nullable=False, default="reticle", server_default="reticle")
+    library_sharing_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     session_email_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     role = Column(String(20), nullable=False, default=ROLE_OWNER)
     is_admin = Column(Boolean, nullable=False, default=False)

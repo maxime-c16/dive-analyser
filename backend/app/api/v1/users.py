@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import Integer, and_, case, cast, exists, false, func, literal, or_, select, union_all
+from sqlalchemy import Integer, and_, case, cast, exists, false, func, literal, or_, select, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, Session
 
@@ -272,6 +272,20 @@ def update_profile(body: ProfileUpdate, request: Request,
         raise HTTPException(409, "Handle is already taken")
     achievements.award(db, user.id, achievements.PROFILE)
     return _identity(user)
+
+
+class LibrarySharingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@router.put("/me/library-sharing")
+def update_library_sharing(body: LibrarySharingUpdate, request: Request,
+                           user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    _profile_write(request)
+    db.execute(update(AppUser).where(AppUser.id == user.id).values(library_sharing_enabled=body.enabled))
+    db.commit()
+    return {"enabled": body.enabled}
 
 
 _AVATAR_MAX_BYTES = 2 * 1024 * 1024

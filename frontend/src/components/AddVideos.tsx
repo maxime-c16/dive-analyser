@@ -93,7 +93,7 @@ export default function AddVideos({ onAdded }: { onAdded: () => void }) {
       event.target.value = ''
       if (!selected.length) return
       if (selected.some(file => file.size > 1024 ** 3 || file.size === 0)) { setNotice(t('addVideos.sizeNotice')); return }
-      setClips(selected.map(file => ({ file, id: newUploadId(), date: localDate(new Date(file.lastModified || Date.now())), code: '', height: '3m', rating: 'M', notes: '', public: false, evaluation: false, evaluationPrompt: '' })))
+      setClips(selected.map(file => ({ file, id: newUploadId(), date: localDate(new Date(file.lastModified || Date.now())), code: '', height: '3m', rating: 'M', notes: '', public: user?.library_sharing_enabled !== undefined, evaluation: false, evaluationPrompt: '' })))
       setIndex(0); setSaved(0); setDiver(String(owners[0].diver_id)); setNotice(''); setError('')
     }} />
     <button ref={trigger} type="button" aria-label={t('addVideos.add')} className="add-videos-trigger touch-target inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full border border-app-accent bg-app-accent px-4 text-sm font-semibold text-black hover:bg-app-accent/90 sm:rounded-xl" onClick={() => input.current?.click()}><Plus size={18} aria-hidden /><span>{t('addVideos.add')}</span></button>
@@ -112,7 +112,7 @@ export default function AddVideos({ onAdded }: { onAdded: () => void }) {
           <label>{t("addVideos.rating")}<select className="app-input w-full" value={clip.rating} onChange={event => patch({ rating: event.target.value })}>{['F', 'B', 'M', 'G', 'P'].map(rating => <option key={rating} value={rating}>{performanceLabel(rating)}</option>)}</select></label>
           <label className="col-span-2 sm:col-span-1">{t("addVideos.date")}<input required type="datetime-local" className="app-input w-full" value={clip.date} onChange={event => patch({ date: event.target.value })} /></label>
           <label className="col-span-2">{t("addVideos.notes")}<textarea maxLength={2000} className="app-input w-full" value={clip.notes} onChange={event => patch({ notes: event.target.value })} /></label>
-          <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={clip.public} onChange={event => patch({ public: event.target.checked })} />{t("addVideos.visibleToCommunity")}</label>
+          <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={clip.public} onChange={event => patch({ public: event.target.checked })} />{t(user?.library_sharing_enabled === false ? "addVideos.visibleWhenSharingOn" : "addVideos.visibleToCommunity")}</label>
           <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={clip.evaluation} onChange={event => patch({ evaluation: event.target.checked })} />{t("addVideos.evaluationRequest")}</label>
           {clip.evaluation && <label className="col-span-2 flex items-center gap-2">{t("addVideos.evaluationPrompt")}
             <textarea maxLength={EVALUATION_PROMPT_MAX} className="app-input w-full" value={clip.evaluationPrompt} onChange={event => patch({ evaluationPrompt: event.target.value })} placeholder={t('addVideos.evaluationPromptPlaceholder')} />

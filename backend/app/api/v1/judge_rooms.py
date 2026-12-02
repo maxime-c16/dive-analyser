@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.models.dive import Dive
+from app.services.user_access import club_visible_clause, is_club_visible
 from app.models.diver import Diver
 from app.models.session import Session as TrainingSession
 from app.models.dd_lookup import DDLookup
@@ -83,8 +84,8 @@ def media_entries(db, dive):
 
 def playlist(db, room, user, source, code=""):
     query = db.query(Dive).filter(
-        Dive.visibility == "public",
-        Dive.diver_id.is_not(None),
+        club_visible_clause(),
+        Dive.club_members_only.is_(False),
         Dive.video_uuid.is_not(None),
     )
     if source == "latest":
@@ -526,7 +527,7 @@ def act(
                 # Recheck public visibility and media at start, never trust the lobby snapshot.
                 for dive in room.playlist:
                     row = db.get(Dive, dive["id"])
-                    if row is None or row.visibility != "public":
+                    if row is None or row.club_members_only or not is_club_visible(db, row):
                         raise HTTPException(409, "Playlist visibility changed")
                 if not room.playlist:
                     raise HTTPException(422, "No playable public dives")
@@ -641,7 +642,7 @@ def room_media_response(dive_id, kind, request, db):
     # Deliberately outside the room lock: no SQL, stat, signing or byte I/O
     # may serialize the room's sockets or other participants' media requests.
     dive = db.get(Dive, dive_id)
-    if dive is None or dive.visibility != "public":
+    if dive is None or dive.club_members_only or not is_club_visible(db, dive):
         raise HTTPException(404, "Video no longer public")
     if kind == "video" and request.query_params.get("q") != "preview":
         light = light_redirect(db, dive)

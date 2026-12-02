@@ -1096,7 +1096,7 @@ def check_account_dive_access(
             reason = "Explicit diver ownership allows viewing and management."
         elif dive.diver_id is None and user.is_admin:
             reason = "Administrator access allows viewing and management of unassigned dives."
-        elif dive.visibility == "public" and dive.diver_id is not None:
+        elif visible and dive.visibility == "public":
             reason = "Signed-in public viewing is allowed; management still requires diver ownership."
         elif dive.diver_id is None:
             reason = "This dive is unassigned. A diver account has no access to unassigned dives."
@@ -1148,6 +1148,7 @@ def preview_account_binding(
 ):
     """Read-only impact snapshot. Public viewing never implies management."""
     from app.models.dive import Dive
+    from app.services.user_access import club_visible_clause
 
     user = db.get(AppUser, user_id)
     if user is None:
@@ -1158,7 +1159,7 @@ def preview_account_binding(
             raise HTTPException(404, "Diver not found")
         linked = db.query(UserDiverAccess).filter_by(user_id=user_id, diver_id=diver_id, access_kind="OWNER").first() is not None
         total = db.query(Dive).filter(Dive.diver_id == diver_id).count()
-        public = db.query(Dive).filter(Dive.diver_id == diver_id, Dive.visibility == "public").count()
+        public = db.query(Dive).filter(Dive.diver_id == diver_id, club_visible_clause()).count()
         others = db.query(UserDiverAccess).filter(UserDiverAccess.diver_id == diver_id,
             UserDiverAccess.user_id != user_id, UserDiverAccess.access_kind == "OWNER").count()
     def permissions(owner):

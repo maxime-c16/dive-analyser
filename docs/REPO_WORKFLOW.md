@@ -509,3 +509,9 @@ For smoother triage playback, deploy the backend and Mac worker. The worker
 renders previews for both assignment and dive details, preserving the source
 frame rate up to 60 fps. The backend regenerates previews from the older
 format as review clips become eligible. No additional SQL migration is needed.
+
+### Club library sharing
+
+Apply `backend/migrations/add_library_sharing.sql` before deploying the
+backend. The historical publication is a separate operator action after
+members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
