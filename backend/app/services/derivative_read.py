@@ -579,7 +579,7 @@ def ready_light_video_uuids(
     backing ``derived_light`` revision, and a single verified location in the
     allowlisted bucket. Old-schema tolerant via SAVEPOINT.
     """
-    from sqlalchemy import and_, func, select, union_all
+    from sqlalchemy import select, union_all
     from sqlalchemy.exc import OperationalError, ProgrammingError
     from app.models.media_backbone import MediaBlobLocation, MediaDerivative, MediaRevision
     from app.services.media_backbone import (
@@ -595,50 +595,78 @@ def ready_light_video_uuids(
 
     savepoint = db.begin_nested()
     try:
-        # Keep the source and backing proof on the same SQL snapshot. The
-        # materialized result is at most one candidate per clip and version.
-        source_rank = func.row_number().over(
-            partition_by=MediaRevision.video_uuid,
-            order_by=(MediaRevision.observed_at.desc(), MediaRevision.id.desc()),
-        ).label("rank")
-        newest = (
-            select(MediaRevision.video_uuid, MediaRevision.blob_sha256, source_rank)
-            .where(
-                MediaRevision.video_uuid.in_(unique_uuids),
-                derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
-            )
-            .subquery()
-        )
+        # Newest original per requested UUID via indexed correlated LIMIT 1.
+        # The driving set is bounded (<=500 UUIDs); each probe touches only
+        # its own UUID's revisions by (video_uuid) in
+        # (observed_at DESC, id DESC) order -- the same order as
+        # newest_original_revision behind resolve_light_prod_location.
+        # No window ranks revision history, so work does not grow with
+        # per-clip history. One indexed statement per UUID keeps the
+        # dialect portable (SQLite cannot LIMIT individual UNION branches).
+        newest_rows: dict[str, str] = {}
+        for uuid in unique_uuids:
+            row = db.execute(
+                select(MediaRevision.video_uuid, MediaRevision.blob_sha256)
+                .where(
+                    MediaRevision.video_uuid == uuid,
+                    derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
+                )
+                .order_by(MediaRevision.observed_at.desc(), MediaRevision.id.desc())
+                .limit(1)
+            ).first()
+            if row is not None:
+                newest_rows[row[0]] = row[1]
+        if not newest_rows:
+            savepoint.commit()
+            return set()
+
         versions = _served_transform_versions()
         version_rank = {version: rank for rank, version in enumerate(versions)}
-        ledger_rank = func.row_number().over(
-            partition_by=(MediaDerivative.video_uuid, MediaDerivative.transform_version),
-            order_by=MediaDerivative.id.desc(),
-        ).label("rank")
-        latest = (
-            select(
-                MediaDerivative.video_uuid, MediaDerivative.transform_version, MediaDerivative.status,
-                MediaDerivative.derivative_blob_sha256.label("sha"), ledger_rank,
-            )
-            .join(newest, and_(
-                newest.c.video_uuid == MediaDerivative.video_uuid,
-                newest.c.rank == 1,
-                newest.c.blob_sha256 == MediaDerivative.source_blob_sha256,
-            ))
-            .where(MediaDerivative.role == "light", MediaDerivative.transform_version.in_(versions))
-            .subquery()
-        )
-        backed = select(MediaRevision.id).where(
-            MediaRevision.video_uuid == latest.c.video_uuid,
-            MediaRevision.blob_sha256 == latest.c.sha,
-            MediaRevision.rendition_semantics == DERIVATIVE_ROLE_TO_SEMANTICS["light"],
-        ).exists()
+        # The (video_uuid, source_sha, role, version) unique ledger key
+        # bounds this fetch to at most one row per UUID and version: no
+        # window ranking over ledger history is needed.
         candidates: dict[str, list[tuple[int, str]]] = {}
-        for video_uuid, version, sha in db.execute(
-            select(latest.c.video_uuid, latest.c.transform_version, latest.c.sha)
-            .where(latest.c.rank == 1, latest.c.status == "ready", backed)
-        ):
-            candidates.setdefault(video_uuid, []).append((version_rank[version], sha))
+        backed_keys: set[tuple[str, str]] = set()
+        if newest_rows:
+            ledger_rows = (
+                db.query(MediaDerivative)
+                .filter(
+                    MediaDerivative.video_uuid.in_(list(newest_rows)),
+                    MediaDerivative.role == "light",
+                    MediaDerivative.transform_version.in_(versions),
+                )
+                .all()
+            )
+            wanted = {
+                (row.video_uuid, row.derivative_blob_sha256)
+                for row in ledger_rows
+                if row.status == "ready"
+                and row.source_blob_sha256 == newest_rows.get(row.video_uuid)
+            }
+            if wanted:
+                backing = (
+                    db.query(MediaRevision.video_uuid, MediaRevision.blob_sha256)
+                    .filter(
+                        MediaRevision.video_uuid.in_([uuid for uuid, _ in wanted]),
+                        MediaRevision.blob_sha256.in_([sha for _, sha in wanted]),
+                        MediaRevision.rendition_semantics == DERIVATIVE_ROLE_TO_SEMANTICS["light"],
+                    )
+                    .all()
+                )
+                # The backing proof must belong to the same clip: a
+                # content-addressed SHA collision across clips must never
+                # mark a clip ready from another clip's revision.
+                backed_keys = {(uuid, sha) for uuid, sha in backing} & wanted
+            for row in ledger_rows:
+                if row.status != "ready":
+                    continue
+                if row.source_blob_sha256 != newest_rows.get(row.video_uuid):
+                    continue
+                if (row.video_uuid, row.derivative_blob_sha256) not in backed_keys:
+                    continue
+                candidates.setdefault(row.video_uuid, []).append(
+                    (version_rank[row.transform_version], row.derivative_blob_sha256)
+                )
         if not candidates:
             savepoint.commit()
             return set()

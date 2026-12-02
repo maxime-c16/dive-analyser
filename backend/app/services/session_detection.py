@@ -57,7 +57,7 @@ def seconds_per_footage_second(db: Session) -> float:
             SessionDetectionJob.finished_at.is_not(None),
             SessionVideo.duration_seconds > 0,
         )
-        .order_by(SessionDetectionJob.finished_at.desc())
+        .order_by(SessionDetectionJob.finished_at.desc(), SessionDetectionJob.session_video_id.asc())
         .limit(RATE_SAMPLE)
         .all()
     )

@@ -11,4 +11,10 @@ CREATE INDEX IF NOT EXISTS ix_session_detection_settlement
     ON session_detection_jobs (next_settlement_at, session_video_id)
     WHERE next_settlement_at IS NOT NULL;
 
+-- ETA sample: the 20 newest usable finished scans. Without a matching
+-- partial index PostgreSQL sorts all completed jobs on every lookup.
+CREATE INDEX IF NOT EXISTS ix_session_detection_eta
+    ON session_detection_jobs (finished_at DESC, session_video_id ASC)
+    WHERE status = 'complete' AND started_at IS NOT NULL AND finished_at IS NOT NULL;
+
 COMMIT;

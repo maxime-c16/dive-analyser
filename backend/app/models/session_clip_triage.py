@@ -56,6 +56,11 @@ class SessionDetectionJob(Base):
             postgresql_where=text("next_settlement_at IS NOT NULL"),
             sqlite_where=text("next_settlement_at IS NOT NULL"),
         ),
+        Index(
+            "ix_session_detection_eta", "finished_at", "session_video_id",
+            postgresql_where=text("status = 'complete' AND started_at IS NOT NULL AND finished_at IS NOT NULL"),
+            sqlite_where=text("status = 'complete' AND started_at IS NOT NULL AND finished_at IS NOT NULL"),
+        ),
         CheckConstraint(
             "status IN ('queued', 'running', 'complete', 'unsupported', 'failed')",
             name="ck_session_detection_status",
