@@ -21,8 +21,13 @@ def root(tmp_path, monkeypatch):
 
 
 def test_real_ffmpeg_bounded_webp_and_backfill(test_db, root, monkeypatch):
+    """Stills fallback end to end (clips without a detectable dive); chrono: test_chrono_tiles."""
     if not shutil.which('ffmpeg'):
         pytest.skip('ffmpeg required')
+    from app.services import chrono_tiles
+    def unfit(*_args, **_kwargs):
+        raise chrono_tiles.Unfit('no dive')
+    monkeypatch.setattr(chrono_tiles, 'render', unfit)
     path = root / 'proxy.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
         'testsrc2=size=640x360:rate=30', '-t', '6', '-g', '15', '-c:v', 'libx264',

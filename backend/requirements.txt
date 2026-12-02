@@ -18,6 +18,9 @@ pywebpush==2.5.0
 
 # Avatar decoding/resizing (metadata stripped before storage)
 Pillow==12.3.0
+# Chronophotography tiles (app.services.chrono_tiles): background median and masks.
+# Prebuilt musllinux wheel for the Alpine image; no compiler needed.
+numpy==2.2.6
 
 # Meet result sheets (DiveRecorder PDFs, text layer only; pure Python)
 pypdf==6.21.4

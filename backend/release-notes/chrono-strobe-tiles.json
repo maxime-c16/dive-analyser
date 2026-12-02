@@ -1,0 +1,8 @@
+{
+  "id": "chrono-strobe-tiles",
+  "date": "2026-12-02",
+  "title": "See the whole dive in its thumbnail",
+  "body": "Library thumbnails now show the dive as a sequence shot: every pose from the approach to the entry stays on screen, then fades out. Clips filmed with a moving camera play slower stills.",
+  "audience": "all",
+  "components": ["backend"]
+}
