@@ -98,8 +98,9 @@ produce a tile get an empty marker file `.animated-failed/<id // 512>/<id>.<chec
 under the cache root and are not retried; a tick reads only the shards of the
 windows it scans and drops markers whose proxy is gone, replaced or tiled. A
 disk-floor stop is transient. A tick-budget stop is retried next tick, unless
-the proxy had the whole budget to itself, in which case it is marked failed. Assets without a
-local proxy have no tile.
+the proxy had the whole budget to itself, in which case it is marked failed. Session-detected dives
+have no proxy: their short original (at most 64 MB) is the tile source. Other
+assets without a local proxy have no tile.
 
 A `TRANSFORM_VERSION` bump makes the whole library pending. Render that backlog
 off-server, from a repository checkout on a Mac with ffmpeg and a backend venv

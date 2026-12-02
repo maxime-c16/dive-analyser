@@ -1,0 +1,8 @@
+{
+  "id": "session-dive-tiles",
+  "date": "2026-12-02",
+  "title": "Auto-detected dives get moving thumbnails",
+  "body": "Dives found automatically in a session video now get the same sequence-shot thumbnail as the rest of the library.",
+  "audience": "all",
+  "components": ["backend"]
+}
