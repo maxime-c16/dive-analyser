@@ -102,8 +102,103 @@ def club_visible_clause():
     )
 
 
+def _dive_is_club_candidate(dive: Dive) -> bool:
+    """In-memory pre-check: only public, attributed, accepted dives can be club-visible."""
+    return (
+        dive is not None
+        and dive.visibility == "public"
+        and dive.diver_id is not None
+        and (dive.batch_id is None or dive.accepted_at is not None)
+    )
+
+
+def opted_out_diver_ids(db: Session, diver_ids) -> set[int]:
+    """Divers with at least one OWNER whose library sharing is off. One query."""
+    ids = list(dict.fromkeys(d for d in diver_ids if d is not None))
+    if not ids:
+        return set()
+    rows = (
+        db.execute(
+            select(UserDiverAccess.diver_id)
+            .join(AppUser, AppUser.id == UserDiverAccess.user_id)
+            .where(
+                UserDiverAccess.diver_id.in_(ids),
+                UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
+                AppUser.library_sharing_enabled.is_(False),
+            )
+            .distinct()
+        )
+        .scalars()
+        .all()
+    )
+    return set(rows)
+
+
 def is_club_visible(db: Session, dive: Dive) -> bool:
-    return db.scalar(select(Dive.id).where(Dive.id == dive.id, club_visible_clause())) is not None
+    if not _dive_is_club_candidate(dive):
+        return False
+    opted_out = db.scalar(
+        select(1)
+        .select_from(UserDiverAccess)
+        .join(AppUser, AppUser.id == UserDiverAccess.user_id)
+        .where(
+            UserDiverAccess.diver_id == dive.diver_id,
+            UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
+            AppUser.library_sharing_enabled.is_(False),
+        )
+    )
+    return opted_out is None
+
+
+def batch_dive_decisions(db: Session, user: AppUser, dives_by_uuid: dict[str, Dive]) -> dict[str, MediaAccessDecision]:
+    """Authorize many dives with a constant number of queries.
+
+    Bulk-loads the OWNER bindings for this user and the library opt-outs for
+    the batch, then applies the same contract as _dive_access in memory.
+    Used by list endpoints so query count does not grow with the revision set.
+    """
+    decisions: dict[str, MediaAccessDecision] = {}
+    if user is None or not user.is_active:
+        for uuid in dives_by_uuid:
+            decisions[uuid] = MediaAccessDecision(False, DENY_NO_OWNER_ACCESS)
+        return decisions
+    dives = list(dives_by_uuid.values())
+    diver_ids = list(dict.fromkeys(d.diver_id for d in dives if d is not None and d.diver_id is not None))
+    owned: set[int] = set()
+    if diver_ids:
+        owned = set(
+            db.execute(
+                select(UserDiverAccess.diver_id).where(
+                    UserDiverAccess.user_id == user.id,
+                    UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
+                    UserDiverAccess.diver_id.in_(diver_ids),
+                )
+            )
+            .scalars()
+            .all()
+        )
+    opted_out = opted_out_diver_ids(db, diver_ids)
+    for uuid, dive in dives_by_uuid.items():
+        if dive is None:
+            decisions[uuid] = MediaAccessDecision(False, DENY_NO_DIVER_CHAIN)
+            continue
+        if dive.diver_id is None:
+            decisions[uuid] = MediaAccessDecision(
+                bool(user.is_admin), "allowed" if user.is_admin else DENY_NO_DIVER_CHAIN, dive.diver_id
+            )
+            continue
+        allowed = dive.diver_id in owned or (
+            _dive_is_club_candidate(dive) and dive.diver_id not in opted_out
+        )
+        if not allowed:
+            allowed = (
+                dive.accepted_at is None
+                and dive.batch_id is not None
+                and dive.deposited_by_user_id is not None
+                and dive.deposited_by_user_id == user.id
+            )
+        decisions[uuid] = MediaAccessDecision(allowed, "allowed" if allowed else DENY_NO_OWNER_ACCESS, dive.diver_id)
+    return decisions
 
 
 def _dive_access(db: Session, user: AppUser, dive: Optional[Dive]) -> MediaAccessDecision:

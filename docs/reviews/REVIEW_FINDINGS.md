@@ -483,3 +483,9 @@ Validation de la passe : `tests/test_session_clip_triage.py` 49/49 (SQLite) ; fr
 - R-COMPOSE `confirmed` ([same review](https://github.com/maxime-c16/dive-analyser/pull/239#issuecomment-7343869018)): the rollout note covered the migration and Mac deploy but not the proxy reload for the new `SESSION_DETECTION_AUTO_START` compose passthrough.
 - Fix: `docs/REPO_WORKFLOW.md` states the server ship recreates the backend (picking up the compose default) and reloads both proxies — verified in `ci/deploy.sh:173-182` — so no extra proxy action beyond the ship.
 - Fixed SHA: this record's introducing commit on PR #239.
+
+## PR #240 — club library sharing N+1
+
+- Confirmed on `a97b2f83` in the [GitHub Actions review](https://github.com/maxime-c16/dive-analyser/pull/240#issuecomment-7343261508) (run `46866049637`, Medium `user_access.py:105`). `is_club_visible` re-queried the Dive row per authorization check, so `media_playback.list_canary_revisions` grew from ~2 to ~3 queries per revision for public non-owned clips (50 queries for 20 revisions in a SQLite probe).
+- Fix: `is_club_visible` now short-circuits on in-memory dive attributes and only probes the single library opt-out EXISTS; `list_canary_revisions` bulk-loads dives, OWNER bindings and opt-outs once via `batch_dive_decisions` (2 auth queries for 20 revisions, same decisions as the per-row path). Private dives cost 0 queries, public cost 1.
+- Evidence: `tests/test_member_dive_visibility.py` 17/17, `test_browser_upload`/`test_p5_auth_playback`/`test_dive_sharing` 47/47; SQLite query-count probe matches batch vs single decisions.

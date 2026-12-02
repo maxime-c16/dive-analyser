@@ -56,6 +56,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
+from app.models.dive import Dive
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
 from app.models.user_auth import AppUser, MediaPlaybackGrant
 from app.api.v1.auth import get_current_user
@@ -64,6 +65,7 @@ from app.services.user_access import (
     DENY_NO_DIVER_CHAIN,
     DENY_NO_OWNER_ACCESS,
     DENY_UNKNOWN_REVISION,
+    batch_dive_decisions,
     can_user_access_media,
 )
 
@@ -160,10 +162,21 @@ def list_canary_revisions(
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
     revisions = db.query(MediaRevision).order_by(MediaRevision.id.desc()).all()
+    # Auth in bulk so the authorization query count stays constant while the
+    # revision set grows (see docs/AGENT_ENGINEERING.md): one Dive query, one
+    # OWNER-binding query, one library opt-out query, then in-memory checks.
+    video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))
+    dives_by_uuid: dict[str, Dive] = {}
+    if video_uuids:
+        for dive in db.query(Dive).filter(Dive.video_uuid.in_(video_uuids)).all():
+            dives_by_uuid[dive.video_uuid] = dive
+    decisions = batch_dive_decisions(
+        db, user, {uuid: dives_by_uuid.get(uuid) for uuid in video_uuids}
+    )
     out = []
     for revision in revisions:
-        decision = can_user_access_media(db, user, revision)
-        if not decision.allowed:
+        decision = decisions.get(revision.video_uuid)
+        if decision is None or not decision.allowed:
             continue
         location, _deny = _resolve_verified_prod_location(db, revision)
         legacy_source = legacy_media.resolve_legacy_media_source(db, revision)
