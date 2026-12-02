@@ -560,7 +560,7 @@ export default function AdminUsers({ currentUserId, onManage, initialQuery = '',
                         onClick={() =>
                           void runMutation(
                             () => unbindDiver(selected.user_id, d.diver_id),
-                            result => (result.noop ? `No binding to ${d.display_name} existed` : `Unbound ${d.display_name}`),
+                            result => (result.noop ? `No binding to ${d.display_name} existed` : `Unbound ${d.display_name}${result.privatized_dives > 0 ? ` — last owner removed, ${result.privatized_dives} public dive(s) privatized` : ''}`),
                           )
                         }
                         className="touch-target shrink-0 border border-app px-3 text-xs text-app-muted hover:text-app-text disabled:opacity-60"

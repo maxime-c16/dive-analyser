@@ -280,6 +280,20 @@ def test_unbind_revokes_access_and_rebind_restores(client, db):
     assert b_client2.get(f"/api/v1/media/revisions/{REV_B_ID}/play", follow_redirects=False).status_code == 302
 
 
+def test_cli_unbind_last_owner_privatizes_public_dive(db):
+    # Diver B's clips are private in the seed; publish one, then remove its
+    # only OWNER via the operator CLI: no ownerless public dive may remain,
+    # and rebinding afterwards does not republish it.
+    db.query(Dive).filter_by(video_uuid=UUID_B).update({"visibility": "public"})
+    db.commit()
+    manage_user.cmd_bind(db, _ns(email="user-b@example.test", diver_id=2,
+                                 diver_canonical_name=None, actor_note=None), False)
+    assert db.query(Dive).filter_by(video_uuid=UUID_B).one().visibility == "private"
+    manage_user.cmd_bind(db, _ns(email="user-b@example.test", diver_id=2,
+                                 diver_canonical_name=None, actor_note=None), True)
+    assert db.query(Dive).filter_by(video_uuid=UUID_B).one().visibility == "private"
+
+
 # ------------------------------------------------- §44 disable live semantics
 
 

@@ -398,12 +398,43 @@ def test_bind_unbind_diver_idempotent(admin_client, db):
 
     removed = admin_client.delete(
         f"/api/v1/admin/users/{target.id}/divers/{diver_id}")
-    assert removed.json() == {"ok": True, "bound": False, "noop": False}
+    assert removed.json() == {"ok": True, "bound": False, "noop": False,
+                              "privatized_dives": 0}
     assert admin_client.delete(
         f"/api/v1/admin/users/{target.id}/divers/{diver_id}").json()["noop"] is True
 
     types = {e.event_type for e in db.query(SecurityAuditEvent).all()}
     assert {"ownership_granted", "ownership_revoked"} <= types
+
+
+def test_unbind_last_owner_privatizes_public_dives(admin_client, db):
+    training = SessionModel(date=datetime.now().date(), notes="privatize check")
+    db.add(training)
+    db.flush()
+    dive = Dive(session_id=training.id, dive_code="101B", performance="G",
+                performance_numeric=3, height="3m", dive_datetime=datetime.now(),
+                diver_id=_diver_id(db), visibility="public",
+                video_uuid="privatize-me-uuid")
+    db.add(dive)
+    db.commit()
+    diver_user = db.query(AppUser).filter_by(email="diver@example.test").one()
+    admin = db.query(AppUser).filter_by(email="admin@example.test").one()
+
+    # Another owner remains: visibility untouched.
+    assert admin_client.post(
+        f"/api/v1/admin/users/{diver_user.id}/divers",
+        json={"diver_id": _diver_id(db)}).json()["noop"] is False
+    removed = admin_client.delete(
+        f"/api/v1/admin/users/{diver_user.id}/divers/{_diver_id(db)}")
+    assert removed.json()["privatized_dives"] == 0
+    assert db.get(Dive, dive.id).visibility == "public"
+
+    # Last OWNER gone: the public dive is privatized, never left ownerless.
+    removed = admin_client.delete(
+        f"/api/v1/admin/users/{admin.id}/divers/{_diver_id(db)}")
+    assert removed.json() == {"ok": True, "bound": False, "noop": False,
+                              "privatized_dives": 1}
+    assert db.get(Dive, dive.id).visibility == "private"
 
 
 def test_admin_diver_directory_lists_all_divers(admin_client, db, flags):

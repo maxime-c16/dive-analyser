@@ -128,7 +128,7 @@ export function bindDiver(userId: number, diverId: number): Promise<{ ok: true; 
   })
 }
 
-export function unbindDiver(userId: number, diverId: number): Promise<{ ok: true; bound: boolean; noop: boolean }> {
+export function unbindDiver(userId: number, diverId: number): Promise<{ ok: true; bound: boolean; noop: boolean; privatized_dives: number }> {
   return request(`/api/v1/admin/users/${userId}/divers/${diverId}`, { method: 'DELETE' })
 }
 

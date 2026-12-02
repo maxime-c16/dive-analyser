@@ -76,7 +76,10 @@ from app.models.user_auth import (
 )
 from app.services import security_audit_log, sessions as sessions_authority
 from app.services import diver_invites, email_service
-from app.services.dive_access import lock_diver_for_ownership_change
+from app.services.dive_access import (
+    lock_diver_for_ownership_change,
+    privatize_diver_public_dives_on_last_owner_removed,
+)
 from app.services.passwords import ALGORITHM_LABEL, hash_password
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -669,6 +672,11 @@ def unbind_diver(
     if existing is None:
         return {"ok": True, "bound": False, "noop": True}
     db.delete(existing)
+    db.flush()
+    # The diver lock above serializes against concurrent ownership writers.
+    # With no OWNER left, the deny-based club clause would keep public dives
+    # visible to members with nobody able to manage them — privatize instead.
+    privatized = privatize_diver_public_dives_on_last_owner_removed(db, diver_id)
     db.commit()
     security_audit_log.record_event(
         db,
@@ -676,8 +684,9 @@ def unbind_diver(
         actor_context=_actor(admin),
         target_user_id=user.id,
         target_diver_id=diver_id,
+        metadata={"privatized_dives": privatized} if privatized else None,
     )
-    return {"ok": True, "bound": False, "noop": False}
+    return {"ok": True, "bound": False, "noop": False, "privatized_dives": privatized}
 
 
 @router.get("/divers")
