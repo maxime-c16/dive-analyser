@@ -51,7 +51,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import case, func, select, text, union_all
+from sqlalchemy import case, select, text, union_all
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -203,16 +203,18 @@ def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environme
 def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
     """Same contract as resolve_legacy_media_source, without per-revision queries.
 
-    One preferred playable cache candidate per UUID loads in SQL fixed-size
-    batches (ranked by the legacy resolver's rendition preference, then
-    newest first), so refresh history cannot grow the fetched rows; legacy
-    file candidates reuse the already-loaded dives (no Dive re-query).
-    Filesystem existence checks stay per revision: they are local IO, not SQL.
+    Each UUID rides one correlated top-one scalar probe per statement (50 per
+    statement, well under SQLite/PG parameter limits), so per-UUID work stops
+    at the newest qualifying generation instead of ranking that UUID's whole
+    refresh history. Ordering matches the single-item resolver exactly
+    (rendition preference, then newest first), so the per-revision and bulk
+    lookups cannot disagree. Legacy file candidates reuse the already-loaded
+    dives (no Dive re-query). Filesystem existence checks stay per revision:
+    they are local IO, not SQL. Scalar probes keep both dialects portable.
     """
     import os
 
     uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
-    entries_by_uuid: dict[str, list] = {}
     # Same ordering as legacy_media.resolve_legacy_media_source: original >
     # proxy_720p > proxy_360p, newest generation wins ties.
     preference = case(
@@ -221,43 +223,46 @@ def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict
         (MediaCacheEntry.rendition == "proxy_360p", 2),
         else_=99,
     )
+    entry_ids: dict[str, int] = {}
     for chunk in _canary_chunks(uuids, _CANARY_SQL_BATCH):
         if not chunk:
             continue
-        ranked = (
-            select(
-                MediaCacheEntry.id,
-                func.row_number()
-                .over(
-                    partition_by=PhotosAsset.video_uuid,
-                    order_by=(
-                        preference,
-                        MediaCacheEntry.created_at.desc(),
-                        MediaCacheEntry.id.desc(),
-                    ),
-                )
-                .label("rn"),
-            )
+        probes = [
+            select(MediaCacheEntry.id)
             .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
             .where(
-                PhotosAsset.video_uuid.in_(chunk),
+                PhotosAsset.video_uuid == uuid,
                 MediaCacheEntry.status == "ready",
                 MediaCacheEntry.rendition.notin_(["poster", "animated"]),
                 MediaCacheEntry.storage_path.is_not(None),
                 MediaCacheEntry.storage_path != "",
             )
-            .subquery()
-        )
-        rows = (
-            db.execute(
-                select(MediaCacheEntry, PhotosAsset.video_uuid)
-                .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
-                .join(ranked, MediaCacheEntry.id == ranked.c.id)
-                .where(ranked.c.rn == 1)
-            ).all()
-        )
-        for entry, vuuid in rows:
-            entries_by_uuid.setdefault(vuuid, []).append(entry)
+            .order_by(
+                preference,
+                MediaCacheEntry.created_at.desc(),
+                MediaCacheEntry.id.desc(),
+            )
+            .limit(1)
+            .scalar_subquery()
+            .label(f"u{index}")
+            for index, uuid in enumerate(chunk)
+        ]
+        for uuid, entry_id in zip(chunk, db.execute(select(*probes)).one()):
+            if entry_id is not None:
+                entry_ids[uuid] = entry_id
+    entries_by_uuid: dict[str, object] = {}
+    if entry_ids:
+        wanted = set(entry_ids.values())
+        by_id = {}
+        for entry in (
+            db.query(MediaCacheEntry)
+            .filter(MediaCacheEntry.id.in_(list(wanted)))
+            .all()
+        ):
+            by_id[entry.id] = entry
+        for uuid, entry_id in entry_ids.items():
+            if entry_id in by_id:
+                entries_by_uuid[uuid] = by_id[entry_id]
     try:
         cache_root = Path(get_settings().media_cache_root).resolve()
     except Exception:
@@ -266,16 +271,15 @@ def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict
     for revision in allowed:
         uuid = revision.video_uuid
         found = False
-        candidates = [
-            e
-            for e in entries_by_uuid.get(uuid, [])
-            if (e.rendition or "") not in ("poster", "animated") and bool(e.storage_path)
-        ]
-        if candidates:
-            entry = min(
-                candidates,
-                key=lambda e: legacy_media._PLAYBACK_RENDITION_PREFERENCE.get(e.rendition, 99),
-            )
+        # At most one SQL-selected candidate per UUID (preferred playable
+        # rendition, newest first — same choice as the single-item resolver);
+        # re-check playability defensively before the filesystem probe.
+        entry = entries_by_uuid.get(uuid)
+        if (
+            entry is not None
+            and (entry.rendition or "") not in ("poster", "animated")
+            and bool(entry.storage_path)
+        ):
             try:
                 candidate = Path(entry.storage_path).resolve()
                 if cache_root is not None:

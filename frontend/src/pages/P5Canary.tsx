@@ -284,7 +284,7 @@ function P5Canary() {
                 No accessible revisions on this page.
               </div>
             )}
-            {prevTrail.length > 0 && (
+            {pageAfter > 0 && (
               <button
                 type="button"
                 disabled={loadingPage}
