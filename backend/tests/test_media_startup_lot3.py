@@ -552,3 +552,15 @@ def test_full_newest_window_cannot_starve_the_rotating_window(test_db, root, mon
         low < oldest.id <= high for low, high in av._windows(max_id, m * 60)[1:]))
     picked = [row.id for row in av._candidates(test_db, 4, minute * 60)]
     assert len(picked) == 4 and oldest.id in picked
+
+
+def test_session_clip_original_is_a_tile_source_only_without_proxy(test_db, root):
+    """Session-detected dives only have a short original; camera masters with proxies never qualify."""
+    _, clip = _proxy(test_db, root, 'session-clip', 'original', 'e' * 64)
+    _, master = _proxy(test_db, root, 'proxied', 'original', 'f' * 64)
+    _, proxied = _proxy(test_db, root, 'proxied', 'proxy_720p', '1' * 64)
+    _, huge = _proxy(test_db, root, 'huge', 'original', '2' * 64)
+    huge.size_bytes = av.MAX_ORIGINAL_BYTES + 1
+    test_db.commit()
+    assert [row.id for row in av.pending_proxies(test_db, 16)] == [proxied.id, clip.id]
+    assert master.id not in {row.id for row in av.pending_proxies(test_db, 16)}

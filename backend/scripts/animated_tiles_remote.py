@@ -63,12 +63,13 @@ def cmd_pending(args):
 
 def cmd_fetch(args):
     from app.models.media import MediaCacheEntry
+    from app.services import animated_visuals as av
     factory, root = _server()
     ids = [int(i) for i in args.ids.split(',') if i][:MAX_FETCH]
     with factory() as db:
         rows = db.query(MediaCacheEntry).filter(MediaCacheEntry.id.in_(ids),
             MediaCacheEntry.status == 'ready',
-            MediaCacheEntry.rendition.in_(('proxy_720p', 'proxy_360p'))).all()
+            MediaCacheEntry.rendition.in_(av.SOURCE_RENDITIONS)).all()
         rows = [(r.id, r.storage_path, r.checksum_sha256) for r in rows]
     manifest = []
     with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as tar:

@@ -32,7 +32,7 @@ MAX_BYTES = 80_000
 # (< 0.8 MB, deleted once loaded) plus the accepted tile (<= MAX_BYTES; ladder
 # attempts are encoded in memory). Checked against the disk floor up front.
 SCRATCH_RESERVE = 4 * 1024**2
-_LADDER = ((360, 50), (320, 45), (288, 40), (240, 35))
+_LADDER = ((360, 50), (320, 45), (288, 40), (240, 35), (216, 30), (192, 30))  # last rungs: busy portrait clips
 _FAILED_DIR = '.animated-failed'
 # Each tick inspects at most two id windows of this size: the newest ids (new
 # uploads tile within a minute) and one window rotating with the clock, so
@@ -243,11 +243,16 @@ def _unmark_failed(proxy_id, checksum):
         pass
 
 
+SOURCE_RENDITIONS = ('proxy_720p', 'proxy_360p', 'original')
+MAX_ORIGINAL_BYTES = 64 * 1024**2  # session clips are a few seconds; never tile a camera master
+
+
 def pending_proxies(db, limit, low=0, high=None):
     """Ready proxies in ids (low, high] without a current-version tile, newest first.
 
     One per asset: 720p is preferred; a 360p is only used when the asset has
-    no ready 720p. The id range is capped at SCAN_WINDOW so the anti-joins
+    no ready 720p, and a small original (session-detected clips, which get no
+    proxy) only when the asset has no ready proxy at all. The id range is capped at SCAN_WINDOW so the anti-joins
     never walk the whole inventory.
     """
     high = low + SCAN_WINDOW if high is None else min(high, low + SCAN_WINDOW)
@@ -257,8 +262,12 @@ def pending_proxies(db, limit, low=0, high=None):
     newer = aliased(MediaCacheEntry)
     query = select(proxy.id, proxy.photos_asset_id, proxy.storage_path, proxy.checksum_sha256).where(
         proxy.id > low, proxy.id <= high,
-        proxy.status == 'ready', proxy.rendition.in_(('proxy_720p', 'proxy_360p')),
+        proxy.status == 'ready', proxy.rendition.in_(SOURCE_RENDITIONS),
         proxy.checksum_sha256.is_not(None),
+        ~and_(proxy.rendition == 'original', or_(
+            proxy.size_bytes.is_(None), proxy.size_bytes > MAX_ORIGINAL_BYTES,
+            exists().where(and_(better.photos_asset_id == proxy.photos_asset_id,
+                better.rendition.in_(('proxy_720p', 'proxy_360p')), better.status == 'ready')))),
         ~exists().where(and_(tile.photos_asset_id == proxy.photos_asset_id,
             tile.rendition == 'animated', tile.status == 'ready',
             tile.transform_version == TRANSFORM_VERSION,
