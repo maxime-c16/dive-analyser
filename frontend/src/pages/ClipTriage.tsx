@@ -166,7 +166,7 @@ function draftFromCandidate(c: ClipCandidate): Draft {
     secondRating: (synchro ? c.partner_performance : phased ? c.phase2_performance : null) ?? null,
     modifiers: TRIAGE_MODIFIERS.filter((code) => c.modifiers?.includes(code)),
     notes: c.notes ?? '',
-    visibility: c.visibility ?? 'private',
+    visibility: c.visibility ?? 'public',
     trimmed_start_s: c.effective_start_s,
     trimmed_end_s: c.effective_end_s,
   }

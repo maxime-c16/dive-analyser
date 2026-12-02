@@ -25,6 +25,7 @@ from app.models.session_clip_triage import SessionClipCandidate, SessionDetectio
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import browser_upload, session_detection, session_videos as sv_service
+from app.models.matchmaking import ReviewExclusion
 from tests.test_member_dive_visibility import workspace  # noqa: F401
 
 API_KEY = "test-api-key-1234567890abcdef"
@@ -319,6 +320,10 @@ def test_create_and_search_diver_then_publish_reviewed_synchro_on_low_platform(c
     assert published.json()["partner_performance"] == "P"
     dive = db.get(Dive, published.json()["dive_id"])
     assert (dive.is_sync, dive.platform_type, dive.height) == (True, "platform", "3m")
+    # An owner's triaged clip is shared with the club by default, like a
+    # browser upload: club-only rooms, and out of automatic reviews.
+    assert (dive.visibility, dive.club_members_only) == ("public", True)
+    assert db.get(ReviewExclusion, dive.id).excluded is True
     # The primary diver's score is their own letter only (docs/SCORING.md);
     # the partner's letter lives on the pair, never in the phase columns.
     assert (dive.performance, dive.phase1_performance, dive.phase2_performance) == ("G", None, None)

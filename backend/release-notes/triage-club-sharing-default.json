@@ -1,0 +1,8 @@
+{
+  "id": "triage-club-sharing-default",
+  "date": "2026-12-02",
+  "title": "Triaged dives are shared with the club",
+  "body": "Dives published from session triage now follow the same default as uploads: club members can see them, unless the owner keeps a clip private or hides their library.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

@@ -189,7 +189,7 @@ class SessionClipCandidate(Base):
     phase1_performance = Column(String(1), nullable=True)
     phase2_performance = Column(String(1), nullable=True)
     notes = Column(Text, nullable=True)
-    visibility = Column(String(10), nullable=False, default="private")
+    visibility = Column(String(10), nullable=False, default="public", server_default="public")
 
     extraction_status = Column(String(20), nullable=False, default="none")
     cut_revision = Column(Integer, nullable=False, default=1)
