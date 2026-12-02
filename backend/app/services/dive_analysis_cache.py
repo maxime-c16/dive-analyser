@@ -17,8 +17,8 @@ ANALYTICS_VERSION = "2.1"
 ANALYSIS_CACHE_PREFIX = "dive-analysis:"
 
 
-def analysis_cache_key(dive_code: str, filters: dict, weighting: str) -> str:
-    payload = json.dumps(jsonable_encoder({"dive_code": dive_code, "filters": filters, "weighting": weighting, "analytics_version": ANALYTICS_VERSION}), sort_keys=True, separators=(",", ":"))
+def analysis_cache_key(dive_code: str, filters: dict, weighting: str, sharing_revision=None) -> str:
+    payload = json.dumps(jsonable_encoder({"dive_code": dive_code, "filters": filters, "weighting": weighting, "analytics_version": ANALYTICS_VERSION, "sharing_revision": sharing_revision}), sort_keys=True, separators=(",", ":"))
     return f"{ANALYSIS_CACHE_PREFIX}v{ANALYTICS_VERSION}:{hashlib.sha256(payload.encode()).hexdigest()}"
 
 

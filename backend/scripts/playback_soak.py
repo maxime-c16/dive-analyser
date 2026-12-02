@@ -119,16 +119,26 @@ def main(argv=None) -> int:
         "unexpected": 0,
     }
 
-    # cohort listing
-    r = http_get(client, f"{args.base_url}/api/v1/media/playback/canary/revisions", cookie_header)
-    if r.status_code != 200:
-        print(json.dumps({"error": "cohort listing failed", "status": r.status_code}))
+    # cohort listing (explicit continuation: follow next_after pages)
+    revisions = []
+    after = 0
+    for _ in range(50):
+        r = http_get(client, f"{args.base_url}/api/v1/media/playback/canary/revisions?after={after}&limit=200", cookie_header)
+        if r.status_code != 200:
+            print(json.dumps({"error": "cohort listing failed", "status": r.status_code}))
+            return 1
+        body = r.json()
+        revisions.extend(
+            item["media_revision_id"]
+            for item in body.get("revisions", [])
+            if item.get("b2_ready")
+        )
+        if body.get("next_after") is None:
+            break
+        after = body["next_after"]
+    else:
+        print(json.dumps({"error": "cohort listing did not terminate"}))
         return 1
-    revisions = [
-        item["media_revision_id"]
-        for item in r.json().get("revisions", [])
-        if item.get("b2_ready")
-    ]
     summary["eligible_revisions"] = len(revisions)
     if not revisions:
         print(json.dumps({"error": "no eligible revisions"}))

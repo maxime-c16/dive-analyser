@@ -76,7 +76,10 @@ from app.models.user_auth import (
 )
 from app.services import security_audit_log, sessions as sessions_authority
 from app.services import diver_invites, email_service
-from app.services.dive_access import lock_diver_for_ownership_change
+from app.services.dive_access import (
+    lock_diver_for_ownership_change,
+    privatize_diver_public_dives_on_last_owner_removed,
+)
 from app.services.passwords import ALGORITHM_LABEL, hash_password
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -669,6 +672,11 @@ def unbind_diver(
     if existing is None:
         return {"ok": True, "bound": False, "noop": True}
     db.delete(existing)
+    db.flush()
+    # The diver lock above serializes against concurrent ownership writers.
+    # With no OWNER left, the deny-based club clause would keep public dives
+    # visible to members with nobody able to manage them — privatize instead.
+    privatized = privatize_diver_public_dives_on_last_owner_removed(db, diver_id)
     db.commit()
     security_audit_log.record_event(
         db,
@@ -676,8 +684,9 @@ def unbind_diver(
         actor_context=_actor(admin),
         target_user_id=user.id,
         target_diver_id=diver_id,
+        metadata={"privatized_dives": privatized} if privatized else None,
     )
-    return {"ok": True, "bound": False, "noop": False}
+    return {"ok": True, "bound": False, "noop": False, "privatized_dives": privatized}
 
 
 @router.get("/divers")
@@ -1096,7 +1105,7 @@ def check_account_dive_access(
             reason = "Explicit diver ownership allows viewing and management."
         elif dive.diver_id is None and user.is_admin:
             reason = "Administrator access allows viewing and management of unassigned dives."
-        elif dive.visibility == "public" and dive.diver_id is not None:
+        elif visible and dive.visibility == "public":
             reason = "Signed-in public viewing is allowed; management still requires diver ownership."
         elif dive.diver_id is None:
             reason = "This dive is unassigned. A diver account has no access to unassigned dives."
@@ -1148,6 +1157,7 @@ def preview_account_binding(
 ):
     """Read-only impact snapshot. Public viewing never implies management."""
     from app.models.dive import Dive
+    from app.services.user_access import club_visible_clause
 
     user = db.get(AppUser, user_id)
     if user is None:
@@ -1158,7 +1168,7 @@ def preview_account_binding(
             raise HTTPException(404, "Diver not found")
         linked = db.query(UserDiverAccess).filter_by(user_id=user_id, diver_id=diver_id, access_kind="OWNER").first() is not None
         total = db.query(Dive).filter(Dive.diver_id == diver_id).count()
-        public = db.query(Dive).filter(Dive.diver_id == diver_id, Dive.visibility == "public").count()
+        public = db.query(Dive).filter(Dive.diver_id == diver_id, club_visible_clause()).count()
         others = db.query(UserDiverAccess).filter(UserDiverAccess.diver_id == diver_id,
             UserDiverAccess.user_id != user_id, UserDiverAccess.access_kind == "OWNER").count()
     def permissions(owner):

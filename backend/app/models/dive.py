@@ -17,6 +17,7 @@ class Dive(Base):
     session_id = Column(Integer, ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False)
 
     visibility = Column(String(10), nullable=False, default="public", index=True)
+    club_members_only = Column(Boolean, nullable=False, default=False, server_default="false")
 
     # Core dive info
     dive_code = Column(String(10), nullable=False, index=True)

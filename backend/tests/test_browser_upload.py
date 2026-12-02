@@ -4,10 +4,10 @@ import pytest
 from tests.test_member_dive_visibility import workspace
 
 
-@pytest.mark.parametrize(('code', 'direction', 'height'), [
-    ('103B', 1, '3m'), ('5231D', 2, '10m'), ('603B', None, '10m'),
+@pytest.mark.parametrize(('code', 'direction', 'height', 'visibility'), [
+    ('103B', 1, '3m', 'public'), ('5231D', 2, '10m', 'private'), ('603B', None, '10m', 'private'),
 ])
-def test_browser_upload_ownership_privacy_and_retry(workspace, monkeypatch, tmp_path, code, direction, height):
+def test_browser_upload_ownership_privacy_and_retry(workspace, monkeypatch, tmp_path, code, direction, height, visibility):
     from app.services import browser_upload
     db, login, _, users, _ = workspace
     from app.services.dive_access import owned_diver_ids
@@ -43,13 +43,19 @@ def test_browser_upload_ownership_privacy_and_retry(workspace, monkeypatch, tmp_
         return folder, 4
     monkeypatch.setattr(browser_upload, 'prepare_video', prepare)
     fields = dict(dive_code=code, height=height, performance='G', dive_datetime='2026-10-05T12:00:00', diver_id=str(owner), upload_id='12345678-1234-1234-1234-123456789012')
+    if visibility == 'public':
+        fields['visibility'] = visibility
     client = login('bob')
     response = publish_upload(db, client, data=fields, files={'file': ('clip.mov', b'video', 'video/quicktime')})
     assert response.status_code == 200, response.text
     record = response.json()
     assert record['diver_id'] == owner
     assert record['person_name'] == 'bob'
-    assert record['visibility'] == 'private'
+    assert record['visibility'] == visibility
+    from app.models.dive import Dive
+    from app.models.matchmaking import ReviewExclusion
+    assert db.get(Dive, record['id']).club_members_only
+    assert db.get(ReviewExclusion, record['id']).excluded
     assert record['direction'] == direction
     assert record['dive_code'] == code
     assert record['platform_type'] == ('platform' if height == '10m' else 'springboard')
@@ -71,7 +77,9 @@ def test_browser_upload_ownership_privacy_and_retry(workspace, monkeypatch, tmp_
         assert request.json()['cache_hit'] is True
         assert request.json()['created_job'] is False
     assert db.query(MediaJob).count() == jobs_before
-    assert login('alice').get(f"/api/v1/dives/{record['id']}").status_code == 404
+    viewer = login('alice')
+    assert viewer.get(f"/api/v1/dives/{record['id']}").status_code == (200 if visibility == 'public' else 404)
+    assert viewer.get(f"/api/v1/evaluations/automatic/{record['id']}/media/status").status_code == 404
     fields['diver_id'] = str(owned_diver_ids(db, users['alice'].id)[0])
     assert publish_upload(db, login('bob'), data=fields, files={'file': ('clip.mp4', b'video')}).status_code == 403
     assert len(calls) == 1

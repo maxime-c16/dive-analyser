@@ -996,7 +996,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     rating: 'Note',
     date: 'Date',
     notes: 'Notes',
-    visibleToCommunity: 'Visible par la communauté',
+    visibleToCommunity: 'Visible par les membres du club connectés',
+    visibleWhenSharingOn: 'Partager ce plongeon quand le partage de la bibliothèque est activé',
     evaluationRequest: 'Demander une évaluation communautaire',
     evaluationPrompt: 'Commentaire pour le jury',
     evaluationPromptPlaceholder: 'Sur quoi le jury doit-il se concentrer ?',
@@ -1585,6 +1586,12 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     },
   },
   account: {
+    privacy: {
+      section: 'Confidentialité',
+      librarySharing: 'Partager ma bibliothèque avec les membres du club',
+      librarySharingDetails: 'Désactiver le partage masque votre bibliothèque aux membres du club et retire vos plongeons des évaluations automatiques. Vos plongeons privés le restent quand le partage est activé. Les liens invités et les demandes au jury se gèrent séparément.',
+      saveError: 'Impossible d’enregistrer le réglage de partage.',
+    },
     title: 'Profil et réglages',
     signedInAs: 'Connecté en tant que',
     diverHint:

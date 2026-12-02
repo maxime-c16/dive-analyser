@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.auth import _origin_allowed
 from app.database import get_db
 from app.models.dive import Dive
+from app.services.user_access import is_club_visible
 from app.services import fediverse as fediverse_service
 from app.services.dive_access import require_dive_owner
 from app.services.write_guard import optional_session_user
@@ -80,7 +81,7 @@ def _cross_post_text(dive: Dive) -> str:
 def _eligibility(db: Session, user, dive: Dive) -> dict:
     global_on = fediverse_service.global_enabled(db, user.id)
     per_dive_on = fediverse_service.per_dive_enabled(db, dive.id)
-    is_public = dive.visibility == "public"
+    is_public = is_club_visible(db, dive)
     if not global_on:
         reason = "global_opt_in_off"
     elif not is_public:
@@ -182,7 +183,7 @@ def put_dive_fediverse(
     if payload.federate_enabled:
         if not fediverse_service.global_enabled(db, user.id):
             raise HTTPException(403, "Turn on fediverse sharing in Settings first")
-        if dive.visibility != "public":
+        if not is_club_visible(db, dive):
             raise HTTPException(422, "Only public dives can be federated")
     elif not fediverse_service.per_dive_enabled(db, dive.id):
         # Idempotent OFF without requiring the migration tables.

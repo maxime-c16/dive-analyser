@@ -996,7 +996,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     rating: 'Rating',
     date: 'Date',
     notes: 'Notes',
-    visibleToCommunity: 'Visible to the community',
+    visibleToCommunity: 'Visible to signed-in club members',
+    visibleWhenSharingOn: 'Share this dive when library sharing is on',
     evaluationRequest: 'Request community evaluation',
     evaluationPrompt: 'Comment for the jury',
     evaluationPromptPlaceholder: 'What should judges focus on?',
@@ -1583,6 +1584,12 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     },
   },
   account: {
+    privacy: {
+      section: 'Privacy',
+      librarySharing: 'Share my library with club members',
+      librarySharingDetails: 'Turning sharing off hides your library from club members and removes your dives from automatic reviews. Individual private dives stay private when sharing is on. Guest links and jury requests are managed separately.',
+      saveError: 'Could not save your library sharing setting.',
+    },
     title: 'Profile & settings',
     signedInAs: 'Signed in as',
     diverHint:

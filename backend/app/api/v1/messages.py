@@ -20,7 +20,7 @@ from app.models.media import MediaCacheEntry
 from app.models.direct_message import Conversation, ConversationParticipant, ConversationTitle, DirectMessage, MessageReceipt, MessageReaction
 from app.services.mentions import MentionInput, validate_mentions
 from app.services.user_access import _dive_access
-from app.services.dive_access import owned_diver_ids
+from app.services.dive_access import owned_diver_ids, visible_dive_clause
 from app.services.media_cache import playback_url
 from app.services import achievements, notification_service
 
@@ -55,8 +55,11 @@ def message_payloads(db, user, rows):
     for r in db.query(MessageReaction).filter(MessageReaction.message_id.in_(ids)).all():
         reactions.setdefault(r.message_id, []).append(dict(user_id=r.user_id, emoji=r.emoji))
     dive_ids = {m.dive_id for m in rows if m.dive_id is not None}
-    dives = {d.id: d for d in db.query(Dive).filter(Dive.id.in_(dive_ids)).all()} if dive_ids else {}
-    owned = set(owned_diver_ids(db, user.id)) if dives else set()
+    dives = {
+        dive.id: dive for dive in db.query(Dive).filter(
+            Dive.id.in_(dive_ids), visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin))
+        )
+    } if dive_ids else {}
     posters = {}
     asset_ids = {d.photos_asset_id for d in dives.values() if d.photos_asset_id}
     if asset_ids:
@@ -68,7 +71,7 @@ def message_payloads(db, user, rows):
         card = None
         if m.has_dive:
             card = dict(available=False)
-            if dive is not None and ((dive.diver_id is not None and (dive.visibility == "public" or dive.diver_id in owned)) or (dive.diver_id is None and user.is_admin)):
+            if dive is not None:
                 card = dict(available=True, id=dive.id, dive_code=dive.dive_code, height=dive.height, poster_url=posters.get(dive.photos_asset_id))
         result.append(dict(id=m.id, conversation_id=m.conversation_id, sender_id=m.sender_id, client_id=m.client_id,
                            body=m.body, mentions=m.mentions or [], dive=card, created_at=iso(m.created_at),

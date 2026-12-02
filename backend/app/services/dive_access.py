@@ -5,6 +5,7 @@ column projections, joins and relationship loads. Machine-key and auth-disabled
 flows keep their existing contract. Route handlers still authorize mutations.
 """
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Optional
 
 from fastapi import Depends, HTTPException, WebSocketException
@@ -22,7 +23,7 @@ from app.models.user_auth import UserDiverAccess
 from app.models.notification import Notification
 from app.models.direct_message import DirectMessage
 from app.services import sessions
-from app.services.user_access import user_has_diver_access
+from app.services.user_access import club_visible_clause, user_has_diver_access
 
 CONTEXT_KEY = "member_access"
 
@@ -62,9 +63,36 @@ def lock_diver_for_ownership_change(db: Session, diver_id: int) -> Optional[Dive
     return db.query(Diver).filter(Diver.id == diver_id).with_for_update().first()
 
 
+def privatize_diver_public_dives_on_last_owner_removed(db: Session, diver_id: int) -> int:
+    """Privatize a diver's public dives when no OWNER binding remains.
+
+    The club-visible clause is deny-based (no opted-out owner means visible),
+    so an ownerless public dive would stay visible to the club with nobody
+    able to manage or revoke it. Ownership writers remove the binding first
+    (holding the Diver-row lock from ``lock_diver_for_ownership_change``),
+    then call this before commit; it is a no-op while any OWNER binding
+    remains. Returns the privatized count.
+    """
+    remaining = (
+        db.query(UserDiverAccess)
+        .filter_by(diver_id=diver_id, access_kind="OWNER")
+        .count()
+    )
+    if remaining:
+        return 0
+    # Bulk updates bypass the ORM onupdate hook: bump updated_at explicitly
+    # so the dives-table dataset revision moves like any other dive edit.
+    return (
+        db.query(Dive)
+        .filter(Dive.diver_id == diver_id, Dive.visibility == "public")
+        .update({"visibility": "private", "updated_at": datetime.utcnow()},
+                synchronize_session=False)
+    )
+
+
 def visible_dive_clause(ids: tuple[int, ...], is_admin: bool = False, depositor_user_id=None):
     clauses = [Dive.diver_id.in_(ids),
-               (Dive.visibility == "public") & Dive.diver_id.is_not(None),
+               club_visible_clause(),
                Dive.diver_id.is_(None) if is_admin else False]
     if depositor_user_id is not None:
         # A depositor keeps access to their own deposits while they are

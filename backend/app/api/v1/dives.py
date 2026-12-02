@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, File, Form, UploadFile
 from sqlalchemy import or_, and_, func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.strategy_options import Load
 
 from app.database import get_db
@@ -617,7 +618,7 @@ def upload_dive(
             forced_visibility = visibility
         record = Dive(
             session_id=session_id, diver_id=diver_id, person_name=diver.display_name,
-            visibility=forced_visibility, dive_code=parsed.dive_code,
+            visibility=forced_visibility, club_members_only=True, dive_code=parsed.dive_code,
             dive_number=parsed.dive_code[:-1], position=parsed.position,
             # The parser reports 0 for an unspecified armstand direction;
             # the existing nullable DB field only stores directions 1–5.
@@ -631,6 +632,9 @@ def upload_dive(
         )
         db.add(record)
         db.flush()
+        # Sharing a browser upload with the club does not enter it into reviews.
+        from app.models.matchmaking import ReviewExclusion
+        db.add(ReviewExclusion(dive_id=record.id, excluded=True))
         if evaluation_requested:
             # Same transaction as the dive publication: an upload failure
             # never publishes a request, and a retry with the same upload_id
@@ -766,6 +770,10 @@ def update_dive(
         update_data["performance_numeric"] = ORDINAL_SCORE[update_data["performance"]]
     for field, value in update_data.items():
         setattr(dive, field, value)
+    if "visibility" in update_data:
+        # An explicit choice must advance the revision even if the old upload
+        # default already matches it. The historical backfill checks that revision.
+        flag_modified(dive, "visibility")
     if "person_name" in update_data:
         diver_record = resolve_diver(db, dive.person_name)
         dive.diver_id = diver_record.id if diver_record else None

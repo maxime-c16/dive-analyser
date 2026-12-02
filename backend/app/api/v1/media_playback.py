@@ -49,14 +49,17 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import text
+from sqlalchemy import select, text, union_all
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
+from app.models.dive import Dive
+from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
+from app.models.photos_asset import PhotosAsset
 from app.models.user_auth import AppUser, MediaPlaybackGrant
 from app.api.v1.auth import get_current_user
 from app.services import b2_presign, hls_index, legacy_media, playback_metrics
@@ -64,6 +67,7 @@ from app.services.user_access import (
     DENY_NO_DIVER_CHAIN,
     DENY_NO_OWNER_ACCESS,
     DENY_UNKNOWN_REVISION,
+    batch_dive_decisions,
     can_user_access_media,
 )
 
@@ -144,39 +148,255 @@ def _resolve_verified_prod_location(
     return location, None
 
 
+def _canary_chunks(seq: list, size: int):
+    for i in range(0, len(seq), size):
+        yield seq[i : i + size]
+
+
+# SQLite caps compound selects (~500 branches) and bound variables (~999);
+# Postgres caps parameters too. Keep every canary statement far below both
+# so the listing never builds a catalog-sized statement.
+_CANARY_SQL_BATCH = 50
+
+
+def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environment: str = "prod"):
+    """Bounded probes per fixed-size SHA batch, judged by the shared trust rule."""
+    from app.services.media_backbone import TRUSTED_REPLICA_PROBE, evaluate_trusted_replicas
+
+    uniq = list(dict.fromkeys(s for s in shas if s))
+    if not uniq:
+        return {}
+    out = {}
+    for chunk in _canary_chunks(sorted(uniq), _CANARY_SQL_BATCH):
+        per_blob = [
+            select(MediaBlobLocation.id)
+            .where(
+                MediaBlobLocation.blob_sha256 == sha,
+                MediaBlobLocation.environment == environment,
+                MediaBlobLocation.verified.is_(True),
+            )
+            .order_by(MediaBlobLocation.id.asc())
+            .limit(TRUSTED_REPLICA_PROBE + 1)
+            .subquery()
+            for sha in chunk
+        ]
+        bounded_ids = union_all(*(select(sub.c.id) for sub in per_blob)).subquery()
+        by_sha: dict[str, list] = {}
+        for location in (
+            db.query(MediaBlobLocation)
+            .filter(MediaBlobLocation.id.in_(select(bounded_ids.c.id)))
+            .order_by(MediaBlobLocation.id.asc())
+            .all()
+        ):
+            by_sha.setdefault(location.blob_sha256, []).append(location)
+        for sha in chunk:
+            location, deny = evaluate_trusted_replicas(by_sha.get(sha, []), bucket)
+            if deny == "ambiguous":
+                out[sha] = (None, DENY_STORAGE_AMBIGUOUS)
+            elif deny is not None:
+                out[sha] = (None, DENY_STORAGE_NOT_FOUND)
+            else:
+                out[sha] = (location, None)
+    return out
+
+
+def _cache_top1_probe(asset_id: int, rendition: str):
+    """Newest ready playable generation for one (asset, rendition).
+
+    Equality on the leading ``ix_media_cache_playback_lookup`` columns with
+    ``ORDER BY created_at DESC, id DESC LIMIT 1`` resolves as a bounded index
+    scan (backward) that stops at the first match — per-UUID work does not
+    grow with refresh history. The caller tries renditions in the legacy
+    resolver's preference order, so the bulk path picks exactly what the
+    single-item path would pick.
+    """
+    return (
+        select(MediaCacheEntry.id)
+        .where(
+            MediaCacheEntry.photos_asset_id == asset_id,
+            MediaCacheEntry.rendition == rendition,
+            MediaCacheEntry.status == "ready",
+            MediaCacheEntry.storage_path.is_not(None),
+            MediaCacheEntry.storage_path != "",
+        )
+        .order_by(MediaCacheEntry.created_at.desc(), MediaCacheEntry.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
+    """Same contract as resolve_legacy_media_source, without per-revision queries.
+
+    Each UUID rides one correlated top-one scalar probe per statement (at most
+    50 UUIDs per statement, well under SQLite/PG parameter limits), so
+    per-UUID work stops at the newest qualifying generation instead of
+    ranking that UUID's whole refresh history. Renditions are probed lazily in
+    the single-item resolver's preference order (original, then proxy_720p,
+    then proxy_360p), so the per-revision and bulk lookups cannot disagree.
+    Legacy file candidates reuse the already-loaded dives (no Dive re-query).
+    Filesystem existence checks stay per revision: they are local IO, not SQL.
+    Scalar probes keep both dialects portable.
+    """
+    import os
+
+    uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
+    entry_ids: dict[str, int] = {}
+    for chunk in _canary_chunks(uuids, _CANARY_SQL_BATCH):
+        if not chunk:
+            continue
+        asset_by_uuid = {
+            video_uuid: asset_id
+            for asset_id, video_uuid in db.execute(
+                select(PhotosAsset.id, PhotosAsset.video_uuid).where(
+                    PhotosAsset.video_uuid.in_(chunk)
+                )
+            ).all()
+        }
+        remaining = {uuid: asset_by_uuid[uuid] for uuid in chunk if uuid in asset_by_uuid}
+        for rendition in ("original", "proxy_720p", "proxy_360p"):
+            if not remaining:
+                break
+            wanted = list(remaining.items())
+            probes = [
+                _cache_top1_probe(asset_id, rendition).label(f"u{index}")
+                for index, (_uuid, asset_id) in enumerate(wanted)
+            ]
+            for (uuid, _asset_id), entry_id in zip(wanted, db.execute(select(*probes)).one()):
+                if entry_id is not None:
+                    entry_ids[uuid] = entry_id
+                    del remaining[uuid]
+    entries_by_uuid: dict[str, object] = {}
+    if entry_ids:
+        by_id = {
+            entry.id: entry
+            for entry in db.query(MediaCacheEntry)
+            .filter(MediaCacheEntry.id.in_(list(set(entry_ids.values()))))
+            .all()
+        }
+        for uuid, entry_id in entry_ids.items():
+            if entry_id in by_id:
+                entries_by_uuid[uuid] = by_id[entry_id]
+    try:
+        cache_root = Path(get_settings().media_cache_root).resolve()
+    except Exception:
+        cache_root = None
+    out: dict = {}
+    for revision in allowed:
+        uuid = revision.video_uuid
+        found = False
+        # At most one SQL-selected candidate per UUID (preferred playable
+        # rendition, newest first — same choice as the single-item resolver);
+        # re-check playability defensively before the filesystem probe.
+        entry = entries_by_uuid.get(uuid)
+        if (
+            entry is not None
+            and (entry.rendition or "") not in ("poster", "animated")
+            and bool(entry.storage_path)
+        ):
+            try:
+                candidate = Path(entry.storage_path).resolve()
+                if cache_root is not None:
+                    try:
+                        candidate.relative_to(cache_root)
+                    except ValueError:
+                        candidate = None
+                if candidate is not None and candidate.exists():
+                    found = True
+            except Exception:
+                found = False
+        if not found:
+            dive = dives_by_uuid.get(uuid)
+            video_path = getattr(dive, "video_path", None) if dive is not None else None
+            for alt in filter(
+                None,
+                [
+                    f"/videos/{uuid}.mp4",
+                    f"/videos/{os.path.basename(video_path)}" if video_path else None,
+                    video_path if video_path and os.path.isabs(video_path) else None,
+                    f"/photos_library/Masters/{video_path}" if video_path else None,
+                    f"/photos_library/{video_path}" if video_path else None,
+                ],
+            ):
+                if os.path.exists(alt):
+                    real_path = os.path.realpath(alt)
+                    if not any(
+                        real_path.startswith(root + os.sep) or real_path == root
+                        for root in legacy_media._ALLOWED_ROOTS
+                    ):
+                        continue
+                    found = True
+                    break
+        out[revision.id] = found
+    return out
+
+
 @router.get("/playback/canary/revisions")
 def list_canary_revisions(
     db: Session = Depends(get_db),
     user: AppUser = Depends(get_current_user),
+    after: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
 ):
-    """Bounded listing: media revisions the current user may access.
+    """Paged canary listing: media revisions the current user may access.
 
     Privacy-safe: ids, source availability booleans and coarse ids only.
     ``b2_ready`` reports a single verified PROD B2 location (the P5 cohort
     rule); ``legacy_available`` reports whether an authorized legacy
     source resolves — used by the P6 default-playback cohort to record the
     per-revision source decision without exposing storage identities.
+
+    Explicit continuation: order is ``id DESC``; pass ``next_after`` as
+    ``after`` to fetch the next page. ``next_after`` null means complete.
+    Auth + storage run in fixed-size batches per page so no statement grows
+    with the catalog (see docs/AGENT_ENGINEERING.md).
     """
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
-    revisions = db.query(MediaRevision).order_by(MediaRevision.id.desc()).all()
-    out = []
-    for revision in revisions:
-        decision = can_user_access_media(db, user, revision)
-        if not decision.allowed:
+    page_query = db.query(MediaRevision).order_by(MediaRevision.id.desc())
+    if after:
+        page_query = page_query.filter(MediaRevision.id < after)
+    page = page_query.limit(limit + 1).all()
+    revisions = page[:limit]
+    next_after = revisions[-1].id if len(page) > limit else None
+    # Auth + storage in fixed-size batches so no statement grows with the
+    # catalog (see docs/AGENT_ENGINEERING.md). Each page retains at most
+    # ``limit`` rows; callers follow ``next_after`` for the complete set.
+    # Filesystem existence probes stay per allowed revision (local IO, not SQL).
+    video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))
+    dives_by_uuid: dict[str, Dive] = {}
+    for chunk in _canary_chunks(video_uuids, _CANARY_SQL_BATCH):
+        if not chunk:
             continue
-        location, _deny = _resolve_verified_prod_location(db, revision)
-        legacy_source = legacy_media.resolve_legacy_media_source(db, revision)
+        for dive in db.query(Dive).filter(Dive.video_uuid.in_(chunk)).all():
+            dives_by_uuid[dive.video_uuid] = dive
+    decisions = batch_dive_decisions(
+        db, user, {uuid: dives_by_uuid.get(uuid) for uuid in video_uuids}
+    )
+    allowed = [
+        r for r in revisions if (decisions.get(r.video_uuid) is not None and decisions[r.video_uuid].allowed)
+    ]
+    settings = get_settings()
+    prod_map = _batched_prod_locations(
+        db,
+        [r.blob_sha256 for r in allowed if r.blob_sha256],
+        settings.media_backbone_prod_bucket,
+    )
+    legacy_map = _batched_legacy_availability(db, allowed, dives_by_uuid)
+    out = []
+    for revision in allowed:
+        location, _deny = prod_map.get(revision.blob_sha256, (None, DENY_STORAGE_NOT_FOUND))
+        legacy_available = legacy_map.get(revision.id, False)
         out.append(
             {
                 "media_revision_id": revision.id,
                 "video_uuid": revision.video_uuid,
                 "storage_location_id": location.id if location else None,
                 "b2_ready": location is not None,
-                "legacy_available": legacy_source is not None,
+                "legacy_available": legacy_available,
             }
         )
-    return {"revisions": out}
+    return {"revisions": out, "next_after": next_after}
 
 
 def _deny(db: Session, user_id: int, revision_id: int | None, reason: str):

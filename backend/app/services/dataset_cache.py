@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
 from app.models.diver import Diver
+from app.models.user_auth import AppUser, UserDiverAccess
 
 _CACHE_MAX_ENTRIES = 256
 _store: OrderedDict = OrderedDict()
@@ -55,6 +56,41 @@ def diver_dataset_revision(db: Session) -> tuple[int, int | None, Any]:
     return (int(row[0]), row[1], row[2])
 
 
+def library_sharing_revision(db: Session) -> tuple[int, Any, int, Any]:
+    """Bounded shared revision for the sharing and ownership policy.
+
+    Club visibility (and every aggregate built on it) changes without any
+    dives row changing in three ways: an owner toggles library sharing, an
+    OWNER binding is granted or revoked (binding an already opted-out account
+    can hide a library on its own), or public dives are privatized in bulk
+    (those writers bump ``Dive.updated_at`` explicitly since bulk updates
+    bypass the ORM ``onupdate`` hook). The stamp is a single aggregate row —
+    opted-out count plus newest opt-out write, OWNER-binding count plus
+    newest binding id (ids are monotonic, so every grant/revoke moves it) —
+    hence a fixed-size key no matter how many accounts or bindings exist.
+    The toggle path bumps ``AppUser.updated_at`` explicitly for the same
+    reason. Residual same-microsecond concurrent writes converge on the next
+    TTL expiry like any bulk-script write (see module docstring).
+    """
+    row = db.execute(
+        select(
+            select(func.count(AppUser.id))
+            .where(AppUser.library_sharing_enabled.is_(False))
+            .scalar_subquery(),
+            select(func.max(AppUser.updated_at))
+            .where(AppUser.library_sharing_enabled.is_(False))
+            .scalar_subquery(),
+            select(func.count(UserDiverAccess.user_id))
+            .where(UserDiverAccess.access_kind == "OWNER")
+            .scalar_subquery(),
+            select(func.max(UserDiverAccess.id))
+            .where(UserDiverAccess.access_kind == "OWNER")
+            .scalar_subquery(),
+        )
+    ).one()
+    return (int(row[0]), row[1], int(row[2]), row[3])
+
+
 def revision_cached(
     key: tuple,
     compute: Callable[[], Any],
@@ -68,9 +104,10 @@ def revision_cached(
     restart computes again, which is always safe.
     """
     revision = dive_dataset_revision(db)
+    sharing = library_sharing_revision(db)
     context = db.info.get("member_access")
     audience = (context["user_id"], context["diver_ids"], context.get("is_admin", False)) if context else None
-    cache_key = (key, revision, audience)
+    cache_key = (key, revision, sharing, audience)
     now_monotonic = _monotonic()
     with _lock:
         cached = _store.get(cache_key)
