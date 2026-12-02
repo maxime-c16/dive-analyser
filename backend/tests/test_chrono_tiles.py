@@ -103,3 +103,18 @@ def test_a_track_leaving_through_the_frame_edge_is_not_a_dive():
         ct.find_dive(per_frame, 360, 600)
     lo, hi, track = ct.find_dive(per_frame[:20], 360, 600)
     assert max(track) == 19 and hi == 19  # entry = lowest point; window ends with the clip
+
+
+@pytest.mark.parametrize('budget, error', [(1.2, 'BudgetExceeded'), (None, 'TimeoutExpired')])
+def test_a_stalled_decode_is_killed_at_the_limit(monkeypatch, budget, error):
+    """A decoder that never writes must not block the read past the deadline."""
+    import time
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(ct.subprocess, 'Popen', lambda _args, **kw: real_popen(['sleep', '30'], **kw))
+    deadline = None if budget is None else time.monotonic() + budget
+    cap = 1 if budget is None else 60
+    started = time.monotonic()
+    with pytest.raises(Exception) as caught:
+        list(ct._stream('unused.mp4', 4, 4, 'null', deadline, cap))
+    assert type(caught.value).__name__ == error
+    assert time.monotonic() - started < 3

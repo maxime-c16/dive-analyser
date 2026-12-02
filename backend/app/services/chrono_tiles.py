@@ -12,7 +12,7 @@ falls back to plain slow stills.
 """
 from collections import deque
 import subprocess
-import time
+import threading
 
 ANALYSIS_FPS = 30
 MAX_SECONDS = 90          # longer proxies are sessions, not single dives
@@ -51,25 +51,39 @@ def _probe(path, run):
 
 
 def _stream(path, w, h, vf, deadline, cap):
-    """Yield raw RGB frames from ffmpeg without holding the clip in memory."""
+    """Yield raw RGB frames from ffmpeg without holding the clip in memory.
+
+    A watchdog kills ffmpeg when the time limit passes, so a stalled decode
+    cannot block a read past the tick deadline; the read then returns short
+    and the expiry is raised with _run_bounded's contract.
+    """
     from app.services.animated_visuals import BudgetExceeded, _timeout
     timeout = _timeout(deadline, cap)
-    limit = time.monotonic() + timeout
     proc = subprocess.Popen(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-nostdin',
         '-threads', '1', '-filter_threads', '1', '-i', str(path), '-an', '-vf', vf,
         '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    expired = threading.Event()
+
+    def stop():
+        expired.set()
+        proc.kill()
+
+    watchdog = threading.Timer(timeout, stop)
+    watchdog.daemon = True
+    watchdog.start()
     size = w * h * 3
     try:
         while True:
-            if time.monotonic() > limit:
+            chunk = proc.stdout.read(size)
+            if expired.is_set():
                 # Same contract as _run_bounded: tick budget -> retry later; cap -> stuck proxy.
                 raise BudgetExceeded() if timeout < cap else subprocess.TimeoutExpired('ffmpeg', cap)
-            chunk = proc.stdout.read(size)
             if len(chunk) < size:
                 break
             yield chunk
     finally:
+        watchdog.cancel()
         proc.kill()
         proc.wait()
 
