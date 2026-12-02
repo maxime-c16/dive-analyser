@@ -197,3 +197,16 @@ def test_library_sharing_toggle_busts_revision_cache_without_dive_changes(api_cl
 
     assert revision_cached(key, compute, db=test_db, ttl_seconds=60) == 2
     assert len(calls) == 2
+
+    # Binding an already opted-out account hides its library without touching
+    # any dives row or sharing flag: the OWNER-binding part of the stamp must
+    # move too. Same for the reverse (revocation).
+    from app.models.user_auth import UserDiverAccess
+
+    binding_before = library_sharing_revision(test_db)
+    diver = get_primary_diver(test_db)
+    test_db.add(UserDiverAccess(user_id=owner.id, diver_id=diver.id, access_kind="OWNER"))
+    test_db.commit()
+    assert library_sharing_revision(test_db) != binding_before
+    assert revision_cached(key, compute, db=test_db, ttl_seconds=60) == 3
+    assert len(calls) == 3

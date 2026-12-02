@@ -94,6 +94,19 @@ def exclusion_upsert_stmt(dive_ids):
 
 def apply_batch(db, before, batch):
     ids = sorted(batch)
+    # Lock order is divers, then dives, then users — the same order the
+    # ownership writers take (unbind_diver locks the diver row first, then
+    # deletes the binding and updates dives through the privatize helper).
+    # Taking them in a different order here would let the two transactions
+    # wait on each other's locks until PostgreSQL aborts one of them. Diver
+    # ids come from the reviewed manifest; the eligibility recheck below
+    # still gates everything on database truth held under all three locks.
+    manifest_diver_ids = sorted(
+        {item["diver_id"] for item in batch.values() if item["diver_id"] is not None}
+    )
+    if manifest_diver_ids:
+        db.execute(select(Diver.id).where(Diver.id.in_(manifest_diver_ids))
+                   .order_by(Diver.id).with_for_update()).all()
     rows = db.execute(
         select(Dive.id, Dive.diver_id, Dive.video_uuid, Dive.updated_at)
         .where(Dive.id.in_(ids)).order_by(Dive.id).with_for_update()
@@ -106,16 +119,10 @@ def apply_batch(db, before, batch):
     )
     db.execute(select(AppUser.id).where(AppUser.id.in_(owner_ids))
                .order_by(AppUser.id).with_for_update()).all()
-    # Hold the same Diver-row lock ownership writers take (unbind_diver locks
-    # it before removing an OWNER binding) and only then recheck eligibility:
-    # otherwise revoking the last owner after the check and before publication
-    # would publish an ownerless dive that the deny-based club clause still
-    # shows to members. Lock order (dives, then divers, then users) is stable
-    # across batches; unbind takes no dive locks, so no cycle is possible.
-    diver_ids = sorted({row.diver_id for row in rows if row.diver_id is not None})
-    if diver_ids:
-        db.execute(select(Diver.id).where(Diver.id.in_(diver_ids))
-                   .order_by(Diver.id).with_for_update()).all()
+    # The recheck runs only once the Diver-row lock shared with ownership
+    # writers is held: otherwise revoking the last owner after the check and
+    # before publication would publish an ownerless dive that the deny-based
+    # club clause still shows to members.
     status = dict(db.execute(select(Dive.id, candidate_status(before)).where(Dive.id.in_(ids))).all())
 
     changes = []

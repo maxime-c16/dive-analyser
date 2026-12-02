@@ -5,6 +5,7 @@ column projections, joins and relationship loads. Machine-key and auth-disabled
 flows keep their existing contract. Route handlers still authorize mutations.
 """
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Optional
 
 from fastapi import Depends, HTTPException, WebSocketException
@@ -79,10 +80,13 @@ def privatize_diver_public_dives_on_last_owner_removed(db: Session, diver_id: in
     )
     if remaining:
         return 0
+    # Bulk updates bypass the ORM onupdate hook: bump updated_at explicitly
+    # so the dives-table dataset revision moves like any other dive edit.
     return (
         db.query(Dive)
         .filter(Dive.diver_id == diver_id, Dive.visibility == "public")
-        .update({"visibility": "private"}, synchronize_session=False)
+        .update({"visibility": "private", "updated_at": datetime.utcnow()},
+                synchronize_session=False)
     )
 
 

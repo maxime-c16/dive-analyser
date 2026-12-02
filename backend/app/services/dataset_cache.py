@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
 from app.models.diver import Diver
-from app.models.user_auth import AppUser
+from app.models.user_auth import AppUser, UserDiverAccess
 
 _CACHE_MAX_ENTRIES = 256
 _store: OrderedDict = OrderedDict()
@@ -56,25 +56,39 @@ def diver_dataset_revision(db: Session) -> tuple[int, int | None, Any]:
     return (int(row[0]), row[1], row[2])
 
 
-def library_sharing_revision(db: Session) -> tuple[int, Any]:
-    """Bounded shared revision for the library sharing policy.
+def library_sharing_revision(db: Session) -> tuple[int, Any, int, Any]:
+    """Bounded shared revision for the sharing and ownership policy.
 
-    Club visibility (and every aggregate built on it) changes when an owner
-    toggles library sharing, without any dives row changing — so the
-    dives-table revision alone never busts those caches. The stamp is one
-    aggregate row over opted-out owners (count plus newest write), hence a
-    fixed-size key no matter how many accounts opt out. The toggle path bumps
-    ``AppUser.updated_at`` explicitly because its bulk update bypasses the
-    ORM ``onupdate`` hook, so every preference change advances the stamp.
-    Residual same-microsecond concurrent toggles converge on the next TTL
-    expiry like any bulk-script write (see module docstring).
+    Club visibility (and every aggregate built on it) changes without any
+    dives row changing in three ways: an owner toggles library sharing, an
+    OWNER binding is granted or revoked (binding an already opted-out account
+    can hide a library on its own), or public dives are privatized in bulk
+    (those writers bump ``Dive.updated_at`` explicitly since bulk updates
+    bypass the ORM ``onupdate`` hook). The stamp is a single aggregate row —
+    opted-out count plus newest opt-out write, OWNER-binding count plus
+    newest binding id (ids are monotonic, so every grant/revoke moves it) —
+    hence a fixed-size key no matter how many accounts or bindings exist.
+    The toggle path bumps ``AppUser.updated_at`` explicitly for the same
+    reason. Residual same-microsecond concurrent writes converge on the next
+    TTL expiry like any bulk-script write (see module docstring).
     """
     row = db.execute(
-        select(func.count(AppUser.id), func.max(AppUser.updated_at)).where(
-            AppUser.library_sharing_enabled.is_(False)
+        select(
+            select(func.count(AppUser.id))
+            .where(AppUser.library_sharing_enabled.is_(False))
+            .scalar_subquery(),
+            select(func.max(AppUser.updated_at))
+            .where(AppUser.library_sharing_enabled.is_(False))
+            .scalar_subquery(),
+            select(func.count(UserDiverAccess.user_id))
+            .where(UserDiverAccess.access_kind == "OWNER")
+            .scalar_subquery(),
+            select(func.max(UserDiverAccess.id))
+            .where(UserDiverAccess.access_kind == "OWNER")
+            .scalar_subquery(),
         )
     ).one()
-    return (int(row[0]), row[1])
+    return (int(row[0]), row[1], int(row[2]), row[3])
 
 
 def revision_cached(

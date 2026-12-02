@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { LogIn, LogOut, ShieldCheck } from "lucide-react";
 import { runSessionMutation } from "../contexts/sessionMutex";
 
@@ -102,16 +102,28 @@ function P5Canary() {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Generation + abort: a pending page must never overwrite a newer account
+  // or page. Every identity change bumps the generation and cancels the
+  // in-flight request; page turns cancel the previous one. Stale responses
+  // are dropped instead of rendered.
+  const generationRef = useRef(0);
+  const inflightRef = useRef<AbortController | null>(null);
 
   const loadPage = async (after: number) => {
+    const generation = generationRef.current;
+    inflightRef.current?.abort();
+    const controller = new AbortController();
+    inflightRef.current = controller;
     setLoadingPage(true);
     try {
       const list = await fetch(
         `/api/v1/media/playback/canary/revisions?after=${after}&limit=100`,
         {
           credentials: "same-origin",
+          signal: controller.signal,
         },
       );
+      if (generation !== generationRef.current || controller.signal.aborted) return;
       if (!list.ok) {
         setRevisions([]);
         setPageAfter(after);
@@ -121,14 +133,21 @@ function P5Canary() {
         return;
       }
       const data = await list.json();
+      if (generation !== generationRef.current || controller.signal.aborted) return;
       const page: CanaryRevision[] = data.revisions ?? [];
       setRevisions(page);
       setPageAfter(after);
       setNextAfter(data.next_after ?? null);
       setHasMore(data.next_after != null);
       setLoadedOnce(true);
+    } catch (err) {
+      if (generation !== generationRef.current) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setError(String((err as Error).message ?? err));
     } finally {
-      setLoadingPage(false);
+      if (generation === generationRef.current && inflightRef.current === controller) {
+        setLoadingPage(false);
+      }
     }
   };
 
@@ -146,10 +165,14 @@ function P5Canary() {
   };
 
   const refresh = async () => {
+    generationRef.current += 1;
+    const generation = generationRef.current;
     try {
       const me = await fetch("/api/v1/auth/me", { credentials: "same-origin" });
+      if (generation !== generationRef.current) return;
       if (me.ok) {
         const body = await me.json();
+        if (generation !== generationRef.current) return;
         setUser({ email: body.email });
         setRevisions([]);
         setPageAfter(0);
@@ -162,14 +185,18 @@ function P5Canary() {
         setUser(null);
       }
     } catch {
-      setUser(null);
+      if (generation === generationRef.current) setUser(null);
     } finally {
-      setChecked(true);
+      if (generation === generationRef.current) setChecked(true);
     }
   };
 
   useEffect(() => {
     refresh();
+    return () => {
+      generationRef.current += 1;
+      inflightRef.current?.abort();
+    };
   }, []);
 
   if (!checked) {
@@ -187,6 +214,8 @@ function P5Canary() {
         <button
           type="button"
           onClick={async () => {
+            generationRef.current += 1;
+            inflightRef.current?.abort();
             await runSessionMutation(() => fetch("/api/v1/auth/logout", {
               method: "POST",
               credentials: "same-origin",

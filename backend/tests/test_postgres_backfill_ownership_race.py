@@ -215,3 +215,79 @@ def test_apply_skips_dive_whose_last_owner_was_revoked(pg_schema, tmp_path, monk
         assert check.execute(text("SELECT COUNT(*) FROM dive_library_backfill")).scalar() == 0
     finally:
         check.close()
+
+
+def test_apply_and_unbind_interleaved_never_leaves_ownerless_public_dive(pg_schema, tmp_path, monkeypatch):
+    """The actual unbind/backfill interleaving, raced with a barrier.
+
+    Both sides take the Diver-row lock first (backfill before its dive/user
+    locks and recheck, unbind before deleting the binding), so PostgreSQL
+    serializes them instead of deadlocking: either the backfill publishes
+    first and the unbind then privatizes (last owner gone), or the unbind
+    wins and the backfill rechecks to "no active owner". The assertion holds
+    in every order, so the test cannot flake on timing — only a lock-order
+    cycle (40P01) or an ownerless public dive fails it.
+    """
+    import threading
+
+    from app.models.dive import Dive
+    from app.models.matchmaking import ReviewExclusion
+    from app.models.user_auth import UserDiverAccess
+    from app.services.dive_access import privatize_diver_public_dives_on_last_owner_removed
+
+    module = _load_script()
+    monkeypatch.setattr(module, "SessionLocal", sessionmaker(bind=pg_schema))
+
+    for tag, day in (("race-a", 11), ("race-b", 12), ("race-c", 13)):
+        maker = sessionmaker(bind=pg_schema)
+        db = maker()
+        owner_id, diver_id, dive_id, updated_at = _seed_candidate(db, tag, day)
+        outdir = tmp_path / tag
+        outdir.mkdir(exist_ok=True)
+        manifest = _manifest(outdir, dive_id, diver_id, f"race-video-{tag}", updated_at)
+        db.close()
+
+        barrier = threading.Barrier(2)
+        errors: list = []
+
+        def run_apply():
+            try:
+                barrier.wait(timeout=30)
+                module.apply(manifest)
+            except Exception as exc:  # noqa: BLE001 - re-raised below
+                errors.append(exc)
+
+        def run_unbind():
+            session = maker()
+            try:
+                barrier.wait(timeout=30)
+                session.query(Diver).filter_by(id=diver_id).with_for_update().first()
+                session.query(UserDiverAccess).filter_by(
+                    user_id=owner_id, diver_id=diver_id, access_kind="OWNER").delete()
+                session.flush()
+                privatize_diver_public_dives_on_last_owner_removed(session, diver_id)
+                session.commit()
+            except Exception as exc:  # noqa: BLE001 - re-raised below
+                session.rollback()
+                errors.append(exc)
+            finally:
+                session.close()
+
+        first, second = threading.Thread(target=run_apply), threading.Thread(target=run_unbind)
+        first.start()
+        second.start()
+        first.join(timeout=90)
+        second.join(timeout=90)
+        assert not first.is_alive() and not second.is_alive(), "worker thread hung"
+        deadlocks = [e for e in errors if "40P01" in str(getattr(getattr(e, "orig", None), "pgcode", "") or "") or "deadlock" in str(e).lower()]
+        assert not deadlocks, f"lock-order cycle aborted a transaction: {deadlocks!r}"
+        assert not errors, f"worker failed: {errors!r}"
+
+        check = maker()
+        try:
+            visibility = check.get(Dive, dive_id).visibility
+            owners = check.query(UserDiverAccess).filter_by(diver_id=diver_id, access_kind="OWNER").count()
+            assert not (visibility == "public" and owners == 0), (
+                f"ownerless public dive {dive_id}: the backfill/unbind race leaked it")
+        finally:
+            check.close()
