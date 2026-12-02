@@ -1533,3 +1533,58 @@ def test_bulk_light_lookup_matches_the_per_clip_resolver(client, db):
         location, deny = resolve_light_prod_location(db, uuid)
         assert (location is not None) == (uuid == UUID_BULK_LIGHT), uuid
         assert deny is None
+
+
+def test_light_lookups_use_canonical_source_over_playback_proxy(db):
+    """A newer transcoded proxy must not hijack the Light source; a proxy-only clip is never ready."""
+    from app.services.derivative_read import ready_light_video_uuids, resolve_light_prod_location
+
+    diver = db.query(Diver).filter_by(canonical_name="diver-a").one()
+    session_row = db.query(SessionModel).order_by(SessionModel.id).first()
+
+    uuid = "D5000000-0000-4000-8000-000000000041"
+    src = _seed_browser_clip(db, uuid, "301A", ("light",), "canonical-proxy-src")
+    # A newer already-transcoded proxy revision: the legacy newest-first
+    # pick would take it as the source and miss the ready ledger row.
+    proxy = _sha("canonical-proxy-src-playback")
+    db.add(MediaBlob(sha256=proxy, byte_size=5_000_000, width=1280, height=720))
+    db.flush()
+    _rev(db, uuid, proxy, "browser_playback")
+    _loc(db, proxy, "prod", PROD_BUCKET, f"blobs/sha256/{proxy[:2]}/{proxy}.mp4")
+    db.commit()
+    location, deny = resolve_light_prod_location(db, uuid)
+    assert location is not None and deny is None
+    assert ready_light_video_uuids(db, [uuid]) == {uuid}
+
+    # Proxy-only clip: the ledger may pin a ready light to the proxy SHA,
+    # but with no canonical camera source nothing is servable.
+    uuid2 = "D5000000-0000-4000-8000-000000000042"
+    db.add(
+        Dive(
+            visibility="private",
+            session_id=session_row.id,
+            dive_code="302A",
+            performance="G",
+            performance_numeric=3,
+            height="1m",
+            video_uuid=uuid2,
+            diver_id=diver.id,
+            dive_datetime=datetime.utcnow() - timedelta(hours=1),
+        )
+    )
+    only = _sha("proxy-only-src")
+    db.add(MediaBlob(sha256=only, byte_size=5_000_000, width=1280, height=720))
+    db.flush()
+    _rev(db, uuid2, only, "browser_playback")
+    _loc(db, only, "prod", PROD_BUCKET, f"blobs/sha256/{only[:2]}/{only}.mp4")
+    derived = _sha("proxy-only-src-light")
+    db.add(MediaBlob(sha256=derived, byte_size=1_000_000, width=960, height=540))
+    db.flush()
+    _derivative(db, uuid2, only, "light", derived)
+    _rev(db, uuid2, derived, "derived_light")
+    _loc(db, derived, "prod", PROD_BUCKET, f"blobs/sha256/derived/light-{derived[:8]}.bin")
+    db.add(PhotosAsset(video_uuid=uuid2, media_type="video"))
+    db.commit()
+    location, deny = resolve_light_prod_location(db, uuid2)
+    assert location is None and deny is None
+    assert ready_light_video_uuids(db, [uuid, uuid2]) == {uuid}

@@ -522,17 +522,25 @@ def resolve_light_prod_location(
     Never substitutes ``hq`` for ``light`` and makes no redundant revision lookup.
     """
     from sqlalchemy.exc import OperationalError, ProgrammingError
-    from app.services.media_backbone import newest_original_revision
+    from app.services.derivative_publisher import MissingSourceError, resolve_canonical_source_revision
 
     savepoint = db.begin_nested()
     try:
-        source_rev = newest_original_revision(db, video_uuid)
-        if source_rev is None or not source_rev.blob_sha256:
+        try:
+            source_rev, _source_blob, _source_location = resolve_canonical_source_revision(db, video_uuid)
+        except MissingSourceError:
+            savepoint.commit()
+            return None, None
+        except ValueError:
+            savepoint.commit()
+            return None, None
+        source_sha = source_rev.blob_sha256
+        if not source_sha:
             savepoint.commit()
             return None, None
         versions = _served_transform_versions()
         rows, revisions, locations = _preload_clip_rows(
-            db, video_uuid, source_rev.blob_sha256, versions, environment
+            db, video_uuid, source_sha, versions, environment
         )
         def verified_locations():
             for ver in versions:
@@ -579,9 +587,11 @@ def ready_light_video_uuids(
     backing ``derived_light`` revision, and a single verified location in the
     allowlisted bucket. Old-schema tolerant via SAVEPOINT.
     """
-    from sqlalchemy import select, union_all
+    from sqlalchemy import func, select, union_all
     from sqlalchemy.exc import OperationalError, ProgrammingError
-    from app.models.media_backbone import MediaBlobLocation, MediaDerivative, MediaRevision
+    from app.models.media_backbone import MediaBlob, MediaBlobLocation, MediaDerivative, MediaRevision
+    from app.services.derivative_publisher import TRANSCODED_SOURCE_SEMANTICS
+    from app.services.matchmaking import verified_original_clause
     from app.services.media_backbone import (
         DERIVATIVE_ROLE_TO_SEMANTICS,
         TRUSTED_REPLICA_PROBE,
@@ -595,27 +605,34 @@ def ready_light_video_uuids(
 
     savepoint = db.begin_nested()
     try:
-        # Newest original per requested UUID via indexed correlated LIMIT 1.
-        # The driving set is bounded (<=500 UUIDs); each probe touches only
-        # its own UUID's revisions by (video_uuid) in
-        # (observed_at DESC, id DESC) order -- the same order as
-        # newest_original_revision behind resolve_light_prod_location.
-        # No window ranks revision history, so work does not grow with
-        # per-clip history. One indexed statement per UUID keeps the
-        # dialect portable (SQLite cannot LIMIT individual UNION branches).
-        newest_rows: dict[str, str] = {}
-        for uuid in unique_uuids:
-            row = db.execute(
+        # Canonical camera-original source per requested UUID: the same
+        # filters as resolve_canonical_source_revision (derived_* and the
+        # already-transcoded browser_playback proxy excluded, exactly one
+        # verified PROD replica in the allowlisted bucket), newest
+        # qualifying revision per clip. One GROUP BY over the bounded
+        # driving set (<=500 UUIDs) plus a join to the blob row the
+        # canonical resolver also requires -- no window ranks revision
+        # history, so work does not grow with per-clip history, and the
+        # per-clip and bulk lookups can never disagree on the source.
+        newest = (
+            select(MediaRevision.video_uuid, func.max(MediaRevision.id).label("rev_id"))
+            .where(
+                MediaRevision.video_uuid.in_(unique_uuids),
+                derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
+                MediaRevision.rendition_semantics.notin_(tuple(TRANSCODED_SOURCE_SEMANTICS)),
+                verified_original_clause(),
+            )
+            .group_by(MediaRevision.video_uuid)
+            .subquery()
+        )
+        newest_rows: dict[str, str] = {
+            uuid: sha
+            for uuid, sha in db.execute(
                 select(MediaRevision.video_uuid, MediaRevision.blob_sha256)
-                .where(
-                    MediaRevision.video_uuid == uuid,
-                    derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
-                )
-                .order_by(MediaRevision.observed_at.desc(), MediaRevision.id.desc())
-                .limit(1)
-            ).first()
-            if row is not None:
-                newest_rows[row[0]] = row[1]
+                .join(newest, newest.c.rev_id == MediaRevision.id)
+                .join(MediaBlob, MediaBlob.sha256 == MediaRevision.blob_sha256)
+            ).all()
+        }
         if not newest_rows:
             savepoint.commit()
             return set()
