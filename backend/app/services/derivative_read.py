@@ -605,34 +605,43 @@ def ready_light_video_uuids(
 
     savepoint = db.begin_nested()
     try:
-        # Canonical camera-original source per requested UUID, one indexed
-        # top-one probe each: the same filters and `id DESC` order as
-        # resolve_canonical_source_revision (derived_* and the
-        # already-transcoded browser_playback proxy excluded, exactly one
-        # verified PROD replica in the allowlisted bucket). Each probe
-        # stops at the newest qualifying revision, so per-UUID work does
-        # not grow with revision history; one statement per UUID keeps
-        # the dialect portable (SQLite cannot LIMIT individual UNION
-        # branches). The blob join the canonical resolver requires is
+        # Canonical camera-original source per requested UUID: the same
+        # filters and `id DESC` order as resolve_canonical_source_revision
+        # (derived_* and the already-transcoded browser_playback proxy
+        # excluded, exactly one verified PROD replica in the allowlisted
+        # bucket). Each UUID rides one correlated top-one scalar probe in
+        # the SELECT list (50 per statement, well under SQLite/PG
+        # parameter limits), so a full 500-UUID page costs at most 10
+        # source statements: each probe stops at the newest qualifying
+        # revision, so per-UUID work does not grow with revision history.
+        # Scalar probes keep both dialects portable -- SQLite rejects
+        # column-aliased VALUES drivers and per-branch LIMIT under UNION
+        # ALL. The blob existence the canonical resolver requires is
         # covered by a single batched fetch below, so the per-clip and
         # bulk lookups cannot disagree on the source.
         transcodeds = tuple(TRANSCODED_SOURCE_SEMANTICS)
         verified = verified_original_clause()
+        not_derived = derived_semantics_exclusion_clause(MediaRevision.rendition_semantics)
         candidates: dict[str, str] = {}
-        for uuid in unique_uuids:
-            row = db.execute(
-                select(MediaRevision.video_uuid, MediaRevision.blob_sha256)
+        for offset in range(0, len(unique_uuids), 50):
+            chunk = unique_uuids[offset:offset + 50]
+            probes = [
+                select(MediaRevision.blob_sha256)
                 .where(
                     MediaRevision.video_uuid == uuid,
-                    derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
+                    not_derived,
                     MediaRevision.rendition_semantics.notin_(transcodeds),
                     verified,
                 )
                 .order_by(MediaRevision.id.desc())
                 .limit(1)
-            ).first()
-            if row is not None:
-                candidates[row[0]] = row[1]
+                .scalar_subquery()
+                .label(f"u{index}")
+                for index, uuid in enumerate(chunk)
+            ]
+            for uuid, sha in zip(chunk, db.execute(select(*probes)).one()):
+                if sha is not None:
+                    candidates[uuid] = sha
         if not candidates:
             savepoint.commit()
             return set()

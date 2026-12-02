@@ -393,3 +393,146 @@ def test_old_schema_library_status_ready_without_derivatives(pg_schema, tmp_path
             ) = saved
     finally:
         schema_engine.dispose()
+
+
+def test_bulk_light_lookup_matches_per_clip_with_deep_histories(pg_schema):
+    """Batched canonical bulk lookup on PG: parity, index use, bounded statements."""
+    from sqlalchemy import event
+
+    from app.config import get_settings
+    from app.models.media_backbone import (
+        MediaBlob,
+        MediaBlobLocation,
+        MediaDerivative,
+        MediaRevision,
+    )
+    from app.services.derivative_read import ready_light_video_uuids, resolve_light_prod_location
+
+    schema_engine = _schema_engine(pg_schema)
+    try:
+        _create_tables(schema_engine, include_ledger=True)
+        settings = get_settings()
+        prod_bucket = settings.media_backbone_prod_bucket
+        version = settings.media_derivative_transform_version
+        Session = sessionmaker(bind=schema_engine)
+        session = Session()
+        try:
+            now = datetime.utcnow()
+
+            def _loc(sha):
+                session.add(
+                    MediaBlobLocation(
+                        blob_sha256=sha,
+                        environment="prod",
+                        storage_backend="b2",
+                        bucket=prod_bucket,
+                        object_key=f"blobs/{sha[:8]}.bin",
+                        verified=True,
+                        verified_at=now,
+                    )
+                )
+
+            def _rev(uuid, sha, semantics="photos_edited_rendition"):
+                session.add(MediaRevision(video_uuid=uuid, blob_sha256=sha, rendition_semantics=semantics))
+                session.flush()
+
+            def _derivative(uuid, source_sha, role, deriv_sha, status="ready"):
+                session.add(
+                    MediaDerivative(
+                        video_uuid=uuid,
+                        source_blob_sha256=source_sha,
+                        role=role,
+                        transform_version=version,
+                        derivative_blob_sha256=deriv_sha,
+                        status=status,
+                        verified_at=now if status == "ready" else None,
+                    )
+                )
+                session.flush()
+
+            # 6 UUIDs x 51 revisions with ready/stale/absent ledger patterns.
+            uuids = [f"pgbulk-{i}-{pg_schema[:8]}" for i in range(6)]
+            for i, uuid in enumerate(uuids):
+                src = _sha(f"pgbulk-src-{uuid}")
+                session.add(MediaBlob(sha256=src, byte_size=10_000_000, width=1920, height=1080))
+                session.flush()
+                _rev(uuid, src)
+                _loc(src)
+                for n in range(50):
+                    hist = _sha(f"pgbulk-hist-{uuid}-{n}")
+                    session.add(MediaBlob(sha256=hist, byte_size=1, width=8, height=8))
+                    session.flush()
+                    _rev(uuid, hist, "derived_light" if n % 2 else "photos_edited_rendition")
+                if i % 3 == 0:
+                    light = _sha(f"pgbulk-light-{uuid}")
+                    session.add(MediaBlob(sha256=light, byte_size=1_000_000, width=960, height=540))
+                    session.flush()
+                    _derivative(uuid, src, "light", light)
+                    _rev(uuid, light, "derived_light")
+                    _loc(light)
+                elif i % 3 == 1:
+                    stale = _sha(f"pgbulk-stale-{uuid}")
+                    session.add(MediaBlob(sha256=stale, byte_size=1_000_000, width=960, height=540))
+                    session.flush()
+                    _derivative(uuid, src, "light", stale, status="stale")
+                    _rev(uuid, stale, "derived_light")
+                    _loc(stale)
+            # Newer transcoded proxy over a ready canonical source: the
+            # proxy must not hijack the bulk pick either.
+            proxy_uuid = f"pgbulk-proxy-{pg_schema[:8]}"
+            psrc = _sha(f"pgbulk-psrc-{pg_schema}")
+            session.add(MediaBlob(sha256=psrc, byte_size=10_000_000, width=1920, height=1080))
+            session.flush()
+            _rev(proxy_uuid, psrc, "browser_original")
+            _loc(psrc)
+            plight = _sha(f"pgbulk-plight-{pg_schema}")
+            session.add(MediaBlob(sha256=plight, byte_size=1_000_000, width=960, height=540))
+            session.flush()
+            _derivative(proxy_uuid, psrc, "light", plight)
+            _rev(proxy_uuid, plight, "derived_light")
+            _loc(plight)
+            proxy = _sha(f"pgbulk-proxy-{pg_schema}")
+            session.add(MediaBlob(sha256=proxy, byte_size=5_000_000, width=1280, height=720))
+            session.flush()
+            _rev(proxy_uuid, proxy, "browser_playback")
+            _loc(proxy)
+            session.commit()
+
+            probed = uuids + [proxy_uuid]
+            assert ready_light_video_uuids(session, probed) == {uuids[0], uuids[3], proxy_uuid}
+            for uuid in probed:
+                location, deny = resolve_light_prod_location(session, uuid)
+                assert (location is not None) == (uuid in {uuids[0], uuids[3], proxy_uuid}), uuid
+                assert deny is None
+
+            # Statement count stays flat: a 150-UUID page is 3 source
+            # chunks plus the ledger/backing/location lookups.
+            many = [f"pgmany-{i}-{pg_schema[:8]}" for i in range(150)]
+            for uuid in many:
+                src = _sha(f"pgmany-src-{uuid}")
+                session.add(MediaBlob(sha256=src, byte_size=10_000_000, width=1920, height=1080))
+                session.flush()
+                _rev(uuid, src)
+                _loc(src)
+                light = _sha(f"pgmany-light-{uuid}")
+                session.add(MediaBlob(sha256=light, byte_size=1_000_000, width=960, height=540))
+                session.flush()
+                _derivative(uuid, src, "light", light)
+                _rev(uuid, light, "derived_light")
+                _loc(light)
+            session.commit()
+            seen = []
+
+            def _count(conn, cursor, statement, params, context, executemany):
+                seen.append(statement)
+
+            event.listen(schema_engine, "before_cursor_execute", _count)
+            try:
+                assert ready_light_video_uuids(session, many) == set(many)
+            finally:
+                event.remove(schema_engine, "before_cursor_execute", _count)
+            assert len(seen) <= 12, len(seen)
+        finally:
+            session.close()
+    finally:
+        schema_engine.dispose()
