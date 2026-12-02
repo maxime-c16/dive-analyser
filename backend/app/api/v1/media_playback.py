@@ -51,13 +51,15 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import text
+from sqlalchemy import select, text, union_all
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.models.dive import Dive
+from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
+from app.models.photos_asset import PhotosAsset
 from app.models.user_auth import AppUser, MediaPlaybackGrant
 from app.api.v1.auth import get_current_user
 from app.services import b2_presign, hls_index, legacy_media, playback_metrics
@@ -146,6 +148,127 @@ def _resolve_verified_prod_location(
     return location, None
 
 
+def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environment: str = "prod"):
+    """One statement for every blob: per-sha bounded probe judged by the shared trust rule."""
+    from app.services.media_backbone import TRUSTED_REPLICA_PROBE, evaluate_trusted_replicas
+
+    uniq = list(dict.fromkeys(s for s in shas if s))
+    if not uniq:
+        return {}
+    per_blob = [
+        select(MediaBlobLocation.id)
+        .where(
+            MediaBlobLocation.blob_sha256 == sha,
+            MediaBlobLocation.environment == environment,
+            MediaBlobLocation.verified.is_(True),
+        )
+        .order_by(MediaBlobLocation.id.asc())
+        .limit(TRUSTED_REPLICA_PROBE + 1)
+        .subquery()
+        for sha in sorted(uniq)
+    ]
+    bounded_ids = union_all(*(select(sub.c.id) for sub in per_blob)).subquery()
+    by_sha: dict[str, list] = {}
+    for location in (
+        db.query(MediaBlobLocation)
+        .filter(MediaBlobLocation.id.in_(select(bounded_ids.c.id)))
+        .order_by(MediaBlobLocation.id.asc())
+        .all()
+    ):
+        by_sha.setdefault(location.blob_sha256, []).append(location)
+    out = {}
+    for sha in uniq:
+        location, deny = evaluate_trusted_replicas(by_sha.get(sha, []), bucket)
+        if deny == "ambiguous":
+            out[sha] = (None, DENY_STORAGE_AMBIGUOUS)
+        elif deny is not None:
+            out[sha] = (None, DENY_STORAGE_NOT_FOUND)
+        else:
+            out[sha] = (location, None)
+    return out
+
+
+def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
+    """Same contract as resolve_legacy_media_source, without per-revision queries.
+
+    One query loads every ready cache entry for the batch; legacy file
+    candidates reuse the already-loaded dives (no Dive re-query). Filesystem
+    existence checks stay per revision: they are local IO, not SQL.
+    """
+    import os
+
+    uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
+    entries_by_uuid: dict[str, list] = {}
+    if uuids:
+        rows = (
+            db.execute(
+                select(MediaCacheEntry, PhotosAsset.video_uuid)
+                .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
+                .where(
+                    PhotosAsset.video_uuid.in_(uuids),
+                    MediaCacheEntry.status == "ready",
+                    MediaCacheEntry.rendition != "animated",
+                )
+                .order_by(MediaCacheEntry.created_at.desc())
+            ).all()
+        )
+        for entry, vuuid in rows:
+            entries_by_uuid.setdefault(vuuid, []).append(entry)
+    try:
+        cache_root = Path(get_settings().media_cache_root).resolve()
+    except Exception:
+        cache_root = None
+    out: dict = {}
+    for revision in allowed:
+        uuid = revision.video_uuid
+        found = False
+        candidates = [
+            e
+            for e in entries_by_uuid.get(uuid, [])
+            if (e.rendition or "") not in ("poster", "animated") and bool(e.storage_path)
+        ]
+        if candidates:
+            entry = min(
+                candidates,
+                key=lambda e: legacy_media._PLAYBACK_RENDITION_PREFERENCE.get(e.rendition, 99),
+            )
+            try:
+                candidate = Path(entry.storage_path).resolve()
+                if cache_root is not None:
+                    try:
+                        candidate.relative_to(cache_root)
+                    except ValueError:
+                        candidate = None
+                if candidate is not None and candidate.exists():
+                    found = True
+            except Exception:
+                found = False
+        if not found:
+            dive = dives_by_uuid.get(uuid)
+            video_path = getattr(dive, "video_path", None) if dive is not None else None
+            for alt in filter(
+                None,
+                [
+                    f"/videos/{uuid}.mp4",
+                    f"/videos/{os.path.basename(video_path)}" if video_path else None,
+                    video_path if video_path and os.path.isabs(video_path) else None,
+                    f"/photos_library/Masters/{video_path}" if video_path else None,
+                    f"/photos_library/{video_path}" if video_path else None,
+                ],
+            ):
+                if os.path.exists(alt):
+                    real_path = os.path.realpath(alt)
+                    if not any(
+                        real_path.startswith(root + os.sep) or real_path == root
+                        for root in legacy_media._ALLOWED_ROOTS
+                    ):
+                        continue
+                    found = True
+                    break
+        out[revision.id] = found
+    return out
+
+
 @router.get("/playback/canary/revisions")
 def list_canary_revisions(
     db: Session = Depends(get_db),
@@ -162,9 +285,11 @@ def list_canary_revisions(
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
     revisions = db.query(MediaRevision).order_by(MediaRevision.id.desc()).all()
-    # Auth in bulk so the authorization query count stays constant while the
+    # Auth + storage in bulk so the SQL query count stays constant while the
     # revision set grows (see docs/AGENT_ENGINEERING.md): one Dive query, one
-    # OWNER-binding query, one library opt-out query, then in-memory checks.
+    # OWNER-binding query, one library opt-out query, one bounded B2 probe,
+    # one cache-entry query, then in-memory checks. Filesystem existence
+    # probes stay per allowed revision (local IO, not SQL).
     video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))
     dives_by_uuid: dict[str, Dive] = {}
     if video_uuids:
@@ -173,20 +298,27 @@ def list_canary_revisions(
     decisions = batch_dive_decisions(
         db, user, {uuid: dives_by_uuid.get(uuid) for uuid in video_uuids}
     )
+    allowed = [
+        r for r in revisions if (decisions.get(r.video_uuid) is not None and decisions[r.video_uuid].allowed)
+    ]
+    settings = get_settings()
+    prod_map = _batched_prod_locations(
+        db,
+        [r.blob_sha256 for r in allowed if r.blob_sha256],
+        settings.media_backbone_prod_bucket,
+    )
+    legacy_map = _batched_legacy_availability(db, allowed, dives_by_uuid)
     out = []
-    for revision in revisions:
-        decision = decisions.get(revision.video_uuid)
-        if decision is None or not decision.allowed:
-            continue
-        location, _deny = _resolve_verified_prod_location(db, revision)
-        legacy_source = legacy_media.resolve_legacy_media_source(db, revision)
+    for revision in allowed:
+        location, _deny = prod_map.get(revision.blob_sha256, (None, DENY_STORAGE_NOT_FOUND))
+        legacy_available = legacy_map.get(revision.id, False)
         out.append(
             {
                 "media_revision_id": revision.id,
                 "video_uuid": revision.video_uuid,
                 "storage_location_id": location.id if location else None,
                 "b2_ready": location is not None,
-                "legacy_available": legacy_source is not None,
+                "legacy_available": legacy_available,
             }
         )
     return {"revisions": out}
