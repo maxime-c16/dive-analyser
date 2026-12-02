@@ -56,23 +56,25 @@ def diver_dataset_revision(db: Session) -> tuple[int, int | None, Any]:
     return (int(row[0]), row[1], row[2])
 
 
-def library_sharing_revision(db: Session) -> tuple[tuple[int, ...], Any]:
-    """Exact stamp over opted-out libraries.
+def library_sharing_revision(db: Session) -> tuple[int, Any]:
+    """Bounded shared revision for the library sharing policy.
 
     Club visibility (and every aggregate built on it) changes when an owner
     toggles library sharing, without any dives row changing — so the
-    dives-table revision alone never busts those caches. The stamp names the
-    exact opted-out owner set plus its newest write, so distinct sharing
-    configurations can never share a key. The toggle path bumps
+    dives-table revision alone never busts those caches. The stamp is one
+    aggregate row over opted-out owners (count plus newest write), hence a
+    fixed-size key no matter how many accounts opt out. The toggle path bumps
     ``AppUser.updated_at`` explicitly because its bulk update bypasses the
-    ORM ``onupdate`` hook.
+    ORM ``onupdate`` hook, so every preference change advances the stamp.
+    Residual same-microsecond concurrent toggles converge on the next TTL
+    expiry like any bulk-script write (see module docstring).
     """
-    rows = db.execute(
-        select(AppUser.id, AppUser.updated_at)
-        .where(AppUser.library_sharing_enabled.is_(False))
-        .order_by(AppUser.id)
-    ).all()
-    return (tuple(row[0] for row in rows), max((row[1] for row in rows), default=None))
+    row = db.execute(
+        select(func.count(AppUser.id), func.max(AppUser.updated_at)).where(
+            AppUser.library_sharing_enabled.is_(False)
+        )
+    ).one()
+    return (int(row[0]), row[1])
 
 
 def revision_cached(

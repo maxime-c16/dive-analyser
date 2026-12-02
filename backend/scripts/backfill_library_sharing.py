@@ -75,6 +75,22 @@ def plan(before, output):
     return counts
 
 
+def exclusion_upsert_stmt(dive_ids):
+    """Backfilled dives stay out of automatic reviews by default.
+
+    Owners can opt in separately afterwards through
+    ``PUT /dives/{dive_id}/automatic-review``. A conflicting row can only
+    exist with ``excluded=False`` (an explicit opt-in set while the dive was
+    still private, hence never reviewed); the upsert flips it back to True so
+    a backfilled dive cannot enter automatic reviews on publication.
+    """
+    return (
+        insert(ReviewExclusion)
+        .values([{"dive_id": dive_id, "excluded": True} for dive_id in sorted(dive_ids)])
+        .on_conflict_do_update(index_elements=["dive_id"], set_={"excluded": True})
+    )
+
+
 def apply_batch(db, before, batch):
     ids = sorted(batch)
     rows = db.execute(
@@ -110,9 +126,7 @@ def apply_batch(db, before, batch):
         db.execute(update(Dive).where(Dive.id.in_(changes)).values(
             visibility="public", club_members_only=True, updated_at=now,
         ))
-        db.execute(insert(ReviewExclusion).values([
-            {"dive_id": dive_id, "excluded": True} for dive_id in changes
-        ]).on_conflict_do_nothing(index_elements=["dive_id"]))
+        db.execute(exclusion_upsert_stmt(changes))
         db.execute(insert(JOURNAL), [{"dive_id": dive_id, "applied_at": now} for dive_id in changes])
         counts["shared"] += len(changes)
     return counts
