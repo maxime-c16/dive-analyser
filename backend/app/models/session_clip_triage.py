@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 
 from app.database import Base
@@ -50,6 +51,11 @@ class SessionDetectionJob(Base):
     __tablename__ = "session_detection_jobs"
     __table_args__ = (
         Index("ix_session_detection_queue", "status", "claim_until", "queued_at"),
+        Index(
+            "ix_session_detection_settlement", "next_settlement_at", "session_video_id",
+            postgresql_where=text("next_settlement_at IS NOT NULL"),
+            sqlite_where=text("next_settlement_at IS NOT NULL"),
+        ),
         CheckConstraint(
             "status IN ('queued', 'running', 'complete', 'unsupported', 'failed')",
             name="ck_session_detection_status",
@@ -68,6 +74,11 @@ class SessionDetectionJob(Base):
     claim_token = Column(String(36), nullable=True)
     run_id = Column(Integer, ForeignKey("session_clip_runs.id", ondelete="SET NULL"), nullable=True)
     proposal_count = Column(Integer, nullable=True)
+    # Progress bar + time remaining (migrations/add_session_detection_progress.sql).
+    started_at = Column(DateTime, nullable=True)  # current attempt's lease time
+    finished_at = Column(DateTime, nullable=True)
+    progress = Column(Float, nullable=True)  # 0..1 reported by the worker heartbeat
+    next_settlement_at = Column(DateTime, nullable=True)
 
 
 class ClipTriageEvent(Base):

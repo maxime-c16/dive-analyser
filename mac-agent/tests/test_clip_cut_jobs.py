@@ -28,6 +28,10 @@ def test_build_cut_ffmpeg_command_strips_metadata_handles_hdr_and_if_match(tmp_p
     assert sdr_cmd[sdr_cmd.index("-headers") + 1] == 'If-Match: "abc123etag"\r\n'
     vf_sdr = sdr_cmd[sdr_cmd.index("-vf") + 1]
     assert "zscale" not in vf_sdr
+    assert sdr_cmd[sdr_cmd.index("-crf") + 1] == str(clip_cut_jobs.DEFAULT_CUT_CRF)
+    assert sdr_cmd[sdr_cmd.index("-preset") + 1] == "veryfast"
+    assert sdr_cmd[sdr_cmd.index("-maxrate") + 1] == f"{clip_cut_jobs.MAX_VIDEO_BITRATE_KBPS}k"
+    assert sdr_cmd[sdr_cmd.index("-bufsize") + 1] == f"{clip_cut_jobs.MAX_VIDEO_BITRATE_KBPS * 2}k"
 
     hdr_cmd = clip_cut_jobs.build_cut_ffmpeg_command(
         ffmpeg_path="ffmpeg",

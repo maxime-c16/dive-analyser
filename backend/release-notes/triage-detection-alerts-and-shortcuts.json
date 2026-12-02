@@ -1,0 +1,8 @@
+{
+  "id": "triage-detection-alerts-and-shortcuts",
+  "date": "2026-12-02",
+  "title": "Auto-detection, triage-ready alerts and faster triage",
+  "body": "New session videos start dive detection on their own, show the estimated time left, and send one notification when triage is ready. Triage adds a mobile progress bar, desktop board suggestions, P+1/P+3 platform shortcuts, DB/HU/SD tags, and one rating per diver on synchro clips.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

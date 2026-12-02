@@ -160,15 +160,31 @@ def push_url(dive_id) -> str:
 
 def _payload_for(row: Notification) -> str:
     # Task05 calendar alerts attach a prepared payload (generic preview for
-    # private events, authorized calendar deep link); other rows unchanged.
+    # private events, authorized calendar deep link); other rows derive their
+    # deep link from persisted columns so background push fan-out keeps it.
     prepared = getattr(row, "_push_payload", None)
     if isinstance(prepared, dict):
         return json.dumps(prepared)
+    if row.conversation_id:
+        url = f"/messages/{row.conversation_id}"
+    elif row.type == "session_detection":
+        url = f"/triage?session={int(row.session_id)}" if row.session_id else "/triage"
+    elif row.type == "session_video" and row.session_id:
+        url = f"/sessions/shared/{int(row.session_id)}"
+    else:
+        url = push_url(row.dive_id)
+    title = row.title or "Dive Analyser"
+    body = row.body or ""
+    if row.type == "session_detection":
+        from app.services import notification_service
+        rendered_title, rendered_body, _meta = notification_service.render_detection_notification(row)
+        title = rendered_title or title
+        body = rendered_body or ""
     return json.dumps(
         {
-            "title": row.title or "Dive Analyser",
-            "body": row.body or "",
-            "url": f"/messages/{row.conversation_id}" if row.conversation_id else push_url(row.dive_id),
+            "title": title,
+            "body": body,
+            "url": url,
         }
     )
 

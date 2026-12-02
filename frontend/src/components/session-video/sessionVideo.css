@@ -140,7 +140,8 @@
 .session-file-main > .session-file-download { margin-inline-end: 10px; }
 .session-load-more { margin-top: 12px; width: 100%; min-height: 44px; padding: 6px 10px; border: 1px solid var(--app-border); border-radius: 9px; }
 .session-gallery-footer { display: grid; gap: 6px; }
-.session-download-progress { font-size: .8125rem; color: var(--app-muted); }
+.session-download-progress { width: 100%; font-size: .8125rem; color: var(--app-muted); }
+.session-detection-summary { padding: 4px 0 12px; }
 .session-gallery-error { color: var(--app-text); padding: 8px 12px; border-left: 3px solid var(--app-accent); background: var(--app-panel); font-size: .875rem; }
 .session-settings { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--app-border); padding: 10px; }
 .session-settings input { width: 100%; min-width: 0; min-height: 44px; color: var(--app-text); background: var(--app-bg); border: 1px solid var(--app-border); padding: 8px; border-radius: 6px; }

@@ -1,23 +1,36 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
+import ProgressMeter from '../ProgressMeter'
 import { getSessionDetection, startSessionDetection, type SessionDetectionStatus } from '../../services/sessionVideosApi'
 
-type Props = { videoId: number; sessionId: number; initial: SessionDetectionStatus }
+type Props = {
+  videoId: number
+  sessionId: number
+  initial: SessionDetectionStatus
+  /** Lets the gallery sum every recording into one training-level bar. */
+  onChange?: (videoId: number, status: SessionDetectionStatus) => void
+}
 
 const actionStyle = 'touch-target rounded border border-app bg-app-panel-elevated px-3 text-sm font-semibold text-app-text'
+// Running scans report progress every ~20 s; queued ones change rarely.
+const POLL_RUNNING_MS = 8000
+const POLL_QUEUED_MS = 15000
 
-export default function SessionDetectionControl({ videoId, sessionId, initial }: Props) {
+export default function SessionDetectionControl({ videoId, sessionId, initial, onChange }: Props) {
   const { t } = useTranslation()
   const [detection, setDetection] = useState(initial)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState(false)
   const active = detection.status === 'queued' || detection.status === 'running'
 
+  useEffect(() => { onChange?.(videoId, detection) }, [detection, onChange, videoId])
+
   useEffect(() => {
     if (!active) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
+    const delay = detection.status === 'running' ? POLL_RUNNING_MS : POLL_QUEUED_MS
 
     async function refresh() {
       try {
@@ -26,12 +39,12 @@ export default function SessionDetectionControl({ videoId, sessionId, initial }:
       } catch {
         // Retry on the next poll if the app is reconnecting.
       }
-      if (!controller.signal.aborted) timer = setTimeout(refresh, 12000)
+      if (!controller.signal.aborted) timer = setTimeout(refresh, delay)
     }
 
-    timer = setTimeout(refresh, 12000)
+    timer = setTimeout(refresh, delay)
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [active, videoId])
+  }, [active, detection.status, videoId])
 
   async function start() {
     setStarting(true)
@@ -47,8 +60,13 @@ export default function SessionDetectionControl({ videoId, sessionId, initial }:
 
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm text-app-muted">
-      {(starting || detection.status === 'queued') && <span role="status">{t('sessionVideo.detectionQueued')}</span>}
-      {detection.status === 'running' && <span role="status">{t('sessionVideo.detectionRunning')}</span>}
+      {(starting || active) && (
+        <ProgressMeter
+          value={detection.status === 'running' ? detection.progress ?? null : 0}
+          label={t(detection.status === 'running' ? 'sessionVideo.detectionProgress' : 'sessionVideo.detectionQueued')}
+          etaSeconds={detection.eta_seconds}
+        />
+      )}
       {detection.status === 'unsupported' && <span role="status">{t('sessionVideo.detectionUnsupported')}</span>}
       {detection.status === 'complete' && (
         detection.count

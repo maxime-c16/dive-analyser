@@ -1,39 +1,79 @@
 import React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import DownloadDiveButton from './DownloadDiveButton'
 import { startClipDownload } from '../../services/clipDownloads'
+import { getMediaStatus, type MediaStatus } from '../../services/mediaApi'
 vi.mock('../../services/clipDownloads', async original => ({ ...await original<typeof import('../../services/clipDownloads')>(), startClipDownload: vi.fn() }))
+vi.mock('../../services/mediaApi', async original => ({ ...await original<typeof import('../../services/mediaApi')>(), getMediaStatus: vi.fn() }))
+const withLight = { derivatives: { light: { state: 'ready', playback_url: '/play/light' } } } as unknown as MediaStatus
+const setPointer = (coarse: boolean) => vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: coarse && query === '(pointer: coarse)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
 beforeEach(() => {
   vi.clearAllMocks()
+  setPointer(true)
+  vi.mocked(getMediaStatus).mockResolvedValue({} as MediaStatus)
   vi.stubGlobal('fetch', vi.fn())
   Object.defineProperty(navigator, 'share', { configurable: true, value: vi.fn().mockResolvedValue(undefined) })
   Object.defineProperty(navigator, 'canShare', { configurable: true, value: vi.fn().mockReturnValue(true) })
 })
-it('requests a browser download and offers another attempt', async () => {
-  render(<DownloadDiveButton id={9} />)
+it('requests a browser download immediately on desktop and offers retry, with no light option when none is ready', async () => {
+  setPointer(false)
+  Object.defineProperty(navigator, 'share', { configurable: true, value: undefined })
+  Object.defineProperty(navigator, 'canShare', { configurable: true, value: undefined })
+  render(<DownloadDiveButton id={9} videoUuid="uuid-9" />)
   fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
   expect(startClipDownload).toHaveBeenCalledWith({ id: 9, name: 'dive-9.mp4', url: '/api/v1/dives/9/download' })
   fireEvent.click(screen.getByRole('button', { name: 'Download again' }))
   expect(startClipDownload).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(getMediaStatus).toHaveBeenCalledWith('uuid-9'))
+  expect(screen.queryByRole('button', { name: 'Download light version (faster)' })).not.toBeInTheDocument()
 })
-it('prepares a same-origin file and shares only on the next explicit click', async () => {
+it('lets the user choose the light copy before anything downloads when one is ready', async () => {
+  setPointer(false)
+  vi.mocked(getMediaStatus).mockResolvedValue(withLight)
+  render(<DownloadDiveButton id={9} videoUuid="uuid-9" />)
+  const trigger = screen.getByRole('button', { name: 'Download video' })
+  fireEvent.pointerEnter(trigger)
+  await waitFor(() => expect(getMediaStatus).toHaveBeenCalled())
+  await act(async () => {})
+  fireEvent.click(trigger)
+  expect(startClipDownload).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByRole('button', { name: 'Download light version (faster)' }))
+  expect(startClipDownload).toHaveBeenCalledTimes(1)
+  expect(startClipDownload).toHaveBeenLastCalledWith({ id: 9, name: 'dive-9.mp4', url: '/api/v1/dives/9/download?quality=light' })
+})
+it('prepares a same-origin file on mobile without double-downloading and shares only on the next explicit click', async () => {
   vi.mocked(fetch).mockResolvedValue({ ok: true, headers: new Headers({ 'content-disposition': 'attachment; filename="dive-2026-10-10-9.mov"' }), blob: async () => new Blob(['video'], { type: 'video/quicktime' }) } as Response)
   render(<DownloadDiveButton id={9} />)
   fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
+  expect(startClipDownload).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Prepare video for Photos / sharing' }))
   await screen.findByRole('button', { name: 'Save to Photos / share' })
   expect(fetch).toHaveBeenCalledWith('/api/v1/dives/9/download?for_share=true', { credentials: 'same-origin' })
+  expect(startClipDownload).not.toHaveBeenCalled()
   expect(navigator.share).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Save to Photos / share' }))
   await waitFor(() => expect(navigator.share).toHaveBeenCalledTimes(1))
   expect(vi.mocked(navigator.share).mock.calls[0][0]?.files?.[0].name).toBe('dive-2026-10-10-9.mov')
 })
-it('keeps normal downloading available when file sharing fails', async () => {
+
+it('lets a touch user without file sharing wait for the light choice', async () => {
+  Object.defineProperty(navigator, 'share', { configurable: true, value: undefined })
+  vi.mocked(getMediaStatus).mockResolvedValue(withLight)
+  render(<DownloadDiveButton id={9} videoUuid="uuid-9" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
+  expect(startClipDownload).not.toHaveBeenCalled()
+  expect(await screen.findByRole('button', { name: 'Download light version (faster)' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Prepare video for Photos / sharing' })).not.toBeInTheDocument()
+})
+it('keeps direct file downloading available when file sharing fails on mobile', async () => {
   vi.mocked(fetch).mockResolvedValue({ ok: false } as Response)
   render(<DownloadDiveButton id={9} />)
   fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
   fireEvent.click(screen.getByRole('button', { name: 'Prepare video for Photos / sharing' }))
   expect(await screen.findByRole('alert')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Download again' })).toBeEnabled()
+  const direct = screen.getByRole('button', { name: 'Download original file' })
+  expect(direct).toBeEnabled()
+  fireEvent.click(direct)
+  expect(startClipDownload).toHaveBeenCalledWith({ id: 9, name: 'dive-9.mp4', url: '/api/v1/dives/9/download' })
 })

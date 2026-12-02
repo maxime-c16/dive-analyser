@@ -1,0 +1,8 @@
+{
+  "id": "faster-clip-downloads",
+  "date": "2026-12-02",
+  "title": "Downloads show progress and time left",
+  "body": "Follow download progress and see the estimated time left for clips from your email. You can pause, resume or retry the batch, and pick a light version when one is available. You can also follow the progress of a full session download.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

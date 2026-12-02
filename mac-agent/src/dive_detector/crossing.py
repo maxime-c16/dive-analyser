@@ -164,6 +164,7 @@ def proposals(
     spacing=36,
     stable_camera=False,
     alignment=None,
+    on_progress=None,
 ):
     # Decode a context margin on both sides. Suppress competing peaks once on the
     # combined timeline so a dive at a chunk boundary can generate just one clip.
@@ -190,6 +191,8 @@ def proposals(
             )
             if rescue is not None:
                 rescue_scores.append(signals[-1, interior][: len(x[interior])])
+        if on_progress is not None:
+            on_progress((j - first) / max(1, last - first))
     if not scores:
         return []
     votes = np.concatenate(scores)

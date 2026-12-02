@@ -479,6 +479,19 @@ Owners and admins can start a scan from a session recording. The media worker
 leases one scan at a time when the cut queue is idle. Set the flag to false and
 redeploy the backend to disable queuing and claiming.
 
+**Automatic start and progress.** With detection enabled, every newly ingested
+session video is queued automatically (`SESSION_DETECTION_AUTO_START`, default
+`true`); the owner gets one notification once all the session's videos have
+settled. To return to manual-only scans, add `SESSION_DETECTION_AUTO_START=false`
+to the same `sessions.env` and redeploy the backend. Apply
+`backend/migrations/add_session_detection_progress.sql` (additive, idempotent)
+**before merging** the progress-bar change: the backend reads its columns. The
+same migration adds the retry marker for settlement notifications so a worker
+restart between scan completion and notification creation can be recovered. The
+progress percentage needs the matching Mac deploy (`ci/ship.sh mac`); until then
+scans show a time estimate from the measured scan speed. The same Mac deploy
+brings the lighter clip cut encoding (CRF 23, 10 Mbps at ≤1080p, 25 Mbps above).
+
 ### Multi-diver clip assignment and dive details
 
 Before merging the assignment and details update to `master`, apply

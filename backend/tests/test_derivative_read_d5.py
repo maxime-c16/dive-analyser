@@ -1512,3 +1512,24 @@ def test_batched_replica_check_matches_the_per_blob_rule(db, flags, extra_replic
         assert decision.state == "ready"
     else:
         assert decision.state == "unavailable" and decision.reason == "ambiguous_location"
+
+
+UUID_BULK_LIGHT = "D5000000-0000-4000-8000-000000000031"
+UUID_BULK_HQ_ONLY = "D5000000-0000-4000-8000-000000000032"
+UUID_BULK_STALE = "D5000000-0000-4000-8000-000000000033"
+
+
+def test_bulk_light_lookup_matches_the_per_clip_resolver(client, db):
+    """`light_url` in email batches is offered only where a light download would really be served."""
+    from app.services.derivative_read import ready_light_video_uuids, resolve_light_prod_location
+
+    _seed_browser_clip(db, UUID_BULK_LIGHT, "101A", ("light",), "bulk-light-src")
+    _seed_browser_clip(db, UUID_BULK_HQ_ONLY, "102A", ("hq",), "bulk-hq-src")
+    _seed_browser_clip(db, UUID_BULK_STALE, "103A", ("light",), "bulk-stale-src", {"light": "stale"})
+
+    uuids = [UUID_BULK_LIGHT, UUID_BULK_HQ_ONLY, UUID_BULK_STALE, "missing-uuid"]
+    assert ready_light_video_uuids(db, uuids) == {UUID_BULK_LIGHT}
+    for uuid in uuids:
+        location, deny = resolve_light_prod_location(db, uuid)
+        assert (location is not None) == (uuid == UUID_BULK_LIGHT), uuid
+        assert deny is None

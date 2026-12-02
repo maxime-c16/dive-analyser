@@ -9,6 +9,23 @@ Une sévérité de bot n'est pas une adjudication. Un APPROVE ne suffit pas à
 classer une correction comme prouvée. Ne pas stocker de tokens, URL signées,
 corps privés ou exceptions brutes. Les preuves renvoient aux tests versionnés.
 
+## Détection, tri et téléchargements · 2 décembre 2026
+
+Source — deuxième tour du conseil, Opus 5.5 et Sol 6.2, sur les changements
+locaux au-dessus de `da18fc9c`. Les corrections et leurs tests sont dans la
+même PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | `session_videos` prend le verrou de l'entraînement avant la mutation du rattachement. Une vidéo en cours de sondage bloque temporairement l'alerte du même propriétaire quand sa date est encore inconnue. | Ingestion simultanée sur PostgreSQL et sondage réel simulé, y compris les issues sans scan, dans `test_session_calendar_postgres.py` et `test_session_videos.py`. |
+| Confirmé | `session_detection` enregistre une reprise de notification avec la fin du scan. Le worker réserve les reprises par lots bornés, et la création de l'alerte solde les reprises dans la même transaction. | Échec d'écriture de l'alerte, reprise et déduplication dans `test_session_clip_triage.py`. |
+| Confirmé | La progression d'un entraînement agrège en SQL toutes les vidéos gérables. Le total de la file de tri est calculé sur sa première page. Un brouillon avancé compte une fois. | Entraînement dépassant 100 vidéos dans `test_session_videos.py`, tests de pagination du tri et `clipTriageProgress.test.ts`. |
+| Confirmé | Une modification de la note du partenaire préserve les phases du plongeur principal. L'éditeur peut enregistrer les corrections d'une ancienne fiche synchro avec sa note existante. | `test_session_clip_triage.py`, tests de notation et de publication de `ClipTriage.test.tsx`. |
+| Confirmé | `derivative_read` limite les révisions chargées et sélectionne une version Light vérifiée selon la même priorité pour les deux routes. `clip_downloads` revérifie l'accès avant de servir un fichier local après une erreur B2. | `test_derivative_read_d5.py` et remplacement de pièce jointe pendant le HEAD dans `test_clip_downloads.py`. |
+| Confirmé | Les transferts mesurés plafonnent les octets en mémoire. Les téléchargements délégués au navigateur sont espacés et comptés séparément des téléchargements mesurés. Le choix de dossier distingue annulation et refus d'accès. Le navigateur conserve les fichiers de même nom. | `transfers.test.ts`, `BatchDownload.test.tsx` et `useSessionDownloads.test.tsx`. |
+| Confirmé | Les deux dispositions annoncent le raccourci plateforme. Le lecteur d'écran reçoit les pourcentages par paliers. La note de version annonce les fonctions disponibles après le déploiement serveur. | Tests frontend, validation du catalogue des notes. |
+| Contrat conservé | Les événements B2 décrivent un objet à la fois. Le sondage en cours suspend l'alerte jusqu'à sa résolution ou son expiration. Un lot lancé après une alerte peut donner lieu à une nouvelle notification. Le clic souris ouvre le choix de qualité si une version Light est déjà connue, et un appui tactile ouvre le choix même sans prise en charge du partage de fichier. | Parcours d'ingestion et tests du bouton de téléchargement. |
+
 ## Audit ciblé du 28 octobre 2026
 
 Base du code inspecté : `cf2de2c24bf0417a94f0ca31c832dedaf8e46389` (master).

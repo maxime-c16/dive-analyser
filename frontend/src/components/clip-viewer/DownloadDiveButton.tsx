@@ -1,33 +1,56 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Download, X, Share2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { createPortal } from 'react-dom'
-import { useRef } from 'react'
 import { useModalOverlay } from '../../utils/overlays'
 import { clipDownloadUrl, startClipDownload } from '../../services/clipDownloads'
+import { getDerivativePlaybackUrl, getMediaStatus } from '../../services/mediaApi'
 
-export default function DownloadDiveButton({ id }: { id: number }) {
+/** Touch devices choose Photos vs file in the sheet; a mouse download starts on click. */
+const coarsePointer = () => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+
+export default function DownloadDiveButton({ id, videoUuid }: { id: number; videoUuid?: string | null }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [started, setStarted] = useState(false)
+  // A light copy is offered only once the server reports a ready one.
+  const [hasLight, setHasLight] = useState(false)
+  const lightLookup = useRef<Promise<boolean> | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
-  useModalOverlay(sheet, { enabled: open, layer: 70, extraRef: backdrop, onClose: () => setOpen(false), returnFocus: () => trigger.current })
+  const close = () => { setOpen(false); setStarted(false) }
+  useModalOverlay(sheet, { enabled: open, layer: 70, extraRef: backdrop, onClose: close, returnFocus: () => trigger.current })
+  // Looked up on hover/focus, before the click decides between sheet and direct download.
+  const checkLight = () => {
+    if (!videoUuid || lightLookup.current) return
+    lightLookup.current = getMediaStatus(videoUuid)
+      .then(status => Boolean(getDerivativePlaybackUrl(status, 'light')))
+      .catch(() => false)
+    void lightLookup.current.then(setHasLight)
+  }
   const clip = { id, name: `dive-${id}.mp4`, url: clipDownloadUrl(id) }
+  const lightClip = { id, name: `dive-${id}.mp4`, url: clipDownloadUrl(id, 'light') }
   const supportsFiles = typeof navigator.canShare === 'function' && typeof navigator.share === 'function'
+  const triggerDownload = (target: typeof clip) => {
+    startClipDownload(target)
+    setStarted(true)
+  }
   return <>
-    <button ref={trigger} type="button" aria-label={t('downloads.download')} onClick={() => {
-      startClipDownload(clip)
+    <button ref={trigger} type="button" aria-label={t('downloads.download')} onPointerEnter={checkLight} onFocus={checkLight} onClick={event => {
+      const pointer = (event.nativeEvent as PointerEvent).pointerType
+      const touch = pointer ? pointer === 'touch' || pointer === 'pen' : coarsePointer()
+      checkLight()
+      if (!touch && !hasLight) triggerDownload(clip)
       setOpen(true)
     }}><Download size={25} /><span>{t('downloads.short')}</span></button>
-    {open && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) setOpen(false) }}>
+    {open && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
       <div ref={sheet} className="clip-share-sheet" role="dialog" aria-modal="true" aria-label={t('downloads.download')} tabIndex={-1}>
-        <header className="clip-share-sheet-heading"><h2>{t('downloads.requested')}</h2><button type="button" className="clip-share-close" onClick={() => setOpen(false)} aria-label={t('downloads.close')}><X size={20} /></button></header>
-        <p className="clip-share-dm-hint">{t('downloads.deviceHint')}</p>
-        <button className="clip-share-copy" type="button" onClick={() => startClipDownload(clip)}><Download size={22} />{t('downloads.retry')}</button>
+        <header className="clip-share-sheet-heading"><h2>{t(started ? 'downloads.requested' : 'downloads.download')}</h2><button type="button" className="clip-share-close" onClick={close} aria-label={t('downloads.close')}><X size={20} /></button></header>
+        {started && <p className="clip-share-dm-hint">{t('downloads.deviceHint')}</p>}
         {supportsFiles && <button className="clip-share-copy" type="button" disabled={busy} onClick={async () => {
           setError(false)
           // Preparing the file is a separate click so sharing retains activation.
@@ -50,6 +73,8 @@ export default function DownloadDiveButton({ id }: { id: number }) {
           } catch { setError(true) }
           finally { setBusy(false) }
         }}><Share2 size={22} />{t(busy ? 'downloads.preparing' : file ? 'downloads.photos' : 'downloads.preparePhotos')}</button>}
+        <button className="clip-share-copy" type="button" onClick={() => triggerDownload(clip)}><Download size={22} />{t(started ? 'downloads.retry' : 'downloads.downloadFile')}</button>
+        {hasLight && <button className="clip-share-copy" type="button" onClick={() => triggerDownload(lightClip)}><Download size={22} />{t('downloads.lightVersion')}</button>}
         {error && <p role="alert">{t('downloads.photosError')}</p>}
       </div>
     </div>, document.body)}

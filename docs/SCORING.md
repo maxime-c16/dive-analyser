@@ -31,6 +31,16 @@ Names follow the FFN / World Aquatics judging bands (one name per letter,
   `phase2_performance` (opening + entry). Score = `0.45 × phase1 + 0.55 × phase2`.
   The stored `performance` letter is the **band of that score** (nearest
   letter), e.g. G + P = 8.65 → P; P + M = 6.975 → G; F + P = 5.5 → M.
+- **Synchronized dives (`is_sync` / `sync_partner_id`)**: the `dives` row is
+  the primary diver's attempt, linked to `dive_sync_pairs`. Its `performance`
+  (and its phases, when set) rate **that diver only**, with the solo formula
+  above. Triage asks one letter per diver and requires both before publishing
+  or when replacing the rating: the primary diver's letter goes to
+  `performance`, the partner's to `dive_sync_pairs.evidence`
+  (`rating_mode: "per_diver"`, `first_diver_performance`,
+  `second_diver_performance`). The partner's letter never enters the primary
+  diver's score, averages or success rate. Synchro pairs published before
+  per-diver ratings keep their single letter; unrelated corrections still save.
 - The score is the authority. The letter, its colour and every success count
   derive from it, so they cannot disagree.
 - The 0–4 ordinal is legacy (constraints, index); never display it.

@@ -1,0 +1,28 @@
+import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { expect, it, vi } from 'vitest'
+import SessionDetectionControl from './SessionDetectionControl'
+
+it('shows a running scan as a progress bar with time left and reports it to the gallery', () => {
+  const onChange = vi.fn()
+  render(
+    <MemoryRouter>
+      <SessionDetectionControl videoId={4} sessionId={2} onChange={onChange}
+        initial={{ status: 'running', count: null, progress: 0.42, eta_seconds: 250 }} />
+    </MemoryRouter>,
+  )
+  const bar = screen.getByRole('progressbar', { name: 'Detecting dives' })
+  expect(bar).toHaveAttribute('aria-valuenow', '42')
+  expect(screen.getByText(/5 min left/)).toBeInTheDocument()
+  expect(onChange).toHaveBeenCalledWith(4, expect.objectContaining({ status: 'running' }))
+})
+
+it('shows a queued scan with its own estimate', () => {
+  render(
+    <MemoryRouter>
+      <SessionDetectionControl videoId={4} sessionId={2} initial={{ status: 'queued', count: null, eta_seconds: 30 }} />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('progressbar', { name: 'Detection queued' })).toHaveAttribute('aria-valuenow', '0')
+  expect(screen.getByText(/30 sec left/)).toBeInTheDocument()
+})

@@ -21,10 +21,10 @@ from app.models.diver import Diver, DiverAlias
 from app.models.media import MediaAgent, MediaCacheEntry
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
 from app.models.session import Session as TrainingSession
-from app.models.session_clip_triage import SessionClipCandidate
+from app.models.session_clip_triage import SessionClipCandidate, SessionDetectionJob
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services import browser_upload, session_videos as sv_service
+from app.services import browser_upload, session_detection, session_videos as sv_service
 from tests.test_member_dive_visibility import workspace  # noqa: F401
 
 API_KEY = "test-api-key-1234567890abcdef"
@@ -304,14 +304,27 @@ def test_create_and_search_diver_then_publish_reviewed_synchro_on_low_platform(c
     assert [item["id"] for item in filtered["items"]] == [candidate_id]
     assert client.patch(url, headers=ORIGIN, json={"height": "5m", "platform_type": "springboard"}).status_code == 422
 
-    published = client.patch(url, headers=ORIGIN, json={
+    # Synchro dives mandate one rating per diver before publishing.
+    single_rating = client.patch(url, headers=ORIGIN, json={
         "dive_code": "103B", "height": "3m", "platform_type": "platform",
         "performance": "G", "confirm_publish": True,
     })
+    assert single_rating.status_code == 422
+
+    published = client.patch(url, headers=ORIGIN, json={
+        "dive_code": "103B", "height": "3m", "platform_type": "platform",
+        "performance": "G", "partner_performance": "P", "confirm_publish": True,
+    })
     assert published.status_code == 200, published.text
+    assert published.json()["partner_performance"] == "P"
     dive = db.get(Dive, published.json()["dive_id"])
     assert (dive.is_sync, dive.platform_type, dive.height) == (True, "platform", "3m")
+    # The primary diver's score is their own letter only (docs/SCORING.md);
+    # the partner's letter lives on the pair, never in the phase columns.
+    assert (dive.performance, dive.phase1_performance, dive.phase2_performance) == ("G", None, None)
     pair = db.get(DiveSyncPair, dive.id)
+    assert (pair.evidence["rating_mode"], pair.evidence["first_diver_performance"],
+            pair.evidence["second_diver_performance"]) == ("per_diver", "G", "P")
     assert (pair.first_diver_id, pair.second_diver_id, pair.complete, pair.source) == (
         first, diver["id"], True, "reviewed",
     )
@@ -2916,7 +2929,7 @@ def test_whole_session_detection_keeps_nearby_dives_and_retries_idempotently(cli
     for _ in range(2):
         response = worker.post(complete_url, headers=headers, json=request)
         assert response.status_code == 200, response.text
-        assert response.json() == {"status": "complete", "count": 569}
+        assert response.json() == {"status": "complete", "count": 569, "progress": None, "eta_seconds": None}
 
     db.expire_all()
     assert db.query(SessionClipRun).count() == 1
@@ -2928,7 +2941,7 @@ def test_whole_session_detection_keeps_nearby_dives_and_retries_idempotently(cli
     assert rows
     assert rows[0]["detection_s"] == 2.4
     session = alice.get(f"/api/v1/shared-sessions/{clip_env['session_id']}").json()
-    assert session["videos"][0]["detection"] == {"status": "complete", "count": 569}
+    assert session["videos"][0]["detection"] == {"status": "complete", "count": 569, "progress": None, "eta_seconds": None}
     assert session["clip_triage"]["pending"] == 568
 
 
@@ -3060,3 +3073,522 @@ def test_triage_events_are_idempotent_bounded_and_manager_only(clip_env):
     assert alice.post(url, json=batch).status_code == 403  # cross-origin guard
     bad = {**batch, "events": [{**batch["events"][0], "event": "Drop Table"}]}
     assert alice.post(url, headers=ORIGIN, json=bad).status_code == 422
+
+
+def test_detection_notifies_owner_once_when_whole_session_settles_with_triage_push_url(clip_env, monkeypatch):
+    import json
+    from app.models.notification import Notification
+    from app.services import notification_service, push_service
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    video1_id = clip_env["video_id"]
+    first = db.get(SessionVideo, video1_id)
+
+    # Add a second video in the same session to verify session-level batching
+    second = SessionVideo(
+        session_id=first.session_id,
+        owner_user_id=first.owner_user_id,
+        bucket=first.bucket,
+        object_key="inbox/2026-10-10/part2.mov",
+        status="ready",
+        duration_seconds=900.0,
+        size_bytes=50_000_000,
+        etag="etag-v2",
+        recorded_at=first.recorded_at,
+        recorded_date=first.recorded_date,
+    )
+    db.add(second)
+    db.commit()
+    video2_id = second.id
+
+    scheduled_ids: list[int] = []
+    monkeypatch.setattr(
+        notification_service,
+        "fanout_in_background",
+        lambda ids: scheduled_ids.extend(ids),
+    )
+
+    assert alice.post(f"/api/v1/session-videos/{video1_id}/detection", headers=ORIGIN).status_code == 202
+    assert alice.post(f"/api/v1/session-videos/{video2_id}/detection", headers=ORIGIN).status_code == 202
+
+    # Lease & complete video 1 while video 2 is still queued -> no notification yet
+    job1 = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    assert job1["video_id"] == video1_id
+    res1 = worker.post(
+        f"{worker_url}/{video1_id}/complete",
+        headers=headers,
+        json={"agent_id": "mac-media-01", "lease_token": job1["lease_token"], "camera": "known-view", "events": [[10.0, 9.5], [30.0, 9.2]]},
+    )
+    assert res1.status_code == 200
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+
+    # Lease & complete video 2 -> whole session settled -> ONE owner-only notification with combined count (3)
+    job2 = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    assert job2["video_id"] == video2_id
+    complete_payload = {
+        "agent_id": "mac-media-01",
+        "lease_token": job2["lease_token"],
+        "camera": "known-view",
+        "events": [[20.0, 8.8]],
+    }
+    res2 = worker.post(f"{worker_url}/{video2_id}/complete", headers=headers, json=complete_payload)
+    assert res2.status_code == 200
+    # Idempotent retry of /complete must not emit a second notification
+    res2_retry = worker.post(f"{worker_url}/{video2_id}/complete", headers=headers, json=complete_payload)
+    assert res2_retry.status_code == 200
+
+    notifs = db.query(Notification).filter_by(type="session_detection").all()
+    assert len(notifs) == 1
+    notif = notifs[0]
+    notif_id = notif.id
+    recorded = first.recorded_date.isoformat()
+    session_id = first.session_id
+    assert notif.user_id == first.owner_user_id
+    assert notif.session_id == first.session_id
+    # Stored as semantic state; every channel renders it (AGENT_ENGINEERING.md).
+    assert notification_service.parse_detection_payload(notif) == {
+        "outcome": "ready", "count": 3, "date": first.recorded_date.isoformat(),
+    }
+    assert scheduled_ids == [notif.id]
+
+    inbox = alice.get("/api/v1/notifications").json()
+    row = next(item for item in inbox["items"] if item["type"] == "session_detection")
+    assert row["detection"] == {"outcome": "ready", "count": 3, "date": recorded}
+
+    # Background push payload resolves deep link from persisted DB columns (no transient attr)
+    fresh = db.get(Notification, notif_id)
+    payload = json.loads(push_service._payload_for(fresh))
+    assert payload["url"] == f"/triage?session={session_id}"
+    assert payload["title"] == "Détection terminée — tri prêt"
+    assert payload["body"].endswith("3 plongeons à trier")
+
+
+def test_detection_fail_still_notifies_owner_if_sibling_completed_with_pending_clips(clip_env, monkeypatch):
+    from app.models.notification import Notification
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    video1_id = clip_env["video_id"]
+    first = db.get(SessionVideo, video1_id)
+
+    second = SessionVideo(
+        session_id=first.session_id,
+        owner_user_id=first.owner_user_id,
+        bucket=first.bucket,
+        object_key="inbox/2026-10-10/part2-fail.mov",
+        status="ready",
+        duration_seconds=900.0,
+        size_bytes=50_000_000,
+        etag="etag-v2-fail",
+        recorded_at=first.recorded_at,
+        recorded_date=first.recorded_date,
+    )
+    db.add(second)
+    db.commit()
+    video2_id = second.id
+
+    assert alice.post(f"/api/v1/session-videos/{video1_id}/detection", headers=ORIGIN).status_code == 202
+    assert alice.post(f"/api/v1/session-videos/{video2_id}/detection", headers=ORIGIN).status_code == 202
+
+    job1 = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(
+        f"{worker_url}/{video1_id}/complete",
+        headers=headers,
+        json={"agent_id": "mac-media-01", "lease_token": job1["lease_token"], "camera": "known-view", "events": [[12.0, 9.1]]},
+    )
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+
+    job2 = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    res_fail = worker.post(
+        f"{worker_url}/{video2_id}/fail",
+        headers=headers,
+        json={"agent_id": "mac-media-01", "lease_token": job2["lease_token"], "unsupported": True},
+    )
+    assert res_fail.status_code == 200
+    notifs = db.query(Notification).filter_by(type="session_detection").all()
+    assert len(notifs) == 1
+    assert notifs[0].user_id == first.owner_user_id
+    from app.services import notification_service
+    meta = notification_service.parse_detection_payload(notifs[0])
+    assert (meta["outcome"], meta["count"]) == ("ready", 1)
+
+
+def test_triage_modifiers_persist_publish_and_edit_published_dive(clip_env):
+    from app.models.dive_modifier import DiveModifier
+
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    cand = SessionClipCandidate(
+        session_video_id=clip_env["video_id"],
+        start_s=10.0,
+        end_s=18.0,
+        extraction_status="ready",
+        source_etag="etag-v1",
+        clip_video_uuid="mod-clip-uuid-1",
+    )
+    db.add(cand)
+    db.commit()
+    url = f"/api/v1/clip-triage/candidates/{cand.id}"
+
+    # Reject unknown modifier codes
+    bad = client.patch(url, headers=ORIGIN, json={"modifiers": ["NOPE"]})
+    assert bad.status_code == 422
+
+    # Keep, set DB + HU (unsorted/lowercase) and publish -> creates DiveModifier rows
+    published = client.patch(
+        url,
+        headers=ORIGIN,
+        json={
+            "triage_status": "kept",
+            "diver_id": clip_env["alice_diver_id"],
+            "dive_code": "103B",
+            "height": "3m",
+            "platform_type": "springboard",
+            "performance": "G",
+            "modifiers": ["hu", "db"],
+            "confirm_publish": True,
+        },
+    )
+    assert published.status_code == 200, published.text
+    body = published.json()
+    assert body["modifiers"] == ["DB", "HU"]
+    dive_id = body["dive_id"]
+    assert dive_id is not None
+    stored = sorted(
+        row.modifier_code for row in db.query(DiveModifier).filter_by(dive_id=dive_id).all()
+    )
+    assert stored == ["DB", "HU"]
+
+    # Post-publish edit replaces drill modifiers cleanly on the published dive
+    edited = client.patch(
+        url,
+        headers=ORIGIN,
+        json={"published_dive_id": dive_id, "modifiers": ["SD"]},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["modifiers"] == ["SD"]
+    stored_after = sorted(
+        row.modifier_code for row in db.query(DiveModifier).filter_by(dive_id=dive_id).all()
+    )
+    assert stored_after == ["SD"]
+
+
+def _second_session_video(db, first, *, key, etag, status="ready"):
+    video = SessionVideo(
+        session_id=first.session_id, owner_user_id=first.owner_user_id, bucket=first.bucket,
+        object_key=key, status=status, duration_seconds=900.0, size_bytes=50_000_000, etag=etag,
+        recorded_at=first.recorded_at, recorded_date=first.recorded_date,
+    )
+    db.add(video)
+    db.commit()
+    return video
+
+
+def test_detection_waits_for_a_session_video_still_uploading(clip_env, monkeypatch):
+    from app.models.notification import Notification
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    first = db.get(SessionVideo, clip_env["video_id"])
+    late_id = _second_session_video(db, first, key="inbox/2026-10-10/late.mov", etag="etag-late", status="ingesting").id
+    first_id = first.id
+
+    assert alice.post(f"/api/v1/session-videos/{first_id}/detection", headers=ORIGIN).status_code == 202
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(f"{worker_url}/{first_id}/complete", headers=headers, json={
+        "agent_id": "mac-media-01", "lease_token": job["lease_token"], "camera": "known-view", "events": [[10.0, 9.5]],
+    })
+    # Part 2 of the phone upload has not landed: the batch is not settled yet.
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+
+    db.get(SessionVideo, late_id).status = "ready"
+    db.commit()
+    assert alice.post(f"/api/v1/session-videos/{late_id}/detection", headers=ORIGIN).status_code == 202
+    job2 = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(f"{worker_url}/{late_id}/complete", headers=headers, json={
+        "agent_id": "mac-media-01", "lease_token": job2["lease_token"], "camera": "known-view", "events": [[40.0, 9.0]],
+    })
+    assert db.query(Notification).filter_by(type="session_detection").count() == 1
+
+
+def test_detection_job_that_exhausts_its_lease_still_settles_the_session(clip_env, monkeypatch):
+    from app.models.notification import Notification
+    from app.services import notification_service
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    first = db.get(SessionVideo, clip_env["video_id"])
+    scheduled: list[int] = []
+    monkeypatch.setattr(notification_service, "fanout_in_background", lambda ids: scheduled.extend(ids))
+
+    assert alice.post(f"/api/v1/session-videos/{first.id}/detection", headers=ORIGIN).status_code == 202
+    worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"})
+    job = db.get(SessionDetectionJob, first.id)
+    job.attempts = session_detection.MAX_ATTEMPTS
+    job.claim_until = datetime.utcnow() - timedelta(minutes=1)
+    db.commit()
+
+    # The next lease poll finalizes the crashed worker's job and alerts the owner.
+    assert worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).status_code == 200
+    db.expire_all()
+    assert db.get(SessionDetectionJob, first.id).status == "failed"
+    rows = db.query(Notification).filter_by(type="session_detection").all()
+    assert [notification_service.parse_detection_payload(r)["outcome"] for r in rows] == ["failed"]
+    assert scheduled == [rows[0].id]
+
+
+def test_synchro_partner_rating_follows_the_partner_and_legacy_pairs_stay_editable(clip_env):
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    first = clip_env["alice_diver_id"]
+    partner = Diver(display_name="Partner One", canonical_name="partner one", active=True)
+    other = Diver(display_name="Partner Two", canonical_name="partner two", active=True)
+    db.add_all([partner, other])
+    db.commit()
+    partner_id, other_id = partner.id, other.id
+    candidate = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=40, end_s=47,
+        extraction_status="ready", source_etag="etag-v1",
+    )
+    db.add(candidate)
+    db.commit()
+    candidate_id = candidate.id
+    url = f"/api/v1/clip-triage/candidates/{candidate_id}"
+    base = {"dive_code": "101B", "height": "3m", "platform_type": "springboard"}
+
+    kept = client.patch(url, headers=ORIGIN, json={
+        "triage_status": "kept", "diver_id": first, "sync_partner_id": partner_id,
+        **base, "performance": "G", "partner_performance": "M",
+    })
+    assert kept.status_code == 200, kept.text
+    assert (kept.json()["performance"], kept.json()["partner_performance"]) == ("G", "M")
+    assert kept.json()["metadata_complete"] is True
+
+    # A different partner did not earn the previous partner's letter.
+    swapped = client.patch(url, headers=ORIGIN, json={"sync_partner_id": other_id})
+    assert swapped.status_code == 200, swapped.text
+    assert (swapped.json()["performance"], swapped.json()["partner_performance"]) == ("G", None)
+    assert swapped.json()["metadata_complete"] is False
+    incomplete = client.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()
+    assert candidate_id in [item["id"] for item in incomplete["items"]]
+    assert client.patch(url, headers=ORIGIN, json={"partner_performance": "X"}).status_code == 422
+
+    published = client.patch(url, headers=ORIGIN, json={"partner_performance": "P", "confirm_publish": True})
+    assert published.status_code == 200, published.text
+    dive_id = published.json()["dive_id"]
+    pair = db.get(DiveSyncPair, dive_id)
+
+    # A pair published before per-diver ratings: notes still save, a new rating needs both letters.
+    pair.evidence = {"candidate_id": candidate_id}
+    db.commit()
+    edit = {"published_dive_id": dive_id}
+    assert client.patch(url, headers=ORIGIN, json={**edit, "notes": "late entry"}).status_code == 200
+    assert client.patch(url, headers=ORIGIN, json={**edit, "performance": "M"}).status_code == 422
+    rated = client.patch(url, headers=ORIGIN, json={**edit, "performance": "M", "partner_performance": "G"})
+    assert rated.status_code == 200, rated.text
+    db.expire_all()
+    dive = db.get(Dive, dive_id)
+    assert (dive.performance, dive.phase1_performance, dive.phase2_performance) == ("M", None, None)
+    assert db.get(DiveSyncPair, dive_id).evidence["second_diver_performance"] == "G"
+    assert client.get(url).json()["partner_performance"] == "G"
+
+
+def test_detection_reports_progress_and_time_remaining(clip_env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    video_id = clip_env["video_id"]
+    status_url = f"/api/v1/session-videos/{video_id}/detection"
+    duration = db.get(SessionVideo, video_id).duration_seconds
+
+    queued = alice.post(status_url, headers=ORIGIN).json()
+    assert queued["status"] == "queued" and queued["progress"] is None
+    # No finished scan yet: the estimate uses the default speed.
+    assert queued["eta_seconds"] == round(duration * session_detection.DEFAULT_SECONDS_PER_FOOTAGE_S)
+
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    beat = {"agent_id": "mac-media-01", "lease_token": job["lease_token"]}
+    assert worker.post(f"{worker_url}/{video_id}/heartbeat", headers=headers, json=beat).status_code == 200
+    # An agent that does not report progress gets an indeterminate bar, not 0 %.
+    assert alice.get(status_url).json()["progress"] is None
+
+    # A scan that overruns the speed estimate shows no time rather than a stuck "5 s".
+    row = db.get(SessionDetectionJob, video_id)
+    row.started_at = datetime.utcnow() - timedelta(seconds=duration * 10)
+    db.commit()
+    assert alice.get(status_url).json()["eta_seconds"] is None
+
+    row = db.get(SessionDetectionJob, video_id)
+    row.started_at = datetime.utcnow() - timedelta(seconds=100)
+    db.commit()
+    assert worker.post(f"{worker_url}/{video_id}/heartbeat", headers=headers, json={**beat, "progress": 0.5}).status_code == 200
+    # A late, out-of-order heartbeat never moves the bar back.
+    assert worker.post(f"{worker_url}/{video_id}/heartbeat", headers=headers, json={**beat, "progress": 0.2}).status_code == 200
+    assert worker.post(f"{worker_url}/{video_id}/heartbeat", headers=headers, json={**beat, "progress": 2}).status_code == 422
+    running = alice.get(status_url).json()
+    assert running["status"] == "running" and running["progress"] == 0.5
+    assert 95 <= running["eta_seconds"] <= 105  # 100 s elapsed for half the work
+
+    worker.post(f"{worker_url}/{video_id}/complete", headers=headers, json={
+        **beat, "camera": "known-view", "events": [[10.0, 9.5]],
+    })
+    done = alice.get(status_url).json()
+    assert (done["status"], done["progress"], done["eta_seconds"]) == ("complete", None, None)
+    # The finished scan now sets the speed used for the next estimates.
+    learned = session_detection.seconds_per_footage_second(db)
+    assert learned != session_detection.DEFAULT_SECONDS_PER_FOOTAGE_S and learned > 0
+
+
+def test_queue_total_is_counted_once_for_assign_and_details_only(clip_env):
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    for start in (100, 110, 120):
+        db.add(SessionClipCandidate(session_video_id=clip_env["video_id"], start_s=start, end_s=start + 5,
+                                    extraction_status="ready", source_etag="etag-v1"))
+    db.commit()
+    url = "/api/v1/clip-triage/candidates"
+    first = client.get(url, params={"tab": "pending", "limit": 1}).json()
+    assert first["total"] >= 3 and first["has_more"] is True
+    later = client.get(url, params={"tab": "pending", "limit": 1, "cursor": first["next_cursor"]}).json() \
+        if first.get("next_cursor") else client.get(url, params={"tab": "pending", "limit": 1, "offset": 1}).json()
+    assert later["total"] is None
+    assert client.get(url, params={"tab": "recent"}).json()["total"] is None
+
+
+def test_a_late_video_without_a_scan_releases_the_session_alert(clip_env, monkeypatch):
+    from app.models.notification import Notification
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    first = db.get(SessionVideo, clip_env["video_id"])
+    first_id = first.id
+    late_id = _second_session_video(db, first, key="inbox/2026-10-10/late2.mov", etag="etag-late2", status="ingesting").id
+
+    assert alice.post(f"/api/v1/session-videos/{first_id}/detection", headers=ORIGIN).status_code == 202
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(f"{worker_url}/{first_id}/complete", headers=headers, json={
+        "agent_id": "mac-media-01", "lease_token": job["lease_token"], "camera": "known-view", "events": [[10.0, 9.5]],
+    })
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+
+    # Its probe fails: no scan will ever run for it, so the session settles now.
+    db.get(SessionVideo, late_id).status = "failed"
+    db.commit()
+    sv_service._recheck_detection_settlement(db, late_id)
+    assert db.query(Notification).filter_by(type="session_detection").count() == 1
+    sv_service._recheck_detection_settlement(db, late_id)  # idempotent
+    assert db.query(Notification).filter_by(type="session_detection").count() == 1
+
+
+def test_partner_only_edit_keeps_the_primary_divers_phases(clip_env):
+    db = clip_env["db"]
+    client = clip_env["as_user"]("alice")
+    partner = Diver(display_name="Partner Three", canonical_name="partner three", active=True)
+    db.add(partner)
+    db.commit()
+    candidate = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=60, end_s=66, extraction_status="ready", source_etag="etag-v1",
+        triage_status="kept", diver_id=clip_env["alice_diver_id"], sync_partner_id=partner.id,
+        dive_code="101B", height="3m", platform_type="springboard",
+        phase1_performance="G", phase2_performance="P", performance="P",
+    )
+    db.add(candidate)
+    db.commit()
+    url = f"/api/v1/clip-triage/candidates/{candidate.id}"
+    res = client.patch(url, headers=ORIGIN, json={"performance": "P", "partner_performance": "M"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert (body["performance"], body["phase1_performance"], body["phase2_performance"], body["partner_performance"]) == (
+        "P", "G", "P", "M",
+    )
+
+
+def test_detection_waits_for_an_upload_still_being_probed(clip_env, monkeypatch):
+    from app.models.notification import Notification
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    first = db.get(SessionVideo, clip_env["video_id"])
+    first_id = first.id
+    # A phone upload being probed has no training session yet.
+    probing = _second_session_video(db, first, key="inbox/2026-10-10/probing.mov", etag="etag-probe", status="claimed")
+    probing.session_id = None
+    db.commit()
+    probing_id = probing.id
+
+    assert alice.post(f"/api/v1/session-videos/{first_id}/detection", headers=ORIGIN).status_code == 202
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(f"{worker_url}/{first_id}/complete", headers=headers, json={
+        "agent_id": "mac-media-01", "lease_token": job["lease_token"], "camera": "known-view", "events": [[10.0, 9.5]],
+    })
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+
+    db.get(SessionVideo, probing_id).status = "failed"
+    db.commit()
+    sv_service._recheck_detection_settlement(db, probing_id)  # no session: nothing to re-check here
+    # The settlement sweep delivers the alert that was held back.
+    retry_at = datetime.utcnow() + session_detection.SETTLEMENT_RETRY
+    assert session_detection.sweep_settlements(db, now=retry_at) == 1
+    assert db.query(Notification).filter_by(type="session_detection").count() == 1
+    assert session_detection.sweep_settlements(db, now=retry_at) == 0
+
+
+def test_detection_settlement_survives_an_inbox_write_failure(clip_env, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from app.models.notification import Notification
+    from app.services import notification_service
+
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice = clip_env["as_user"]("alice")
+    worker = TestClient(app)
+    worker_url = "/api/v1/media/session-detection"
+    headers = {"X-API-Key": WORKER_KEY}
+    assert alice.post(f"/api/v1/session-videos/{video_id}/detection", headers=ORIGIN).status_code == 202
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+
+    def unavailable(*args, **kwargs):
+        raise OperationalError(None, None, Exception("inbox database unavailable"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(notification_service, "create", unavailable)
+        response = worker.post(f"{worker_url}/{video_id}/complete", headers=headers, json={
+            "agent_id": "mac-media-01", "lease_token": job["lease_token"], "camera": "known-view",
+            "events": [[10.0, 9.5]],
+        })
+    assert response.status_code == 200 and response.json()["status"] == "complete"
+    db.expire_all()
+    assert db.get(SessionDetectionJob, video_id).next_settlement_at is not None
+    assert db.query(Notification).filter_by(type="session_detection").count() == 0
+    assert session_detection.sweep_settlements(db) == 1
+    assert db.query(Notification).filter_by(type="session_detection").count() == 1
+    assert session_detection.sweep_settlements(db) == 0

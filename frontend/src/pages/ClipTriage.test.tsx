@@ -1491,4 +1491,253 @@ describe('ClipTriage fast workflow', () => {
     await user.keyboard('{Enter}')
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ dive_code: '113B' })))
   })
+
+  it.each([false, true])('shows and advances the progress bar on both Assign and Details tabs (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    let pendingCount = 2
+    let incompleteCount = 2
+    vi.spyOn(triageApi, 'getClipTriageSummary').mockImplementation(async () => ({
+      can_manage: true,
+      pending_count: pendingCount,
+      incomplete_count: incompleteCount,
+      extracting_count: 0,
+      ready_count: 0,
+      published_count: 0,
+      rejected_count: 0,
+      failed_count: 0,
+      sessions: [],
+      sessions_total: 0,
+      sessions_has_more: false,
+      sessions_next_offset: null,
+    }))
+    const pendingItems = [makeCandidate(10, 100), makeCandidate(11, 130)]
+    const incompleteItems = [
+      makeCandidate(20, 200, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '103B', platform_type: 'springboard', height: '3m', performance: 'G' }),
+      makeCandidate(21, 230, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '201B', platform_type: 'springboard', height: '3m', performance: 'G' }),
+    ]
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async ({ tab: requestedTab }) => ({
+      items: requestedTab === 'incomplete' ? incompleteItems : pendingItems,
+      has_more: false,
+      next_offset: null,
+      divers: sampleDivers,
+    }))
+    vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => {
+      if (id === 10 && patch.triage_status === 'kept') pendingCount = 1
+      if (id === 20 && patch.confirm_publish) incompleteCount = 1
+      return (id < 20 ? pendingItems : incompleteItems).find((c) => c.id === id)!
+    })
+
+    const user = userEvent.setup()
+    const { container } = render(
+      <MemoryRouter initialEntries={['/triage']}>
+        <ClipTriage />
+      </MemoryRouter>,
+    )
+
+    // Assign tab starts with progress bar visible at 0%
+    const assignBar = await screen.findByRole('progressbar')
+    expect(assignBar).toHaveAttribute('aria-valuenow', '0')
+    if (mobile) {
+      expect(assignBar.closest('.triage-mobile-top')).toBeTruthy()
+    }
+
+    // Assigning 1 of 2 advances Assign progress bar to 50%
+    await user.click(screen.getByRole('button', { name: /Maxime/i }))
+    await user.click(screen.getByRole('button', { name: 'Assign & next' }))
+    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50'))
+
+    // Switching to Details tab shows an independent progress bar starting at 0%
+    await user.click(screen.getByRole('tab', { name: /Dive details/i }))
+    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0'))
+    if (mobile) {
+      expect(container.querySelector('.triage-mobile-top [role="progressbar"]')).toBeTruthy()
+    }
+
+    // Publishing 1 of 2 in Details advances Details progress bar to 50%
+    await user.click(await screen.findByRole('button', { name: 'Publish dive' }))
+    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50'))
+  })
+
+  it('shows the remembered height suggestion on desktop after the first review and supports P+1 / P+3 platform hotkeys', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const clips = [
+      makeCandidate(30, 100, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' }),
+      makeCandidate(31, 130, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' }),
+    ]
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: clips,
+      has_more: false,
+      next_offset: null,
+      divers: sampleDivers,
+    })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+      ...clips.find((c) => c.id === id)!,
+      ...patch,
+    }))
+
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
+        <ClipTriage />
+      </MemoryRouter>,
+    )
+
+    // Clip 1: type code, then use P + 1 to select Platform 1m, then P + Esc cancel check, then P + 3 for Platform 3m
+    const code1 = await screen.findByRole('combobox', { name: 'Dive code' })
+    await user.type(code1, '103B')
+    // Wait for apparatus step (blur releases focus from code input)
+    await waitFor(() => expect(document.activeElement).not.toBe(code1))
+    expect(screen.getByText('Platform 1m / 3m')).toBeInTheDocument()
+
+    // P arms platform mode, Esc cancels it
+    await user.keyboard('p')
+    expect(screen.getAllByText('Choose platform height').length).toBeGreaterThan(0)
+    await user.keyboard('{Escape}')
+    expect(screen.getByText('Platform 1m / 3m')).toBeInTheDocument()
+
+    // P then 1 selects Platform 1m
+    await user.keyboard('p1')
+    const select = screen.getByRole('combobox', { name: 'Apparatus and height' }) as HTMLSelectElement
+    expect(select.value).toBe('platform:1m')
+
+    // Step back to apparatus and test P then 3 -> Platform 3m
+    await user.keyboard('{Backspace}')
+    expect(select.value).toBe('')
+    await user.keyboard('p3')
+    expect(select.value).toBe('platform:3m')
+
+    // Rate and publish clip 1 -> advances to clip 2
+    await user.keyboard('g')
+    await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+
+    // Clip 2: after entering code on desktop, the remembered "Platform 3m" suggestion button is visible
+    const code2 = await screen.findByRole('combobox', { name: 'Dive code' })
+    await waitFor(() => expect(code2).toHaveValue(''))
+    await user.type(code2, '201B')
+    await waitFor(() => expect(document.activeElement).not.toBe(code2))
+    const suggestionBtn = await screen.findByRole('button', { name: /Platform 3m/i })
+    expect(suggestionBtn).toBeVisible()
+    await user.click(suggestionBtn)
+    expect((screen.getByRole('combobox', { name: 'Apparatus and height' }) as HTMLSelectElement).value).toBe('platform:3m')
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(31, expect.objectContaining({
+      platform_type: 'platform',
+      height: '3m',
+    })))
+  })
+
+  it('toggles DB, HU and SD modifiers cleanly when labeling a dive', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const clip = makeCandidate(40, 100, {
+      triage_status: 'kept',
+      diver_id: 1,
+      diver_name: 'Maxime',
+      dive_code: '103B',
+      platform_type: 'springboard',
+      height: '3m',
+      performance: 'G',
+      modifiers: [],
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [clip],
+      has_more: false,
+      next_offset: null,
+      divers: sampleDivers,
+    })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(clip)
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
+        <ClipTriage />
+      </MemoryRouter>,
+    )
+
+    const dbBtn = await screen.findByRole('button', { name: /DB — Double bounce/i })
+    const sdBtn = screen.getByRole('button', { name: /SD — Standing dive/i })
+    expect(dbBtn).toHaveAttribute('aria-pressed', 'false')
+    await user.click(dbBtn)
+    await user.click(sdBtn)
+    expect(dbBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(sdBtn).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+    await waitFor(() => expect(patchSpy).toHaveBeenLastCalledWith(40, expect.objectContaining({
+      modifiers: ['DB', 'SD'],
+      confirm_publish: true,
+    })))
+  })
+
+  it('labels synchro rating slots by diver and mandates both diver ratings before publishing', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const synchroClip = makeCandidate(50, 100, {
+      triage_status: 'kept',
+      diver_id: 1,
+      diver_name: 'Maxime',
+      sync_partner_id: 2,
+      sync_partner_name: 'Léo',
+      dive_code: '103B',
+      platform_type: 'springboard',
+      height: '3m',
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [synchroClip],
+      has_more: false,
+      next_offset: null,
+      divers: sampleDivers,
+    })
+    const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(synchroClip)
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={['/triage?tab=incomplete']}>
+        <ClipTriage />
+      </MemoryRouter>,
+    )
+
+    const diver1Slot = await screen.findByRole('button', { name: 'Rating for Maxime' })
+    const diver2Slot = screen.getByRole('button', { name: 'Rating for Léo' })
+    expect(diver1Slot).toHaveAttribute('aria-pressed', 'true')
+    expect(diver2Slot).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeInTheDocument()
+
+    // Rating diver 1 alone is NOT enough to publish a synchro dive
+    await user.keyboard('g')
+    expect(screen.getByRole('button', { name: 'Rating for Maxime G' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rating for Léo' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Publish dive' })).not.toBeInTheDocument()
+
+    // Backspace takes back diver 1's letter, not the apparatus
+    await user.keyboard('{Backspace}')
+    expect(screen.getByRole('button', { name: 'Rating for Maxime' })).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('g')
+
+    // Rating diver 2 unlocks publishing: one letter per diver, never blended
+    await user.keyboard('p')
+    expect(screen.getByRole('button', { name: 'Rating for Léo P' })).toBeInTheDocument()
+    expect(screen.queryByText('/ 10')).not.toBeInTheDocument()
+    const publishBtn = screen.getByRole('button', { name: 'Publish dive' })
+    await user.click(publishBtn)
+    await waitFor(() => expect(patchSpy).toHaveBeenLastCalledWith(50, expect.objectContaining({
+      performance: 'G',
+      partner_performance: 'P',
+      confirm_publish: true,
+    })))
+    const sent = patchSpy.mock.calls[patchSpy.mock.calls.length - 1]?.[1] ?? {}
+    expect(sent).not.toHaveProperty('phase1_performance')
+  })
 })

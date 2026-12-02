@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { SessionPoster } from "./session-video/SessionGallery";
 import { formatDuration, startSessionDownload, type SharedTrainingSession } from "../services/sessionVideosApi";
 import { api } from "../services/api";
-import { clipDownloadUrl, startClipDownload } from "../services/clipDownloads";
+import { batchDelayMs, clipDownloadUrl, startClipDownload } from "../services/clipDownloads";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { format, parseISO } from "date-fns";
@@ -185,7 +185,9 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
         if (index < clips.length - 1) {
           // The sleep resolves through the timer ref so unmounting freezes
           // the loop instead of downloading behind a dead component.
-          await new Promise<void>((resolve) => { clipGapTimer.current = setTimeout(resolve, 1000); });
+          await new Promise<void>((resolve) => {
+            clipGapTimer.current = setTimeout(resolve, batchDelayMs(index + 1));
+          });
         }
       }
     } finally {

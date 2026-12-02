@@ -1,8 +1,22 @@
-export type DownloadClip = { id: number; name: string; url: string }
+export type DownloadClip = { id: number; name: string; url: string; light_url?: string }
+export type DownloadQuality = 'original' | 'light'
 let downloadSequence = 0
 
-export function clipDownloadUrl(id: number): string {
-  return `/api/v1/dives/${id}/download`
+export const BATCH_WAVE_SIZE = 4
+export const BATCH_ITEM_GAP_MS = 1000
+export const BATCH_WAVE_PAUSE_MS = 6000
+
+/** Pacing between hidden-iframe downloads so browsers do not drop large batches. */
+export function batchDelayMs(dispatchedCount: number): number {
+  return dispatchedCount > 0 && dispatchedCount % BATCH_WAVE_SIZE === 0
+    ? BATCH_WAVE_PAUSE_MS
+    : BATCH_ITEM_GAP_MS
+}
+
+export function clipDownloadUrl(id: number, quality: DownloadQuality = 'original'): string {
+  return quality === 'light'
+    ? `/api/v1/dives/${id}/download?quality=light`
+    : `/api/v1/dives/${id}/download`
 }
 
 /** Browser-managed transfer: no video blobs, ZIP jobs or signed URLs in state. */
