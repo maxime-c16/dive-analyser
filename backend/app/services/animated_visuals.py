@@ -105,16 +105,6 @@ def _frames(path, temp, deadline):
     return frames
 
 
-def sequence(path, temp, deadline=None):
-    """[(frame, ms)]: the chrono strobe trail, else slow evenly spaced stills."""
-    from app.services import chrono_tiles
-    try:
-        return chrono_tiles.render(path, deadline,
-            lambda args, cap, **kwargs: _run_bounded(args, deadline, cap, **kwargs))
-    except chrono_tiles.Unfit:
-        return [(frame, FRAME_MS) for frame in _frames(path, temp, deadline)]
-
-
 def encode(frames, deadline=None):
     """Animated WebP bytes within MAX_BYTES, or None. Attempts stay in memory."""
     if len(frames) < 2:
@@ -133,9 +123,28 @@ def encode(frames, deadline=None):
     return None  # Hard cap; static is preferable to a heavy tile.
 
 
+def tile(source, temp, deadline=None):
+    """(bytes or None, 'chrono' | 'stills') for one proxy file anywhere on disk.
+
+    The chrono strobe trail when the clip fits it and its WebP fits MAX_BYTES
+    (busy water can push it past the cap even at the smallest width), else
+    slow evenly spaced stills. Shared by the server tick and remote workers.
+    """
+    from app.services import chrono_tiles
+    path = Path(source)
+    try:
+        data = encode(chrono_tiles.render(path, deadline,
+            lambda args, cap, **kwargs: _run_bounded(args, deadline, cap, **kwargs)), deadline)
+        if data is not None:
+            return data, 'chrono'
+    except chrono_tiles.Unfit:
+        pass
+    return encode([(frame, FRAME_MS) for frame in _frames(path, temp, deadline)], deadline), 'stills'
+
+
 def render_tile(source, temp, deadline=None):
-    """Tile bytes for one proxy file anywhere on disk (server tick or remote worker)."""
-    return encode(sequence(Path(source), temp, deadline), deadline)
+    """Tile bytes for one proxy file, or None."""
+    return tile(source, temp, deadline)[0]
 
 
 def store(data, root):

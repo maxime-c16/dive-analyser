@@ -82,8 +82,8 @@ stamped on the empty pool (per-pixel median background). Poses are spaced by
 distance travelled, so the flight is dense and the board sparse; older poses
 fade back (×0.93 per pose) and keep fading after the last one before the loop
 restarts on the empty pool. Only motion near the tracked diver is stamped, so
-bystanders stay out. A moving camera or a clip without a detectable fall falls
-back to 8 stills sampled evenly from start to end, 500 ms each (session videos
+bystanders stay out. A moving camera, a clip without a detectable fall, or a
+sequence shot that cannot fit the byte cap (busy water) falls back to 8 stills sampled evenly from start to end, 500 ms each (session videos
 use the same constants). Tiles are at most 80 KB (width steps down
 360 → 240 px to fit). Rendering costs 10–17 s per tile on deb-serv (two
 streamed decodes; memory holds blob coordinates, 24 background samples and
