@@ -485,12 +485,16 @@ session video is queued automatically (`SESSION_DETECTION_AUTO_START`, default
 settled. To return to manual-only scans, add `SESSION_DETECTION_AUTO_START=false`
 to the same `sessions.env` and redeploy the backend. Apply
 `backend/migrations/add_session_detection_progress.sql` (additive, idempotent)
-**before merging** the progress-bar change: the backend reads its columns. The
+**before merging** the progress-bar change: the backend reads its columns. Re-run
+`backend/migrations/add_media_backbone_tables.sql` (idempotent, picks up the new
+`ix_media_revisions_video_uuid_id` probe index) in the same hand-applied pass. The
 same migration adds the retry marker for settlement notifications so a worker
 restart between scan completion and notification creation can be recovered. The
 progress percentage needs the matching Mac deploy (`ci/ship.sh mac`); until then
 scans show a time estimate from the measured scan speed. The same Mac deploy
 brings the lighter clip cut encoding (CRF 23, 10 Mbps at ≤1080p, 25 Mbps above).
+The compose passthrough needs no extra proxy step: the server ship recreates
+the backend container (picking up the new default) and reloads both proxies.
 
 ### Multi-diver clip assignment and dive details
 

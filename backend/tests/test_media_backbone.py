@@ -356,7 +356,7 @@ class TestMigrationSafetyGuard:
         ):
             raise AssertionError(f"non-additive statement found: {forbidden.group(0)!r}")
         assert joined.count("CREATE TABLE IF NOT EXISTS") == 4
-        assert joined.count("CREATE INDEX IF NOT EXISTS") == 7
+        assert joined.count("CREATE INDEX IF NOT EXISTS") == 8
         assert joined.count("CREATE UNIQUE INDEX IF NOT EXISTS") == 3
 
     def test_no_reference_to_legacy_tables(self):

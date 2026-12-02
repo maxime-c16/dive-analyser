@@ -149,6 +149,14 @@ class MediaRevision(Base):
             "blob_sha256",
             unique=True,
         ),
+        # Canonical top-one probes (`WHERE video_uuid = ? ... ORDER BY id
+        # DESC LIMIT 1`): newest-first range scan per clip, no sort of the
+        # clip's revision history. Plain btree serves both directions.
+        Index(
+            "ix_media_revisions_video_uuid_id",
+            "video_uuid",
+            "id",
+        ),
     )
 
 

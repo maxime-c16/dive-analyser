@@ -40,6 +40,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_media_revisions_clip_blob_unique
     ON media_revisions (video_uuid, blob_sha256);
 CREATE INDEX IF NOT EXISTS ix_media_revisions_video_uuid ON media_revisions (video_uuid);
 CREATE INDEX IF NOT EXISTS ix_media_revisions_blob_sha256 ON media_revisions (blob_sha256);
+-- Canonical top-one probes (WHERE video_uuid = ? ... ORDER BY id DESC
+-- LIMIT 1): newest-first range scan per clip, no sort of the clip's
+-- revision history. Re-running this file picks the index up.
+CREATE INDEX IF NOT EXISTS ix_media_revisions_video_uuid_id
+    ON media_revisions (video_uuid, id);
 
 CREATE TABLE IF NOT EXISTS caption_revisions (
     id SERIAL PRIMARY KEY,
