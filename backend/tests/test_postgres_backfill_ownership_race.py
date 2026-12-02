@@ -55,6 +55,8 @@ def _load_script():
 
 @pytest.fixture()
 def pg_schema():
+    from uuid import uuid4
+
     from app.database import Base
     from app.models.dive import Dive
     from app.models.diver import Diver
@@ -64,9 +66,14 @@ def pg_schema():
     from app.models.session import Session as TrainingSession
     from app.models.user_auth import AppUser, UserDiverAccess
 
-    engine = _engine()
+    schema = f"backfill_race_{uuid4().hex[:12]}"
+    admin_engine = _engine()
+    with admin_engine.begin() as conn:
+        conn.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    engine = _engine(connect_args={"options": f"-csearch_path={schema}"})
     # Only the tables the backfill touches: full create_all trips over
-    # unrelated tables needing extensions (e.g. pgcrypto UUID defaults).
+    # unrelated tables needing extensions (e.g. pgcrypto UUID defaults), and
+    # the shared database may carry migrated table shapes.
     Base.metadata.create_all(engine, tables=[
         TrainingSession.__table__,
         Diver.__table__,
@@ -83,14 +90,11 @@ def pg_schema():
             "dive_id INTEGER PRIMARY KEY REFERENCES dives(id) ON DELETE CASCADE, "
             "applied_at TIMESTAMP NOT NULL, rolled_back_at TIMESTAMP)"
         ))
-    yield engine
-    with engine.begin() as conn:
-        conn.execute(text(
-            "TRUNCATE dive_library_backfill, review_exclusions, dives, "
-            "user_diver_access, divers, app_users, photos_assets, migration_logs, "
-            "sessions CASCADE"
-        ))
+    yield engine, schema
+    with admin_engine.begin() as conn:
+        conn.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
     engine.dispose()
+    admin_engine.dispose()
 
 
 def _seed_candidate(db, tag, day, *, sharing=True):
@@ -133,6 +137,7 @@ def _manifest(tmp_path, dive_id, diver_id, video_uuid, updated_at):
 
 
 def test_apply_blocks_on_diver_lock_held_by_ownership_writer(pg_schema, tmp_path, monkeypatch):
+    pg_schema, schema = pg_schema
     """The reported race, made deterministic: hold the diver lock (as an
     in-flight unbind would), then apply must wait on that same lock instead
     of publishing past the ownership change."""
@@ -153,7 +158,7 @@ def test_apply_blocks_on_diver_lock_held_by_ownership_writer(pg_schema, tmp_path
         select(Diver.id).where(Diver.id == diver_id).with_for_update()
     ).all()
 
-    timeout_engine = _engine(connect_args={"options": "-c lock_timeout=2000"})
+    timeout_engine = _engine(connect_args={"options": f"-c lock_timeout=2000 -csearch_path={schema}"})
     monkeypatch.setattr(module, "SessionLocal", sessionmaker(bind=timeout_engine))
     try:
         with pytest.raises(OperationalError) as excinfo:
@@ -186,6 +191,7 @@ def test_apply_blocks_on_diver_lock_held_by_ownership_writer(pg_schema, tmp_path
 
 
 def test_apply_skips_dive_whose_last_owner_was_revoked(pg_schema, tmp_path, monkeypatch):
+    pg_schema, schema = pg_schema
     """The other serialization order: revocation commits first, so the
     recheck under the diver lock must classify "no active owner" and leave
     the dive private with no journal or exclusion row."""
@@ -218,6 +224,7 @@ def test_apply_skips_dive_whose_last_owner_was_revoked(pg_schema, tmp_path, monk
 
 
 def test_apply_and_unbind_interleaved_never_leaves_ownerless_public_dive(pg_schema, tmp_path, monkeypatch):
+    pg_schema, schema = pg_schema
     """The actual unbind/backfill interleaving, raced with a barrier.
 
     Both sides take the Diver-row lock first (backfill before its dive/user
