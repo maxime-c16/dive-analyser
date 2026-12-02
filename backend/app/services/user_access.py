@@ -113,25 +113,29 @@ def _dive_is_club_candidate(dive: Dive) -> bool:
 
 
 def opted_out_diver_ids(db: Session, diver_ids) -> set[int]:
-    """Divers with at least one OWNER whose library sharing is off. One query."""
+    """Divers with at least one OWNER whose library sharing is off. Fixed-size batches."""
     ids = list(dict.fromkeys(d for d in diver_ids if d is not None))
     if not ids:
         return set()
-    rows = (
-        db.execute(
-            select(UserDiverAccess.diver_id)
-            .join(AppUser, AppUser.id == UserDiverAccess.user_id)
-            .where(
-                UserDiverAccess.diver_id.in_(ids),
-                UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
-                AppUser.library_sharing_enabled.is_(False),
+    out: set[int] = set()
+    for i in range(0, len(ids), 50):
+        chunk = ids[i : i + 50]
+        rows = (
+            db.execute(
+                select(UserDiverAccess.diver_id)
+                .join(AppUser, AppUser.id == UserDiverAccess.user_id)
+                .where(
+                    UserDiverAccess.diver_id.in_(chunk),
+                    UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
+                    AppUser.library_sharing_enabled.is_(False),
+                )
+                .distinct()
             )
-            .distinct()
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    return set(rows)
+        out.update(rows)
+    return out
 
 
 def is_club_visible(db: Session, dive: Dive) -> bool:
@@ -151,11 +155,11 @@ def is_club_visible(db: Session, dive: Dive) -> bool:
 
 
 def batch_dive_decisions(db: Session, user: AppUser, dives_by_uuid: dict[str, Dive]) -> dict[str, MediaAccessDecision]:
-    """Authorize many dives with a constant number of queries.
+    """Authorize many dives in fixed-size batches, then decide in memory.
 
     Bulk-loads the OWNER bindings for this user and the library opt-outs for
     the batch, then applies the same contract as _dive_access in memory.
-    Used by list endpoints so query count does not grow with the revision set.
+    Used by list endpoints so no statement grows with the set size.
     """
     decisions: dict[str, MediaAccessDecision] = {}
     if user is None or not user.is_active:
@@ -165,13 +169,16 @@ def batch_dive_decisions(db: Session, user: AppUser, dives_by_uuid: dict[str, Di
     dives = list(dives_by_uuid.values())
     diver_ids = list(dict.fromkeys(d.diver_id for d in dives if d is not None and d.diver_id is not None))
     owned: set[int] = set()
-    if diver_ids:
-        owned = set(
+    for i in range(0, len(diver_ids), 50):
+        chunk = diver_ids[i : i + 50]
+        if not chunk:
+            continue
+        owned.update(
             db.execute(
                 select(UserDiverAccess.diver_id).where(
                     UserDiverAccess.user_id == user.id,
                     UserDiverAccess.access_kind == ACCESS_KIND_OWNER,
-                    UserDiverAccess.diver_id.in_(diver_ids),
+                    UserDiverAccess.diver_id.in_(chunk),
                 )
             )
             .scalars()

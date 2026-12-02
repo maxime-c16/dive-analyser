@@ -148,50 +148,62 @@ def _resolve_verified_prod_location(
     return location, None
 
 
+def _canary_chunks(seq: list, size: int):
+    for i in range(0, len(seq), size):
+        yield seq[i : i + size]
+
+
+# SQLite caps compound selects (~500 branches) and bound variables (~999);
+# Postgres caps parameters too. Keep every canary statement far below both
+# so the listing never builds a catalog-sized statement.
+_CANARY_SQL_BATCH = 50
+
+
 def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environment: str = "prod"):
-    """One statement for every blob: per-sha bounded probe judged by the shared trust rule."""
+    """Bounded probes per fixed-size SHA batch, judged by the shared trust rule."""
     from app.services.media_backbone import TRUSTED_REPLICA_PROBE, evaluate_trusted_replicas
 
     uniq = list(dict.fromkeys(s for s in shas if s))
     if not uniq:
         return {}
-    per_blob = [
-        select(MediaBlobLocation.id)
-        .where(
-            MediaBlobLocation.blob_sha256 == sha,
-            MediaBlobLocation.environment == environment,
-            MediaBlobLocation.verified.is_(True),
-        )
-        .order_by(MediaBlobLocation.id.asc())
-        .limit(TRUSTED_REPLICA_PROBE + 1)
-        .subquery()
-        for sha in sorted(uniq)
-    ]
-    bounded_ids = union_all(*(select(sub.c.id) for sub in per_blob)).subquery()
-    by_sha: dict[str, list] = {}
-    for location in (
-        db.query(MediaBlobLocation)
-        .filter(MediaBlobLocation.id.in_(select(bounded_ids.c.id)))
-        .order_by(MediaBlobLocation.id.asc())
-        .all()
-    ):
-        by_sha.setdefault(location.blob_sha256, []).append(location)
     out = {}
-    for sha in uniq:
-        location, deny = evaluate_trusted_replicas(by_sha.get(sha, []), bucket)
-        if deny == "ambiguous":
-            out[sha] = (None, DENY_STORAGE_AMBIGUOUS)
-        elif deny is not None:
-            out[sha] = (None, DENY_STORAGE_NOT_FOUND)
-        else:
-            out[sha] = (location, None)
+    for chunk in _canary_chunks(sorted(uniq), _CANARY_SQL_BATCH):
+        per_blob = [
+            select(MediaBlobLocation.id)
+            .where(
+                MediaBlobLocation.blob_sha256 == sha,
+                MediaBlobLocation.environment == environment,
+                MediaBlobLocation.verified.is_(True),
+            )
+            .order_by(MediaBlobLocation.id.asc())
+            .limit(TRUSTED_REPLICA_PROBE + 1)
+            .subquery()
+            for sha in chunk
+        ]
+        bounded_ids = union_all(*(select(sub.c.id) for sub in per_blob)).subquery()
+        by_sha: dict[str, list] = {}
+        for location in (
+            db.query(MediaBlobLocation)
+            .filter(MediaBlobLocation.id.in_(select(bounded_ids.c.id)))
+            .order_by(MediaBlobLocation.id.asc())
+            .all()
+        ):
+            by_sha.setdefault(location.blob_sha256, []).append(location)
+        for sha in chunk:
+            location, deny = evaluate_trusted_replicas(by_sha.get(sha, []), bucket)
+            if deny == "ambiguous":
+                out[sha] = (None, DENY_STORAGE_AMBIGUOUS)
+            elif deny is not None:
+                out[sha] = (None, DENY_STORAGE_NOT_FOUND)
+            else:
+                out[sha] = (location, None)
     return out
 
 
 def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
     """Same contract as resolve_legacy_media_source, without per-revision queries.
 
-    One query loads every ready cache entry for the batch; legacy file
+    Ready cache entries load in fixed-size UUID batches; legacy file
     candidates reuse the already-loaded dives (no Dive re-query). Filesystem
     existence checks stay per revision: they are local IO, not SQL.
     """
@@ -199,13 +211,15 @@ def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict
 
     uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
     entries_by_uuid: dict[str, list] = {}
-    if uuids:
+    for chunk in _canary_chunks(uuids, _CANARY_SQL_BATCH):
+        if not chunk:
+            continue
         rows = (
             db.execute(
                 select(MediaCacheEntry, PhotosAsset.video_uuid)
                 .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
                 .where(
-                    PhotosAsset.video_uuid.in_(uuids),
+                    PhotosAsset.video_uuid.in_(chunk),
                     MediaCacheEntry.status == "ready",
                     MediaCacheEntry.rendition != "animated",
                 )
@@ -285,15 +299,19 @@ def list_canary_revisions(
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
     revisions = db.query(MediaRevision).order_by(MediaRevision.id.desc()).all()
-    # Auth + storage in bulk so the SQL query count stays constant while the
-    # revision set grows (see docs/AGENT_ENGINEERING.md): one Dive query, one
-    # OWNER-binding query, one library opt-out query, one bounded B2 probe,
-    # one cache-entry query, then in-memory checks. Filesystem existence
-    # probes stay per allowed revision (local IO, not SQL).
+    # Auth + storage in fixed-size batches so no statement grows with the
+    # catalog (see docs/AGENT_ENGINEERING.md): Dive/OWNER/opt-out/cache loads
+    # and B2 probes run per 50-key batch, then in-memory checks. Query count
+    # grows as O(revisions / batch), not O(revisions); retained rows and the
+    # response still cover the full canary set (diagnostic cohort, no silent
+    # truncation). Filesystem existence probes stay per allowed revision
+    # (local IO, not SQL).
     video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))
     dives_by_uuid: dict[str, Dive] = {}
-    if video_uuids:
-        for dive in db.query(Dive).filter(Dive.video_uuid.in_(video_uuids)).all():
+    for chunk in _canary_chunks(video_uuids, _CANARY_SQL_BATCH):
+        if not chunk:
+            continue
+        for dive in db.query(Dive).filter(Dive.video_uuid.in_(chunk)).all():
             dives_by_uuid[dive.video_uuid] = dive
     decisions = batch_dive_decisions(
         db, user, {uuid: dives_by_uuid.get(uuid) for uuid in video_uuids}
