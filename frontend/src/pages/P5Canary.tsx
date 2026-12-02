@@ -91,40 +91,58 @@ function LoginPage({ onLogin }: { onLogin: () => void }) {
 function P5Canary() {
   const [checked, setChecked] = useState(false);
   const [user, setUser] = useState<{ email: string } | null>(null);
+  // Page-at-a-time viewing: only the current API page is retained and
+  // rendered, so neither state nor DOM grows with the catalog. Back
+  // navigation keeps page-boundary cursors only (small ints, no rows).
   const [revisions, setRevisions] = useState<CanaryRevision[]>([]);
+  const [pageAfter, setPageAfter] = useState(0);
   const [nextAfter, setNextAfter] = useState<number | null>(null);
+  const [prevTrail, setPrevTrail] = useState<number[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadPage = async (after: number, append: boolean) => {
+  const loadPage = async (after: number) => {
     setLoadingPage(true);
     try {
       const list = await fetch(
-        `/api/v1/media/playback/canary/revisions?after=${after}&limit=200`,
+        `/api/v1/media/playback/canary/revisions?after=${after}&limit=100`,
         {
           credentials: "same-origin",
         },
       );
       if (!list.ok) {
-        if (!append) {
-          setRevisions([]);
-          setNextAfter(null);
-          setHasMore(false);
-          setLoadedOnce(true);
-        }
+        setRevisions([]);
+        setPageAfter(after);
+        setNextAfter(null);
+        setHasMore(false);
+        setLoadedOnce(true);
         return;
       }
       const data = await list.json();
       const page: CanaryRevision[] = data.revisions ?? [];
-      setRevisions((prev) => (append ? [...prev, ...page] : page));
+      setRevisions(page);
+      setPageAfter(after);
       setNextAfter(data.next_after ?? null);
       setHasMore(data.next_after != null);
       setLoadedOnce(true);
     } finally {
       setLoadingPage(false);
     }
+  };
+
+  const goNext = async () => {
+    if (nextAfter == null) return;
+    setPrevTrail((prev) => [...prev, pageAfter]);
+    await loadPage(nextAfter);
+  };
+
+  const goPrev = async () => {
+    if (prevTrail.length === 0) return;
+    const after = prevTrail[prevTrail.length - 1];
+    setPrevTrail((prev) => prev.slice(0, -1));
+    await loadPage(after);
   };
 
   const refresh = async () => {
@@ -134,10 +152,12 @@ function P5Canary() {
         const body = await me.json();
         setUser({ email: body.email });
         setRevisions([]);
+        setPageAfter(0);
         setNextAfter(null);
+        setPrevTrail([]);
         setHasMore(false);
         setLoadedOnce(false);
-        await loadPage(0, false);
+        await loadPage(0);
       } else {
         setUser(null);
       }
@@ -173,7 +193,9 @@ function P5Canary() {
             }));
             setUser(null);
             setRevisions([]);
+            setPageAfter(0);
             setNextAfter(null);
+            setPrevTrail([]);
             setHasMore(false);
             setLoadedOnce(false);
           }}
@@ -185,7 +207,7 @@ function P5Canary() {
 
       {error && <div className="text-sm text-red-400">{error}</div>}
 
-      {loadedOnce && revisions.length === 0 && !hasMore ? (
+      {loadedOnce && revisions.length === 0 && !hasMore && prevTrail.length === 0 ? (
         <div className="border border-app bg-app-panel p-4 text-sm text-app-muted">
           No media.
         </div>
@@ -210,16 +232,28 @@ function P5Canary() {
               />
             </div>
           ))}
-          {hasMore && nextAfter != null && (
-            <button
-              type="button"
-              disabled={loadingPage}
-              onClick={() => loadPage(nextAfter, true)}
-              className="touch-target inline-flex items-center justify-center border border-app bg-app-panel px-3 py-2 text-sm"
-            >
-              {loadingPage ? "Loading…" : "Show more"}
-            </button>
-          )}
+          <div className="flex gap-2">
+            {prevTrail.length > 0 && (
+              <button
+                type="button"
+                disabled={loadingPage}
+                onClick={goPrev}
+                className="touch-target inline-flex items-center justify-center border border-app bg-app-panel px-3 py-2 text-sm"
+              >
+                {loadingPage ? "Loading…" : "Previous page"}
+              </button>
+            )}
+            {hasMore && nextAfter != null && (
+              <button
+                type="button"
+                disabled={loadingPage}
+                onClick={goNext}
+                className="touch-target inline-flex items-center justify-center border border-app bg-app-panel px-3 py-2 text-sm"
+              >
+                {loadingPage ? "Loading…" : "Next page"}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
