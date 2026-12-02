@@ -690,7 +690,7 @@ def submit_clip_run(
             detector_meta=_detector_only_meta(meta),
             triage_status="pending",
             extraction_status="none",
-            visibility="private",
+            visibility="public",
             created_at=now,
             updated_at=now,
         )
@@ -2129,6 +2129,7 @@ def maybe_publish_candidate(
             diver_id=diver.id,
             person_name=diver.display_name,
             visibility=dive_vis,
+            club_members_only=True,
             dive_code=parsed.dive_code,
             dive_number=parsed.dive_code[:-1],
             position=parsed.position,
@@ -2153,6 +2154,9 @@ def maybe_publish_candidate(
         )
         db.add(dive)
         db.flush()
+        # Sharing a triaged clip with the club does not enter it into reviews.
+        from app.models.matchmaking import ReviewExclusion
+        db.add(ReviewExclusion(dive_id=dive.id, excluded=True))
         cand_mods = _candidate_modifiers(cand)
         if cand_mods:
             _sync_dive_modifiers(db, dive, cand_mods)

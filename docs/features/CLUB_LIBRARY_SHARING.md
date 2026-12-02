@@ -8,8 +8,8 @@ restores clips marked visible individually. Guest links and jury requests
 keep their own access controls. Signed media URLs already issued remain valid
 for their original short lifetime.
 
-New browser uploads preselect sharing with club members. New browser uploads
-and dives published by the backfill stay out of guest-capable judging rooms
+New browser uploads and session triage clips preselect sharing with club
+members. Dives published this way and by the backfill stay out of guest-capable judging rooms
 and are excluded from automatic reviews by default. Owners can opt into
 automatic reviews separately. Pending third-party deposits remain private.
 
@@ -17,7 +17,8 @@ automatic reviews separately. Pending third-party deposits remain private.
 
 1. Apply `backend/migrations/add_automatic_reviews.sql` if needed,
    `backend/migrations/add_library_sharing.sql` and
-   `backend/migrations/add_media_cache_playback_lookup.sql` before shipping
+   `backend/migrations/add_media_cache_playback_lookup.sql` and
+   `backend/migrations/triage_public_default.sql` before shipping
    the backend. Ship the backend and frontend. Record the UTC cutoff before
    the new upload default goes live so the backfill cannot pick up new
    private choices.
