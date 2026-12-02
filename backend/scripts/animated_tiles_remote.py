@@ -166,16 +166,10 @@ def _remote(args, *command, stdin=None):
 
 
 def _render(path):
-    """Same rendering as the server tick (animated_visuals.sequence), tagged by style."""
+    """Same rendering as the server tick (animated_visuals.tile), tagged by style."""
     from app.services import animated_visuals as av
-    from app.services import chrono_tiles
     with tempfile.TemporaryDirectory() as temp:
-        try:
-            frames, kind = chrono_tiles.render(Path(path), None,
-                lambda a, cap, **kw: av._run_bounded(a, None, cap, **kw)), 'chrono'
-        except chrono_tiles.Unfit:
-            frames, kind = [(f, av.FRAME_MS) for f in av._frames(Path(path), temp, None)], 'stills'
-        return av.encode(frames), kind
+        return av.tile(path, temp)
 
 
 def _render_safe(path):

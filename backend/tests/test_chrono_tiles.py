@@ -65,9 +65,26 @@ def test_moving_camera_falls_back_to_slow_stills(tmp_path):
     clip = _clip(tmp_path / 'pan.mp4', "testsrc2=s=720x640:r=30,scroll=h=0.004,crop=360:640:0:0")
     with pytest.raises(ct.Unfit, match='moving camera'):
         ct.render(clip, None, run)
-    frames = av.sequence(clip, tmp_path)
-    assert len(frames) == av.STOP_MOTION_FRAMES
-    assert {ms for _, ms in frames} == {av.FRAME_MS}
+    data, kind = av.tile(clip, tmp_path)
+    assert kind == 'stills' and data
+    path = tmp_path / 'tile.webp'
+    path.write_bytes(data)
+    with Image.open(path) as image:
+        assert image.n_frames == av.STOP_MOTION_FRAMES
+        image.seek(1)
+        image.load()
+        assert image.info['duration'] == av.FRAME_MS
+
+
+def test_a_sequence_shot_over_the_byte_cap_falls_back_to_stills(tmp_path, monkeypatch):
+    """Busy water can keep a sequence shot above MAX_BYTES even at 240 px: never tile-less."""
+    clip = _dive(tmp_path)
+    assert av.tile(clip, tmp_path)[1] == 'chrono'
+    real_encode = av.encode
+    monkeypatch.setattr(av, 'encode', lambda frames, deadline=None:
+                        None if len(frames) > av.STOP_MOTION_FRAMES else real_encode(frames, deadline))
+    data, kind = av.tile(clip, tmp_path)
+    assert kind == 'stills' and data
 
 
 def test_static_clip_without_a_fall_is_unfit(tmp_path):
