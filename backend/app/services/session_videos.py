@@ -379,6 +379,35 @@ def _recheck_detection_settlement(db: Session, video_id: int) -> None:
         db.rollback()
 
 
+def _mark_enqueue_retry(db: Session, video_id: int) -> None:
+    """Persist an auto-detection retry marker after a transient enqueue failure.
+
+    Called before the `ready` commit so the marker lands atomically with the
+    transition. Only marks when a retry could succeed: auto-start enabled, the
+    video eligible, and no job already tracked for this original (a tracked or
+    deliberately failed job must never auto-retry). Never raises into ingestion.
+    """
+    from app.services import session_detection
+
+    try:
+        if not session_detection._auto_start_enabled():
+            return
+        video = db.get(SessionVideo, video_id)
+        if video is None or video.status != "ready" or video.deleted_at is not None:
+            return
+        if not session_detection.eligible(video):
+            return
+        from app.models.session_clip_triage import SessionDetectionJob
+        job = db.get(SessionDetectionJob, video_id)
+        if job is not None and job.source_etag == video.etag:
+            return
+        video.detection_retry_at = datetime.utcnow()
+    except Exception as exc:
+        logger.warning("shared sessions: detection retry marker skipped for video %s (%s)",
+                       video_id, type(exc).__name__)
+        db.rollback()
+
+
 def ingest_object(db: Session, key: str, *, size: Optional[int] = None,
                   event_time: Optional[datetime] = None) -> Optional[SessionVideo]:
     """Idempotently turn one inbox object into a ready session video.
@@ -398,6 +427,10 @@ def ingest_object(db: Session, key: str, *, size: Optional[int] = None,
         except Exception as exc:
             logger.warning("shared sessions: auto-detection reconcile skipped for video %s (%s)", existing.id, type(exc).__name__)
             db.rollback()
+            # A transient failure here strands the video exactly like the
+            # initial-enqueue failure below; the bounded retry pass recovers it.
+            _mark_enqueue_retry(db, existing.id)
+            db.commit()
         _notify_once(db, existing.id)
         return existing
     owner = resolve_owner(db)
@@ -450,6 +483,10 @@ def ingest_object(db: Session, key: str, *, size: Optional[int] = None,
             queued = session_detection.enqueue_in_transaction(db, row)
     except Exception as exc:
         logger.warning("shared sessions: auto-detection queue skipped for video %s (%s)", video_id, type(exc).__name__)
+        # Ingestion stays resilient (`ready` still commits), but the missing
+        # job is recorded atomically with that transition so the bounded
+        # reconciliation pass can recover it without another B2 event.
+        _mark_enqueue_retry(db, video_id)
     db.commit()
     logger.info("shared sessions: video %s ready (session %s)", video_id, training.id)
     if queued is None:
@@ -631,6 +668,15 @@ def _reconcile_tick() -> None:
         logger.error("shared sessions: reconciliation failed (%s)", type(exc).__name__)
     finally:
         db.rollback()
+        try:
+            from app.services import session_detection
+            recovered = session_detection.retry_pending_auto_starts(db)
+            if recovered:
+                logger.info("shared sessions: detection retry queued %s video(s)", recovered)
+        except Exception as exc:
+            logger.warning("Detection retry skipped (%s)", type(exc).__name__)
+        finally:
+            db.rollback()
         try:
             from app.services.session_images import retry_missing_images
             retry_missing_images(db)

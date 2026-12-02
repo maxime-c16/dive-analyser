@@ -17,4 +17,14 @@ CREATE INDEX IF NOT EXISTS ix_session_detection_eta
     ON session_detection_jobs (finished_at DESC, session_video_id ASC)
     WHERE status = 'complete' AND started_at IS NOT NULL AND finished_at IS NOT NULL;
 
+-- Retry marker for a transient auto-detection enqueue failure (ingestion
+-- commits `ready` without a job). The bounded reconciliation pass selects due
+-- markers and recovers through auto_queue: no B2 listing, no re-probe, no
+-- duplicate arrival notification.
+ALTER TABLE session_videos ADD COLUMN IF NOT EXISTS detection_retry_at TIMESTAMP;
+
+CREATE INDEX IF NOT EXISTS ix_session_videos_detection_retry
+    ON session_videos (detection_retry_at, id)
+    WHERE detection_retry_at IS NOT NULL;
+
 COMMIT;

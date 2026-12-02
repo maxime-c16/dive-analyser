@@ -183,6 +183,9 @@ def enqueue_in_transaction(db: Session, video: SessionVideo) -> dict | None:
     job.status, job.attempts = "queued", 0
     job.queued_at = datetime.utcnow()
     _reset_attempt(job)
+    # The job now exists: any retry marker from a transient enqueue failure is
+    # satisfied atomically with this queueing.
+    video.detection_retry_at = None
     db.flush()
     return public_status(job)
 
@@ -212,6 +215,91 @@ def auto_queue(db: Session, video_id: int) -> dict | None:
         return None
     db.commit()
     return status
+
+
+# Retry for transient auto-enqueue failures: ingestion commits `ready` and
+# persists `detection_retry_at`, and this pass recovers the missing job.
+ENQUEUE_RETRY_DELAY = timedelta(minutes=5)
+ENQUEUE_RETRY_BATCH = 10
+
+
+def retry_pending_auto_starts(
+    db: Session,
+    *,
+    limit: int = ENQUEUE_RETRY_BATCH,
+    notifications: list | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Queue auto-detection for ready videos whose initial enqueue failed.
+
+    Bounded: at most `limit` due markers per pass, ordered by retry time. A
+    retry that still fails is pushed back by `ENQUEUE_RETRY_DELAY` so one
+    poison video cannot starve later ones. Recovery funnels through
+    `auto_queue`, so it is idempotent (never retries a tracked/failed job),
+    needs no B2 listing or re-probe, and sends no arrival notification. When
+    auto-start is off the markers are left alone (the settlement hold below
+    ignores them) so re-enabling recovers the missed videos.
+    """
+    now = now or datetime.utcnow()
+    if not _auto_start_enabled():
+        return 0
+    due_ids = [
+        row[0]
+        for row in db.query(SessionVideo.id)
+        .filter(
+            SessionVideo.status == "ready",
+            SessionVideo.deleted_at.is_(None),
+            SessionVideo.detection_retry_at.is_not(None),
+            SessionVideo.detection_retry_at <= now,
+        )
+        .order_by(SessionVideo.detection_retry_at, SessionVideo.id)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .all()
+    ]
+    db.rollback()
+    if not due_ids:
+        return 0
+    recovered = 0
+    settled: dict[tuple[int, int], object] = {}
+    for vid in due_ids:
+        try:
+            queued = auto_queue(db, vid)
+        except Exception as exc:
+            db.rollback()
+            logger.warning(
+                "shared sessions: detection retry deferred for video %s (%s)",
+                vid, type(exc).__name__,
+            )
+            db.query(SessionVideo).filter_by(id=vid).update(
+                {SessionVideo.detection_retry_at: now + ENQUEUE_RETRY_DELAY},
+                synchronize_session=False,
+            )
+            db.commit()
+            continue
+        if queued is not None:
+            recovered += 1
+            continue
+        # Terminal: ineligible, moved, or already tracked for this original
+        # (including a deliberately failed job, which is never auto-retried).
+        # Release the hold; the session settles if nothing else is active.
+        video = db.get(SessionVideo, vid)
+        if video is not None:
+            video.detection_retry_at = None
+            if video.session_id is not None and video.owner_user_id is not None:
+                settled.setdefault((video.session_id, video.owner_user_id), video.recorded_date)
+        db.commit()
+    for (session_id, owner_user_id), recorded_date in settled.items():
+        rows = notify_session_ready_if_settled(
+            db, session_id=session_id, owner_user_id=owner_user_id, recorded_date=recorded_date,
+        )
+        if rows:
+            if notifications is not None:
+                notifications.extend(rows)
+            else:
+                from app.services import notification_service
+                notification_service.fanout_in_background([row.id for row in rows])
+    return recovered
 
 
 def _video(db: Session, video_id: int, *, lock: bool = False) -> SessionVideo:
@@ -600,6 +688,18 @@ def _session_has_active_work(db: Session, session_id: int, owner: AppUser, now: 
     )
     if probing is not None:
         return True
+    if _auto_start_enabled():
+        # A ready video whose auto-enqueue failed transiently still owes the
+        # session a scan: hold the triage-ready alert until the bounded retry
+        # pass queues it (or a terminal outcome releases the marker).
+        pending_retry = (
+            db.query(SessionVideo.id)
+            .filter(*base, SessionVideo.status == "ready", SessionVideo.detection_retry_at.is_not(None))
+            .limit(1)
+            .first()
+        )
+        if pending_retry is not None:
+            return True
     active_job = (
         db.query(SessionDetectionJob.session_video_id)
         .join(SessionVideo, SessionVideo.id == SessionDetectionJob.session_video_id)
