@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.database import SessionLocal, engine
 from app.models.dive import Dive
+from app.models.diver import Diver
 from app.models.matchmaking import ReviewExclusion
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services.user_access import library_sharing_clause
@@ -105,6 +106,16 @@ def apply_batch(db, before, batch):
     )
     db.execute(select(AppUser.id).where(AppUser.id.in_(owner_ids))
                .order_by(AppUser.id).with_for_update()).all()
+    # Hold the same Diver-row lock ownership writers take (unbind_diver locks
+    # it before removing an OWNER binding) and only then recheck eligibility:
+    # otherwise revoking the last owner after the check and before publication
+    # would publish an ownerless dive that the deny-based club clause still
+    # shows to members. Lock order (dives, then divers, then users) is stable
+    # across batches; unbind takes no dive locks, so no cycle is possible.
+    diver_ids = sorted({row.diver_id for row in rows if row.diver_id is not None})
+    if diver_ids:
+        db.execute(select(Diver.id).where(Diver.id.in_(diver_ids))
+                   .order_by(Diver.id).with_for_update()).all()
     status = dict(db.execute(select(Dive.id, candidate_status(before)).where(Dive.id.in_(ids))).all())
 
     changes = []
