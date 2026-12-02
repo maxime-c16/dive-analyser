@@ -9,7 +9,8 @@ keep their own access controls. Signed media URLs already issued remain valid
 for their original short lifetime.
 
 New browser uploads and session triage clips preselect sharing with club
-members. Dives published this way and by the backfill stay out of guest-capable judging rooms
+members; existing candidates keep their stored choice. Dives published this
+way and by the backfill stay out of guest-capable judging rooms
 and are excluded from automatic reviews by default. Owners can opt into
 automatic reviews separately. Pending third-party deposits remain private.
 

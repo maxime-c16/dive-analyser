@@ -1,13 +1,5 @@
 -- Apply before deploying the backend. Idempotent.
--- Triage clips now default to club sharing, like browser uploads.
--- Untriaged detections only ever held the old private default; reviewed clips
--- keep whatever the reviewer chose.
-BEGIN;
+-- New triage clips default to club sharing, like browser uploads.
+-- Existing rows keep their stored visibility: a pending candidate can hold an
+-- explicit private choice that no column distinguishes from the old default.
 ALTER TABLE session_clip_candidates ALTER COLUMN visibility SET DEFAULT 'public';
-UPDATE session_clip_candidates
-SET visibility = 'public'
-WHERE visibility = 'private'
-  AND triage_status = 'pending'
-  AND triaged_at IS NULL
-  AND dive_id IS NULL;
-COMMIT;
