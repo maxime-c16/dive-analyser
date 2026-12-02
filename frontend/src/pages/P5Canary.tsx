@@ -93,7 +93,9 @@ function P5Canary() {
   const [user, setUser] = useState<{ email: string } | null>(null);
   // Page-at-a-time viewing: only the current API page is retained and
   // rendered, so neither state nor DOM grows with the catalog. Back
-  // navigation keeps page-boundary cursors only (small ints, no rows).
+  // navigation keeps a fixed window of page-boundary cursors only
+  // (small ints, no rows); older history is dropped and the first page
+  // stays one click away, so navigation can never dead-end.
   const [revisions, setRevisions] = useState<CanaryRevision[]>([]);
   const [pageAfter, setPageAfter] = useState(0);
   const [nextAfter, setNextAfter] = useState<number | null>(null);
@@ -114,6 +116,7 @@ function P5Canary() {
   // are dropped instead of rendered.
   const generationRef = useRef(0);
   const inflightRef = useRef<AbortController | null>(null);
+  const PREV_TRAIL_WINDOW = 20;
 
   const loadPage = async (after: number) => {
     const generation = generationRef.current;
@@ -160,8 +163,13 @@ function P5Canary() {
 
   const goNext = async () => {
     if (nextAfter == null) return;
-    setPrevTrail((prev) => [...prev, pageAfter]);
+    setPrevTrail((prev) => [...prev.slice(-(PREV_TRAIL_WINDOW - 1)), pageAfter]);
     await loadPage(nextAfter);
+  };
+
+  const goFirst = async () => {
+    setPrevTrail([]);
+    await loadPage(0);
   };
 
   const goPrev = async () => {
@@ -275,6 +283,16 @@ function P5Canary() {
               <div className="border border-app bg-app-panel px-3 py-2 text-sm text-app-muted">
                 No accessible revisions on this page.
               </div>
+            )}
+            {prevTrail.length > 0 && (
+              <button
+                type="button"
+                disabled={loadingPage}
+                onClick={goFirst}
+                className="touch-target inline-flex items-center justify-center border border-app px-3 py-2 text-sm text-app-muted hover:text-app-text disabled:opacity-60"
+              >
+                {loadingPage ? "Loading…" : "First page"}
+              </button>
             )}
             {prevTrail.length > 0 && (
               <button

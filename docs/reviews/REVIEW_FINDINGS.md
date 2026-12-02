@@ -531,3 +531,6 @@ Validation de la passe : `tests/test_session_clip_triage.py` 49/49 (SQLite) ; fr
 
 - Noted on `a5a95139` in the [GitHub Actions review](https://github.com/maxime-c16/dive-analyser/pull/240#issuecomment-7346372853) (run `46887353158`, LOW `P5Canary.tsx:239`, verdict COMMENT): paging through a catalog with no authorized revisions ended on a terminal empty page that never showed "No media" (the old condition keyed on an empty back-trail).
 - Fix: the UI tracks whether any loaded page contained a visible revision. Terminal + nothing ever seen renders "No media."; any other empty page renders an explicit "No accessible revisions on this page." note next to the pager, distinguishing it from earlier pages that had results. `tsc --noEmit` clean.
+
+- Confirmed on `6a765e34` in the [GitHub Actions review](https://github.com/maxime-c16/dive-analyser/pull/240#issuecomment-7346562232) (run `46888426671`, MEDIUM `P5Canary.tsx:163`): each forward page appended a cursor to `prevTrail`, so retained state grew with pages visited even though rows and DOM stayed page-bounded.
+- Fix: the trail is capped to a fixed window of 20 page-boundary cursors (oldest dropped on advance) plus an always-available "First page" reset, so retained state is O(1) and navigation can never dead-end. `tsc --noEmit` clean.
