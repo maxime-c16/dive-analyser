@@ -1,8 +1,12 @@
-"""Stop-motion library tiles from local proxies. Maintenance tick only, never requests.
+"""Animated library tiles from local proxies. Maintenance tick only, never requests.
 
-A tile is STOP_MOTION_FRAMES stills sampled evenly across the whole clip
-(not its first second), shown FRAME_MS each. Session videos use the same
-constants (session_images.extract_images) so every grid tile animates alike.
+A static-camera dive clip becomes a chronophotography strobe trail
+(chrono_tiles): every pose from approach to entry stamped on the empty pool,
+fading back. Anything else (moving camera, no dive found) falls back to
+STOP_MOTION_FRAMES stills sampled evenly across the clip, shown FRAME_MS
+each. Session videos use the same stills constants
+(session_images.extract_images). Tiles can also be rendered off-server and
+published with scripts/animated_tiles_remote.py (see docs/CD.md).
 """
 import hashlib
 import io
@@ -20,9 +24,9 @@ from app.config import get_settings
 from app.models.media import MediaCacheEntry
 from app.services.poster_visuals import MIN_FREE_BYTES, thumbnail_lock, mark_thumbnail_referenced
 
-STOP_MOTION_FRAMES = 10
-FRAME_MS = 220
-TRANSFORM_VERSION = 'stop-motion-v2'
+STOP_MOTION_FRAMES = 8
+FRAME_MS = 500
+TRANSFORM_VERSION = 'chrono-strobe-v1'
 MAX_BYTES = 80_000
 # Worst-case scratch under the cache root: one still at most 360x720 RGB PNG
 # (< 0.8 MB, deleted once loaded) plus the accepted tile (<= MAX_BYTES; ladder
@@ -101,6 +105,54 @@ def _frames(path, temp, deadline):
     return frames
 
 
+def sequence(path, temp, deadline=None):
+    """[(frame, ms)]: the chrono strobe trail, else slow evenly spaced stills."""
+    from app.services import chrono_tiles
+    try:
+        return chrono_tiles.render(path, deadline,
+            lambda args, cap, **kwargs: _run_bounded(args, deadline, cap, **kwargs))
+    except chrono_tiles.Unfit:
+        return [(frame, FRAME_MS) for frame in _frames(path, temp, deadline)]
+
+
+def encode(frames, deadline=None):
+    """Animated WebP bytes within MAX_BYTES, or None. Attempts stay in memory."""
+    if len(frames) < 2:
+        return None
+    durations = [ms for _, ms in frames]
+    for width, quality in _LADDER:
+        if deadline is not None and time.monotonic() > deadline:
+            raise BudgetExceeded()
+        sized = [f if f.width <= width else f.resize((width, max(2, round(f.height * width / f.width / 2) * 2)))
+                 for f, _ in frames]
+        buffer = io.BytesIO()
+        sized[0].save(buffer, format='WEBP', quality=quality, method=4,
+            save_all=True, append_images=sized[1:], duration=durations, loop=0)
+        if buffer.tell() <= MAX_BYTES:
+            return buffer.getvalue()
+    return None  # Hard cap; static is preferable to a heavy tile.
+
+
+def render_tile(source, temp, deadline=None):
+    """Tile bytes for one proxy file anywhere on disk (server tick or remote worker)."""
+    return encode(sequence(Path(source), temp, deadline), deadline)
+
+
+def store(data, root):
+    """Content-addressed publish of tile bytes under root/animated; (path, checksum, size)."""
+    if shutil.disk_usage(root).free < MIN_FREE_BYTES + len(data):
+        raise Deferred()
+    checksum = hashlib.sha256(data).hexdigest()
+    directory = root / 'animated' / checksum[:2]
+    directory.mkdir(parents=True, exist_ok=True)
+    dest = directory / f'{checksum}.webp'
+    with tempfile.NamedTemporaryFile(dir=directory, suffix='.tmp', delete=False) as handle:
+        handle.write(data)
+    os.chmod(handle.name, 0o644)
+    os.replace(handle.name, dest)
+    return str(dest), checksum, len(data)
+
+
 def generate(source, deadline=None):
     root = Path(get_settings().media_cache_root).resolve()
     path = Path(source).resolve()
@@ -110,37 +162,38 @@ def generate(source, deadline=None):
     if shutil.disk_usage(root).free < MIN_FREE_BYTES + SCRATCH_RESERVE:
         raise Deferred()
     with tempfile.TemporaryDirectory(dir=root) as temp:
-        frames = _frames(path, temp, deadline)
-        if len(frames) < 2:
-            return None
-        # Ten distinct stills compress worse than a one-second burst: shrink
-        # before giving up. Real 720p portrait proxies land near 288 px / 60 KB.
-        # Attempts are encoded in memory; only an accepted tile touches disk.
-        data = None
-        for width, quality in _LADDER:
-            if deadline is not None and time.monotonic() > deadline:
-                raise BudgetExceeded()
-            sized = [f if f.width <= width else f.resize((width, max(2, round(f.height * width / f.width / 2) * 2)))
-                     for f in frames]
-            buffer = io.BytesIO()
-            sized[0].save(buffer, format='WEBP', quality=quality, method=4,
-                save_all=True, append_images=sized[1:], duration=FRAME_MS, loop=0)
-            if buffer.tell() <= MAX_BYTES:
-                data = buffer.getvalue()
-                break
-        if data is None:
-            return None  # Hard cap; static is preferable to a heavy tile.
-        if shutil.disk_usage(root).free < MIN_FREE_BYTES + len(data):
-            raise Deferred()
-        output = Path(temp) / 'animated.webp'
-        output.write_bytes(data)
-        checksum = hashlib.sha256(data).hexdigest()
-        directory = root / 'animated' / checksum[:2]
-        directory.mkdir(parents=True, exist_ok=True)
-        dest = directory / f'{checksum}.webp'
-        os.chmod(output, 0o644)
-        os.replace(output, dest)
-        return str(dest), checksum, len(data)
+        data = render_tile(path, temp, deadline)
+    return None if data is None else store(data, root)
+
+
+def publish(bind, row, result):
+    """Register a stored tile for proxy `row` under the thumbnail lock; True if added.
+
+    Revalidates the proxy (still ready, same file and checksum) and replaces
+    the asset's older tiles; cleanup reclaims their files after the grace period.
+    """
+    path, checksum, size = result
+    key = hashlib.sha256(f'{TRANSFORM_VERSION}:{row.id}:{row.checksum_sha256}'.encode()).hexdigest()
+    with thumbnail_lock(), Session(bind=bind) as session:
+        # Cleanup can win while a slow publisher waits for the lock.
+        if not Path(path).is_file():
+            return False
+        source = session.get(MediaCacheEntry, row.id)
+        if not source or source.status != 'ready' or source.storage_path != row.storage_path or source.checksum_sha256 != row.checksum_sha256:
+            return False
+        if session.query(MediaCacheEntry.id).filter_by(media_key=key).first():
+            return False
+        session.query(MediaCacheEntry).filter(
+            MediaCacheEntry.photos_asset_id == row.photos_asset_id,
+            MediaCacheEntry.rendition == 'animated').delete(synchronize_session=False)
+        session.add(MediaCacheEntry(photos_asset_id=row.photos_asset_id,
+            media_key=key, rendition='animated', storage_path=path,
+            content_type='image/webp', size_bytes=size, checksum_sha256=checksum,
+            source_blob_sha256=row.checksum_sha256, transform_version=TRANSFORM_VERSION,
+            status='ready', pinned=False))
+        mark_thumbnail_referenced(path)
+        session.commit()
+        return True
 
 
 def _failed_dir(window):
@@ -285,27 +338,7 @@ def backfill(db, limit=4, time_budget=40.0):
                 _mark_failed(row.id, row.checksum_sha256)
                 failed += 1
                 continue
-            path, checksum, size = result
-            key = hashlib.sha256(f'{TRANSFORM_VERSION}:{row.id}:{row.checksum_sha256}'.encode()).hexdigest()
-            with thumbnail_lock(), Session(bind=bind) as session:
-                # Cleanup can win while a slow publisher waits for the lock.
-                if not Path(path).is_file():
-                    continue
-                source = session.get(MediaCacheEntry, row.id)
-                if not source or source.status != 'ready' or source.storage_path != row.storage_path or source.checksum_sha256 != row.checksum_sha256:
-                    continue
-                if session.query(MediaCacheEntry.id).filter_by(media_key=key).first():
-                    continue
-                session.query(MediaCacheEntry).filter(
-                    MediaCacheEntry.photos_asset_id == row.photos_asset_id,
-                    MediaCacheEntry.rendition == 'animated').delete(synchronize_session=False)
-                session.add(MediaCacheEntry(photos_asset_id=row.photos_asset_id,
-                    media_key=key, rendition='animated', storage_path=path,
-                    content_type='image/webp', size_bytes=size, checksum_sha256=checksum,
-                    source_blob_sha256=row.checksum_sha256, transform_version=TRANSFORM_VERSION,
-                    status='ready', pinned=False))
-                mark_thumbnail_referenced(path)
-                session.commit()
+            if publish(bind, row, result):
                 generated += 1
         except Deferred:
             break  # Disk floor: global and transient; nothing is fenced.

@@ -74,11 +74,22 @@ local source. No automatic playback swap is attempted. With no local proxy,
 durable playback remains the fallback. Covers prefer local thumbs/posters.
 
 Server-generated `animated` WebP tiles respect reduced motion, data saving and
-viewport visibility. A tile is a stop-motion of the whole clip: 10 stills
-sampled evenly from start to end, 220 ms each (session videos use the same
-constants), at most 80 KB (width steps down 360 → 240 px to fit). The
-per-minute media tick (`scripts/media_migration.py tick`) builds up to 4 tiles
-for local proxies still missing a `stop-motion-v2` tile, one per asset (720p
+viewport visibility. A static-camera dive clip becomes a chronophotography
+strobe trail (`app/services/chrono_tiles.py`): the diver is tracked as the
+moving blob that falls furthest after its apex, and every pose from the
+approach (3 s before the tracked takeoff) to half a second after entry is
+stamped on the empty pool (per-pixel median background). Poses are spaced by
+distance travelled, so the flight is dense and the board sparse; older poses
+fade back (×0.93 per pose) and keep fading after the last one before the loop
+restarts on the empty pool. Only motion near the tracked diver is stamped, so
+bystanders stay out. A moving camera or a clip without a detectable fall falls
+back to 8 stills sampled evenly from start to end, 500 ms each (session videos
+use the same constants). Tiles are at most 80 KB (width steps down
+360 → 240 px to fit). Rendering costs 10–17 s per tile on deb-serv (two
+streamed decodes; memory holds blob coordinates, 24 background samples and
+the picked poses, never the clip). The per-minute media tick
+(`scripts/media_migration.py tick`) builds up to 4 tiles within a 40 s budget
+for local proxies still missing a `chrono-strobe-v1` tile, one per asset (720p
 preferred), and drops the asset's older tile so orphan cleanup reclaims it.
 Each tick inspects at most two 512-id windows: the newest ids (new uploads
 tile within a minute) and one window rotating with the clock, which covers
@@ -88,5 +99,21 @@ under the cache root and are not retried; a tick reads only the shards of the
 windows it scans and drops markers whose proxy is gone, replaced or tiled. A
 disk-floor stop is transient. A tick-budget stop is retried next tick, unless
 the proxy had the whole budget to itself, in which case it is marked failed. Assets without a
-local proxy have no tile. Disk floor and the original lot design:
+local proxy have no tile.
+
+A `TRANSFORM_VERSION` bump makes the whole library pending. Render that backlog
+off-server, from a repository checkout on a Mac with ffmpeg and a backend venv
+(numpy included), after the new backend is deployed:
+
+```bash
+PYTHONPATH=backend python backend/scripts/animated_tiles_remote.py worker \
+  --ssh diveanalyzer-server --container dive-analyser-backend-1 --jobs 6
+```
+
+The worker walks 512-id windows, pulls proxies through `ssh … docker exec`
+as tar streams, renders exactly what the server tick would, and publishes
+through the same locked revalidating path; the tick keeps running and a
+duplicate is skipped. Restart with `--low <window>` to resume. Existing
+session-video tiles are re-timed in place, without re-reading B2, with
+`docker exec dive-analyser-backend-1 python scripts/animated_tiles_remote.py retime-sessions`. Disk floor and the original lot design:
 [audit lot 3](audits/media-startup-opus/lot3-result.md).
