@@ -102,6 +102,12 @@ function P5Canary() {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Whether any loaded page contained a visible revision. A catalog whose
+  // revisions are all unauthorized yields empty pages up to the terminal
+  // cursor: the empty state must reflect the whole traversal, not just the
+  // current page, while an empty page that follows pages with results stays
+  // distinct from "no media at all".
+  const [seenAnyRevisions, setSeenAnyRevisions] = useState(false);
   // Generation + abort: a pending page must never overwrite a newer account
   // or page. Every identity change bumps the generation and cancels the
   // in-flight request; page turns cancel the previous one. Stale responses
@@ -136,6 +142,7 @@ function P5Canary() {
       if (generation !== generationRef.current || controller.signal.aborted) return;
       const page: CanaryRevision[] = data.revisions ?? [];
       setRevisions(page);
+      if (page.length > 0) setSeenAnyRevisions(true);
       setPageAfter(after);
       setNextAfter(data.next_after ?? null);
       setHasMore(data.next_after != null);
@@ -180,6 +187,7 @@ function P5Canary() {
         setPrevTrail([]);
         setHasMore(false);
         setLoadedOnce(false);
+        setSeenAnyRevisions(false);
         await loadPage(0);
       } else {
         setUser(null);
@@ -227,6 +235,7 @@ function P5Canary() {
             setPrevTrail([]);
             setHasMore(false);
             setLoadedOnce(false);
+            setSeenAnyRevisions(false);
           }}
           className="touch-target inline-flex items-center gap-2 border border-app bg-app-panel px-3 py-2 text-sm"
         >
@@ -236,7 +245,7 @@ function P5Canary() {
 
       {error && <div className="text-sm text-red-400">{error}</div>}
 
-      {loadedOnce && revisions.length === 0 && !hasMore && prevTrail.length === 0 ? (
+      {loadedOnce && revisions.length === 0 && !hasMore && !seenAnyRevisions ? (
         <div className="border border-app bg-app-panel p-4 text-sm text-app-muted">
           No media.
         </div>
@@ -262,6 +271,11 @@ function P5Canary() {
             </div>
           ))}
           <div className="flex gap-2">
+            {revisions.length === 0 && loadedOnce && !loadingPage && (
+              <div className="border border-app bg-app-panel px-3 py-2 text-sm text-app-muted">
+                No accessible revisions on this page.
+              </div>
+            )}
             {prevTrail.length > 0 && (
               <button
                 type="button"
