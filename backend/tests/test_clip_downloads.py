@@ -93,6 +93,34 @@ def test_provider_failure_cannot_fall_back_to_a_replaced_attachment(workspace, m
     assert response.status_code == 404 and b'cached test video' not in response.content
 
 
+async def test_cancelled_download_waits_for_request_database_work(monkeypatch):
+    import asyncio
+    from threading import Event
+    from app.api.v1 import clip_downloads
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = Event()
+
+    def resolve(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    monkeypatch.setattr(clip_downloads, '_resolve_download_plan', resolve)
+    task = asyncio.create_task(clip_downloads.download_clip(
+        9, None, for_share=False, quality='original', db=object(), user=object(),
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
 async def test_share_proxy_streams_and_closes_connections(monkeypatch):
     from io import BytesIO
     from app.api.v1 import clip_downloads

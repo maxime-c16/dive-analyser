@@ -26,6 +26,15 @@ même PR.
 | Confirmé | Les deux dispositions annoncent le raccourci plateforme. Le lecteur d'écran reçoit les pourcentages par paliers. La note de version annonce les fonctions disponibles après le déploiement serveur. | Tests frontend, validation du catalogue des notes. |
 | Contrat conservé | Les événements B2 décrivent un objet à la fois. Le sondage en cours suspend l'alerte jusqu'à sa résolution ou son expiration. Un lot lancé après une alerte peut donner lieu à une nouvelle notification. Le clic souris ouvre le choix de qualité si une version Light est déjà connue, et un appui tactile ouvre le choix même sans prise en charge du partage de fichier. | Parcours d'ingestion et tests du bouton de téléchargement. |
 
+### Copilot · téléchargements
+
+Revue du head `2793508493fed1cb8e2024eced6a72921ea79b5e`.
+
+- [Offloads SQL](https://github.com/maxime-c16/dive-analyser/pull/239#discussion_r4768276350), confirmé. Les quatre offloads liés à la session de la requête utilisent `run_to_completion`. `test_clip_downloads.py` annule la route pendant le travail SQL et vérifie que sa fin précède la propagation de l'annulation.
+- [Progression après l'arrêt](https://github.com/maxime-c16/dive-analyser/pull/239#discussion_r4768276555), confirmé. Le flux revérifie l'annulation après l'écriture et le hook ignore les callbacks tardifs. `transfers.test.ts` et `useSessionDownloads.test.tsx` simulent ces deux chemins.
+- [Extension MOV](https://github.com/maxime-c16/dive-analyser/pull/239#discussion_r4768276655), confirmé. Le téléchargement mesuré utilise l'en-tête de pièce jointe lisible ou un type MIME vidéo reconnu. Le navigateur reprend le transfert quand le type est inconnu. `transfers.test.ts` couvre les trois chemins.
+- [Entrées de dossier vides](https://github.com/maxime-c16/dive-analyser/pull/239#discussion_r4768276727), confirmé. Le transfert retire l'entrée vide créée pour l'essai interrompu après vérification de son identité. `transfers.test.ts` vérifie le nettoyage et la préservation du nom préexistant.
+
 ## Audit ciblé du 28 octobre 2026
 
 Base du code inspecté : `cf2de2c24bf0417a94f0ca31c832dedaf8e46389` (master).

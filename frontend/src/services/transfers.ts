@@ -89,6 +89,7 @@ async function pump(
   const reader = response.body!.getReader()
   let received = 0
   try {
+    signal.throwIfAborted()
     onProgress({ received, total }, 0)
     for (;;) {
       signal.throwIfAborted()
@@ -96,6 +97,7 @@ async function pump(
       signal.throwIfAborted()
       if (done) break
       await write(value)
+      signal.throwIfAborted()
       received += value.byteLength
       onProgress({ received, total }, value.byteLength)
     }
@@ -106,6 +108,23 @@ async function pump(
     reader.releaseLock()
   }
   return received
+}
+
+const VIDEO_EXTENSIONS: Readonly<Record<string, string>> = {
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+  'video/x-m4v': 'm4v',
+}
+
+function attachmentName(response: Response, proposedName: string): string | null {
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const name = /(?:^|;)\s*filename="([\w.-]+\.(?:mp4|mov|webm|m4v))"/i.exec(disposition)?.[1]
+  if (name) return name
+  // CORS may hide the attachment header while still exposing Content-Type.
+  const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+  const extension = type && VIDEO_EXTENSIONS[type]
+  return extension ? `${proposedName.replace(/\.[^.]+$/, '')}.${extension}` : null
 }
 
 /** Fetch a small file with byte progress and hand it to the browser as a saved file. */
@@ -121,6 +140,11 @@ export async function downloadToMemory(
     void response.body?.cancel().catch(() => {})
     throw new TransferUnavailable('Too large to hold in memory')
   }
+  const savedName = attachmentName(response, filename)
+  if (savedName == null) {
+    void response.body?.cancel().catch(() => {})
+    throw new TransferUnavailable('Attachment filename and video type are unavailable')
+  }
   const chunks: Uint8Array[] = []
   let buffered = 0
   await pump(response, signal, onProgress, chunk => {
@@ -130,7 +154,8 @@ export async function downloadToMemory(
   })
   if (savedBytes + buffered > MAX_SAVED_BYTES) throw new TransferUnavailable('Download memory limit reached')
   const type = response.headers.get('content-type') || 'application/octet-stream'
-  saveBlob(new Blob(chunks as BlobPart[], { type }), filename)
+  signal.throwIfAborted()
+  saveBlob(new Blob(chunks as BlobPart[], { type }), savedName)
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -156,10 +181,15 @@ function saveBlob(blob: Blob, filename: string) {
   }
 }
 
+type DownloadFileHandle = {
+  getFile: () => Promise<File>
+  isSameEntry: (other: DownloadFileHandle) => Promise<boolean>
+  createWritable: () => Promise<{ write: (data: Uint8Array) => Promise<void>; close: () => Promise<void>; abort: () => Promise<void> }>
+}
+
 type DirectoryHandle = {
-  getFileHandle: (name: string, options: { create: boolean }) => Promise<{
-    createWritable: () => Promise<{ write: (data: Uint8Array) => Promise<void>; close: () => Promise<void>; abort: () => Promise<void> }>
-  }>
+  getFileHandle: (name: string, options: { create: boolean }) => Promise<DownloadFileHandle>
+  removeEntry: (name: string) => Promise<void>
 }
 
 /** Chromium can stream large files straight to a folder the user picks. */
@@ -189,10 +219,22 @@ async function newFolderFile(folder: DirectoryHandle, filename: string, signal: 
     } catch (error) {
       if (error instanceof DOMException && error.name === 'TypeMismatchError') continue
       if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error
-      return folder.getFileHandle(name, { create: true })
+      signal.throwIfAborted()
+      return { name, handle: await folder.getFileHandle(name, { create: true }) }
     }
   }
   throw new Error('No available filename')
+}
+
+async function removeEmptyDownload(folder: DirectoryHandle, created: Awaited<ReturnType<typeof newFolderFile>>) {
+  try {
+    const current = await folder.getFileHandle(created.name, { create: false })
+    if (await created.handle.isSameEntry(current) && (await current.getFile()).size === 0) {
+      await folder.removeEntry(created.name)
+    }
+  } catch {
+    // Cleanup is best effort if folder permission was revoked or the file moved.
+  }
 }
 
 export async function downloadToFolder(
@@ -203,21 +245,25 @@ export async function downloadToFolder(
   onProgress: (progress: TransferProgress, chunkBytes: number) => void,
 ): Promise<void> {
   const response = await openTransfer(url, signal)
+  let created: Awaited<ReturnType<typeof newFolderFile>> | undefined
   let writable
   try {
-    const handle = await newFolderFile(folder, filename, signal)
+    created = await newFolderFile(folder, filename, signal)
     signal.throwIfAborted()
-    writable = await handle.createWritable()
+    writable = await created.handle.createWritable()
   } catch (error) {
     void response.body?.cancel().catch(() => {})
+    if (created) await removeEmptyDownload(folder, created)
     if (signal.aborted) throw error
     throw new TransferUnavailable('Unable to open the destination file')
   }
   try {
     await pump(response, signal, onProgress, chunk => writable.write(chunk))
+    signal.throwIfAborted()
     await writable.close()
   } catch (error) {
     await writable.abort().catch(() => {})
+    await removeEmptyDownload(folder, created)
     throw error
   }
 }

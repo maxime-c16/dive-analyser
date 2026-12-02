@@ -80,6 +80,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
       let fileBytes = 0
       try {
         await downloadToFolder(folder, url, file.filename, signal, (_state, chunk) => {
+          if (signal.aborted) return
           fileBytes += chunk
           written += chunk
           if (chunk) meter.add(chunk)

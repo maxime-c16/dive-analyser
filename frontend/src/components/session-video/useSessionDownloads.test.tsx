@@ -87,3 +87,22 @@ it('keeps already written bytes in the progress total when resuming', async () =
     vi.useRealTimers()
   }
 })
+
+it('ignores a progress callback that arrives after the batch is stopped', async () => {
+  let lateProgress!: () => void
+  let finish!: () => void
+  vi.mocked(downloadToFolder).mockImplementationOnce((_folder, _url, _name, _signal, progress) => {
+    lateProgress = () => progress({ received: 500, total: 1000 }, 500)
+    return new Promise<void>(resolve => { finish = resolve })
+  })
+  const { result } = renderHook(() => useSessionDownloads('/page', [video], null, 1, 1000))
+  const onError = vi.fn()
+  let request!: Promise<void>
+  await act(async () => { request = result.current.start(undefined, onError) })
+  act(() => result.current.stop())
+  expect(result.current.download).toBeNull()
+  act(lateProgress)
+  expect(result.current.download).toBeNull()
+  await act(async () => { finish(); await request })
+  expect(onError).not.toHaveBeenCalled()
+})

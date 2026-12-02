@@ -212,7 +212,7 @@ async def download_clip(
     user=Depends(get_current_user),
 ):
     b2_enabled = bool(get_settings().b2_playback_canary_enabled)
-    plan = await asyncio.to_thread(_resolve_download_plan, db, user, dive_id, quality, b2_enabled)
+    plan = await run_to_completion(asyncio.to_thread(_resolve_download_plan, db, user, dive_id, quality, b2_enabled))
     video_uuid = plan['video_uuid']
     dive_meta = plan['dive_meta']
     is_browser_original = plan['is_browser_original']
@@ -231,9 +231,9 @@ async def download_clip(
         try:
             if for_share:
                 async def _recheck_after_open():
-                    await asyncio.to_thread(
+                    await run_to_completion(asyncio.to_thread(
                         _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled
-                    )
+                    ))
                 return await _share_file(
                     bucket, object_key, filename,
                     on_opened=_recheck_after_open,
@@ -241,9 +241,9 @@ async def download_clip(
                 )
             if not b2_presign.head_is_cached(bucket, object_key):
                 await run_to_completion(asyncio.to_thread(b2_presign.head_object, bucket=bucket, object_key=object_key))
-                await asyncio.to_thread(
+                await run_to_completion(asyncio.to_thread(
                     _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled
-                )
+                ))
             signed = b2_presign.presign_get(
                 bucket=bucket, object_key=object_key,
                 ttl_seconds=b2_presign.MAX_TTL_SECONDS,
@@ -257,10 +257,10 @@ async def download_clip(
         except b2_presign.PresignUnavailable:
             provider_failed = True
     if source is None:
-        source = await asyncio.to_thread(
+        source = await run_to_completion(asyncio.to_thread(
             _resolve_legacy_fallback, db, video_uuid, is_browser_original,
             (request, dive_id) if provider_failed else None,
-        )
+        ))
     if not source:
         raise HTTPException(503 if provider_failed else 404, 'Video unavailable')
     path, content_type = source
