@@ -11,6 +11,7 @@ from app.database import get_db
 from app.services.workspace_access import require_workspace_user
 from app.services.write_guard import effective_diver_scope
 from app.services.dive_analysis_cache import ANALYTICS_VERSION, analysis_cache_key, get_cached_analysis, set_cached_analysis
+from app.services.dataset_cache import library_sharing_revision
 from app.services.dive_analysis_service import DiveAnalysisService, build_insights, canonical_dive_code, is_analytics_dive, phase_analysis, summarize, trend
 
 router = APIRouter(prefix="/dive-analysis", tags=["dive-analysis"], dependencies=[Depends(require_workspace_user)])
@@ -77,7 +78,10 @@ def _build_analysis(db: Session, dive_code: str, filters: dict, *, include_attem
     code = _validate_code(dive_code)
     service = DiveAnalysisService(db)
     weighting, threshold = filters["weighting"], filters["success_threshold"]
-    key = analysis_cache_key(code, filters, weighting)
+    # The cached core depends on club visibility, which changes on library
+    # sharing toggles without any dives row changing: key on the exact
+    # opted-out set so both workers (shared DB state) bust it immediately.
+    key = analysis_cache_key(code, filters, weighting, sharing_revision=library_sharing_revision(db))
     core = get_cached_analysis(db, key)
     cache_hit = core is not None
     query_started = perf_counter()

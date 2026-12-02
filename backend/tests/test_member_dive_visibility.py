@@ -435,6 +435,32 @@ def test_account_sharing_revokes_club_access_and_preserves_dive_choices(workspac
     assert viewer.get(f'/api/v1/dives/{private_id}').status_code == 404
 
 
+def test_library_opt_out_busts_cached_community_analytics(workspace, monkeypatch):
+    """Sharing toggles change no dives row, so the dives-table revision alone
+    never busts cached community aggregates: opting out must still hide the
+    owner's dives from /analytics/overall immediately (no 60 s stale window).
+    """
+    from app.config import get_settings
+    from app.services import dataset_cache
+
+    monkeypatch.setattr(get_settings(), "analytics_cache_ttl_seconds", 60)
+    dataset_cache.reset_cache()
+    try:
+        _, login, _, _, _ = workspace
+        viewer = login('viewer')
+        path = '/api/v1/analytics/overall?diver_scope=all'
+        assert viewer.get(path).json()['total_dives'] == 2
+        assert viewer.get(path).json()['total_dives'] == 2  # served from cache
+        assert login('alice').put('/api/v1/users/me/library-sharing', json={'enabled': False}).status_code == 200
+        viewer = login('viewer')
+        assert viewer.get(path).json()['total_dives'] == 1
+        assert login('alice').put('/api/v1/users/me/library-sharing', json={'enabled': True}).status_code == 200
+        viewer = login('viewer')
+        assert viewer.get(path).json()['total_dives'] == 2
+    finally:
+        dataset_cache.reset_cache()
+
+
 def test_any_joint_owner_can_hide_a_library_from_other_members(workspace):
     db, login, dives, users, _ = workspace
     dive_id = dives['alice-public']

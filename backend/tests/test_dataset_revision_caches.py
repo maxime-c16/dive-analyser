@@ -159,3 +159,41 @@ def test_sessions_page_loads_dives_once(api_client_with_ttl, test_db):
     first = response.json()[0]
     assert first["total_dives"] >= 1
     assert "avg_performance" in first
+
+
+def test_library_sharing_toggle_busts_revision_cache_without_dive_changes(api_client_with_ttl, test_db):
+    """Sharing toggles change no dives row, so the key must move anyway.
+
+    Cookie-auth analytics happens to bust today because the member scoping
+    narrows the dives-table revision query itself — but unscoped contexts
+    (machine-key flows, admin ``unscoped_reads``) and the DB-persisted dive
+    analysis cache have no such scope. The sharing stamp in the key covers
+    every context uniformly. Fails if the stamp is dropped from the key.
+    """
+    from app.models.user_auth import AppUser
+    from app.services.dataset_cache import library_sharing_revision, revision_cached
+
+    seed_history(test_db, 2)
+    owner = AppUser(email="sharer@example.test", display_name="sharer", library_sharing_enabled=True)
+    test_db.add(owner)
+    test_db.commit()
+
+    calls = []
+    def compute():
+        calls.append(1)
+        return len(calls)
+
+    key = dataset_cache.cache_key("sharing-probe")
+    assert revision_cached(key, compute, db=test_db, ttl_seconds=60) == 1
+    assert revision_cached(key, compute, db=test_db, ttl_seconds=60) == 1
+    assert len(calls) == 1
+
+    before = library_sharing_revision(test_db)
+    owner.library_sharing_enabled = False
+    test_db.add(owner)
+    test_db.commit()
+    after = library_sharing_revision(test_db)
+    assert before != after
+
+    assert revision_cached(key, compute, db=test_db, ttl_seconds=60) == 2
+    assert len(calls) == 2

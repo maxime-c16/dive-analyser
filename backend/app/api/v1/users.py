@@ -283,7 +283,9 @@ class LibrarySharingUpdate(BaseModel):
 def update_library_sharing(body: LibrarySharingUpdate, request: Request,
                            user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
     _profile_write(request)
-    db.execute(update(AppUser).where(AppUser.id == user.id).values(library_sharing_enabled=body.enabled))
+    # Bulk update bypasses the ORM onupdate hook: bump updated_at explicitly
+    # so library_sharing_revision() (and every cache keyed on it) moves.
+    db.execute(update(AppUser).where(AppUser.id == user.id).values(library_sharing_enabled=body.enabled, updated_at=datetime.utcnow()))
     db.commit()
     return {"enabled": body.enabled}
 

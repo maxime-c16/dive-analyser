@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
 from app.models.diver import Diver
+from app.models.user_auth import AppUser
 
 _CACHE_MAX_ENTRIES = 256
 _store: OrderedDict = OrderedDict()
@@ -55,6 +56,25 @@ def diver_dataset_revision(db: Session) -> tuple[int, int | None, Any]:
     return (int(row[0]), row[1], row[2])
 
 
+def library_sharing_revision(db: Session) -> tuple[tuple[int, ...], Any]:
+    """Exact stamp over opted-out libraries.
+
+    Club visibility (and every aggregate built on it) changes when an owner
+    toggles library sharing, without any dives row changing — so the
+    dives-table revision alone never busts those caches. The stamp names the
+    exact opted-out owner set plus its newest write, so distinct sharing
+    configurations can never share a key. The toggle path bumps
+    ``AppUser.updated_at`` explicitly because its bulk update bypasses the
+    ORM ``onupdate`` hook.
+    """
+    rows = db.execute(
+        select(AppUser.id, AppUser.updated_at)
+        .where(AppUser.library_sharing_enabled.is_(False))
+        .order_by(AppUser.id)
+    ).all()
+    return (tuple(row[0] for row in rows), max((row[1] for row in rows), default=None))
+
+
 def revision_cached(
     key: tuple,
     compute: Callable[[], Any],
@@ -68,9 +88,10 @@ def revision_cached(
     restart computes again, which is always safe.
     """
     revision = dive_dataset_revision(db)
+    sharing = library_sharing_revision(db)
     context = db.info.get("member_access")
     audience = (context["user_id"], context["diver_ids"], context.get("is_admin", False)) if context else None
-    cache_key = (key, revision, audience)
+    cache_key = (key, revision, sharing, audience)
     now_monotonic = _monotonic()
     with _lock:
         cached = _store.get(cache_key)
