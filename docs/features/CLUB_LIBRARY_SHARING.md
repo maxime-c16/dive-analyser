@@ -16,7 +16,8 @@ automatic reviews separately. Pending third-party deposits remain private.
 
 ## Rollout
 
-1. Apply `backend/migrations/add_automatic_reviews.sql` if needed,
+1. Apply `backend/migrations/add_automatic_reviews.sql` (required: browser
+   upload and triage publication write `review_exclusions`),
    `backend/migrations/add_library_sharing.sql` and
    `backend/migrations/add_media_cache_playback_lookup.sql` and
    `backend/migrations/triage_public_default.sql` before shipping
