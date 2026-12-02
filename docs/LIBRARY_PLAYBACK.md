@@ -85,12 +85,12 @@ restarts on the empty pool. Only motion near the tracked diver is stamped, so
 bystanders stay out. A moving camera, a clip without a detectable fall, or a
 sequence shot that cannot fit the byte cap (busy water) falls back to 8 stills sampled evenly from start to end, 500 ms each (session videos
 use the same constants). Tiles are at most 80 KB (width steps down
-360 → 240 px to fit). Rendering costs 10–17 s per tile on deb-serv (two
+360 → 240 px to fit, then 216/192 px for busy portrait clips). Rendering costs 10–17 s per tile on deb-serv (two
 streamed decodes; memory holds blob coordinates, 24 background samples and
 the picked poses, never the clip). The per-minute media tick
 (`scripts/media_migration.py tick`) builds up to 4 tiles within a 40 s budget
-for local proxies still missing a `chrono-strobe-v1` tile, one per asset (720p
-preferred), and drops the asset's older tile so orphan cleanup reclaims it.
+for local sources still missing a `chrono-strobe-v1` tile, one per asset (720p
+preferred, then 360p, then an original of at most 64 MB when the asset has no proxy), and drops the asset's older tile so orphan cleanup reclaims it.
 Each tick inspects at most two 512-id windows: the newest ids (new uploads
 tile within a minute) and one window rotating with the clock, which covers
 every id once per `ceil(max_id / 512)` minutes. Proxy generations that cannot
