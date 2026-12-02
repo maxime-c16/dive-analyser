@@ -51,7 +51,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import case, select, text, union_all
+from sqlalchemy import select, text, union_all
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -200,66 +200,80 @@ def _batched_prod_locations(db: Session, shas: list[str], bucket: str, environme
     return out
 
 
+def _cache_top1_probe(asset_id: int, rendition: str):
+    """Newest ready playable generation for one (asset, rendition).
+
+    Equality on the leading ``ix_media_cache_playback_lookup`` columns with
+    ``ORDER BY created_at DESC, id DESC LIMIT 1`` resolves as a bounded index
+    scan (backward) that stops at the first match — per-UUID work does not
+    grow with refresh history. The caller tries renditions in the legacy
+    resolver's preference order, so the bulk path picks exactly what the
+    single-item path would pick.
+    """
+    return (
+        select(MediaCacheEntry.id)
+        .where(
+            MediaCacheEntry.photos_asset_id == asset_id,
+            MediaCacheEntry.rendition == rendition,
+            MediaCacheEntry.status == "ready",
+            MediaCacheEntry.storage_path.is_not(None),
+            MediaCacheEntry.storage_path != "",
+        )
+        .order_by(MediaCacheEntry.created_at.desc(), MediaCacheEntry.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
 def _batched_legacy_availability(db: Session, allowed: list, dives_by_uuid: dict) -> dict:
     """Same contract as resolve_legacy_media_source, without per-revision queries.
 
-    Each UUID rides one correlated top-one scalar probe per statement (50 per
-    statement, well under SQLite/PG parameter limits), so per-UUID work stops
-    at the newest qualifying generation instead of ranking that UUID's whole
-    refresh history. Ordering matches the single-item resolver exactly
-    (rendition preference, then newest first), so the per-revision and bulk
-    lookups cannot disagree. Legacy file candidates reuse the already-loaded
-    dives (no Dive re-query). Filesystem existence checks stay per revision:
-    they are local IO, not SQL. Scalar probes keep both dialects portable.
+    Each UUID rides one correlated top-one scalar probe per statement (at most
+    50 UUIDs per statement, well under SQLite/PG parameter limits), so
+    per-UUID work stops at the newest qualifying generation instead of
+    ranking that UUID's whole refresh history. Renditions are probed lazily in
+    the single-item resolver's preference order (original, then proxy_720p,
+    then proxy_360p), so the per-revision and bulk lookups cannot disagree.
+    Legacy file candidates reuse the already-loaded dives (no Dive re-query).
+    Filesystem existence checks stay per revision: they are local IO, not SQL.
+    Scalar probes keep both dialects portable.
     """
     import os
 
     uuids = list(dict.fromkeys(r.video_uuid for r in allowed if r.video_uuid))
-    # Same ordering as legacy_media.resolve_legacy_media_source: original >
-    # proxy_720p > proxy_360p, newest generation wins ties.
-    preference = case(
-        (MediaCacheEntry.rendition == "original", 0),
-        (MediaCacheEntry.rendition == "proxy_720p", 1),
-        (MediaCacheEntry.rendition == "proxy_360p", 2),
-        else_=99,
-    )
     entry_ids: dict[str, int] = {}
     for chunk in _canary_chunks(uuids, _CANARY_SQL_BATCH):
         if not chunk:
             continue
-        probes = [
-            select(MediaCacheEntry.id)
-            .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
-            .where(
-                PhotosAsset.video_uuid == uuid,
-                MediaCacheEntry.status == "ready",
-                MediaCacheEntry.rendition.notin_(["poster", "animated"]),
-                MediaCacheEntry.storage_path.is_not(None),
-                MediaCacheEntry.storage_path != "",
-            )
-            .order_by(
-                preference,
-                MediaCacheEntry.created_at.desc(),
-                MediaCacheEntry.id.desc(),
-            )
-            .limit(1)
-            .scalar_subquery()
-            .label(f"u{index}")
-            for index, uuid in enumerate(chunk)
-        ]
-        for uuid, entry_id in zip(chunk, db.execute(select(*probes)).one()):
-            if entry_id is not None:
-                entry_ids[uuid] = entry_id
+        asset_by_uuid = {
+            video_uuid: asset_id
+            for asset_id, video_uuid in db.execute(
+                select(PhotosAsset.id, PhotosAsset.video_uuid).where(
+                    PhotosAsset.video_uuid.in_(chunk)
+                )
+            ).all()
+        }
+        remaining = {uuid: asset_by_uuid[uuid] for uuid in chunk if uuid in asset_by_uuid}
+        for rendition in ("original", "proxy_720p", "proxy_360p"):
+            if not remaining:
+                break
+            wanted = list(remaining.items())
+            probes = [
+                _cache_top1_probe(asset_id, rendition).label(f"u{index}")
+                for index, (_uuid, asset_id) in enumerate(wanted)
+            ]
+            for (uuid, _asset_id), entry_id in zip(wanted, db.execute(select(*probes)).one()):
+                if entry_id is not None:
+                    entry_ids[uuid] = entry_id
+                    del remaining[uuid]
     entries_by_uuid: dict[str, object] = {}
     if entry_ids:
-        wanted = set(entry_ids.values())
-        by_id = {}
-        for entry in (
-            db.query(MediaCacheEntry)
-            .filter(MediaCacheEntry.id.in_(list(wanted)))
+        by_id = {
+            entry.id: entry
+            for entry in db.query(MediaCacheEntry)
+            .filter(MediaCacheEntry.id.in_(list(set(entry_ids.values()))))
             .all()
-        ):
-            by_id[entry.id] = entry
+        }
         for uuid, entry_id in entry_ids.items():
             if entry_id in by_id:
                 entries_by_uuid[uuid] = by_id[entry_id]

@@ -15,10 +15,12 @@ automatic reviews separately. Pending third-party deposits remain private.
 
 ## Rollout
 
-1. Apply `backend/migrations/add_automatic_reviews.sql` if needed and
-   `backend/migrations/add_library_sharing.sql` before shipping the backend.
-   Ship the backend and frontend. Record the UTC cutoff before the new upload
-   default goes live so the backfill cannot pick up new private choices.
+1. Apply `backend/migrations/add_automatic_reviews.sql` if needed,
+   `backend/migrations/add_library_sharing.sql` and
+   `backend/migrations/add_media_cache_playback_lookup.sql` before shipping
+   the backend. Ship the backend and frontend. Record the UTC cutoff before
+   the new upload default goes live so the backfill cannot pick up new
+   private choices.
 2. Announce the audience, switch date, and Account → Privacy setting before
    publishing historical dives. Club members can play and download shared
    clips through the existing library controls. Give members time to opt out.

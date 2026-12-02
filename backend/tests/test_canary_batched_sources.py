@@ -110,8 +110,9 @@ def test_batched_legacy_availability_matches_single_item_resolver(canary_workspa
     }
     assert batched == expected
 
-    # Bounded statements for the whole batch, and no window ranking over
-    # refresh history: each probe stops at its top-one candidate.
-    assert len(statements) <= 4, statements
+    # Bounded statements for the whole batch, and no ranking or sorting of
+    # refresh history: each UUID rides an index-backed top-one probe.
+    assert len(statements) <= 6, statements
     assert not any("OVER (" in statement.upper() for statement in statements)
+    assert not any(" CASE " in f" {statement.upper()} " for statement in statements)
     assert any("LIMIT" in statement.upper() for statement in statements)

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -59,6 +60,15 @@ class MediaCacheEntry(Base):
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index(
+            "ix_media_cache_playback_lookup",
+            "photos_asset_id", "rendition", "created_at", "id",
+            postgresql_where=text("status = 'ready' AND storage_path <> ''"),
+            sqlite_where=text("status = 'ready' AND storage_path <> ''"),
+        ),
+    )
 
     asset = relationship("PhotosAsset")
 
