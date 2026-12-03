@@ -3260,6 +3260,30 @@ def test_detection_fail_still_notifies_owner_if_sibling_completed_with_pending_c
     assert (meta["outcome"], meta["count"]) == ("ready", 1)
 
 
+def test_unrecognized_camera_view_can_be_retried_after_a_detector_update(clip_env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "session_detection_enabled", True)
+    worker = TestClient(app)
+    headers = {"X-API-Key": WORKER_KEY}
+    worker_url = "/api/v1/media/session-detection"
+    alice = clip_env["as_user"]("alice")
+    video_id = clip_env["video_id"]
+
+    assert alice.post(f"/api/v1/session-videos/{video_id}/detection", headers=ORIGIN).status_code == 202
+    job = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    worker.post(
+        f"{worker_url}/{video_id}/fail",
+        headers=headers,
+        json={"agent_id": "mac-media-01", "lease_token": job["lease_token"], "unsupported": True},
+    )
+    assert alice.get(f"/api/v1/session-videos/{video_id}/detection").json()["status"] == "unsupported"
+
+    retried = alice.post(f"/api/v1/session-videos/{video_id}/detection", headers=ORIGIN)
+    assert retried.status_code == 202
+    assert retried.json()["status"] == "queued"
+    again = worker.post(f"{worker_url}/lease", headers=headers, json={"agent_id": "mac-media-01"}).json()["job"]
+    assert again is not None and again["video_id"] == video_id
+
+
 def test_triage_modifiers_persist_publish_and_edit_published_dive(clip_env):
     from app.models.dive_modifier import DiveModifier
 

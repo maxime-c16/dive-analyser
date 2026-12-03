@@ -27,3 +27,13 @@ it('shows a queued scan as waiting even if an older server returns a scan estima
   expect(screen.getByText(/Waiting for the scanner/)).toBeInTheDocument()
   expect(screen.queryByText(/30 sec left/)).not.toBeInTheDocument()
 })
+
+it('offers a retry when the camera view was not recognized', () => {
+  render(
+    <MemoryRouter>
+      <SessionDetectionControl videoId={4} sessionId={2} initial={{ status: 'unsupported', count: null }} />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('status')).toHaveTextContent(/Camera view not recognized/)
+  expect(screen.getByRole('button', { name: 'Try detection again' })).toBeInTheDocument()
+})
