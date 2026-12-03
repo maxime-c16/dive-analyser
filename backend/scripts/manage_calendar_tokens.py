@@ -4,7 +4,7 @@
 Run inside the backend container (or any host with DATABASE_URL):
 
     python scripts/manage_calendar_tokens.py create --email user@example.com --name "t3-mcp" --scope calendar:write --token-file /tmp/calendar.token
-    python scripts/manage_calendar_tokens.py list [--email user@example.com] [--include-revoked]
+    python scripts/manage_calendar_tokens.py list [--email user@example.com] [--include-revoked] [--after-id ID] [--limit N]
     python scripts/manage_calendar_tokens.py revoke --id 1
     python scripts/manage_calendar_tokens.py revoke --prefix dcal_abcdef1
     python scripts/manage_calendar_tokens.py revoke --email user@example.com --all
@@ -112,13 +112,19 @@ def cmd_create(db, args) -> dict:
 def cmd_list(db, args) -> dict:
     if not calendar_tokens.tokens_schema_ready(db):
         raise SystemExit("calendar_api_tokens table is not installed")
+    if args.limit < 1 or args.limit > 200 or args.after_id < 0:
+        raise SystemExit("--limit must be 1..200 and --after-id must be >= 0")
     query = db.query(CalendarApiToken, AppUser).join(AppUser, AppUser.id == CalendarApiToken.user_id)
     if args.email:
         user = _find_user(db, args.email)
         query = query.filter(CalendarApiToken.user_id == user.id)
     if not args.include_revoked:
         query = query.filter(CalendarApiToken.revoked_at.is_(None))
-    rows = query.order_by(CalendarApiToken.id).limit(200).all()
+    if args.after_id:
+        query = query.filter(CalendarApiToken.id > args.after_id)
+    rows = query.order_by(CalendarApiToken.id).limit(args.limit + 1).all()
+    more = len(rows) > args.limit
+    page = rows[: args.limit]
     return {
         "items": [
             {
@@ -133,8 +139,9 @@ def cmd_list(db, args) -> dict:
                 "last_used_at": _iso(t.last_used_at),
                 "revoked_at": _iso(t.revoked_at),
             }
-            for t, u in rows
-        ]
+            for t, u in page
+        ],
+        "next_after_id": page[-1][0].id if more else None,
     }
 
 
@@ -184,6 +191,8 @@ def build_parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("list")
     ls.add_argument("--email", default=None)
     ls.add_argument("--include-revoked", action="store_true")
+    ls.add_argument("--after-id", type=int, default=0)
+    ls.add_argument("--limit", type=int, default=200)
     rv = sub.add_parser("revoke")
     rv.add_argument("--id", type=int, default=None)
     rv.add_argument("--prefix", default=None)

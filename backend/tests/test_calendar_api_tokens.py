@@ -406,11 +406,36 @@ def test_manage_calendar_tokens_cli_create_list_revoke(cal, tmp_path):
     with pytest.raises(SystemExit):
         token_cli.cmd_create(db, args)
 
-    # List never includes raw token or hash.
+    # List never includes raw token or hash and paginates explicitly via --after-id/--limit.
     listed = token_cli.cmd_list(db, parser.parse_args(["list", "--email", u["manager"].email]))
-    assert len(listed["items"]) == 1
+    assert len(listed["items"]) == 1 and listed["next_after_id"] is None
     assert raw not in json.dumps(listed)
     assert tokens.hash_token(raw) not in json.dumps(listed)
+
+    extra_a = token_cli.cmd_create(
+        db,
+        parser.parse_args(["create", "--email", u["manager"].email, "--name", "extra-a", "--stdout"]),
+    )
+    extra_b = token_cli.cmd_create(
+        db,
+        parser.parse_args(["create", "--email", u["manager"].email, "--name", "extra-b", "--stdout"]),
+    )
+    page1 = token_cli.cmd_list(
+        db,
+        parser.parse_args(["list", "--email", u["manager"].email, "--limit", "2"]),
+    )
+    assert len(page1["items"]) == 2 and page1["next_after_id"] == page1["items"][-1]["id"]
+    page2 = token_cli.cmd_list(
+        db,
+        parser.parse_args([
+            "list",
+            "--email", u["manager"].email,
+            "--limit", "2",
+            "--after-id", str(page1["next_after_id"]),
+        ]),
+    )
+    assert len(page2["items"]) == 1 and page2["next_after_id"] is None
+    assert {i["id"] for i in page1["items"] + page2["items"]} == {created["id"], extra_a["id"], extra_b["id"]}
 
     # Revoke by prefix.
     revoked = token_cli.cmd_revoke(db, parser.parse_args(["revoke", "--prefix", created["prefix"]]))
