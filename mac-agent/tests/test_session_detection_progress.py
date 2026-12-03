@@ -70,7 +70,10 @@ def test_proposals_reports_chunk_progress(monkeypatch):
     pytest.importorskip("scipy")
     from src.dive_detector import crossing
 
-    monkeypatch.setattr(crossing, "crossing_strength", lambda command, lanes, **kw: np.zeros((len(lanes), 10**6)))
+    monkeypatch.setattr(
+        crossing, "crossing_strength",
+        lambda command, lanes, **kw: (np.zeros((len(lanes), 10**6)), np.empty(0)),
+    )
     seen = []
     crossing.proposals(
         "ffmpeg", "v.mov", [[0, 1, 0, 1]], None, 0, 3 * crossing.CHUNK_SECONDS, 0.5,

@@ -15,23 +15,35 @@ from scipy.signal import find_peaks
 
 from .camera_match import SIZE, UnknownCamera, match_recording
 from .forest import probabilities
+from .occlusion import SAMPLE_STEP, event_score, is_obstructed
 
 FPS = 15
 CHUNK_SECONDS = 300
 CAMERAS = Path(__file__).with_name("crossing_cameras.json")
 VISUAL_THRESHOLDS = {"snmt-oct04": 10.0, "f0s003-visual": 9.0}
-NOVEMBER_VISUAL_THRESHOLDS = {"snmt-nov25": 10.0, "insep-platform-nov10": 9.0}
+NOVEMBER_VISUAL_THRESHOLDS = {
+    "snmt-nov25": 10.0,
+    "insep-platform-nov10": 9.0,
+    "snmt-nov14": 10.0,
+    "insep-water-level": 10.0,
+}
 
 
-def video_signal(command, lanes, *, stable_camera=False, alignment=None):
+def video_signal(command, lanes, *, stable_camera=False, alignment=None, occlusion=None):
     rows = [[] for _ in lanes]
     moving = []
     previous = None
+    coverage = []
     with subprocess.Popen(command, stdout=subprocess.PIPE) as decoder:
         while frame_bytes := decoder.stdout.read(SIZE * SIZE):
-            frame = np.frombuffer(frame_bytes, np.uint8).reshape(SIZE, SIZE)
+            source = np.frombuffer(frame_bytes, np.uint8).reshape(SIZE, SIZE)
+            frame = source
             if alignment is not None:
                 frame = cv2.warpPerspective(frame, alignment, (SIZE, SIZE))
+            if occlusion is not None:
+                # Sample the small background model at 5 Hz in the same decode.
+                score = occlusion.score(frame, source) if len(coverage) % SAMPLE_STEP == 0 else coverage[-1]
+                coverage.append(score)
             motion = cv2.absdiff(frame, previous if previous is not None else frame)
             previous = frame
             if stable_camera:
@@ -68,7 +80,7 @@ def video_signal(command, lanes, *, stable_camera=False, alignment=None):
         for lag in range(1, 9):
             np.maximum(earlier[lag:], upper[:-lag], out=earlier[lag:])
         signals.append(np.sqrt(np.max(earlier * motion[:, 1], axis=1)))
-    return np.asarray(signals)
+    return np.asarray(signals), np.asarray(coverage, dtype=np.float32)
 
 
 def audio_features(command):
@@ -106,7 +118,7 @@ def decode_command(ffmpeg, video, start, duration):
     return command
 
 
-def crossing_strength(command, lanes, *, stable_camera, alignment, profiles):
+def crossing_strength(command, lanes, *, stable_camera, alignment, profiles, occlusion):
     for index, (input_options, filters) in enumerate(profiles):
         try:
             return video_signal(
@@ -116,6 +128,7 @@ def crossing_strength(command, lanes, *, stable_camera, alignment, profiles):
                 lanes,
                 stable_camera=stable_camera,
                 alignment=alignment,
+                occlusion=occlusion,
             )
         except (RuntimeError, ValueError):
             if index + 1 == len(profiles):
@@ -165,11 +178,14 @@ def proposals(
     stable_camera=False,
     alignment=None,
     on_progress=None,
+    occlusion=None,
+    on_occlusion=None,
 ):
     # Decode a context margin on both sides. Suppress competing peaks once on the
     # combined timeline so a dive at a chunk boundary can generate just one clip.
     scores = []
     rescue_scores = []
+    coverage = []
     first = round(start * FPS)
     last = round(end * FPS)
     for i in range(first, last, CHUNK_SECONDS * FPS):
@@ -177,8 +193,9 @@ def proposals(
         a, b = max(first, i - 3 * FPS), min(last, j + 3 * FPS)
         command = decode_command(ffmpeg, video, a / FPS, (b - a) / FPS)
         scan_lanes = lanes if rescue is None else [*lanes, rescue]
-        signals = crossing_strength(
-            command, scan_lanes, stable_camera=stable_camera, alignment=alignment, profiles=profiles
+        signals, visibility = crossing_strength(
+            command, scan_lanes, stable_camera=stable_camera, alignment=alignment, profiles=profiles,
+            occlusion=occlusion,
         )
         gate = signals[: len(lanes)].max(axis=0)
         interior = slice(i - a, j - a)
@@ -189,6 +206,8 @@ def proposals(
             scores.append(
                 x[interior] if model is None else probabilities(model, x[interior])
             )
+            if occlusion is not None:
+                coverage.append(visibility[interior][: len(x[interior])])
             if rescue is not None:
                 rescue_scores.append(signals[-1, interior][: len(x[interior])])
         if on_progress is not None:
@@ -209,4 +228,15 @@ def proposals(
             left = bisect_right(times, t - 1)
             if left == len(times) or times[left] >= t + 1:
                 rows.append((t, threshold))
-    return sorted((t, score) for t, score in rows if start <= t < end)
+    rows = sorted((t, score) for t, score in rows if start <= t < end)
+    if occlusion is None:
+        return rows
+    visibility = np.concatenate(coverage)
+    visible_rows = []
+    for t, score in rows:
+        evidence = event_score(visibility, round(t * FPS) - first)
+        if on_occlusion is not None:
+            on_occlusion(t, score, *evidence)
+        if not is_obstructed(*evidence):
+            visible_rows.append((t, score))
+    return visible_rows

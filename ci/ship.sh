@@ -457,6 +457,9 @@ if [ -d "$STAGE/mac-agent/detector-assets" ]; then
     (cd "$STAGE/mac-agent/detector-assets" && shasum -a 256 -c ../src/dive_detector/assets.sha256) \
         || { echo "✗ detector bundle checksum mismatch — nothing changed"; exit 3; }
     echo "  detector bundle verified"
+elif [ -d "$CODE/detector-assets" ] && [ -f "$STAGE/mac-agent/src/dive_detector/assets.sha256" ]; then
+    (cd "$CODE/detector-assets" && shasum -a 256 -c "$STAGE/mac-agent/src/dive_detector/assets.sha256") \
+        || { echo "✗ installed detector bundle is incompatible — set DIVE_DETECTOR_ASSETS to the matching bundle"; exit 3; }
 fi
 
 echo "  ${prev:0:7} -> ${sha:0:7}"

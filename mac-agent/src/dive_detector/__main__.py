@@ -10,8 +10,9 @@ import sys
 import cv2
 import numpy as np
 
-from .camera_match import UnknownCamera, match_recording
+from .camera_match import UnknownCamera, camera_spans, match_recording
 from .crossing import FPS, NOVEMBER_VISUAL_THRESHOLDS, VISUAL_THRESHOLDS, proposals
+from .occlusion import Occlusion
 
 VISUAL = VISUAL_THRESHOLDS | NOVEMBER_VISUAL_THRESHOLDS
 
@@ -64,30 +65,64 @@ def scan(args, on_progress=None):
 
     cv2.setNumThreads(1)
     geometry = json.loads(Path(__file__).with_name("crossing_cameras.json").read_text())
-    camera, alignment = match_recording(
-        args.ffmpeg, args.video, 0, end, geometry, args.assets / "camera_references.npz"
+    source = (args.ffmpeg, args.video, 0, end, geometry, args.assets / "camera_references.npz")
+    spans = (
+        [(0, end, match_recording(*source), None)]
+        if args.global_camera else camera_spans(*source, backgrounds=True)
     )
+    profiles = decoder_profiles(stream, mac=sys.platform == "darwin", use_fast=not args.standard_decode)
     model = None
-    if camera not in VISUAL:
+    if any(view is not None and view[0] not in VISUAL for _, _, view, _ in spans):
         with np.load(args.assets / "crossing_model.npz", allow_pickle=False) as weights:
             model = [weights[key] for key in weights.files]
-    rows = proposals(
-        args.ffmpeg,
-        args.video,
-        geometry[camera],
-        model,
-        0,
-        end,
-        VISUAL.get(camera, 0.35),
-        [136, 192, 153, 176] if camera == "insep-sep29" else None,
-        profiles=decoder_profiles(stream, mac=sys.platform == "darwin", use_fast=not args.standard_decode),
-        spacing=math.ceil(min(1.4 if camera in NOVEMBER_VISUAL_THRESHOLDS else 2.4, end) * FPS),
-        stable_camera=camera in NOVEMBER_VISUAL_THRESHOLDS or camera == "insep-nov24",
-        alignment=alignment,
-        on_progress=on_progress,
-    )
+    camera_seconds = {}
+    rows = []
+    occlusion_report = []
+    for start, stop, view, background in spans:
+        if view is None:
+            if on_progress is not None:
+                on_progress(stop / end)
+            continue
+        camera, alignment = view
+        camera_seconds[camera] = camera_seconds.get(camera, 0) + stop - start
+        valid_pixels = None
+        if background is not None and alignment is not None:
+            height, width = background.shape
+            valid_pixels = cv2.warpPerspective(
+                np.full_like(background, 255), alignment, (width, height),
+            )
+
+        def segment_progress(fraction):
+            on_progress((start + fraction * (stop - start)) / end)
+
+        rows.extend(proposals(
+            args.ffmpeg,
+            args.video,
+            geometry[camera],
+            None if camera in VISUAL else model,
+            start,
+            stop,
+            VISUAL.get(camera, 0.35),
+            [136, 192, 153, 176] if camera == "insep-sep29" else None,
+            profiles=profiles,
+            spacing=math.ceil(min(1.4 if camera in NOVEMBER_VISUAL_THRESHOLDS else 2.4, stop - start) * FPS),
+            stable_camera=camera in NOVEMBER_VISUAL_THRESHOLDS or camera == "insep-nov24",
+            alignment=alignment,
+            on_progress=segment_progress if on_progress is not None else None,
+            occlusion=None if args.global_camera else Occlusion(background, geometry[camera], valid_pixels),
+            on_occlusion=(
+                lambda t, score, *signals: occlusion_report.append(
+                    [round(t, 3), round(float(score), 5), *map(float, signals)]
+                )
+            ) if args.occlusion_report is not None else None,
+        ))
+    if args.occlusion_report is not None:
+        args.occlusion_report.write_text(json.dumps({
+            "events": occlusion_report,
+            "spans": [[start, stop, view[0] if view else None] for start, stop, view, _ in spans],
+        }, allow_nan=False))
     return {
-        "camera": camera,
+        "camera": max(camera_seconds, key=camera_seconds.get),
         "events": [[round(t, 3), round(float(score), 5)] for t, score in rows],
     }
 
@@ -100,6 +135,8 @@ def main():
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--standard-decode", action="store_true")
+    parser.add_argument("--global-camera", action="store_true", help="Use one camera calibration for benchmarking")
+    parser.add_argument("--occlusion-report", type=Path, help="Record local calibration and occlusion diagnostics")
     parser.add_argument("--progress", action="store_true", help="Report PROGRESS lines on stderr")
     args = parser.parse_args()
     try:

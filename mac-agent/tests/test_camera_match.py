@@ -1,10 +1,9 @@
 """Camera recognition: setup footage and re-aimed tripods in a known pool."""
+import cv2
+import numpy as np
 import pytest
 
-cv2 = pytest.importorskip("cv2")
-np = pytest.importorskip("numpy")
-
-from src.dive_detector import camera_match as cm  # noqa: E402
+from src.dive_detector import camera_match as cm
 
 LANES = [[60, 260, 200, 220], [90, 230, 150, 170]]
 
@@ -84,3 +83,30 @@ def test_survey_times_cover_the_recording():
     assert len(times) == cm.SURVEY_FRAMES
     assert times[0] > 30 and times[-1] < 3600 - 30
     assert len(cm.survey_times(0, 300)) == 8
+
+
+def test_one_decoded_frame_cannot_set_the_view(preset):
+    references, geometry, image = preset
+    with pytest.raises(cm.UnknownCamera):
+        cm.survey_camera([cm.describe(image)], references, geometry)
+
+
+def test_camera_spans_recalibrates_reaim_and_ignores_single_occluder(preset, monkeypatch):
+    references, geometry, image = preset
+    occlusion = cm.survey_times(0, 180)[2]
+    reaimed = shifted(image, -35)
+
+    def frame_at(ffmpeg, video, time):
+        if abs(time - occlusion) < 3:
+            return setup_frame(99)
+        return image if time < 90 else reaimed
+
+    monkeypatch.setattr(cm, "frame_at", frame_at)
+    monkeypatch.setattr(cm, "load_references", lambda _: references)
+    first, second = cm.camera_spans("ffmpeg", "video", 0, 180, geometry, "assets")
+    assert first[0] == 0
+    assert first[1] == second[0] == pytest.approx(90, abs=1)
+    assert first[2] == ("pool", None)
+    assert second[1] == 180
+    assert second[2][0] == "pool"
+    np.testing.assert_allclose(cm.project([[100, 160]], second[2][1]), [[135, 160]], atol=2)

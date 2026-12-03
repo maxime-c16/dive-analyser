@@ -1,0 +1,70 @@
+# Session detector calibration benchmark
+
+The detector uses the landmarks of a known pool view to place its crossing
+zones. A sparse survey checks whether those zones have moved. A change must
+agree on three nearby frames before the detector uses the new geometry.
+Missing landmark matches can come from foreground obstructions, so a failed
+probe alone leaves the previous calibration in place.
+
+During the regular decode, a three-frame median provides the reference for
+the confirmed view. The obstruction check samples at 5 Hz. It looks for a
+near-uniform frame, loss of reference structure across every crossing zone,
+or a large foreground component covering at least half of each zone. Evidence
+must persist around the proposal. This leaves an optically visible lane
+eligible even when another lane is blocked.
+
+## Experiments
+
+- Raising the allowed corner displacement from 96 to 220 pixels and relaxing
+  line visibility still left both new views unrecognized on the sampled
+  footage. Two dedicated references cover the tilted SNMT view and the
+  water-level INSEP view.
+- On five 45-second windows from the tilted view, the previous bundle
+  recognized none. The new bundle proposed 25 events and matched 18 of 21
+  manually marked entries within one second.
+- On a controlled cut between two real windows of the tilted view, the second
+  window was shifted down by 64 pixels. One global alignment matched 7 of the
+  10 marked entries. Recalibration split the recording within 0.4 seconds of
+  the cut and matched all 10.
+- The water-level recording included people passing close to the camera. The
+  foreground test removed two confirmed false candidates and retained all
+  11 confirmed dives inspected in its candidate list. A separate recording
+  that mostly showed the ceiling stayed unsupported.
+
+## Replay
+
+Keep originals, detector bundles and triage exports in private storage. Run
+the old revision with its own bundle and the new revision with the matching
+updated bundle. For an ablation of segment calibration, run the new revision
+with `--global-camera` and the same bundle.
+
+```sh
+cd mac-agent
+python3 -m src.dive_detector /private/video.mov --assets /private/bundle \
+  --occlusion-report /private/variant/diagnostics/20.json \
+  > /private/variant/20.json
+```
+
+Record an exit code of 2 as `{"status":"unsupported"}` in the output file.
+Store the triage export as JSON keyed by recording ID, with each recording's
+`duration`, `etag`, and `labels`. Each label contains `triage_status`,
+`start_s`, and `end_s`. Add the detector timestamp as `t_s` when available,
+along with any `trimmed_start_s`, `trimmed_end_s`, and `source_etag`.
+Use one label per triage window, including windows accepted through a diver
+assignment. The scorer excludes labels with a mismatched source ETag.
+
+```sh
+python3 experiments/core_detection/benchmark_session_calibration.py \
+  /private/labels.json /private/baseline /private/variant
+
+python3 experiments/core_detection/benchmark_session_calibration.py \
+  /private/labels.json /private/baseline /private/variant --ablation foreground
+```
+
+The scorer pairs timestamps one-to-one within one second by default. For
+legacy clips without a detector timestamp, it checks whether the proposed
+clip contains the midpoint of the reviewed window. It reports lost and
+recovered accepted labels, matches to explicitly rejected proposals, and
+proposals without a matching review decision. The triage data gives coverage
+of reviewed decisions. Exhaustive precision and recall require complete
+annotation of the recording.
