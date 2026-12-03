@@ -246,12 +246,31 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
             or registered_media_key(db, path, request.headers.get("x-api-key") or "")):
         yield
         return
-    resolved = sessions.resolve_session(db, request.cookies.get(get_settings().auth_cookie_name))
-    if resolved is None:
-        if request.scope["type"] == "websocket":
-            raise WebSocketException(1008, "Authentication required")
-        raise HTTPException(401, "Authentication required")
-    user = resolved[1]
+    is_calendar_api = (
+        (path == "/api/v1/calendar" or path.startswith("/api/v1/calendar/"))
+        and not path.startswith("/api/v1/calendar/admin/")
+    )
+    if is_calendar_api and request.headers.get("authorization"):
+        from app.services import calendar_tokens
+
+        auth = request.headers.get("authorization") or ""
+        scheme, _, raw_token = auth.partition(" ")
+        resolved_token = (
+            calendar_tokens.resolve_token(db, raw_token.strip())
+            if scheme.lower() == "bearer"
+            else None
+        )
+        if resolved_token is None:
+            raise HTTPException(401, "Authentication required")
+        token_row, user = resolved_token
+        request.state.calendar_token = token_row
+    else:
+        resolved = sessions.resolve_session(db, request.cookies.get(get_settings().auth_cookie_name))
+        if resolved is None:
+            if request.scope["type"] == "websocket":
+                raise WebSocketException(1008, "Authentication required")
+            raise HTTPException(401, "Authentication required")
+        user = resolved[1]
     # Operational/raw analysis endpoints have no member resource contract.
     operational = ("/api/v1/media/catalog", "/api/v1/media/recall", "/api/v1/media/agents",
                    "/api/v1/media/mac", "/api/v1/media/resolution-upgrades",

@@ -126,18 +126,21 @@ def revoke_session_by_raw_token(db: Session, raw_token: Optional[str]) -> bool:
 
 
 def revoke_all_user_sessions(db: Session, user_id: int) -> int:
-    """Revoke every live session of a user (P8 operator authority).
+    """Revoke every live session (and calendar API token) of a user (P8).
 
     Public wrapper over the login-rotation revocation: used by disable /
-    password-reset flows so existing sessions lose access immediately.
+    password-reset flows so existing credentials lose access immediately.
     Returns the number of sessions revoked.
     """
+    from app.services import calendar_tokens
+
     now = datetime.utcnow()
     revoked = (
         db.query(UserSession)
         .filter(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
         .update({"revoked_at": now}, synchronize_session=False)
     )
+    calendar_tokens.revoke_user_tokens(db, user_id)
     db.commit()
     return revoked
 

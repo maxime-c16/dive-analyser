@@ -134,6 +134,7 @@ class ResourceOut(BaseModel):
     kind: str
     label: str
     url: Optional[str]
+    restricted_to_club: bool = False
     deadline_kind: Optional[str]
     due_at: Optional[str]
     edition_label: Optional[str]
@@ -191,6 +192,19 @@ class OccurrencePage(BaseModel):
     next_cursor: Optional[str]
 
 
+class EventSearchItem(EventSummary):
+    venue_name: Optional[str] = None
+    can_edit: bool = False
+    occurrence_count: int = 0
+    first_window_start: Optional[str] = None
+    last_window_end: Optional[str] = None
+
+
+class EventSearchPage(BaseModel):
+    items: List[EventSearchItem]
+    next_after_id: Optional[int] = None
+
+
 class EventDetail(EventSummary):
     description: str
     venue_name: Optional[str]
@@ -245,6 +259,8 @@ class OccurrenceDetail(OccurrenceOut):
 EventType = Literal["training", "camp", "outing", "competition", "other"]
 Audience = Literal["group", "club", "community", "invited"]
 InterestState = Literal["interested", "maybe", "declined"]
+ResourceKind = Literal["official_info", "registration", "dive_sheets", "results", "club_chat", "rules", "other"]
+DeadlineKind = Literal["club_cutoff", "official_entry", "dive_sheet"]
 OptionalText200 = Field(None, max_length=200)
 
 
@@ -300,6 +316,39 @@ class ItineraryItem(BaseModel):
     label: Optional[str] = Field(None, max_length=200)
 
 
+class EventResourceInput(BaseModel):
+    """Typed link or verified reference attached to an event."""
+    kind: ResourceKind
+    label: str = Field(..., min_length=1, max_length=200)
+    url: Optional[str] = Field(None, max_length=1000)
+    restricted_to_club: bool = False
+    deadline_kind: Optional[DeadlineKind] = None
+    due_at: Optional[datetime] = None
+    edition_label: Optional[str] = Field(None, max_length=80)
+    verified: bool = False
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v: Optional[str]) -> Optional[str]:
+        return _plain_url(v)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Resource label is required")
+        return clean
+
+    @field_validator("edition_label")
+    @classmethod
+    def _edition(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip()
+        return clean or None
+
+
 class EventCreate(BaseModel):
     calendar_id: Optional[int] = Field(None, gt=0)  # None = own personal calendar
     event_type: EventType = "outing"
@@ -315,6 +364,7 @@ class EventCreate(BaseModel):
     recurrence: Optional[RecurrenceSpec] = None
     itinerary: Optional[List[ItineraryItem]] = Field(None, max_length=20)
     registration_url: Optional[str] = Field(None, max_length=1000)
+    resources: Optional[List[EventResourceInput]] = Field(None, max_length=20)
 
     @field_validator("map_url", "registration_url")
     @classmethod
@@ -342,6 +392,7 @@ class EventUpdate(BaseModel):
     when: Optional[OccurrenceTimes] = None
     itinerary: Optional[List[ItineraryItem]] = Field(None, max_length=20)
     registration_url: Optional[str] = Field(None, max_length=1000)
+    resources: Optional[List[EventResourceInput]] = Field(None, max_length=20)
 
     @field_validator("map_url", "registration_url")
     @classmethod
