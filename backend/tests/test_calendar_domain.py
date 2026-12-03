@@ -39,7 +39,8 @@ MIGRATIONS = [Path(__file__).parents[1] / "migrations" / name
                            "add_calendar_task05.sql", "add_calendar_admin.sql", "add_dive_series.sql", "add_judge_rooms.sql",
                            "add_session_videos.sql", "add_shared_sessions_v2.sql", "add_session_calendar.sql",
                            "add_session_calendar_drop_legacy.sql", "add_meet_results.sql",
-                           "add_calendar_open_training.sql", "add_session_clip_triage.sql",
+                           "add_calendar_open_training.sql", "add_calendar_api_tokens.sql",
+                           "add_session_clip_triage.sql",
                            "add_session_clip_assignments.sql", "add_session_detection_jobs.sql",
                            "add_session_detection_progress.sql",
                            "add_clip_triage_events.sql")]

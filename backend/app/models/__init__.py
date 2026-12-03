@@ -150,7 +150,7 @@ from app.models.calendar import (
     CalendarEvent, EventOccurrence, EventInvitation, OccurrenceInterest, OccurrenceAbsenceReport,
     CalendarSource, CalendarImportRun, EventResource, CalendarSourceMapping, CalendarChangeLog,
     CalendarEventFollow, CalendarIdempotencyKey, OccurrenceDiveLink, CalendarAlertOutbox, CalendarAlertDelivery,
-    CalendarWorkerState,
+    CalendarWorkerState, ClubTrainingOpening, CalendarApiToken,
 )
 
 from app.models.meet_results import MeetResult, MeetResultEvent, MeetResultEntry, MeetResultDive, MeetPersonLink

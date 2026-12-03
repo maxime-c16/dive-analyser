@@ -201,6 +201,8 @@ def create_event(db: Session, user: AppUser, payload, key: Optional[str]) -> tup
         CalendarEvent.created_at > datetime.utcnow() - timedelta(hours=1)).scalar()
     if recent >= MAX_CREATES_PER_HOUR:
         fail(429, "rate_limited", "Too many events created recently; try again later")
+    if payload.resources is not None and payload.registration_url is not None:
+        fail(422, "conflicting_fields", "Send either resources or registration_url, not both")
     tz = valid_timezone(payload.timezone)
     times = occurrence_fields(payload.when, tz)
     now = datetime.utcnow()
@@ -219,7 +221,10 @@ def create_event(db: Session, user: AppUser, payload, key: Optional[str]) -> tup
     if payload.recurrence is not None:
         recurrence.create_series(db, user, event, occurrence, payload.recurrence)
     recurrence.set_itinerary(db, event, occurrence, payload.itinerary)
-    set_registration(db, event, payload.registration_url)
+    if payload.resources is not None:
+        set_resources(db, event, calendar, payload.resources)
+    else:
+        set_registration(db, event, payload.registration_url)
     if payload.status == "published":
         log_change(db, event, "published", user, {"status": ("draft", "published")})
     if key:
@@ -274,7 +279,13 @@ def update_event(db: Session, user: AppUser, event_id: int, payload) -> Calendar
             extra["itinerary"] = (None, len(payload.itinerary or []))
     elif time_changes:
         recurrence.check_itinerary_range(db, event, occurrence)
-    if "registration_url" in sent and set_registration(db, event, payload.registration_url):
+    if "resources" in sent and "registration_url" in sent:
+        fail(422, "conflicting_fields", "Send either resources or registration_url, not both")
+    if "resources" in sent:
+        changed, before_count, after_count = set_resources(db, event, calendar, payload.resources or [])
+        if changed:
+            extra["resources"] = (before_count, after_count)
+    elif "registration_url" in sent and set_registration(db, event, payload.registration_url):
         extra["registration_url"] = (None, payload.registration_url)
     if not changes and not time_changes and not publish and not extra:
         return event
@@ -315,6 +326,79 @@ def set_registration(db: Session, event: CalendarEvent, url: Optional[str]) -> b
         return False
     row.url = url
     return True
+
+
+def _utc_naive(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def set_resources(db: Session, event: CalendarEvent, calendar: Calendar, items: list) -> tuple[bool, int, int]:
+    """Replace an event's resources declaratively under the event lock.
+
+    Preserves existing ``source_verified_at`` timestamps for unchanged verified
+    items and avoids bumping the event version on a no-op write.
+    """
+    existing = (
+        db.query(EventResource)
+        .filter_by(event_id=event.id)
+        .order_by(EventResource.id)
+        .all()
+    )
+    normalized = []
+    for item in items:
+        if item.restricted_to_club and calendar.club_id is None:
+            fail(422, "invalid_field", "Club-restricted resources require a club calendar")
+        normalized.append((
+            item.kind,
+            item.label,
+            item.url,
+            bool(item.restricted_to_club),
+            item.deadline_kind,
+            _utc_naive(item.due_at),
+            item.edition_label,
+            bool(item.verified),
+        ))
+    current = [
+        (
+            r.kind,
+            r.label,
+            r.url,
+            bool(r.restricted_to_club),
+            r.deadline_kind,
+            r.due_at,
+            r.edition_label,
+            r.source_verified_at is not None,
+        )
+        for r in existing
+    ]
+    if current == normalized:
+        return False, len(existing), len(normalized)
+    prior_verified = {
+        (r.kind, r.url, r.label): r.source_verified_at
+        for r in existing
+        if r.source_verified_at is not None
+    }
+    now = datetime.utcnow()
+    for row in existing:
+        db.delete(row)
+    db.flush()
+    for kind, label, url, restricted, deadline_kind, due_at, edition_label, verified in normalized:
+        verified_at = (prior_verified.get((kind, url, label)) or now) if verified else None
+        db.add(EventResource(
+            event_id=event.id,
+            kind=kind,
+            label=label,
+            url=url,
+            restricted_to_club=restricted,
+            deadline_kind=deadline_kind,
+            due_at=due_at,
+            edition_label=edition_label,
+            source_verified_at=verified_at,
+        ))
+    db.flush()
+    return True, len(existing), len(normalized)
 
 
 def cancel_event(db: Session, user: AppUser, event_id: int, expected_version: int) -> CalendarEvent:

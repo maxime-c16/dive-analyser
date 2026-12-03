@@ -636,3 +636,31 @@ class ClubTrainingOpening(Base):
               sqlite_where=text("competition_event_id IS NOT NULL")),
         MIGRATION_ONLY,
     )
+
+
+CALENDAR_TOKEN_SCOPES = ("calendar:read", "calendar:write")
+
+
+class CalendarApiToken(Base):
+    """Scoped personal bearer token for /api/v1/calendar/* automation (MCP/CLI).
+
+    Stores ONLY the SHA-256 hex of the raw token; plaintext is returned once at
+    creation and never persisted or logged. Never accepted outside /calendar/*.
+    """
+    __tablename__ = "calendar_api_tokens"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(120), nullable=False)
+    token_prefix = Column(String(16), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    scope = Column(String(24), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+    __table_args__ = (
+        CheckConstraint(_in("scope", CALENDAR_TOKEN_SCOPES), name="ck_calendar_api_token_scope"),
+        Index("uq_calendar_api_tokens_hash", "token_hash", unique=True),
+        Index("ix_calendar_api_tokens_user", "user_id", "revoked_at"),
+        MIGRATION_ONLY,
+    )

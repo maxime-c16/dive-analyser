@@ -10,7 +10,7 @@ calendar_events); every write re-resolves its target through the same read
 policy, so a hidden id answers 404 for writes too.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy import and_, func, inspect, or_
@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.admin_users import require_admin
-from app.api.v1.auth import _origin_allowed, get_current_user
+from app.api.v1.auth import _auth_enabled, _origin_allowed, get_current_user
 from app.config import get_settings
 from app.services.calendar_launch import enabled as calendar_enabled
 from app.database import get_db
@@ -36,6 +36,7 @@ from app.services import calendar_events as events
 from app.services import calendar_openings as openings
 from app.services import calendar_recurrence as recurrence
 from app.services import calendar_membership as membership
+from app.services import calendar_tokens as tokens
 from app.services.media_cache import playback_url
 from app.services.member_avatar import avatar_identity
 
@@ -63,14 +64,56 @@ def private_responses(response: Response) -> None:
 router = APIRouter(prefix="/calendar", dependencies=[Depends(calendar_gate), Depends(private_responses)])
 
 
-def writer(request: Request, user: AppUser = Depends(get_current_user)) -> AppUser:
+def _extract_bearer(request: Request) -> Optional[str]:
+    """Return raw bearer token if Authorization header is present, else None.
+
+    A present non-Bearer Authorization header returns '' so auth fails closed
+    (401) instead of silently falling back to a browser session cookie.
+    """
+    auth = request.headers.get("authorization")
+    if not auth:
+        return None
+    scheme, _, value = auth.partition(" ")
+    if scheme.lower() != "bearer":
+        return ""
+    return value.strip()
+
+
+def _resolve_calendar_actor(request: Request, db: Session, *, require_write: bool) -> AppUser:
+    raw_bearer = _extract_bearer(request)
+    if raw_bearer is not None:
+        if not _auth_enabled():
+            raise HTTPException(404, "Not found")
+        token_row = getattr(request.state, "calendar_token", None)
+        user = getattr(request.state, "member_user", None)
+        if token_row is None or user is None:
+            resolved = tokens.resolve_token(db, raw_bearer)
+            if resolved is None:
+                raise HTTPException(401, "Authentication required")
+            token_row, user = resolved
+        if require_write and not tokens.has_write_scope(token_row):
+            raise HTTPException(
+                403,
+                detail={"code": "insufficient_scope", "message": "This token has read-only calendar access"},
+            )
+        return user
+    return get_current_user(request, db)
+
+
+def calendar_user(request: Request, db: Session = Depends(get_db)) -> AppUser:
+    return _resolve_calendar_actor(request, db, require_write=False)
+
+
+def writer(request: Request, db: Session = Depends(get_db)) -> AppUser:
     if not _origin_allowed(request):
         raise HTTPException(403, "Origin not allowed")
-    return user
+    return _resolve_calendar_actor(request, db, require_write=True)
 
 
 def admin_writer(request: Request, user: AppUser = Depends(require_admin)) -> AppUser:
-    return writer(request, user)
+    if not _origin_allowed(request):
+        raise HTTPException(403, "Origin not allowed")
+    return user
 
 
 def iso(value: Optional[datetime]) -> Optional[str]:
@@ -107,7 +150,9 @@ def group_out(g: TrainingGroup) -> s.GroupOut:
 
 
 def resource_out(r) -> s.ResourceOut:
-    return s.ResourceOut(id=r.id, kind=r.kind, label=r.label, url=r.url, deadline_kind=r.deadline_kind,
+    return s.ResourceOut(id=r.id, kind=r.kind, label=r.label, url=r.url,
+                         restricted_to_club=bool(r.restricted_to_club),
+                         deadline_kind=r.deadline_kind,
                          due_at=iso(r.due_at), edition_label=r.edition_label,
                          source_verified_at=iso(r.source_verified_at))
 
@@ -177,7 +222,7 @@ def going_summary(db: Session, occurrence_id: int) -> s.GoingOut:
 # --- Authenticated reads -------------------------------------------------------
 
 @router.get("/me", response_model=s.MeOut)
-def me(user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def me(user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     rows = db.query(ClubMembership, Club).join(Club, Club.id == ClubMembership.club_id).filter(
         ClubMembership.user_id == user.id, ClubMembership.ended_at.is_(None), Club.archived_at.is_(None)) \
         .order_by(Club.id, ClubMembership.id).limit(MAX_LIMIT).all()
@@ -199,7 +244,7 @@ def me(user: AppUser = Depends(get_current_user), db: Session = Depends(get_db))
 
 
 @router.get("/calendars", response_model=s.CalendarsOut)
-def calendars(user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def calendars(user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     rows = access.visible_calendars(db, user).order_by(Calendar.kind, Calendar.id).limit(MAX_LIMIT).all()
     following = {cid for (cid,) in db.query(CalendarSubscription.calendar_id).filter(
         CalendarSubscription.user_id == user.id, CalendarSubscription.calendar_id.in_([c.id for c in rows]))}
@@ -224,7 +269,7 @@ def occurrences(
     start: datetime = Query(..., alias="from"), end: datetime = Query(..., alias="to"),
     calendar_id: Optional[int] = Query(None, gt=0), limit: int = Query(100, ge=1, le=MAX_LIMIT),
     cursor: Optional[str] = Query(None, max_length=64),
-    user: AppUser = Depends(get_current_user), db: Session = Depends(get_db),
+    user: AppUser = Depends(calendar_user), db: Session = Depends(get_db),
 ):
     """Occurrences overlapping [from, to), at most MAX_WINDOW_DAYS wide."""
     start, end = utc_naive(start), utc_naive(end)
@@ -251,7 +296,7 @@ def occurrences(
 
 
 @router.get("/occurrences/{occurrence_id}", response_model=s.OccurrenceDetail)
-def occurrence_detail(occurrence_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def occurrence_detail(occurrence_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     row = access.visible_occurrences(db, user).filter(EventOccurrence.id == occurrence_id).one_or_none()
     if row is None:
         raise HTTPException(404, "Occurrence not found")
@@ -269,7 +314,7 @@ def occurrence_detail(occurrence_id: int, user: AppUser = Depends(get_current_us
 
 
 @router.get("/occurrences/{occurrence_id}/export.ics")
-def export_occurrence(occurrence_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def export_occurrence(occurrence_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     from app.services.calendar_ics import render
 
     row = access.visible_occurrences(db, user).filter(EventOccurrence.id == occurrence_id).one_or_none()
@@ -283,8 +328,101 @@ def export_occurrence(occurrence_id: int, user: AppUser = Depends(get_current_us
     })
 
 
+@router.get("/events", response_model=s.EventSearchPage)
+def search_events(
+    q: Optional[str] = Query(None, max_length=120),
+    event_type: Optional[s.EventType] = Query(None),
+    calendar_id: Optional[int] = Query(None, gt=0),
+    status: Optional[Literal["draft", "published", "cancelled"]] = Query(None),
+    after_id: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    user: AppUser = Depends(calendar_user),
+    db: Session = Depends(get_db),
+):
+    """Bounded search over events visible to the caller (title/venue/type/status)."""
+    query = access.visible_events(db, user, include_openings=False).add_entity(Calendar)
+    needle = (q or "").strip()
+    if needle:
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.filter(
+            or_(
+                CalendarEvent.title.ilike(pattern, escape="\\"),
+                CalendarEvent.venue_name.ilike(pattern, escape="\\"),
+            )
+        )
+    if event_type is not None:
+        query = query.filter(CalendarEvent.event_type == event_type)
+    if calendar_id is not None:
+        query = query.filter(Calendar.id == calendar_id)
+    if status is not None:
+        query = query.filter(CalendarEvent.status == status)
+    if after_id:
+        query = query.filter(CalendarEvent.id > after_id)
+    rows = query.order_by(CalendarEvent.id).limit(limit + 1).all()
+    more = len(rows) > limit
+    page = rows[:limit]
+    event_ids = [e.id for e, _c in page]
+    occ_stats = {}
+    if event_ids:
+        for eid, count, first_start, last_end in (
+            db.query(
+                EventOccurrence.event_id,
+                func.count(EventOccurrence.id),
+                func.min(EventOccurrence.window_start),
+                func.max(EventOccurrence.window_end),
+            )
+            .filter(
+                EventOccurrence.event_id.in_(event_ids),
+                EventOccurrence.status == "scheduled",
+            )
+            .group_by(EventOccurrence.event_id)
+            .all()
+        ):
+            occ_stats[eid] = (count, first_start, last_end)
+    club_ids = {c.club_id for _e, c in page if c.club_id is not None}
+    memberships = (
+        {
+            m.club_id: m
+            for m in db.query(ClubMembership)
+            .filter(
+                ClubMembership.user_id == user.id,
+                ClubMembership.ended_at.is_(None),
+                ClubMembership.club_id.in_(club_ids),
+            )
+            .limit(MAX_LIMIT)
+        }
+        if club_ids
+        else {}
+    )
+    items = []
+    for e, c in page:
+        writable = user.is_active and c.archived_at is None and (
+            access.can_publish(memberships.get(c.club_id))
+            if c.kind in ("club", "group")
+            else c.owner_user_id == user.id
+            if c.kind == "personal"
+            else bool(user.is_admin)
+        )
+        count, first_start, last_end = occ_stats.get(e.id, (0, None, None))
+        items.append(
+            s.EventSearchItem(
+                **event_summary(e, c),
+                venue_name=e.venue_name,
+                can_edit=writable,
+                occurrence_count=count,
+                first_window_start=iso(first_start),
+                last_window_end=iso(last_end),
+            )
+        )
+    return s.EventSearchPage(
+        items=items,
+        next_after_id=page[-1][0].id if more else None,
+    )
+
+
 @router.get("/events/{event_id}", response_model=s.EventDetail)
-def event_detail(event_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def event_detail(event_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     row = access.visible_events(db, user).add_entity(Calendar).filter(CalendarEvent.id == event_id).one_or_none()
     if row is None:
         raise HTTPException(404, "Event not found")
@@ -315,7 +453,7 @@ def event_detail(event_id: int, user: AppUser = Depends(get_current_user), db: S
 
 
 @router.get("/clubs/{club_id}/members", response_model=s.RosterOut)
-def club_members(club_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def club_members(club_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     own = access.active_membership(db, user, club_id)
     if own is None:
         raise HTTPException(404, "Club not found")
@@ -352,7 +490,7 @@ def club_members(club_id: int, user: AppUser = Depends(get_current_user), db: Se
 
 
 @router.get("/clubs/{club_id}/resources", response_model=list[s.ResourceOut])
-def club_resources(club_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def club_resources(club_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     rows = access.club_resources(db, user, club_id)
     if rows is None:
         raise HTTPException(404, "Club not found")
@@ -365,7 +503,7 @@ def _require_openings_schema(db: Session) -> None:
 
 
 @router.get("/clubs/{club_id}/training-openings", response_model=s.ClubTrainingOpeningsOut)
-def list_club_training_openings(club_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_club_training_openings(club_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     _require_openings_schema(db)
     return openings.list_club_openings(db, user, club_id)
 
@@ -408,7 +546,7 @@ def delete_club_training_opening(
 def event_training_openings(
     event_id: int,
     after_club_id: int = Query(0, ge=0),
-    user: AppUser = Depends(get_current_user),
+    user: AppUser = Depends(calendar_user),
     db: Session = Depends(get_db),
 ):
     _require_openings_schema(db)
@@ -580,7 +718,7 @@ def invitations_out(db: Session, event_id: int) -> s.InvitationsOut:
 
 
 @router.get("/events/{event_id}/invitations", response_model=s.InvitationsOut)
-def list_invitations(event_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_invitations(event_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     """Organizer/publisher view only; invitees never see the guest list."""
     _e, c = events.visible_event(db, user, event_id)
     if not events.can_edit(db, user, c):
@@ -659,7 +797,7 @@ def unfollow_event(event_id: int, user: AppUser = Depends(writer), db: Session =
 # --- Task03: explicit dive links (caller's own dives only) ---------------------------------
 
 @router.get("/occurrences/{occurrence_id}/dives", response_model=s.LinkedDivesOut)
-def occurrence_dives(occurrence_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def occurrence_dives(occurrence_id: int, user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
     """The caller's own dives on this date and whether each is linked. Links
     are private to the caller and never change dive/media visibility."""
     o, e, _c = events.visible_occurrence(db, user, occurrence_id)
