@@ -40,6 +40,10 @@ HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
+class _CutError(RuntimeError):
+    """Error produced by local ffmpeg/ffprobe execution (distinct from server API errors)."""
+
+
 def _bitrate_ceiling_for_resolution(
     video_width: int | None = None,
     video_height: int | None = None,
@@ -118,6 +122,7 @@ def build_cut_ffmpeg_command(
     mp4_path: Path,
     color_transfer: str | None = None,
     source_etag: str | None = None,
+    audio_stream: str | None = "0:a:0?",
     crf: int = DEFAULT_CUT_CRF,
     max_output_bytes: int = TARGET_MAX_CLIP_BYTES,
     max_width: int | None = None,
@@ -185,8 +190,7 @@ def build_cut_ffmpeg_command(
         source_url,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a:0?",
+        *(["-map", audio_stream] if audio_stream is not None else []),
         "-map_metadata",
         "-1",
         "-map_chapters",
@@ -235,12 +239,12 @@ async def _terminate_proc(proc: asyncio.subprocess.Process) -> None:
         await proc.wait()
 
 
-async def _probe_color_transfer_async(
+async def _probe_clip_source(
     ffprobe_path: str,
     source_url: str,
     source_etag: str | None = None,
-) -> str | None:
-    """Fallback probe when server job omits color_transfer metadata."""
+) -> tuple[str | None, str | None]:
+    """Return the video transfer and first conventional audio track."""
     header_args: list[str] = []
     if_match_hdr = _format_if_match_header(source_etag)
     if if_match_hdr:
@@ -250,10 +254,8 @@ async def _probe_color_transfer_async(
         "-v",
         "error",
         *header_args,
-        "-select_streams",
-        "v:0",
         "-show_entries",
-        "stream=color_transfer",
+        "stream=index,codec_type,codec_name,codec_tag_string,color_transfer",
         "-of",
         "json",
         source_url,
@@ -262,22 +264,29 @@ async def _probe_color_transfer_async(
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
+    except asyncio.TimeoutError:
+        await _terminate_proc(proc)
+        raise _CutError("Clip source probe timed out") from None
+    except asyncio.CancelledError:
         await _terminate_proc(proc)
         raise
     if proc.returncode != 0:
-        return None
+        raise _CutError("Unable to probe clip source")
     try:
         data = json.loads((stdout or b"{}").decode("utf-8", errors="replace"))
         streams = data.get("streams") or []
-        val = streams[0].get("color_transfer") if streams else None
-        return str(val).strip().lower() if val else None
-    except Exception:
-        return None
-
-
-class _CutError(RuntimeError):
-    """Error produced by local ffmpeg/ffprobe execution (distinct from server API errors)."""
+        video = next(stream for stream in streams if stream.get("codec_type") == "video")
+        # iPhone spatial recordings may put APAC before their conventional AAC track.
+        audio = next(
+            (f"0:{stream['index']}" for stream in streams
+             if stream.get("codec_type") == "audio"
+             and stream.get("codec_name") not in (None, "none", "unknown")
+             and stream.get("codec_tag_string", "").lower() != "apac"),
+            None,
+        )
+        return video.get("color_transfer"), audio
+    except (ValueError, TypeError, AttributeError, KeyError, StopIteration):
+        raise _CutError("Unable to read clip source streams") from None
 
 
 async def _run_ffmpeg_to_path(cmd: list[str], out_path: Path, source_url: str) -> None:
@@ -317,14 +326,8 @@ async def _cut_clip_async(
     """Cut `[start_s, end_s]` from a presigned HTTP Range URL into a <=250 MiB H.264 SDR MP4."""
     start, end = validate_cut_window(start_s, end_s)
     duration = end - start
-    transfer = color_transfer
-    if not transfer:
-        try:
-            transfer = await _probe_color_transfer_async(ffprobe_path, source_url, source_etag)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            transfer = None
+    probed_transfer, audio_stream = await _probe_clip_source(ffprobe_path, source_url, source_etag)
+    transfer = color_transfer or probed_transfer
 
     mp4_path = out_dir / "clip.mp4"
     cmd = build_cut_ffmpeg_command(
@@ -335,6 +338,7 @@ async def _cut_clip_async(
         mp4_path=mp4_path,
         color_transfer=transfer,
         source_etag=source_etag,
+        audio_stream=audio_stream,
         video_width=video_width,
         video_height=video_height,
     )
