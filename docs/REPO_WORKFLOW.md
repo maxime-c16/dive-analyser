@@ -496,6 +496,18 @@ brings the lighter clip cut encoding (CRF 23, 10 Mbps at ≤1080p, 25 Mbps above
 The compose passthrough needs no extra proxy step: the server ship recreates
 the backend container (picking up the new default) and reloads both proxies.
 
+**Camera recognition.** The detector first matches three frames from the first
+44 seconds against the bundle's camera presets. When that fails (setup footage,
+someone in front of the phone), it surveys up to 24 frames spread across the
+recording, then accepts a known pool view re-aimed by up to 96 px when at least
+three frames agree within 4 px at the crossing lines
+(`mac-agent/src/dive_detector/camera_match.py`). A view that still matches no
+preset ends as `unsupported`; owners can retry it after a bundle update adds
+that view. A new preset needs its own reference frame, crossing lines and a
+labelled check in the detector lab before it ships in the bundle. After a Mac
+deploy that improves recognition, re-queue earlier `unsupported` scans from the
+recording's retry button.
+
 ### Multi-diver clip assignment and dive details
 
 Before merging the assignment and details update to `master`, apply

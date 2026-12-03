@@ -1,0 +1,86 @@
+"""Camera recognition: setup footage and re-aimed tripods in a known pool."""
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+np = pytest.importorskip("numpy")
+
+from src.dive_detector import camera_match as cm  # noqa: E402
+
+LANES = [[60, 260, 200, 220], [90, 230, 150, 170]]
+
+
+def pool_view(seed=7):
+    # Permanent structure above the water: random blocks give stable SIFT points.
+    rng = np.random.default_rng(seed)
+    image = np.full((cm.SIZE, cm.SIZE), 90, np.uint8)
+    for _ in range(260):
+        x, y = rng.integers(0, cm.SIZE - 12, 2)
+        w, h = rng.integers(4, 18, 2)
+        cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), int(rng.integers(0, 255)), -1)
+    return cv2.GaussianBlur(image, (3, 3), 0)
+
+
+def shifted(image, dx, dy=0):
+    matrix = np.float32([[1, 0, dx], [0, 1, dy]])
+    return cv2.warpAffine(image, matrix, (cm.SIZE, cm.SIZE), borderMode=cv2.BORDER_REFLECT)
+
+
+def setup_frame(seed):
+    # A face or a bag filling the view while the phone is being placed.
+    return np.random.default_rng(seed).integers(0, 255, (cm.SIZE, cm.SIZE), dtype=np.uint8)
+
+
+@pytest.fixture
+def preset():
+    reference = pool_view()
+    return {"pool": cm.describe(reference)}, {"pool": LANES}, reference
+
+
+def test_opening_setup_footage_fails_the_quick_match(preset):
+    references, geometry, _ = preset
+    with pytest.raises(cm.UnknownCamera):
+        cm.choose_camera([cm.describe(setup_frame(seed)) for seed in range(3)], references, geometry)
+
+
+def test_survey_recognizes_the_view_after_the_setup(preset):
+    references, geometry, reference = preset
+    frames = [setup_frame(seed) for seed in range(3)] + [reference] * 6
+    key, transform = cm.survey_camera([cm.describe(f) for f in frames], references, geometry)
+    assert key == "pool"
+    assert transform is None
+
+
+def test_survey_accepts_a_re_aimed_camera_and_aligns_the_lines(preset):
+    references, geometry, reference = preset
+    # Beyond the preset shift but within the re-aimed allowance; the lines stay in view.
+    frames = [shifted(reference, -70) for _ in range(6)]
+    with pytest.raises(cm.UnknownCamera):
+        cm.choose_camera([cm.describe(f) for f in frames], references, geometry)
+    key, transform = cm.survey_camera([cm.describe(f) for f in frames], references, geometry)
+    assert key == "pool"
+    # The scene-to-reference transform undoes the 70 px move.
+    moved = cm.project([[100.0, 160.0]], transform)[0]
+    assert np.allclose(moved, [170.0, 160.0], atol=2)
+
+
+def test_survey_rejects_unrelated_footage(preset):
+    references, geometry, _ = preset
+    scenes = [cm.describe(pool_view(seed)) for seed in range(20, 26)]
+    with pytest.raises(cm.UnknownCamera):
+        cm.survey_camera(scenes, references, geometry)
+
+
+def test_line_spread_ignores_corner_jitter():
+    # Two frames agree at the lines and disagree at the far image corners.
+    base = np.eye(3)
+    tilted = np.array([[1, 0, 0], [0, 1, 0], [0, 4e-5, 1]])
+    lanes = [[100, 200, 100, 110]]
+    assert cm.line_spread([base, tilted], lanes).max() < cm.LINE_TOLERANCE
+    assert cm.corner_spread([base, tilted], lanes).max() > cm.line_spread([base, tilted], lanes).max()
+
+
+def test_survey_times_cover_the_recording():
+    times = cm.survey_times(0, 3600)
+    assert len(times) == cm.SURVEY_FRAMES
+    assert times[0] > 30 and times[-1] < 3600 - 30
+    assert len(cm.survey_times(0, 300)) == 8

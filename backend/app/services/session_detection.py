@@ -146,7 +146,8 @@ def queue(db: Session, video_id: int, user) -> dict:
     if job is None:
         job = SessionDetectionJob(session_video_id=video.id)
         db.add(job)
-    elif job.source_etag == video.etag and public_status(job)["status"] != "failed":
+    elif job.source_etag == video.etag and public_status(job)["status"] not in ("failed", "unsupported"):
+        # An unrecognized camera view is retryable: detector updates add views.
         rate = seconds_per_footage_second(db) if job.status == "running" else None
         return public_status(job, video, rate=rate)
     job.requested_by = user.id

@@ -78,9 +78,9 @@ export default function SessionDetectionControl({ videoId, sessionId, initial, o
           : <span role="status">{t('sessionVideo.detectionEmpty')}</span>
       )}
       {detection.status === 'failed' && <span role="status">{t('sessionVideo.detectionFailed')}</span>}
-      {(detection.status === 'idle' || detection.status === 'failed') && !starting && (
+      {(detection.status === 'idle' || detection.status === 'failed' || detection.status === 'unsupported') && !starting && (
         <button className={actionStyle} type="button" onClick={() => void start()}>
-          {t(detection.status === 'failed' ? 'sessionVideo.detectionRetry' : 'sessionVideo.detectDives')}
+          {t(detection.status === 'idle' ? 'sessionVideo.detectDives' : 'sessionVideo.detectionRetry')}
         </button>
       )}
       {startError && <span role="alert">{t('sessionVideo.detectionStartError')}</span>}
