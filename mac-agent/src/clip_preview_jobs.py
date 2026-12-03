@@ -20,6 +20,7 @@ from typing import Any
 
 from .clip_cut_jobs import (
     _format_if_match_header,
+    _probe_clip_source,
     _terminate_proc,
     sanitize_cut_error,
     validate_cut_window,
@@ -43,6 +44,7 @@ def build_preview_ffmpeg_command(
     end_s: float,
     out_path: Path,
     source_etag: str | None = None,
+    audio_stream: str | None = "0:a:0?",
     hwaccel: bool = True,
 ) -> list[str]:
     start, end = validate_cut_window(start_s, end_s)
@@ -73,8 +75,7 @@ def build_preview_ffmpeg_command(
         source_url,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a:0?",
+        *(["-map", audio_stream] if audio_stream is not None else []),
         "-map_metadata",
         "-1",
         "-map_chapters",
@@ -135,9 +136,11 @@ async def render_preview(
     ffmpeg_path: str,
     job: dict[str, Any],
     out_dir: Path,
+    ffprobe_path: str = "ffprobe",
 ) -> Path:
     source_url = str(job["source_url"])
     out_path = out_dir / "preview.mp4"
+    _, audio_stream = await _probe_clip_source(ffprobe_path, source_url, job.get("source_etag"))
     common = dict(
         ffmpeg_path=ffmpeg_path,
         source_url=source_url,
@@ -145,6 +148,7 @@ async def render_preview(
         end_s=job["end_s"],
         out_path=out_path,
         source_etag=job.get("source_etag"),
+        audio_stream=audio_stream,
     )
     try:
         await _render(build_preview_ffmpeg_command(**common, hwaccel=True), out_path, source_url)
@@ -170,7 +174,12 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
         shutil.rmtree(out_dir, ignore_errors=True)
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
-            path = await render_preview(ffmpeg_path=config.media.ffmpeg_path, job=job, out_dir=out_dir)
+            path = await render_preview(
+                ffmpeg_path=config.media.ffmpeg_path,
+                ffprobe_path=config.media.ffprobe_path,
+                job=job,
+                out_dir=out_dir,
+            )
             await sync_client.upload_clip_preview(
                 candidate_id=candidate_id,
                 agent_id=agent_id,

@@ -1,4 +1,6 @@
 """Tests for Mac-agent clip-cut background worker and raw MP4 upload client."""
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +9,43 @@ import pytest
 from src import clip_cut_jobs
 from src.config import ServerConfig
 from src.sync_client import SyncClient, SyncHTTPError
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg tools not installed")
+async def test_spatial_audio_keeps_stereo_in_preview_and_cut(tmp_path):
+    from src.clip_preview_jobs import render_preview
+
+    fixture = tmp_path / "source.mov"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2",
+         "-f", "lavfi", "-i", "sine=d=2", "-f", "lavfi", "-i", "sine=frequency=880:d=2",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264",
+         "-c:a", "aac", "-ac:a:0", "1", "-ac:a:1", "2", str(fixture)],
+        check=True, timeout=20,
+    )
+    # Give the first sample description the iPhone's spatial audio tag.
+    # ffmpeg then reports it as APAC or unknown depending on its version.
+    original = fixture.read_bytes()
+    assert original.count(b"mp4a") >= 2
+    fixture.write_bytes(original.replace(b"mp4a", b"apac", 1))
+
+    preview_dir = tmp_path / "preview"
+    preview_dir.mkdir()
+    preview = await render_preview(ffmpeg_path="ffmpeg", out_dir=preview_dir, job={
+        "candidate_id": 1, "start_s": 0.0, "end_s": 1.0, "source_url": str(fixture),
+    })
+    cut = await clip_cut_jobs._cut_clip_async(
+        ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", source_url=str(fixture),
+        start_s=0.0, end_s=1.0, out_dir=tmp_path, color_transfer="bt709",
+    )
+    for output in (preview, cut):
+        track = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=codec_name,channels", "-of", "csv=p=0", str(output)],
+            text=True, timeout=10,
+        )
+        assert track.strip() == "aac,2"
 
 
 def test_build_cut_ffmpeg_command_strips_metadata_handles_hdr_and_if_match(tmp_path):
@@ -394,6 +433,7 @@ def test_build_cut_ffmpeg_command_bounds_bitrate_for_upload_limit(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cut_clip_async_reencodes_oversized_output_and_rejects_unbounded_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_cut_jobs, "_probe_clip_source", AsyncMock(return_value=("bt709", "0:1")))
     monkeypatch.setattr(clip_cut_jobs, "MAX_CLIP_UPLOAD_BYTES", 1024)
     monkeypatch.setattr(clip_cut_jobs, "TARGET_MAX_CLIP_BYTES", 900)
     monkeypatch.setattr(clip_cut_jobs, "FALLBACK_TARGET_CLIP_BYTES", 700)

@@ -12,7 +12,7 @@ from src.sync_client import SyncHTTPError
 
 
 def _config(tmp_path, ffmpeg="ffmpeg"):
-    return SimpleNamespace(media=SimpleNamespace(temp_dir=str(tmp_path / "tmp"), ffmpeg_path=ffmpeg))
+    return SimpleNamespace(media=SimpleNamespace(temp_dir=str(tmp_path / "tmp"), ffmpeg_path=ffmpeg, ffprobe_path="ffprobe"))
 
 
 def test_preview_command_is_small_seekable_and_metadata_free(tmp_path):
@@ -41,7 +41,7 @@ def test_preview_command_is_small_seekable_and_metadata_free(tmp_path):
 
 @pytest.mark.asyncio
 async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeypatch):
-    async def fake_render(*, ffmpeg_path, job, out_dir):
+    async def fake_render(*, ffmpeg_path, ffprobe_path, job, out_dir):
         path = out_dir / "preview.mp4"
         path.write_bytes(b"mp4")
         return path
