@@ -1,0 +1,8 @@
+{
+  "id": "review-and-download-estimates",
+  "date": "2026-12-03",
+  "title": "Know how long reviews and downloads will take",
+  "body": "See estimated review time based on your pace and track downloads while the app can measure them. Detection alerts tell you when scanning starts and link to progress or ready-to-review clips.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

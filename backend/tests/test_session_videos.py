@@ -634,10 +634,12 @@ def test_training_detection_progress_includes_later_pages_and_respects_ownership
     ])
     db.flush()
     last = db.query(SessionVideo).order_by(SessionVideo.id.desc()).first()
+    now = datetime.utcnow()
     db.add_all([
         SessionDetectionJob(session_video_id=first_id, source_etag=first.etag, status='complete'),
         SessionDetectionJob(session_video_id=last.id, source_etag=last.etag, status='running',
-                            progress=0.5, claim_until=datetime.utcnow() + timedelta(minutes=1)),
+                            started_at=now - timedelta(minutes=2), progress=0.5,
+                            claim_until=now + timedelta(minutes=5)),
     ])
     last_id = last.id
     db.commit()
@@ -647,6 +649,7 @@ def test_training_detection_progress_includes_later_pages_and_respects_ownership
     assert len(result['videos']) == 100
     assert all(v['id'] != last_id for v in result['videos'])
     summary = result['detection_progress']
-    assert summary == {'done': 1, 'total': 2, 'progress': 0.75, 'etaSeconds': 339}
-    assert alice.get(f'{root}/detection-progress').json() == summary
+    assert summary == {'done': 1, 'total': 2, 'progress': 0.75, 'running': 1, 'queued': 0,
+                       'etaSeconds': pytest.approx(120, abs=2)}
+    assert alice.get(f'{root}/detection-progress').json() == {**summary, 'etaSeconds': pytest.approx(120, abs=2)}
     assert login('viewer').get(f'{root}/detection-progress').json() is None

@@ -154,6 +154,13 @@ export async function getClipTriageSummary(signal?: AbortSignal): Promise<ClipTr
   return data
 }
 
+export type ReviewPace = Partial<Record<'pending' | 'incomplete', Partial<Record<'mobile' | 'desktop', number>>>>
+
+export async function getClipTriageReviewPace(signal: AbortSignal): Promise<ReviewPace> {
+  const { data } = await api.get<ReviewPace>('/api/v1/clip-triage/review-pace', { signal })
+  return data
+}
+
 export async function listClipTriageSessions(
   params: { q?: string; limit?: number; offset?: number },
   signal?: AbortSignal,

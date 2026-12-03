@@ -30,6 +30,7 @@ it('streams a training into the chosen folder with byte progress', async () => {
   expect(downloadToFolder).toHaveBeenCalledWith(expect.anything(), 'https://storage.test/5', 'part1.mov', expect.any(AbortSignal), expect.any(Function))
   expect(onError).not.toHaveBeenCalled()
   expect(startBrowserDownload).not.toHaveBeenCalled()
+  expect(result.current.result?.kind).toBe('saved')
 })
 
 it('hands a file to the browser when the storage refuses this page', async () => {
@@ -38,6 +39,7 @@ it('hands a file to the browser when the storage refuses this page', async () =>
   const onError = vi.fn()
   await act(async () => { await result.current.start(undefined, onError) })
   expect(startBrowserDownload).toHaveBeenCalledWith('https://storage.test/5')
+  expect(result.current.result?.kind).toBe('browser')
   expect(onError).not.toHaveBeenCalled()
 })
 

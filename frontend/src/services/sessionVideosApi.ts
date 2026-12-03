@@ -6,7 +6,7 @@ export type SessionDetectionStatus = {
   count: number | null
   /** 0..1 while running (worker heartbeat). */
   progress?: number | null
-  /** Server estimate from measured scan speed; queued jobs count their own work only. */
+  /** Estimated seconds left once the worker has started. */
   eta_seconds?: number | null
 }
 
@@ -15,6 +15,8 @@ export type TrainingDetectionProgress = {
   total: number
   progress: number | null
   etaSeconds: number | null
+  queued?: number
+  running?: number
 }
 
 export async function getTrainingDetectionProgress(sessionId: number, signal: AbortSignal): Promise<TrainingDetectionProgress | null> {
@@ -34,11 +36,14 @@ export function aggregateDetection(statuses: SessionDetectionStatus[], durations
     return status.status === 'queued' ? sum : sum + weight
   }, 0)
   const etas = active.map(({ status }) => status.eta_seconds)
+  const running = active.filter(({ status }) => status.status === 'running').length
   return {
     done: tracked.length - active.length,
     total: tracked.length,
     progress: totalWeight ? doneWeight / totalWeight : 0,
-    etaSeconds: etas.every(value => value != null) ? etas.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null,
+    queued: active.length - running,
+    running,
+    etaSeconds: running > 0 && etas.every(value => value != null) ? etas.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null,
   }
 }
 

@@ -177,9 +177,11 @@ def _payload_for(row: Notification) -> str:
     body = row.body or ""
     if row.type == "session_detection":
         from app.services import notification_service
-        rendered_title, rendered_body, _meta = notification_service.render_detection_notification(row)
+        rendered_title, rendered_body, meta = notification_service.render_detection_notification(row)
         title = rendered_title or title
         body = rendered_body or ""
+        if meta and meta["outcome"] in ("started", "empty", "failed") and row.session_id:
+            url = f"/sessions/shared/{int(row.session_id)}"
     return json.dumps(
         {
             "title": title,

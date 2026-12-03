@@ -12,6 +12,10 @@ it('estimates time left from the measured speed', () => {
   now = 2000
   meter.add(2_000_000)  // 1 MB/s
   expect(meter.eta(10_000_000)).toBe(10)
+  now += 16_000
+  expect(meter.eta(10_000_000)).toBeNull()
+  meter.add(100_000)
+  expect(meter.eta(10_000_000)).toBeNull()
 })
 
 it('formats remaining time without flicker', () => {
@@ -173,5 +177,5 @@ it('sums a training into one detection bar weighted by recording length', () => 
     { status: 'queued', count: null, eta_seconds: 300 },
     { status: 'idle', count: null },
   ], [600, 600, 1200, 900])
-  expect(summary).toEqual({ done: 1, total: 3, progress: 900 / 2400, etaSeconds: 420 })
+  expect(summary).toEqual({ done: 1, total: 3, progress: 900 / 2400, etaSeconds: 420, running: 1, queued: 1 })
 })

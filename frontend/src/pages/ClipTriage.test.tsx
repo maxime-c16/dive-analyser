@@ -103,6 +103,7 @@ describe('ClipTriage fast workflow', () => {
     vi.restoreAllMocks()
     framesRenderedMock.mockReturnValue(true)
     vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
+    vi.spyOn(triageApi, 'getClipTriageReviewPace').mockResolvedValue({ pending: { mobile: 10, desktop: 10 } })
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120), makeCandidate(11, 240)],
       has_more: false,
@@ -1541,6 +1542,7 @@ describe('ClipTriage fast workflow', () => {
     // Assign tab starts with progress bar visible at 0%
     const assignBar = await screen.findByRole('progressbar')
     expect(assignBar).toHaveAttribute('aria-valuenow', '0')
+    await waitFor(() => expect(assignBar).toHaveAttribute('aria-valuetext', '0% · ≈ 20 sec of review'))
     if (mobile) {
       expect(assignBar.closest('.triage-mobile-top')).toBeTruthy()
     }
@@ -1549,6 +1551,7 @@ describe('ClipTriage fast workflow', () => {
     await user.click(screen.getByRole('button', { name: /Maxime/i }))
     await user.click(screen.getByRole('button', { name: 'Assign & next' }))
     await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50'))
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '50% · ≈ 10 sec of review')
 
     // Switching to Details tab shows an independent progress bar starting at 0%
     await user.click(screen.getByRole('tab', { name: /Dive details/i }))

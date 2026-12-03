@@ -140,6 +140,7 @@ function NotificationRow({
   // resolved the dive's real session date and it differs, state it — the
   // "Open dive" action points at that session, not the arrival day.
   const diveDate = sessionDateLabel(item, lang)
+  const detectionOpensSession = item.session_id && item.detection && item.detection.outcome !== 'ready'
   return (
     <article
       aria-label={title}
@@ -181,11 +182,11 @@ function NotificationRow({
         )}
         {item.type === 'session_detection' && (
           <Link
-            to={item.session_id ? `/triage?session=${item.session_id}` : '/triage'}
+            to={detectionOpensSession ? `/sessions/shared/${item.session_id}` : item.session_id ? `/triage?session=${item.session_id}` : '/triage'}
             className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
           >
             <Film className="h-4 w-4" aria-hidden />
-            {t('notifications.openTriage')}
+            {t(detectionOpensSession ? 'notifications.openSession' : 'notifications.openTriage')}
           </Link>
         )}
         {item.dive_id != null && (

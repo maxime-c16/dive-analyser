@@ -1,4 +1,12 @@
 import type { AppNotification } from '../services/notificationsApi'
+import { formatRemaining } from '../services/transfers'
+
+const detectionTitles = {
+  started: 'detectionStarted',
+  ready: 'detectionReady',
+  empty: 'detectionDone',
+  failed: 'detectionFailedTitle',
+}
 
 /** Translate only exact templates emitted by our producers; preserve custom text. */
 export function notificationText(
@@ -19,11 +27,15 @@ export function notificationText(
     if (sender) body = t('notifications.generated.messageFrom', { name:sender[1] })
   }
   if (item.type === 'session_detection' && item.detection) {
-    const { outcome, count, date } = item.detection
-    title = t(outcome === 'ready' ? 'notifications.generated.detectionReady'
-      : outcome === 'failed' ? 'notifications.generated.detectionFailedTitle' : 'notifications.generated.detectionDone')
-    const detail = outcome === 'ready' ? t('notifications.generated.detectionToTriage', { count })
-      : outcome === 'failed' ? t('notifications.generated.detectionFailedBody') : t('notifications.generated.detectionNone')
+    const { outcome, count, date, eta_minutes } = item.detection
+    title = t(`notifications.generated.${detectionTitles[outcome]}`)
+    const time = eta_minutes ? formatRemaining(eta_minutes * 60, language) : null
+    const detail = {
+      started: time ? t('notifications.generated.detectionStartedEstimate', { time }) : t('notifications.generated.detectionStartedBody'),
+      ready: t('notifications.generated.detectionToTriage', { count }),
+      failed: t('notifications.generated.detectionFailedBody'),
+      empty: t('notifications.generated.detectionNone'),
+    }[outcome]
     const day = date ? new Intl.DateTimeFormat(language, { day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`)) : null
     body = day ? `${day} · ${detail}` : detail
   }

@@ -19,8 +19,13 @@ const concurrency = () =>
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>(resolve => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', finish, { once: true })
   })
 }
 
@@ -31,8 +36,8 @@ function clipForQuality(clip: DownloadClip, quality: DownloadQuality): DownloadC
   return clip
 }
 
-type Progress = { done: number; handedOff: number; failed: number; fraction: number; eta: number | null }
-const initialProgress: Progress = { done: 0, handedOff: 0, failed: 0, fraction: 0, eta: null }
+type Progress = { done: number; handedOff: number; failed: number; fraction: number; eta: number | null; validUntil: number | null }
+const initialProgress: Progress = { done: 0, handedOff: 0, failed: 0, fraction: 0, eta: null, validUntil: null }
 
 export default function BatchDownload({ batchId, diverId }: { batchId: string; diverId: number | null }) {
   const { t } = useTranslation()
@@ -57,29 +62,37 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
   const controllerRef = useRef<AbortController | null>(null)
   const inFlight = useRef(new Map<number, { received: number; total: number | null }>())
   const meter = useRef(new TransferMeter())
-  const sizes = useRef<number[]>([])
+  const sizes = useRef({ bytes: 0, count: 0 })
 
   const report = useCallback((items: DownloadClip[]) => {
     const total = items.length
     let partial = 0
-    let inFlightReceived = 0
+    let remainingKnown = 0
+    let knownInFlight = 0
+    let unknownReceived = 0
     for (const entry of inFlight.current.values()) {
-      inFlightReceived += entry.received
-      if (entry.total) partial += Math.min(1, entry.received / entry.total)
+      if (entry.total) {
+        partial += Math.min(1, entry.received / entry.total)
+        remainingKnown += Math.max(0, entry.total - entry.received)
+        knownInFlight++
+      } else {
+        unknownReceived += entry.received
+      }
     }
     const known = sizes.current
-    const average = known.length ? known.reduce((sum, size) => sum + size, 0) / known.length : null
+    const average = known.count ? known.bytes / known.count : null
     const processed = doneRef.current + handedOffRef.current
     const settled = processed + failedRef.current.size
-    const remainingBytes = average == null
-      ? null
-      : Math.max(0, average * (total - settled) - inFlightReceived)
+    const unknownCount = Math.max(0, total - settled - knownInFlight)
+    const canEstimate = !handedOffRef.current && (!unknownCount || average != null)
+    const remainingBytes = remainingKnown + Math.max(0, (average ?? 0) * unknownCount - unknownReceived)
     setProgress({
       done: doneRef.current,
       handedOff: handedOffRef.current,
       failed: failedRef.current.size,
       fraction: total ? Math.min(1, (processed + partial) / total) : 0,
-      eta: remainingBytes == null ? null : meter.current.eta(remainingBytes),
+      eta: canEstimate ? meter.current.eta(remainingBytes) : null,
+      validUntil: handedOffRef.current ? null : meter.current.validUntil,
     })
   }, [])
 
@@ -100,6 +113,7 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
     setRunning(true)
     setPaused(false)
     setDownloadError(false)
+    report(items)
 
     const worker = async () => {
       while (!signal.aborted && queueRef.current.length) {
@@ -110,11 +124,15 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
           await downloadToMemory(target.url, target.name, signal, (state, chunk) => {
             if (signal.aborted) return
             inFlight.current.set(index, state)
-            if (chunk) meter.current.add(chunk)
+            meter.current.add(chunk)
             report(items)
           })
           if (signal.aborted) return
-          sizes.current.push(inFlight.current.get(index)?.received ?? 0)
+          const bytes = inFlight.current.get(index)?.received
+          if (bytes && target.url === clipForQuality(items[index], qualityRef.current).url) {
+            sizes.current.bytes += bytes
+            sizes.current.count++
+          }
           doneRef.current += 1
         } catch (reason) {
           // Paused mid-file: stop() already queued this clip again.
@@ -163,7 +181,7 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
     handedOffRef.current = 0
     failedRef.current = new Set()
     fallbacksRef.current = { count: 0, nextAt: 0 }
-    sizes.current = []
+    sizes.current = { bytes: 0, count: 0 }
     setProgress(initialProgress)
     run(items)
   }, [run, stop])
@@ -214,7 +232,12 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
   const chooseQuality = (next: DownloadQuality) => {
     if (!clips) return
     if (quality == null || finished) begin(clips, next)
-    else { qualityRef.current = next; setQuality(next) }
+    else {
+      qualityRef.current = next
+      sizes.current = { bytes: 0, count: 0 }
+      setQuality(next)
+      report(clips)
+    }
   }
 
   const qualityChoice = hasLight && (
@@ -243,8 +266,12 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
         <div className="mt-3">
           <ProgressMeter
             value={progress.fraction}
-            label={t('downloads.progress', { count: progress.done, total })}
+            label={progress.handedOff
+              ? t('downloads.handled', { current: progress.done + progress.handedOff, total })
+              : t('downloads.progress', { count: progress.done, total })}
             etaSeconds={running ? progress.eta : null}
+            etaValidUntil={running ? progress.validUntil : null}
+            status={paused ? t('progress.paused') : running && !progress.handedOff ? t('progress.estimating') : undefined}
           />
           {progress.handedOff > 0 && <p className="text-sm text-app-muted">
             {t('downloads.handedOff', { count: progress.handedOff })}

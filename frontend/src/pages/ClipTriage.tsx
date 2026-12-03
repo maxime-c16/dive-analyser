@@ -23,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
+import ProgressMeter from '../components/ProgressMeter'
 import { MobileShellActions } from '../navigation/mobileShellActions'
 import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavigation'
 import { framesRendered } from '../components/session-video/playability'
@@ -35,6 +36,7 @@ import {
   downloadVideoGroundTruth,
   formatClipTime,
   getClipTriageCandidate,
+  getClipTriageReviewPace,
   getClipTriageSummary,
   listClipTriageCandidates,
   listClipTriageDivers,
@@ -47,12 +49,13 @@ import {
   type ClipModifier,
   type ClipTriageSessionSummary,
   type ClipTriageSummary,
+  type ReviewPace,
   type TriageDiver,
 } from '../services/clipTriageApi'
 import { performanceLabel } from '../utils/attemptPresentation'
 import { performanceScore10 } from '../utils/performanceScoring'
 import { scoreNumber } from '../components/evaluation/scoreFormatting'
-import { queueProgress } from './clipTriageProgress'
+import { estimateReviewSeconds, queueProgress } from './clipTriageProgress'
 import './ClipTriage.css'
 
 const HEIGHTS = ['1m', '3m', '5m', '7.5m', '10m'] as const
@@ -331,6 +334,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [recents, recentsKey])
 
   const [summary, setSummary] = useState<ClipTriageSummary | null>(null)
+  const [reviewPace, setReviewPace] = useState<ReviewPace>({})
+  const canManageQueue = summary?.can_manage === true
+  useEffect(() => {
+    if (!canManageQueue) return
+    const controller = new AbortController()
+    void getClipTriageReviewPace(controller.signal).then(pace => {
+      if (!controller.signal.aborted) setReviewPace(pace)
+    }).catch(() => { /* Keep the calibrated fallback. */ })
+    return () => controller.abort()
+  }, [canManageQueue])
   const [sessionsList, setSessionsList] = useState<ClipTriageSessionSummary[]>([])
   /** Every summary refresh also refreshes per-session counts (the session progress bar reads them). */
   const applySummary = useCallback((sum: ClipTriageSummary) => {
@@ -1803,8 +1816,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     diverFiltered: diverFilter != null,
     loadedItems: items.length,
   })
-  const progressPct = totalWork > 0 ? Math.min(100, Math.round((activeTabDone / totalWork) * 100)) : 0
   const showProgress = !editingRecent && (tab === 'pending' || tab === 'incomplete') && totalWork > 0
+  const reviewProgress = showProgress && (
+    <ProgressMeter
+      className="triage-review-progress"
+      label={t('clipTriage.progressCount', { done: activeTabDone, total: totalWork })}
+      value={activeTabDone / totalWork}
+      etaKind="review"
+      etaSeconds={loadedQueueScope === queueScope && (!diverFilter || scopeTotal?.tab === tab)
+        ? estimateReviewSeconds(tab, totalWork - activeTabDone, isMobile, reviewPace) : null}
+    />
+  )
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
@@ -2506,18 +2528,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                 </button>
               ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
             </header>
-            {showProgress && (
-              <div
-                className="triage-mobile-progress"
-                role="progressbar"
-                aria-label={t('clipTriage.progressAria', { pct: progressPct })}
-                aria-valuenow={progressPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="triage-progress-fill" style={{ width: `${progressPct}%` }} />
-              </div>
-            )}
+            {reviewProgress}
           </div>
 
           <div className="triage-mobile-visual">
@@ -2705,18 +2716,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       <MobileShellActions />
       {platformAnnouncement}
 
-      {showProgress && (
-        <div
-          className="triage-progress-track"
-          role="progressbar"
-          aria-label={t('clipTriage.progressAria', { pct: progressPct })}
-          aria-valuenow={progressPct}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <div className="triage-progress-fill" style={{ width: `${progressPct}%` }} />
-        </div>
-      )}
+      {reviewProgress}
 
       <header className="triage-topbar">
         {(showEditor || editingRecent) && backButton(false)}

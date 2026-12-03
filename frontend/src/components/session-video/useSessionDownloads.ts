@@ -5,8 +5,9 @@ import { TransferMeter, TransferUnavailable, canStreamToDisk, downloadToFolder, 
 import { startBrowserDownload } from '../../services/clipDownloads'
 
 /** Bytes written so far when the batch streams to a folder (Chromium); null otherwise. */
-export type DownloadBytes = { received: number; total: number; etaSeconds: number | null }
-type Download = { kind: 'file'; id: number } | { kind: 'batch'; requested: number; bytes: DownloadBytes | null }
+export type DownloadBytes = { received: number; total: number; etaSeconds: number | null; validUntil: number }
+type Download = { kind: 'file'; id: number } | { kind: 'batch'; requested: number; bytes: DownloadBytes | null; browser: boolean }
+type DownloadResult = { kind: 'saved' | 'browser' | 'mixed'; fileId?: number }
 
 function waitForNextDownload(signal: AbortSignal, delay = 1000) {
   if (signal.aborted) return Promise.resolve()
@@ -30,6 +31,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
   const [requestedCount, setRequestedCount] = useState(0)
   const [download, setDownload] = useState<Download | null>(null)
   const [failed, setFailed] = useState<Set<number>>(() => new Set())
+  const [result, setResult] = useState<DownloadResult | null>(null)
 
   useEffect(() => () => active.current?.abort(), [])
   const stop = useCallback(() => {
@@ -42,6 +44,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
     sent.current = null
     setRequestedCount(0)
     setFailed(new Set())
+    setResult(null)
   }, [stop])
 
   async function start(item: SessionVideoInfo | undefined, onError: (failure?: number | 'busy') => void) {
@@ -49,6 +52,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
     const controller = new AbortController()
     const { signal } = controller
     active.current = controller
+    setResult(null)
     // Chromium can write a whole training to a chosen folder, so the page sees
     // every byte (progress + time left). The picker needs this click's activation.
     const destination = !item && canStreamToDisk() ? await pickDownloadFolder() : null
@@ -66,10 +70,15 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
       if (previous == null) hasBrowserHandoff = true
       else written += previous
     }
-    const bytes = (): DownloadBytes | null => folder && !hasBrowserHandoff && totalBytes > 0
-      ? { received: written, total: totalBytes, etaSeconds: meter.eta(Math.max(0, totalBytes - written)) }
-      : null
-    setDownload(item ? { kind: 'file', id: item.id } : { kind: 'batch', requested: batch?.size ?? 0, bytes: bytes() })
+    const reportBatch = () => {
+      const browser = !folder || hasBrowserHandoff
+      const bytes = !browser && totalBytes > 0
+        ? { received: written, total: totalBytes, etaSeconds: meter.eta(totalBytes - written), validUntil: meter.validUntil }
+        : null
+      setDownload({ kind: 'batch', requested: batch?.size ?? 0, bytes, browser })
+    }
+    if (item) setDownload({ kind: 'file', id: item.id })
+    else reportBatch()
 
     async function transfer(file: SessionVideoInfo) {
       if (!folder) {
@@ -83,8 +92,8 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
           if (signal.aborted) return
           fileBytes += chunk
           written += chunk
-          if (chunk) meter.add(chunk)
-          setDownload({ kind: 'batch', requested: batch?.size ?? 0, bytes: bytes() })
+          meter.add(chunk)
+          reportBatch()
         })
         return fileBytes
       } catch (error) {
@@ -137,9 +146,12 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
         const failure = await request(item)
         if (signal.aborted) return
         if (failure) onError(failure === 'busy' ? 'busy' : undefined)
-        else if (batch && batch.size === total) {
-          sent.current = null
-          setRequestedCount(0)
+        else {
+          setResult({ kind: 'browser', fileId: item.id })
+          if (batch && batch.size === total) {
+            sent.current = null
+            setRequestedCount(0)
+          }
         }
         return
       }
@@ -157,7 +169,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
           if (await request(file)) failures++
           if (signal.aborted) return
           seen.add(file.id)
-          setDownload({ kind: 'batch', requested: batch.size, bytes: bytes() })
+          reportBatch()
         }
         if (cursor == null || signal.aborted) break
         const { data } = await api.get<SharedTrainingSession>(pageUrl, { params: { after: cursor }, signal })
@@ -168,6 +180,7 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
       if (signal.aborted) return
       if (failures) onError(failures)
       else {
+        setResult({ kind: hasBrowserHandoff ? written > 0 ? 'mixed' : 'browser' : 'saved' })
         sent.current = null
         setRequestedCount(0)
       }
@@ -181,5 +194,5 @@ export function useSessionDownloads(pageUrl: string, videos: SessionVideoInfo[],
     }
   }
 
-  return { download, failed, requestedCount, reset, start, stop }
+  return { download, failed, requestedCount, reset, result, start, stop }
 }

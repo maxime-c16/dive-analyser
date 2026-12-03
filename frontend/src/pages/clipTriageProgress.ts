@@ -1,3 +1,5 @@
+import type { ReviewPace } from '../services/clipTriageApi'
+
 /** Inputs of the Assign / Details progress bar, all already in ClipTriage state. */
 export type QueueProgressInput = {
   tab: string
@@ -32,4 +34,12 @@ export function queueProgress(input: QueueProgressInput): { done: number; total:
     remaining = (sessionCounts?.incomplete ?? summary?.incomplete_count ?? loadedItems) - pendingDeferred
   }
   return { done, total: Math.max(0, remaining) + done }
+}
+// Active review time, calibrated on historical decisions (idle tabs excluded).
+const DEFAULT_REVIEW_PACE = { pending: 5, incomplete: 25 }
+
+export function estimateReviewSeconds(tab: string, remaining: number, mobile: boolean, pace: ReviewPace): number | null {
+  if ((tab !== 'pending' && tab !== 'incomplete') || remaining <= 0) return null
+  const seconds = pace[tab]?.[mobile ? 'mobile' : 'desktop']
+  return remaining * (seconds && Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_REVIEW_PACE[tab])
 }

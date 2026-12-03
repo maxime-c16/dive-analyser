@@ -96,7 +96,7 @@ def test_migration_preserves_answers_and_concurrent_first_arrival(monkeypatch):
 def test_concurrent_recordings_join_existing_training_and_queue_detection(monkeypatch):
     from app.models.session import Session as TrainingSession
     from app.models.session_clip_triage import SessionDetectionJob
-    from app.services.session_detection import training_progress
+    from app.services import notification_service, session_detection
     from tests.test_calendar_domain import make_engine
     from tests.test_session_videos import FakeB2, PROBE
 
@@ -138,7 +138,20 @@ def test_concurrent_recordings_join_existing_training_and_queue_detection(monkey
         with factory() as db:
             jobs = db.query(SessionDetectionJob).all()
             assert len(jobs) == 2 and all(job.status == 'queued' for job in jobs)
-            summary = training_progress(db, training_id, db.get(AppUser, owner_id))
-            assert summary == {'done': 0, 'total': 2, 'progress': 0, 'etaSeconds': 1356}
+            summary = session_detection.training_progress(db, training_id, db.get(AppUser, owner_id))
+            assert summary == {'done': 0, 'total': 2, 'progress': 0, 'running': 0, 'queued': 2, 'etaSeconds': None}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            def claim(worker):
+                with factory() as db:
+                    rows = []
+                    assert session_detection.lease(db, worker, notifications=rows) is not None
+                    return [notification_service.parse_detection_payload(row)["outcome"] for row in rows]
+
+            outcomes = list(pool.map(claim, ("test-worker-1", "test-worker-2")))
+        assert sorted(outcomes) == [[], ["started"]]
+        with factory() as db:
+            summary = session_detection.training_progress(db, training_id, db.get(AppUser, owner_id))
+            assert (summary["running"], summary["queued"]) == (2, 0)
+            assert summary["etaSeconds"] > 0
     finally:
         engine.dispose()
