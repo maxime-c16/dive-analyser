@@ -14,3 +14,12 @@ it('keeps custom and unknown payload text intact', () => {
   expect(notificationText(custom, fr)).toEqual({ title:custom.title, body:custom.body })
   expect(notificationText({ type:'direct_message', title:'New message', body:'Custom message excerpt' }, fr).body).toBe('Custom message excerpt')
 })
+
+it('localizes a detection start alert with the provisional scan duration', () => {
+  const alert = notificationText({
+    type: 'session_detection', title: 'session_detection:started', body: null,
+    detection: { outcome: 'started', count: 0, date: '2026-12-03', eta_minutes: 15 },
+  }, i18n.getFixedT('en'), 'en')
+  expect(alert.title).toBe('Dive detection started')
+  expect(alert.body).toContain('Allow about 15 min for scanning')
+})

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, Lock, Play, Settings, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -71,7 +71,7 @@ function GalleryWorkspace({
   const fileDescription = useId()
   const pageUrl = guest ? `${guestBase}/recordings` : `/api/v1/shared-sessions/${session.session_id}`
   const videoCount = Math.max(totals.video_count, videos.length)
-  const { download, failed, requestedCount, reset, start, stop } = useSessionDownloads(pageUrl, videos, next, videoCount, totals.total_bytes)
+  const { download, failed, requestedCount, reset, result, start, stop } = useSessionDownloads(pageUrl, videos, next, videoCount, totals.total_bytes)
   const [detections, setDetections] = useState<Record<number, SessionDetectionStatus>>({})
   const [wholeTrainingProgress, setWholeTrainingProgress] = useState(session.detection_progress)
   const trackDetection = useCallback((videoId: number, status: SessionDetectionStatus) => {
@@ -104,10 +104,12 @@ function GalleryWorkspace({
     setDetections({})
     setWholeTrainingProgress(session.detection_progress)
   }, [session, reset])
-  const localProgress = multipleVideos ? aggregateDetection(
+  const localProgress = useMemo(() => multipleVideos ? aggregateDetection(
     videos.map(item => detections[item.id] ?? item.detection ?? { status: 'idle', count: null }),
     videos.map(item => item.duration_seconds ?? 0),
-  ) : null
+  ) : null, [detections, multipleVideos, videos])
+  const detectionSummary = multipleVideos ? (wholeTrainingProgress === undefined ? localProgress : wholeTrainingProgress) : null
+  const etaValidUntil = useMemo(() => detectionSummary?.etaSeconds ? performance.now() + 30_000 : null, [detectionSummary])
   const pollDetection = !guest && !suspended && multipleVideos && Boolean(wholeTrainingProgress || localProgress)
     && wholeTrainingProgress !== undefined
   useEffect(() => {
@@ -258,12 +260,17 @@ function GalleryWorkspace({
   const progress = batch && <div className="session-download-progress">
     {batch.bytes
       ? <ProgressMeter value={batch.bytes.received / batch.bytes.total} etaSeconds={batch.bytes.etaSeconds}
+          etaValidUntil={batch.bytes.validUntil} status={t('progress.estimating')}
           announcementLabel={t('sessionVideo.downloadAll')}
           label={t('sessionVideo.downloadBytes', { current: formatBytes(batch.bytes.received, i18n.language), total: formatBytes(batch.bytes.total, i18n.language) })} />
       : <ProgressMeter value={videoCount ? batch.requested / videoCount : null}
-          label={t('sessionVideo.downloadProgress', { current: batch.requested, total: videoCount })} />}
+          status={batch.browser ? t('sessionVideo.downloadBrowserProgress') : undefined}
+          label={t(batch.browser ? 'sessionVideo.downloadProgress' : 'sessionVideo.downloadFiles', { current: batch.requested, total: videoCount })} />}
   </div>
-  const detectionSummary = multipleVideos && (wholeTrainingProgress === undefined ? localProgress : wholeTrainingProgress)
+  const downloadResult = result && <p className="session-download-progress" role="status">
+    {t(`sessionVideo.downloadResult.${result.kind}`)}
+  </p>
+  const viewerDownloadResult = result && (result.fileId == null || result.fileId === video?.id) ? downloadResult : null
   const galleryError = !video && (error || downloadError?.message)
   const retryOnLaterPage = next != null && downloadError && [...failed].some(id => id > next)
   const alert = galleryError && <p className="session-gallery-error" role="alert">
@@ -337,8 +344,10 @@ function GalleryWorkspace({
       {multipleVideos && <footer ref={dock} className="session-gallery-footer">
         {alert}
         {progress}
+        {downloadResult}
         {primaryDownload}
       </footer>}
+      {singleVideo && downloadResult}
       {!singleVideo && !multipleVideos && alert}
       {(videos.length > 0 || next != null) && <div className="session-recordings">
         {multipleVideos && <div className="session-recordings-heading">
@@ -347,6 +356,10 @@ function GalleryWorkspace({
         </div>}
         {detectionSummary && <div className="session-detection-summary">
           <ProgressMeter value={detectionSummary.progress} etaSeconds={detectionSummary.etaSeconds}
+            etaKind={detectionSummary.queued || (detectionSummary.running ?? 0) > 1 ? 'scan' : 'remaining'}
+            etaValidUntil={etaValidUntil}
+            staleStatus={t('sessionVideo.detectionAwaitingUpdate')}
+            status={detectionSummary.running === 0 ? t('sessionVideo.detectionWaiting') : t('progress.estimating')}
             label={t('sessionVideo.detectionSessionProgress', { done: detectionSummary.done, total: detectionSummary.total })} />
         </div>}
         <ul className={singleVideo ? 'session-feature' : 'session-file-list'}>
@@ -406,7 +419,7 @@ function GalleryWorkspace({
     {video && !suspended && <SessionViewer video={video} guestBase={guestBase} opener={playerOpener}
       fallbackFocus={() => gallery.current?.querySelector<HTMLButtonElement>('[data-download-target="all"]') ?? null}
       onClose={closeViewer} hidden={downloadAccess !== null} error={viewerError || (downloadError?.fromViewer ? downloadError.message : '')}
-      batch={batch ? <>{progress}{primaryDownload}</> : undefined}
+      batch={batch ? <>{progress}{primaryDownload}</> : viewerDownloadResult}
       download={fileDownload(video, 'header')} downloadFallback={fileDownload(video, 'fallback')}
       restoreDownloadFocus={restoreDownloadFocus === video.id ? onDownloadFocusRestored : undefined}
       navigation={multipleVideos ? {

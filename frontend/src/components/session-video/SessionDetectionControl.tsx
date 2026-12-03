@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import ProgressMeter from '../ProgressMeter'
@@ -23,6 +23,7 @@ export default function SessionDetectionControl({ videoId, sessionId, initial, o
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState(false)
   const active = detection.status === 'queued' || detection.status === 'running'
+  const etaValidUntil = useMemo(() => detection.eta_seconds ? performance.now() + 30_000 : null, [detection])
 
   useEffect(() => { onChange?.(videoId, detection) }, [detection, onChange, videoId])
 
@@ -64,7 +65,10 @@ export default function SessionDetectionControl({ videoId, sessionId, initial, o
         <ProgressMeter
           value={detection.status === 'running' ? detection.progress ?? null : 0}
           label={t(detection.status === 'running' ? 'sessionVideo.detectionProgress' : 'sessionVideo.detectionQueued')}
-          etaSeconds={detection.eta_seconds}
+          etaSeconds={detection.status === 'running' ? detection.eta_seconds : null}
+          etaValidUntil={detection.status === 'running' ? etaValidUntil : null}
+          staleStatus={t('sessionVideo.detectionAwaitingUpdate')}
+          status={detection.status === 'running' ? t('progress.estimating') : t('sessionVideo.detectionWaiting')}
         />
       )}
       {detection.status === 'unsupported' && <span role="status">{t('sessionVideo.detectionUnsupported')}</span>}

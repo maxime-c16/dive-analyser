@@ -17,12 +17,13 @@ it('shows a running scan as a progress bar with time left and reports it to the 
   expect(onChange).toHaveBeenCalledWith(4, expect.objectContaining({ status: 'running' }))
 })
 
-it('shows a queued scan with its own estimate', () => {
+it('shows a queued scan as waiting even if an older server returns a scan estimate', () => {
   render(
     <MemoryRouter>
       <SessionDetectionControl videoId={4} sessionId={2} initial={{ status: 'queued', count: null, eta_seconds: 30 }} />
     </MemoryRouter>,
   )
   expect(screen.getByRole('progressbar', { name: 'Detection queued' })).toHaveAttribute('aria-valuenow', '0')
-  expect(screen.getByText(/30 sec left/)).toBeInTheDocument()
+  expect(screen.getByText(/Waiting for the scanner/)).toBeInTheDocument()
+  expect(screen.queryByText(/30 sec left/)).not.toBeInTheDocument()
 })

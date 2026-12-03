@@ -404,7 +404,7 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
             detection_jobs = {job.session_video_id: job for job in db.query(SessionDetectionJob)
                               .filter(SessionDetectionJob.session_video_id.in_(managed_ids))}
     detection_rate = (session_detection.seconds_per_footage_second(db)
-                      if any(job.status in ('queued', 'running') for job in detection_jobs.values()) else None)
+                      if any(job.status == 'running' for job in detection_jobs.values()) else None)
     grouped = {id: [] for id in ids}
     for v in rows:
         item = serialize(v, can_share=can_manage(user, v))

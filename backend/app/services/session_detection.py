@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import logging
 import math
 import re
+from statistics import median
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -40,10 +41,11 @@ def eligible(video: SessionVideo) -> bool:
 
 # Seconds of wall time per second of footage (download + scan) before any
 # job has finished with timings; replaced by the measured median.
-DEFAULT_SECONDS_PER_FOOTAGE_S = 0.35
+DEFAULT_SECONDS_PER_FOOTAGE_S = 0.45
 RATE_SAMPLE = 20
 # Below this reported fraction the extrapolation is noise; use the rate.
 MIN_PROGRESS_FOR_EXTRAPOLATION = 0.08
+ETA_FRESHNESS = timedelta(seconds=75)
 
 
 def seconds_per_footage_second(db: Session) -> float:
@@ -56,19 +58,20 @@ def seconds_per_footage_second(db: Session) -> float:
             SessionDetectionJob.started_at.is_not(None),
             SessionDetectionJob.finished_at.is_not(None),
             SessionVideo.duration_seconds > 0,
+            SessionVideo.etag == SessionDetectionJob.source_etag,
         )
         .order_by(SessionDetectionJob.finished_at.desc(), SessionDetectionJob.session_video_id.asc())
         .limit(RATE_SAMPLE)
         .all()
     )
-    rates = sorted(
+    rates = [
         (finished - started).total_seconds() / duration
         for started, finished, duration in rows
-        if finished > started
-    )
+        if finished > started and math.isfinite(duration)
+    ]
     if not rates:
         return DEFAULT_SECONDS_PER_FOOTAGE_S
-    return rates[len(rates) // 2]
+    return median(rates)
 
 
 def public_status(
@@ -83,7 +86,7 @@ def public_status(
         return {"status": "idle", "count": None, "progress": None, "eta_seconds": None}
     now = now or datetime.utcnow()
     status = job.status
-    if status == "running" and job.claim_until <= now:
+    if status == "running" and (job.claim_until is None or job.claim_until <= now):
         status = "failed" if job.attempts >= MAX_ATTEMPTS else "queued"
     progress = None
     eta = None
@@ -92,15 +95,16 @@ def public_status(
         # indeterminate bar, never a bar stuck at 0 %.
         progress = None if job.progress is None else max(0.0, min(1.0, float(job.progress)))
         elapsed = (now - job.started_at).total_seconds() if job.started_at else 0.0
-        if progress is not None and progress >= MIN_PROGRESS_FOR_EXTRAPOLATION and elapsed > 0:
-            eta = elapsed * (1 - progress) / progress
-        elif video is not None and video.duration_seconds and rate:
-            eta = video.duration_seconds * rate - elapsed
+        last_report = job.claim_until - LEASE
+        if last_report >= now - ETA_FRESHNESS:
+            if progress is not None and progress >= MIN_PROGRESS_FOR_EXTRAPOLATION and job.started_at:
+                # The reported fraction belongs to the last heartbeat, not this poll.
+                elapsed_at_report = max(0.0, (last_report - job.started_at).total_seconds())
+                eta = elapsed_at_report / progress - elapsed
+            elif video is not None and video.duration_seconds and rate:
+                eta = video.duration_seconds * rate - elapsed
         if eta is not None and eta <= 0:
             eta = None  # overran the estimate: say nothing rather than "5 s" forever
-    elif status == "queued" and video is not None and video.duration_seconds and rate:
-        # Its own processing time; jobs ahead in the shared queue are not counted.
-        eta = video.duration_seconds * rate
     return {
         "status": status,
         "count": job.proposal_count,
@@ -143,13 +147,14 @@ def queue(db: Session, video_id: int, user) -> dict:
         job = SessionDetectionJob(session_video_id=video.id)
         db.add(job)
     elif job.source_etag == video.etag and public_status(job)["status"] != "failed":
-        return public_status(job, video, rate=seconds_per_footage_second(db))
+        rate = seconds_per_footage_second(db) if job.status == "running" else None
+        return public_status(job, video, rate=rate)
     job.requested_by = user.id
     job.source_etag = video.etag
     job.status, job.attempts = "queued", 0
     job.queued_at = datetime.utcnow()
     _reset_attempt(job)
-    status = public_status(job, video, rate=seconds_per_footage_second(db))
+    status = public_status(job)
     db.commit()
     return status
 
@@ -321,7 +326,7 @@ def video_status(db: Session, video_id: int, user) -> dict:
     job = db.get(SessionDetectionJob, video_id)
     if job is None or job.source_etag != video.etag:
         return public_status(None)
-    rate = seconds_per_footage_second(db) if job.status in ("queued", "running") else None
+    rate = seconds_per_footage_second(db) if job.status == "running" else None
     return public_status(job, video, rate=rate)
 
 
@@ -473,7 +478,14 @@ def lease(db: Session, agent_id: str, *, notifications: list | None = None) -> d
         "video_id": video.id, "lease_token": job.claim_token, "etag": job.source_etag,
         "size_bytes": video.size_bytes, "source_url": url,
     }
+    session_id, owner_id, day = video.session_id, video.owner_user_id, video.recorded_date
     db.commit()
+    if notifications is not None and session_id is not None and owner_id is not None:
+        notification = notify_detection_started(
+            db, session_id, owner_id, day, result["video_id"], result["lease_token"],
+        )
+        if notification is not None:
+            notifications.append(notification)
     return result
 
 
@@ -613,14 +625,33 @@ def _scoped_video_filters(session_id: int, owner: AppUser) -> list:
     return filters
 
 
-def training_progress(db: Session, session_id: int, user: AppUser) -> dict | None:
-    """Aggregate current scans across every manageable recording in the training."""
-    now = datetime.utcnow()
+def _session_jobs(db: Session, session_id: int, user: AppUser, *columns):
+    return (
+        db.query(*columns)
+        .select_from(SessionDetectionJob)
+        .join(SessionVideo, SessionVideo.id == SessionDetectionJob.session_video_id)
+        .filter(
+            *_scoped_video_filters(session_id, user),
+            SessionVideo.status == "ready",
+            SessionVideo.etag == SessionDetectionJob.source_etag,
+        )
+    )
+
+
+def _active_job_states(now: datetime):
     job = SessionDetectionJob
     running = and_(job.status == "running", job.claim_until > now)
     queued = or_(job.status == "queued", and_(
         job.status == "running", job.claim_until <= now, job.attempts < MAX_ATTEMPTS,
     ))
+    return running, queued
+
+
+def training_progress(db: Session, session_id: int, user: AppUser) -> dict | None:
+    """Aggregate progress and estimated scan work across the whole manageable session."""
+    now = datetime.utcnow()
+    job = SessionDetectionJob
+    running, queued = _active_job_states(now)
     active = or_(running, queued)
     duration = func.coalesce(SessionVideo.duration_seconds, 0)
     weight = case((duration > 1, duration), else_=1)
@@ -628,36 +659,49 @@ def training_progress(db: Session, session_id: int, user: AppUser) -> dict | Non
     done_weight = case((running, weight * progress), (queued, 0), else_=weight)
     if db.get_bind().dialect.name == "sqlite":
         elapsed = (func.julianday(now) - func.julianday(job.started_at)) * 86400
+        elapsed_at_claim_end = (func.julianday(job.claim_until) - func.julianday(job.started_at)) * 86400
     else:
         elapsed = extract("epoch", now - job.started_at)
-    unreported = and_(running, job.progress.is_(None))
-    remaining = case((queued, duration), (running, duration * (1 - progress)), else_=0)
-    total, active_count, full, done, footage_left, unknown, elapsed_unreported = (
-        db.query(
+        elapsed_at_claim_end = extract("epoch", job.claim_until - job.started_at)
+    observed = and_(running, progress >= MIN_PROGRESS_FOR_EXTRAPOLATION, job.started_at.is_not(None))
+    live_left = (elapsed_at_claim_end - LEASE.total_seconds()) / func.nullif(progress, 0) - elapsed
+    rated = and_(running, ~observed)
+    uncertain = or_(
+        and_(running, job.claim_until < now + LEASE - ETA_FRESHNESS),
+        and_(observed, live_left <= 0),
+    )
+    total, active_count, waiting, full, done, reporting, queued_footage, running_footage, spent, projected, unknown = (
+        _session_jobs(
+            db, session_id, user,
             func.count(job.session_video_id),
             func.sum(case((active, 1), else_=0)),
+            func.sum(case((queued, 1), else_=0)),
             func.sum(weight),
             func.sum(done_weight),
-            func.sum(remaining),
-            func.sum(case((unreported, 1), else_=0)),
-            func.sum(case((unreported, func.coalesce(elapsed, 0)), else_=0)),
-        )
-        .join(SessionVideo, SessionVideo.id == job.session_video_id)
-        .filter(
-            *_scoped_video_filters(session_id, user),
-            SessionVideo.status == "ready",
-            SessionVideo.etag == job.source_etag,
-        )
-        .one()
+            func.sum(case((and_(running, job.progress.is_not(None)), 1), else_=0)),
+            func.sum(case((queued, duration), else_=0)),
+            func.sum(case((rated, duration), else_=0)),
+            func.sum(case((rated, func.coalesce(elapsed, 0)), else_=0)),
+            func.sum(case((observed, live_left), else_=0)),
+            func.sum(case((uncertain, 1), else_=0)),
+        ).one()
     )
     if not active_count:
         return None
-    eta = footage_left * seconds_per_footage_second(db) - float(elapsed_unreported)
+    scanning = active_count - waiting
+    eta = None
+    if scanning and not unknown:
+        rate = seconds_per_footage_second(db) if running_footage or queued_footage else 0
+        remaining_running = running_footage * rate - float(spent)
+        if remaining_running >= 0:
+            eta = remaining_running + float(projected) + queued_footage * rate
     return {
         "done": total - active_count,
         "total": total,
-        "progress": None if unknown and not done else done / full,
-        "etaSeconds": max(5, round(eta)) if eta > 0 else None,
+        "progress": done / full if done or reporting or not scanning else None,
+        "queued": waiting,
+        "running": scanning,
+        "etaSeconds": max(5, round(eta)) if eta is not None and eta > 0 else None,
     }
 
 
@@ -788,6 +832,63 @@ def _clear_settlement_checks(db: Session, session_id: int, owner_id: int) -> Non
     ).update({SessionDetectionJob.next_settlement_at: None}, synchronize_session=False)
 
 
+def notify_detection_started(
+    db: Session, session_id: int, owner_id: int, recorded_date, video_id: int, lease_token: str,
+) -> Notification | None:
+    """Alert once per group of overlapping scans, after the worker claims its first recording."""
+    try:
+        training = lock_training_session(db, session_id)
+        owner = db.query(AppUser).filter(AppUser.id == owner_id, AppUser.is_active.is_(True)).first()
+        if training is None or owner is None:
+            db.rollback()
+            return None
+        job = SessionDetectionJob
+        running, queued = _active_job_states(datetime.utcnow())
+        jobs = _session_jobs(db, session_id, owner, job.session_video_id).filter(SessionVideo.owner_user_id == owner_id)
+        claimed = jobs.filter(job.session_video_id == video_id, job.claim_token == lease_token, running).first()
+        if claimed is None:
+            db.rollback()
+            return None
+        # A finished sibling remains in the group until settlement clears its marker.
+        first_queued_at = (
+            jobs.with_entities(func.min(job.queued_at))
+            .filter(or_(running, queued, job.next_settlement_at.is_not(None)))
+            .scalar()
+        )
+        if first_queued_at is None:
+            db.rollback()
+            return None
+        already_started = db.query(Notification.id).filter(
+            Notification.user_id == owner_id,
+            Notification.session_id == session_id,
+            Notification.type == "session_detection",
+            Notification.title == notification_service.DETECTION_STARTED_TITLE,
+            Notification.created_at >= first_queued_at,
+        ).first()
+        if already_started:
+            db.rollback()
+            return None
+        progress = training_progress(db, session_id, owner)
+        seconds = progress["etaSeconds"] if progress else None
+        title, body = notification_service.encode_detection_notification(
+            outcome="started",
+            count=0,
+            session_date=recorded_date or training.date,
+            eta_minutes=max(1, math.ceil(seconds / 60)) if seconds else None,
+        )
+        row = notification_service.create(
+            db, user_id=owner_id, type="session_detection", title=title, body=body,
+            defer_push=True, session_id=session_id,
+        )
+        if row is None:
+            db.rollback()
+        return row
+    except (SQLAlchemyError, HTTPException) as exc:
+        logger.warning("session detection start notification failed for session %s (%s)", session_id, type(exc).__name__)
+        db.rollback()
+        return None
+
+
 def notify_session_ready_if_settled(
     db: Session,
     *,
@@ -825,6 +926,7 @@ def notify_session_ready_if_settled(
                 .filter(
                     Notification.user_id == owner.id,
                     Notification.type == "session_detection",
+                    Notification.title != notification_service.DETECTION_STARTED_TITLE,
                     Notification.session_id == session_id,
                     Notification.created_at >= latest_queued_at,
                 )
@@ -869,6 +971,8 @@ def notify_session_ready_if_settled(
             defer_push=True,
             session_id=session_id,
         )
+        if row is None:
+            db.commit()  # The owner muted detection; settle without leaving retry markers.
         return [row] if row is not None else []
     except (SQLAlchemyError, HTTPException) as exc:
         logger.warning(

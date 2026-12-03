@@ -6,17 +6,7 @@
   margin-inline: auto;
 }
 
-.triage-progress-track {
-  height: 3px;
-  border-radius: 999px;
-  background: var(--app-panel-elevated);
-  overflow: hidden;
-}
-.triage-progress-fill {
-  height: 100%;
-  background: var(--app-accent);
-  transition: width 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
+.triage-review-progress .progress-meter-track { height: 3px; }
 
 .triage-topbar {
   display: flex;
@@ -933,11 +923,10 @@
   padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 
-.triage-mobile-progress {
-  width: 100%;
-  height: 3px;
+.triage-mobile-top .triage-review-progress .progress-meter-text { padding-inline: 12px; }
+.triage-mobile-top .triage-review-progress .progress-meter-track {
   background: rgba(255, 255, 255, 0.16);
-  overflow: hidden;
+  border-radius: 0;
 }
 
 .triage-mobile-video {
@@ -1320,7 +1309,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .triage-progress-fill,
   .triage-video-shell,
   .triage-mobile-stage,
   .triage-flash-badge span {

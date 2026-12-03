@@ -438,6 +438,16 @@ def triage_summary(
     return triage.get_triage_summary(db, user)
 
 
+@router.get("/clip-triage/review-pace", dependencies=[Depends(require_enabled)])
+def clip_triage_review_pace(
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return triage.review_pace(db, user)
+
+
 @router.get("/clip-triage/sessions", dependencies=[Depends(require_enabled)])
 def list_triage_sessions(
     response: Response,

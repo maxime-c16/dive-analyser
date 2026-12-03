@@ -53,7 +53,7 @@ it('hands a clip to the browser when its storage cannot be read from the page', 
   render(<MemoryRouter><BatchDownload batchId="b" diverId={7} /></MemoryRouter>)
   await waitFor(() => expect(startClipDownload).toHaveBeenCalledWith(expect.objectContaining({ id: 9 })))
   expect(await screen.findByText('1 clip sent to your browser’s downloads.')).toBeInTheDocument()
-  expect(screen.getByRole('progressbar', { name: '0 of 1 clips downloaded' })).toBeInTheDocument()
+  expect(screen.getByRole('progressbar', { name: '1 of 1 clips handled' })).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 

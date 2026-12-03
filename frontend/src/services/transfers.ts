@@ -34,19 +34,35 @@ let savedBytes = 0
 export class TransferMeter {
   private samples: Array<{ at: number; bytes: number }> = []
   private bytes = 0
+  private lastActivity: number
 
-  constructor(private readonly windowMs = 8000, private readonly now = () => performance.now()) {}
+  constructor(private readonly windowMs = 8000, private readonly now = () => performance.now()) {
+    this.lastActivity = now()
+  }
+
+  get validUntil() {
+    return Math.ceil(this.lastActivity / 1000) * 1000 + 15_000
+  }
 
   add(bytes: number) {
+    if (!bytes && this.samples.length) return
     this.bytes += bytes
     const at = this.now()
-    this.samples.push({ at, bytes: this.bytes })
-    while (this.samples.length > 2 && at - this.samples[0].at > this.windowMs) this.samples.shift()
+    this.lastActivity = at
+    const sample = { at, bytes: this.bytes }
+    const last = this.samples[this.samples.length - 1]
+    // Keep at most four samples per second, even on a fast local connection.
+    if (last && Math.floor(last.at / 250) === Math.floor(at / 250)) {
+      this.samples[this.samples.length - 1] = sample
+    } else {
+      this.samples.push(sample)
+    }
+    while (this.samples.length > 1 && at - this.samples[0].at > this.windowMs) this.samples.shift()
   }
 
   /** Bytes per second over the window; null until there is a measurable interval. */
   speed(): number | null {
-    if (this.samples.length < 2) return null
+    if (this.samples.length < 2 || this.now() >= this.validUntil) return null
     const first = this.samples[0]
     const last = this.samples[this.samples.length - 1]
     const seconds = (last.at - first.at) / 1000

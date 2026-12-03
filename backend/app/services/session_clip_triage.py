@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+from statistics import median
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -1827,6 +1828,45 @@ def list_triage_candidates(
 MAX_TRIAGE_EVENTS_PER_BATCH = 100
 MAX_TRIAGE_EVENT_DATA_BYTES = 2048
 _EVENT_CLOCK_SKEW = timedelta(days=2)
+
+
+def review_pace(db: Session, user: AppUser) -> dict[str, dict[str, float]]:
+    """Seconds per decision by tab and device from the reviewer's recent activity."""
+    if not _user_can_manage_any_video(db, user):
+        raise HTTPException(403, "Only clip managers can access review pace")
+    try:
+        # Walk the user/time index and cap the events before reading JSON.
+        rows = (
+            db.query(ClipTriageEvent.event, ClipTriageEvent.data)
+            .filter(ClipTriageEvent.user_id == user.id)
+            .order_by(ClipTriageEvent.occurred_at.desc())
+            .limit(600)
+            .all()
+        )
+    except (OperationalError, ProgrammingError):
+        # Older installations may have no telemetry table.
+        db.rollback()
+        return {}
+
+    actions = {"pending": {"assign", "skip", "reject"}, "incomplete": {"publish", "save_draft", "reject"}}
+    samples: dict[tuple[str, str], list[float]] = {}
+    for event, data in rows:
+        if event != "decision" or not isinstance(data, dict):
+            continue
+        tab, mobile, action, ms = (data.get(key) for key in ("tab", "mobile", "action", "ms"))
+        if tab not in ("pending", "incomplete") or type(mobile) is not bool:
+            continue
+        if not isinstance(action, str) or action not in actions[tab]:
+            continue
+        if type(ms) not in (int, float) or not 400 <= ms <= 90_000:
+            continue
+        device = "mobile" if mobile else "desktop"
+        samples.setdefault((tab, device), []).append(ms / 1000)
+    pace: dict[str, dict[str, float]] = {}
+    for (tab, device), times in samples.items():
+        if len(times) >= 8:
+            pace.setdefault(tab, {})[device] = round(median(times), 1)
+    return pace
 
 
 def record_triage_events(db: Session, user: AppUser, client_session: str, events: list[dict[str, Any]]) -> None:

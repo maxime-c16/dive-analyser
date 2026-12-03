@@ -73,7 +73,8 @@ SESSION_DEFAULTS: Dict[str, bool] = {
 _NON_EDITABLE_TYPES = frozenset(SESSION_DEFAULTS)
 _ALL_DEFAULTS: Dict[str, bool] = {**DEFAULTS, **CALENDAR_DEFAULTS, **SESSION_DEFAULTS}
 
-DETECTION_OUTCOMES = frozenset({"ready", "empty", "failed"})
+DETECTION_OUTCOMES = frozenset({"started", "ready", "empty", "failed"})
+DETECTION_STARTED_TITLE = "session_detection:started"
 
 
 def encode_detection_notification(
@@ -81,6 +82,7 @@ def encode_detection_notification(
     outcome: str,
     count: int,
     session_date: Optional[date] = None,
+    eta_minutes: Optional[int] = None,
 ) -> tuple[str, str]:
     """Build canonical structured storage (title, body) for a session_detection row."""
     clean_outcome = outcome if outcome in DETECTION_OUTCOMES else "empty"
@@ -89,6 +91,8 @@ def encode_detection_notification(
         "count": max(0, int(count)),
         "date": session_date.isoformat() if session_date else None,
     }
+    if clean_outcome == "started" and eta_minutes is not None:
+        payload["eta_minutes"] = eta_minutes
     return f"session_detection:{clean_outcome}", json.dumps(payload, separators=(",", ":"))
 
 
@@ -106,7 +110,7 @@ def parse_detection_payload(row: Notification) -> Optional[dict]:
     if not isinstance(parsed, dict):
         return None
     outcome = parsed.get("outcome")
-    if outcome not in DETECTION_OUTCOMES:
+    if not isinstance(outcome, str) or outcome not in DETECTION_OUTCOMES:
         return None
     try:
         count = max(0, int(parsed.get("count") or 0))
@@ -114,7 +118,11 @@ def parse_detection_payload(row: Notification) -> Optional[dict]:
         count = 0
     raw_date = parsed.get("date")
     iso_date = raw_date if isinstance(raw_date, str) and len(raw_date) == 10 else None
-    return {"outcome": outcome, "count": count, "date": iso_date}
+    meta = {"outcome": outcome, "count": count, "date": iso_date}
+    minutes = parsed.get("eta_minutes")
+    if outcome == "started" and type(minutes) is int and minutes > 0:
+        meta["eta_minutes"] = minutes
+    return meta
 
 
 def render_detection_notification(row: Notification) -> tuple[str, Optional[str], Optional[dict]]:
@@ -130,7 +138,12 @@ def render_detection_notification(row: Notification) -> tuple[str, Optional[str]
             date_prefix = ""
     outcome = meta["outcome"]
     count = meta["count"]
-    if outcome == "ready":
+    if outcome == "started":
+        title = "Détection des plongeons démarrée"
+        minutes = meta.get("eta_minutes")
+        detail = f"Environ {minutes} min d’analyse. Suivez la progression dans la séance." if minutes else "Suivez la progression dans la séance."
+        body = f"{date_prefix}{detail}"
+    elif outcome == "ready":
         title = "Détection terminée — tri prêt"
         noun = "plongeon" if count == 1 else "plongeons"
         body = f"{date_prefix}{count} {noun} à trier"
