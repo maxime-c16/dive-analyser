@@ -452,7 +452,7 @@ def clip_triage_review_pace(
 def list_personal_suggestions(
     response: Response,
     session_id: int | None = Query(default=None, ge=1),
-    after: int | None = Query(default=None, ge=1),
+    after: int | None = Query(default=None),
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

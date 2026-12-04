@@ -13,7 +13,7 @@ export function PersonalClipSuggestions({
   firstPage: PersonalClipPage
   sessionId: number | null
   onOpen: () => void
-  onConfirmed: (id: number) => void
+  onConfirmed: (id: number, after: number) => void
 }) {
   const { t } = useTranslation()
   const heading = useId()
@@ -83,7 +83,7 @@ export function PersonalClipSuggestions({
         remaining: page.remaining - 1,
       })
       dialog.current?.close()
-      onConfirmed(saved.id)
+      onConfirmed(saved.id, item.resume_after ?? saved.id)
     } catch (reason) {
       if (!mounted.current) return
       const status = (reason as { response?: { status?: number } })?.response?.status
@@ -120,7 +120,15 @@ export function PersonalClipSuggestions({
         {open && (item ? (
           <>
             {item.date && <time dateTime={item.date}>{item.date}</time>}
-            <video key={item.id} src={item.preview_url} playsInline muted controls loop autoPlay
+            <video key={item.id} src={item.preview_url} playsInline muted controls loop={item.start_s == null} autoPlay
+              onLoadedMetadata={({ currentTarget }) => {
+                if (item.start_s != null) currentTarget.currentTime = item.start_s
+              }}
+              onTimeUpdate={({ currentTarget }) => {
+                if (item.start_s != null && item.end_s != null && currentTarget.currentTime >= item.end_s) {
+                  currentTarget.currentTime = item.start_s
+                }
+              }}
               onError={() => {
                 setStale(true)
                 setError(t('clipTriage.unplayable'))

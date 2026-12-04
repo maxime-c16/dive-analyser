@@ -2507,8 +2507,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       firstPage={personalPage}
       sessionId={sessionFilter}
       onOpen={() => videoRef.current?.pause()}
-      onConfirmed={(id) => {
-        personalResume.current = { sessionId: sessionFilter, after: id }
+      onConfirmed={(id, after) => {
+        personalResume.current = { sessionId: sessionFilter, after }
         void setTab('incomplete', id)
       }}
     />

@@ -3769,3 +3769,67 @@ def test_registered_preview_worker_adds_current_suggestions_without_assigning(cl
     assert page["total"] == 1
     assert page["items"][0]["id"] == item["id"]
     assert db.get(SessionClipCandidate, item["id"]).triage_status == "pending"
+
+
+def test_automatic_personal_queue_retains_and_pages_past_200(clip_env):
+    import json
+
+    db = clip_env["db"]
+    rows = [
+        SessionClipCandidate(
+            session_video_id=clip_env["video_id"], start_s=5.0 * i, end_s=5.0 * i + 5,
+            detector_meta={"t_s": 5.0 * i + 4},
+        )
+        for i in range(205)
+    ]
+    db.add_all(rows)
+    db.commit()
+
+    entries = [
+        {"id": row.id, "video_id": row.session_video_id, "revision": row.cut_revision,
+         "etag": "etag-v1", "start_s": row.start_s, "end_s": row.end_s,
+         "detection_s": row.detector_meta["t_s"]}
+        for row in rows
+    ]
+    root = clip_env["tmp_path"] / "triage-pilot"
+    root.mkdir()
+    (root / "automation.json").write_text(json.dumps({
+        "agent_id": "mac-media-01", "owner_user_id": clip_env["admin_id"],
+        "diver_id": clip_env["alice_diver_id"],
+    }))
+
+    # The registered worker retries a previously acknowledged batch. It
+    # should never create another row or erase any older suggestions.
+    url = "/api/v1/media/clip-previews/personal"
+    with TestClient(app) as worker:
+        for index in range(0, len(entries), 24):
+            batch = entries[index:index+24]
+            result = worker.post(url, headers={"X-API-Key": WORKER_KEY}, json={
+                "agent_id": "mac-media-01", "items": batch,
+            })
+            assert result.json() == {"stored": len(batch)}
+        assert worker.post(url, headers={"X-API-Key": WORKER_KEY}, json={
+            "agent_id": "mac-media-01", "items": entries[:1],
+        }).json() == {"stored": 1}
+
+    alice = clip_env["as_user"]("alice")
+    url = "/api/v1/clip-triage/personal-suggestions"
+    page = alice.get(url).json()
+    seen = []
+    oldest = None
+    while page["items"]:
+        assert page["total"] == 205
+        assert page["remaining"] == 205 - len(seen)
+        assert len(page["items"]) <= 12
+        seen.extend(item["id"] for item in page["items"])
+        oldest = page["items"][-1]
+        assert oldest["resume_after"] == -oldest["id"]
+        assert oldest["start_s"] < oldest["end_s"]  # recording fallback after preview eviction
+        if page["next_after"] is None:
+            break
+        page = alice.get(url, params={"after": page["next_after"]}).json()
+
+    assert seen == [item["id"] for item in reversed(entries)]
+    confirmed = alice.post(f'{url}/{oldest["id"]}/confirm', headers=ORIGIN, json={"token": oldest["token"]})
+    assert confirmed.status_code == 200 and confirmed.json()["triage_status"] == "kept"
+    assert alice.get(url).json()["total"] == 204

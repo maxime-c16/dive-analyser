@@ -347,6 +347,9 @@ export type PersonalClipSuggestion = {
   date: string | null
   preview_url: string
   token: string
+  resume_after?: number
+  start_s?: number
+  end_s?: number
 }
 
 export type PersonalClipPage = {

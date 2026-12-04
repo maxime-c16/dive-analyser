@@ -114,7 +114,7 @@ describe('ClipTriage fast workflow', () => {
   })
 
   it('keeps the second tab open for suggestions and opens details after confirmation', async () => {
-    const suggestion = { id: 21, preview_url: '/preview/21', token: 'test-token', date: null }
+    const suggestion = { id: 21, preview_url: '/preview/21', token: 'test-token', date: null, resume_after: -21 }
     const saved = makeCandidate(21, 360, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
     const proto = HTMLDialogElement.prototype
     const savedShow = Object.getOwnPropertyDescriptor(proto, 'showModal')
@@ -147,7 +147,7 @@ describe('ClipTriage fast workflow', () => {
     expect(confirm).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: /confirmer et compléter|confirm and add details/i }))
     expect(confirm).toHaveBeenCalledWith(suggestion)
-    await waitFor(() => expect(triageApi.listPersonalClipSuggestions).toHaveBeenCalledWith(null, 21, expect.any(AbortSignal)))
+    await waitFor(() => expect(triageApi.listPersonalClipSuggestions).toHaveBeenCalledWith(null, -21, expect.any(AbortSignal)))
     await expectActiveClip(360)
   }, 10000)
 

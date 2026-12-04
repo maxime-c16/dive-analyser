@@ -31,6 +31,14 @@ async def test_personal_batch_waits_for_recording_context_and_retries_delivery(t
             assert jobs._unsent() == []
     items = jobs._unsent()
     assert len(items) == jobs.MIN_RECORDING_OBSERVATIONS
+    # The retained feature window may prune older observations. An outage
+    # must leave all previously queued deliveries available for retry.
+    monkeypatch.setattr(jobs, "MAX_OBSERVATIONS", 1)
+    await jobs.observe_personal_preview("ffmpeg", preview, {"personal": {
+        "id": 100, "video_id": 43, "revision": 1, "etag": "etag-v2",
+        "start_s": 0.0, "end_s": 8.0, "detection_s": 4.0,
+    }})
+    assert jobs._unsent() == items
 
     client = AsyncMock()
     client.publish_personal_clip_suggestions.side_effect = [OSError("temporary"), None]

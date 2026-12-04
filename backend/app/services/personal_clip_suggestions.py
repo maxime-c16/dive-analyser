@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-import fcntl
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import String, cast
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.diver import Diver
-from app.models.session_clip_triage import SessionClipCandidate
+from app.models.session_clip_triage import PersonalClipSuggestion, SessionClipCandidate
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import clip_previews, session_clip_triage as triage
@@ -88,26 +89,26 @@ def _read_snapshot(path: Path, owner_user_id: int) -> Snapshot | None:
     return snapshot
 
 
-def _snapshot(db: Session, user: AppUser) -> Snapshot | None:
+def _profiles(db: Session, user: AppUser) -> tuple[Snapshot | None, Automation | None]:
     if not user.is_active:
-        return None
+        return None, None
     root = _root()
     manual = _read_snapshot(root / f"{user.id}.json", user.id)
+    if manual and not _owns_profile(db, user, manual.diver_id):
+        manual = None
     config = _read_model(root / "automation.json", Automation)
-    automatic = None
-    if config and config.owner_user_id == user.id:
-        automatic = _read_snapshot(root / f"{user.id}-auto.json", user.id)
-        if automatic and config.diver_id != automatic.diver_id:
-            automatic = None
-    snapshot = manual or automatic
-    if snapshot is None or not _owns_profile(db, user, snapshot.diver_id):
-        return None
-    if manual and automatic and manual.diver_id == automatic.diver_id:
-        combined = {item.id: item for item in automatic.items}
-        combined.update({item.id: item for item in manual.items})
-        order = dict.fromkeys([item.id for item in manual.items] + list(combined))
-        snapshot = snapshot.model_copy(update={"items": [combined[key] for key in list(order)[:MAX_SUGGESTIONS]]})
-    return snapshot
+    if config and (
+        config.owner_user_id != user.id
+        or (manual.diver_id != config.diver_id if manual else not _owns_profile(db, user, config.diver_id))
+    ):
+        config = None
+    return manual, config
+
+
+def _detector_stamp():
+    # Compare the same textual JSON scalar at delivery and read time. Other
+    # candidates may carry legacy meta values that cannot be cast to a number.
+    return cast(SessionClipCandidate.detector_meta["t_s"].as_string(), String)
 
 
 def automation_start(agent_id: str) -> int | None:
@@ -124,44 +125,33 @@ def publish_automatic(db: Session, payload: AutomaticSuggestions) -> dict:
     if user is None or not user.is_active or not _owns_profile(db, user, config.diver_id):
         raise HTTPException(404, "Personal automation unavailable")
     candidates = {
-        row.id: (row, video)
-        for row, video in db.query(SessionClipCandidate, SessionVideo).join(
+        row.id: (row, video, stamp)
+        for row, video, stamp in db.query(SessionClipCandidate, SessionVideo, _detector_stamp()).join(
             SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id,
         ).filter(
             SessionClipCandidate.id.in_([item.id for item in payload.items]),
             *triage._manageable_video_filter(user),
         ).all()
     }
-    incoming = {item.id: item for item in payload.items
-                if item.id > config.start_after_id and item.id in candidates and _matches(item, *candidates[item.id])}
-    db.rollback()
-    if not incoming:
-        return {"stored": 0}
-    accepted = len(incoming)
-    path = root / f"{config.owner_user_id}-auto.json"
-    try:
-        with (root / ".automation.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            previous = _read_snapshot(path, config.owner_user_id)
-            if previous and previous.diver_id == config.diver_id:
-                for item in previous.items:
-                    incoming.setdefault(item.id, item)
-            snapshot = Snapshot(
-                owner_user_id=config.owner_user_id, diver_id=config.diver_id,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-                items=list(incoming.values())[:MAX_SUGGESTIONS],
-            )
-            with NamedTemporaryFile(dir=root, mode="w", delete=False) as handle:
-                staging = Path(handle.name)
-                try:
-                    handle.write(snapshot.model_dump_json())
-                    handle.flush()
-                    staging.replace(path)
-                finally:
-                    staging.unlink(missing_ok=True)
-    except OSError as exc:
-        raise HTTPException(503, "Unable to update personal queue") from exc
-    return {"stored": accepted}
+    incoming = {}
+    for item in payload.items:
+        candidate = candidates.get(item.id)
+        if item.id <= config.start_after_id or candidate is None:
+            continue
+        row, video, stamp = candidate
+        if stamp is None or not _matches(item, row, video):
+            continue
+        incoming[item.id] = {
+            "owner_user_id": user.id, "diver_id": config.diver_id,
+            "candidate_id": item.id,
+            "provenance": sha256(f"{_token(user.id, config.diver_id, item)}:{stamp}".encode()).hexdigest(),
+            "detector_stamp": stamp, **item.model_dump(exclude={"id"}),
+        }
+    if incoming:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        db.execute(insert(PersonalClipSuggestion).values(list(incoming.values())).on_conflict_do_nothing())
+        db.commit()
+    return {"stored": len(incoming)}
 
 
 def _owns_profile(db: Session, user: AppUser, diver_id: int) -> bool:
@@ -173,8 +163,8 @@ def _owns_profile(db: Session, user: AppUser, diver_id: int) -> bool:
     ).first() is not None
 
 
-def _token(snapshot: Snapshot, item: Suggestion) -> str:
-    subject = f"{snapshot.owner_user_id}/{snapshot.diver_id}/"
+def _token(owner_user_id: int, diver_id: int, item: Suggestion) -> str:
+    subject = f"{owner_user_id}/{diver_id}/"
     return sha256((subject + item.model_dump_json()).encode()).hexdigest()
 
 
@@ -196,73 +186,145 @@ def _matches(item: Suggestion, cand: SessionClipCandidate, video: SessionVideo) 
     )
 
 
-def list_suggestions(
-    db: Session, user: AppUser, *, session_id: int | None, after: int | None,
-) -> dict:
-    snapshot = _snapshot(db, user)
-    empty = {"items": [], "total": 0, "remaining": 0, "next_after": None}
-    if snapshot is None or not snapshot.items:
-        return empty
-
-    query = db.query(SessionClipCandidate, SessionVideo).join(
+def _candidate_query(db, user):
+    return db.query(SessionClipCandidate, SessionVideo).join(
         SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id,
     ).filter(
-        SessionClipCandidate.id.in_([item.id for item in snapshot.items]),
         SessionClipCandidate.triage_status == "pending",
         *triage._manageable_video_filter(user),
+    )
+
+
+def _automatic_query(db, user, config, session_id):
+    suggestion = PersonalClipSuggestion
+    query = _candidate_query(db, user).join(suggestion, suggestion.candidate_id == SessionClipCandidate.id).filter(
+        suggestion.owner_user_id == user.id,
+        suggestion.diver_id == config.diver_id,
+        suggestion.candidate_id > config.start_after_id,
+        suggestion.video_id == SessionVideo.id,
+        suggestion.etag == SessionVideo.etag,
+        suggestion.revision == SessionClipCandidate.cut_revision,
+        suggestion.start_s == SessionClipCandidate.start_s,
+        suggestion.end_s == SessionClipCandidate.end_s,
+        suggestion.detector_stamp == _detector_stamp(),
+        SessionClipCandidate.assignment_parent_id.is_(None),
+        SessionClipCandidate.diver_id.is_(None),
+        SessionClipCandidate.dive_id.is_(None),
+        SessionClipCandidate.trimmed_start_s.is_(None),
+        SessionClipCandidate.trimmed_end_s.is_(None),
+        SessionVideo.hidden.is_(False),
+    ).add_entity(suggestion)
+    if session_id is not None:
+        query = query.filter(SessionVideo.session_id == session_id)
+    return query
+
+
+def _serialize(owner_id, diver_id, item, cand, video, preview_url, *, automatic=False):
+    result = {
+        "id": item.id,
+        "date": video.recorded_date.isoformat() if video.recorded_date else None,
+        "preview_url": preview_url,
+        "token": _token(owner_id, diver_id, item),
+        "resume_after": -item.id if automatic else item.id,
+    }
+    if preview_url is None:
+        # The preview file is disposable. Continue to offer the suggestion on
+        # the authorized recording rather than hiding it when the cache is full.
+        result.update(
+            preview_url=f"/api/v1/session-videos/{video.id}/play",
+            start_s=cand.start_s, end_s=cand.end_s,
+        )
+    return result
+
+
+def _manual_page(db, user, snapshot, session_id):
+    if snapshot is None or not snapshot.items:
+        return []
+    query = _candidate_query(db, user).filter(
+        SessionClipCandidate.id.in_([item.id for item in snapshot.items]),
     )
     if session_id is not None:
         query = query.filter(SessionVideo.session_id == session_id)
     candidates = {cand.id: (cand, video) for cand, video in query.all()}
-    ids = [item.id for item in snapshot.items]
-    if after is not None and after not in ids:
-        raise HTTPException(409, "Suggestion batch changed")
-    start = ids.index(after) + 1 if after is not None else 0
     page = []
-    remaining = 0
-    total = 0
-    for index, item in enumerate(snapshot.items):
+    for item in snapshot.items:
         entry = candidates.get(item.id)
-        if entry is None:
+        if entry is None or not _matches(item, *entry):
             continue
         cand, video = entry
-        if not _matches(item, cand, video):
-            continue
         preview = clip_previews.preview_fields(cand)
-        if preview["preview_url"] is None:
-            continue
-        total += 1
-        if index < start:
-            continue
-        remaining += 1
+        if preview["preview_url"] is not None:
+            page.append(_serialize(user.id, snapshot.diver_id, item, cand, video, preview["preview_url"]))
+    return page
+
+
+def _from_row(row):
+    return Suggestion(id=row.candidate_id, video_id=row.video_id, revision=row.revision, etag=row.etag,
+                      start_s=row.start_s, end_s=row.end_s, detection_s=row.detection_s)
+
+
+def list_suggestions(
+    db: Session, user: AppUser, *, session_id: int | None, after: int | None,
+) -> dict:
+    manual, config = _profiles(db, user)
+    available = _manual_page(db, user, manual, session_id)
+    manual_ids = [item.id for item in manual.items] if manual else []
+    automatic_after = after is not None and after < 0
+    if after is not None and (config is None if automatic_after else after not in manual_ids):
+        raise HTTPException(409, "Suggestion batch changed")
+    if automatic_after:
+        manual_remaining = []
+    elif after is not None:
+        remaining_ids = set(manual_ids[manual_ids.index(after) + 1:])
+        manual_remaining = [item for item in available if item["id"] in remaining_ids]
+    else:
+        manual_remaining = available
+
+    total = len(available)
+    remaining = len(manual_remaining)
+    page = manual_remaining[:PAGE_SIZE]
+    if config is not None:
+        query = _automatic_query(db, user, config, session_id)
+        visible_manual_ids = [item["id"] for item in available]
+        if visible_manual_ids:
+            query = query.filter(PersonalClipSuggestion.candidate_id.not_in(visible_manual_ids))
+        auto_total = query.count()
+        total += auto_total
+        if automatic_after:
+            query = query.filter(PersonalClipSuggestion.candidate_id < -after)
+            remaining += query.count()
+        else:
+            remaining += auto_total
         if len(page) < PAGE_SIZE:
-            page.append({
-                "id": item.id,
-                "date": video.recorded_date.isoformat() if video.recorded_date else None,
-                "preview_url": preview["preview_url"],
-                "token": _token(snapshot, item),
-            })
-    return {
-        "items": page,
-        "total": total,
-        "remaining": remaining,
-        "next_after": page[-1]["id"] if remaining > len(page) else None,
-    }
+            rows = query.order_by(PersonalClipSuggestion.candidate_id.desc()).limit(PAGE_SIZE - len(page)).all()
+            page.extend(_serialize(user.id, config.diver_id, _from_row(row), cand, video,
+                                   clip_previews.preview_fields(cand)["preview_url"], automatic=True)
+                        for cand, video, row in rows)
+    return {"items": page, "total": total, "remaining": remaining,
+            "next_after": page[-1]["resume_after"] if page and remaining > len(page) else None}
 
 
 def confirm_suggestion(db: Session, user: AppUser, candidate_id: int, token: str) -> dict:
-    snapshot = _snapshot(db, user)
-    item = next((entry for entry in snapshot.items if entry.id == candidate_id), None) if snapshot else None
-    if item is None or snapshot is None:
+    manual, config = _profiles(db, user)
+    item = next((entry for entry in manual.items if entry.id == candidate_id), None) if manual else None
+    diver_id = manual.diver_id if manual else None
+    if config and (item is None or _token(user.id, config.diver_id, item) != token):
+        row = _automatic_query(db, user, config, None).filter(
+            PersonalClipSuggestion.candidate_id == candidate_id,
+        ).first()
+        if row is not None:
+            item = _from_row(row[2])
+            diver_id = config.diver_id
+    if item is None or diver_id is None:
         raise HTTPException(404, "Suggestion not found")
-    if _token(snapshot, item) != token:
+    if _token(user.id, diver_id, item) != token:
         raise HTTPException(409, "Suggestion changed")
 
     def require_current(cand: SessionClipCandidate, video: SessionVideo) -> None:
-        if not _matches(item, cand, video) or not _owns_profile(db, user, snapshot.diver_id):
+        if not _matches(item, cand, video) or not _owns_profile(db, user, diver_id):
             raise HTTPException(409, "Suggestion is no longer available")
 
     return triage.update_candidate(
-        db, user, candidate_id, {"diver_id": snapshot.diver_id, "triage_status": "kept"},
+        db, user, candidate_id, {"diver_id": diver_id, "triage_status": "kept"},
         precondition=require_current,
     )

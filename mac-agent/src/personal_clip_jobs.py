@@ -115,7 +115,7 @@ def _observe(ffmpeg: str, preview: Path, candidate: dict) -> None:
         """, (candidate["id"], candidate["video_id"], candidate_json, json.dumps(values)))
         db.execute("""
             DELETE FROM observation WHERE id IN (
-                SELECT id FROM observation ORDER BY id DESC LIMIT -1 OFFSET ?
+                SELECT id FROM observation WHERE sent=1 OR score IS NULL ORDER BY id DESC LIMIT -1 OFFSET ?
             )
         """, (MAX_OBSERVATIONS,))
         rows = db.execute("""
@@ -130,8 +130,8 @@ def _observe(ffmpeg: str, preview: Path, candidate: dict) -> None:
         relative = np.where(np.isfinite(relative), relative, fill)
         logits = ((relative - center) / scale) @ weights + intercept
         scores = 1 / (1 + np.exp(-np.clip(logits, -50, 50)))
-        db.executemany("UPDATE observation SET score=? WHERE id=? AND sent=0", [
-            (float(score) if score >= threshold else None, row[0]) for row, score in zip(rows, scores)
+        db.executemany("UPDATE observation SET score=? WHERE id=? AND sent=0 AND score IS NULL", [
+            (float(score), row[0]) for row, score in zip(rows, scores) if score >= threshold
         ])
 
 
@@ -151,7 +151,10 @@ def _unsent() -> list[dict]:
 
 def _mark_sent(items: list[dict]) -> None:
     with closing(_connect(_root() / "observations.sqlite3")) as db, db:
-        db.executemany("UPDATE observation SET sent=1 WHERE id=?", [(item["id"],) for item in items])
+        db.executemany(
+            "UPDATE observation SET sent=1 WHERE id=? AND candidate=?",
+            [(item["id"], json.dumps(item, separators=(",", ":"), allow_nan=False)) for item in items],
+        )
 
 
 async def flush_personal_suggestions(sync_client, agent_id: str) -> None:
