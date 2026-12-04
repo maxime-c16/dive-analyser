@@ -542,3 +542,12 @@ Validation de la passe : `tests/test_session_clip_triage.py` 49/49 (SQLite) ; fr
 - Confirmed on `4c3b4c34` in the [GitHub Actions review](https://github.com/maxime-c16/dive-analyser/pull/240#issuecomment-7347007146) (run `46891616032`): (1) MEDIUM `media_playback.py:231-246` — the per-UUID scalar probe still sorted every matching generation (rendition `CASE` + timestamp `ORDER BY` with only a single-column `photos_asset_id` index), so work grew with refresh history. (2) LOW `P5Canary.tsx:287` — after paging back through the capped window, `prevTrail` empties while `pageAfter` is still nonzero, hiding both pager buttons.
 - Fix: new partial composite index `ix_media_cache_playback_lookup` on `(photos_asset_id, rendition, created_at, id)` for ready non-empty paths (migration `add_media_cache_playback_lookup.sql`, applied by hand before deploy like the other additive migrations; same definition in the model), and one correlated top-one probe per (asset, rendition) in the resolver's preference order with lazy fallback — each probe resolves as a backward index scan stopping at the first match. "First page" now shows whenever `pageAfter > 0`.
 - Evidence: `test_postgres_canary_probe_plan.py` seeds 2000 generations and asserts the EXPLAIN plan rides the new index with no sort or seq scan; `test_canary_batched_sources.py` (3 UUIDs × 40 generations) proves bool-parity with `resolve_legacy_media_source`, ≤6 statements, no window and no CASE. Both run green locally (PG disposable + SQLite). Suites: backend 121 passed, frontend 145 files / 1301 tests, `tsc` clean.
+
+## Recalage des sessions · PR #249
+
+Source [review OpenCode](https://github.com/maxime-c16/dive-analyser/actions/runs/47259913755), head `17a5034c9698be309039376dc89000a4da6dd0e0`. Corrections dans la PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Cinq sondes laissaient une transition trop imprécise sur les vidéos longues. Le recalage affine jusqu'à une seconde et borne séparément les portions visibles quand la transition est masquée. | Cas de quatre heures avec et sans obstruction dans `test_camera_match.py`. |
+| Confirmé | Le déploiement pouvait passer sans bundle malgré le manifeste du commit cible. La vérification précède aussi le raccourci de version déjà installée. | Exécution du script Mac à blanc dans `test_ship_env_forwarding.py`, sans bundle et avec le même SHA. |

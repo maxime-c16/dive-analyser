@@ -279,12 +279,11 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
 
     def boundary(left, right, old_view, new_view):
         if old_view is None or new_view is None:
-            return (left + right) / 2
+            edge = (left + right) / 2
+            return edge, edge
         # Refine the change point, keeping the scan independent of the number
         # of intervening frames. Unknown frames are never used as evidence.
-        for _ in range(5):
-            if right - left <= 1:
-                break
+        while right - left > 1:
             mid = (left + right) / 2
             scene = scene_at(mid)
             if same_view(align_view(scene, old_view), old_view, geometry):
@@ -292,8 +291,20 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
             elif same_view(align_view(scene, new_view), new_view, geometry):
                 right = mid
             else:
-                break
-        return (left + right) / 2
+                # Resolve each visible edge independently. Leave the interval
+                # between them uncalibrated if the move itself is obscured.
+                def visible_edge(known, unknown, view):
+                    while abs(known - unknown) > 1:
+                        probe = (known + unknown) / 2
+                        if same_view(align_view(scene_at(probe), view), view, geometry):
+                            known = probe
+                        else:
+                            unknown = probe
+                    return known
+
+                return visible_edge(left, mid, old_view), visible_edge(right, mid, new_view)
+        edge = (left + right) / 2
+        return edge, edge
 
     def background_frame(left, right, view):
         if not backgrounds or view is None:
@@ -331,9 +342,11 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
         if same_view(found, active, geometry):
             last_seen = time
             continue
-        edge = boundary(last_seen, time, active, found)
-        spans.append((span_start, edge, active))
-        span_start, last_seen, active = edge, time, found
+        old_end, new_start = boundary(last_seen, time, active, found)
+        spans.append((span_start, old_end, active))
+        if old_end < new_start:
+            spans.append((old_end, new_start, None))
+        span_start, last_seen, active = new_start, time, found
     spans.append((span_start, end, active))
     if not any(view is not None for _, _, view in spans):
         raise UnknownCamera("Could not confidently recognize a view in any interval.")

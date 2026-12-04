@@ -110,3 +110,30 @@ def test_camera_spans_recalibrates_reaim_and_ignores_single_occluder(preset, mon
     assert second[1] == 180
     assert second[2][0] == "pool"
     np.testing.assert_allclose(cm.project([[100, 160]], second[2][1]), [[135, 160]], atol=2)
+
+
+@pytest.mark.parametrize("obstruction", [0, 20])
+def test_long_recording_localizes_reaim_even_when_transition_is_hidden(preset, monkeypatch, obstruction):
+    references, geometry, image = preset
+    duration = 4 * 3600
+    checkpoints = cm.survey_times(0, duration)
+    midpoint = (checkpoints[10] + checkpoints[11]) / 2
+    change = midpoint if obstruction else midpoint + 13.7
+    reaimed = shifted(image, -35)
+
+    def frame_at(ffmpeg, video, time):
+        if abs(time - change) < obstruction:
+            return setup_frame(99)
+        return image if time < change else reaimed
+
+    monkeypatch.setattr(cm, "frame_at", frame_at)
+    monkeypatch.setattr(cm, "load_references", lambda _: references)
+    spans = cm.camera_spans("ffmpeg", "video", 0, duration, geometry, "assets")
+    if obstruction:
+        assert len(spans) == 3
+        assert spans[1][2] is None
+        assert spans[1][0] == pytest.approx(change - obstruction, abs=1)
+        assert spans[1][1] == pytest.approx(change + obstruction, abs=1)
+    else:
+        assert len(spans) == 2
+        assert spans[0][1] == spans[1][0] == pytest.approx(change, abs=1)

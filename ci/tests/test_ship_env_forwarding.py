@@ -1,4 +1,6 @@
 """D2 deploy plumbing: REQUIRE flag reaches Compose without secrets."""
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -39,6 +41,25 @@ class ShipEnvForwardingTests(unittest.TestCase):
         self.assertNotIn("MEDIA_JOBS_REQUIRE_LEASE_TOKEN=true", compose_text.replace("${", "").replace(":-false}", ""))
         ship_text = (ROOT / "ci/ship.sh").read_text()
         self.assertNotIn("MEDIA_JOBS_REQUIRE_LEASE_TOKEN=true", ship_text)
+
+    def test_mac_ship_rejects_missing_bundle_before_same_sha_skip(self):
+        ship_text = (ROOT / "ci/ship.sh").read_text()
+        script = ship_text.split("\nmac_script='\n", 1)[1].split("\n'\n", 1)[0]
+        script = script.replace("BASE=/Users/Shared/services/data/diveanalyzer", 'BASE="$5"')
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "code").mkdir()
+            (base / "code/.deployed-sha").write_text("candidate\n")
+            stage = base / "stage"
+            detector = stage / "mac-agent/src/dive_detector"
+            detector.mkdir(parents=True)
+            (detector / "assets.sha256").touch()
+            result = subprocess.run(
+                ["bash", "-s", "--", "candidate", "1", "0", str(stage), str(base)],
+                input=script, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            self.assertIn("detector bundle is missing", result.stdout)
 
 
 if __name__ == "__main__":
