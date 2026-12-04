@@ -3728,3 +3728,44 @@ def test_personal_shortlist_is_private_paged_and_confirms_only_current_clip(clip
     assert saved.json()["dive_id"] is None
     assert as_user("alice").post(action(first), headers=ORIGIN, json={"token": first["token"]}).status_code == 409
     assert as_user("alice").get(url).json()["total"] == 12
+
+
+def test_registered_preview_worker_adds_current_suggestions_without_assigning(clip_env):
+    import json
+    from app.services.clip_previews import preview_path
+
+    db = clip_env["db"]
+    row = SessionClipCandidate(
+        session_video_id=clip_env["video_id"], start_s=10, end_s=17, detector_meta={"t_s": 14},
+    )
+    db.add(row)
+    db.commit()
+    item = {
+        "id": row.id, "video_id": row.session_video_id, "revision": row.cut_revision,
+        "etag": "etag-v1", "start_s": 10, "end_s": 17, "detection_s": 14,
+    }
+    preview = preview_path(row.id, 10, 17)
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"preview")
+
+    root = clip_env["tmp_path"] / "triage-pilot"
+    root.mkdir()
+    (root / "automation.json").write_text(json.dumps({
+        "agent_id": "mac-media-01", "owner_user_id": clip_env["admin_id"],
+        "diver_id": clip_env["alice_diver_id"], "start_after_id": row.id - 1,
+    }))
+
+    worker = TestClient(app)
+    url = "/api/v1/media/clip-previews/personal"
+    payload = {"agent_id": "mac-media-01", "items": [item]}
+    assert worker.post(url, headers={"X-API-Key": OTHER_WORKER_KEY}, json=payload).status_code == 403
+    headers = {"X-API-Key": WORKER_KEY}
+    stale = worker.post(url, headers=headers, json={**payload, "items": [{**item, "etag": "other"}]})
+    assert stale.json() == {"stored": 0}
+    assert worker.post(url, headers=headers, json=payload).json() == {"stored": 1}
+    assert worker.post(url, headers=headers, json=payload).json() == {"stored": 1}
+    alice = clip_env["as_user"]("alice")
+    page = alice.get("/api/v1/clip-triage/personal-suggestions").json()
+    assert page["total"] == 1
+    assert page["items"][0]["id"] == item["id"]
+    assert db.get(SessionClipCandidate, item["id"]).triage_status == "pending"

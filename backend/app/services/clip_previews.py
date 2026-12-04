@@ -150,7 +150,7 @@ def _needs_preview(candidate):
     )
 
 
-def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
+def next_preview_jobs(db: Session, *, limit: int = 1, personal_after_id: int | None = None) -> list[dict[str, Any]]:
     """Unfinished review windows without a preview, newest recording first."""
     from app.services import session_videos as sv_service
 
@@ -167,6 +167,11 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
             SessionVideo.object_key,
             SessionVideo.etag,
             SessionVideo.color_transfer,
+            SessionVideo.id,
+            SessionClipCandidate.cut_revision,
+            SessionClipCandidate.detector_meta,
+            SessionClipCandidate.triage_status,
+            SessionClipCandidate.diver_id,
         )
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .where(
@@ -195,7 +200,7 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
                 break
             _scan_offset, wrapped = 0, True
             continue
-        for cid, start_s, end_s, bucket, key, etag, transfer in rows:
+        for cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id in rows:
             if len(jobs) >= limit:
                 break
             if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
@@ -205,6 +210,16 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
             except sv_service.SessionsStorageUnavailable:
                 _release(cid)
                 return jobs
+            hit = meta.get("t_s") if isinstance(meta, dict) else None
+            personal = (
+                {
+                    "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
+                    "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
+                }
+                if personal_after_id is not None and cid > personal_after_id and etag
+                and status == "pending" and diver_id is None
+                and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
+            )
             jobs.append(
                 {
                     "candidate_id": cid,
@@ -213,6 +228,7 @@ def next_preview_jobs(db: Session, *, limit: int = 1) -> list[dict[str, Any]]:
                     "color_transfer": transfer,
                     "source_etag": etag,
                     "source_url": url,
+                    **({"personal": personal} if personal else {}),
                 }
             )
         if jobs:

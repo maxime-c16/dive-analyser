@@ -1209,6 +1209,16 @@ class SyncClient:
             raise SyncHTTPError(f"clip preview jobs failed: {status} {error}", status_code=status)
         return list(data.get("jobs") or [])
 
+    async def publish_personal_clip_suggestions(self, agent_id: str, items: list[dict[str, Any]]) -> None:
+        url = f"{self.server_config.url}/api/v1/media/clip-previews/personal"
+        status, _ = await asyncio.to_thread(
+            _curl_post, url, {"agent_id": agent_id, "items": items},
+            self.server_config.api_key or "", self.server_config.timeout_seconds or 30,
+            self.server_config.ca_cert_path,
+        )
+        if status != 200:
+            raise SyncHTTPError(f"Personal clip suggestions rejected (HTTP {status})", status_code=status)
+
     async def upload_clip_preview(
         self,
         *,

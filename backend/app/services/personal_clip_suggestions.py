@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import fcntl
 from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -43,29 +45,123 @@ class Snapshot(BaseModel):
     items: list[Suggestion] = Field(max_length=MAX_SUGGESTIONS)
 
 
-def _snapshot(db: Session, user: AppUser) -> Snapshot | None:
-    if not user.is_active:
-        return None
-    root = Path(get_settings().media_cache_root) / "triage-pilot"
-    path = root / f"{user.id}.json"
+class Automation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str = Field(min_length=1, max_length=100)
+    owner_user_id: int = Field(ge=1)
+    diver_id: int = Field(ge=1)
+    start_after_id: int = Field(default=0, ge=0)
+
+
+class AutomaticSuggestions(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100)
+    items: list[Suggestion] = Field(min_length=1, max_length=24)
+
+
+def _root() -> Path:
+    return Path(get_settings().media_cache_root) / "triage-pilot"
+
+
+def _read_model(path, model):
     try:
-        if root.is_symlink() or path.is_symlink() or not path.is_file():
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
             return None
         with path.open("rb") as stream:
             raw = stream.read(MAX_SNAPSHOT_BYTES + 1)
         if len(raw) > MAX_SNAPSHOT_BYTES:
             return None
-        snapshot = Snapshot.model_validate_json(raw)
+        return model.model_validate_json(raw)
     except (OSError, ValidationError):
         return None
-    if (
-        snapshot.owner_user_id != user.id
+
+
+def _read_snapshot(path: Path, owner_user_id: int) -> Snapshot | None:
+    snapshot = _read_model(path, Snapshot)
+    if snapshot is None or (
+        snapshot.owner_user_id != owner_user_id
         or snapshot.expires_at.tzinfo is None
         or snapshot.expires_at <= datetime.now(timezone.utc)
         or len(snapshot.items) != len({item.id for item in snapshot.items})
     ):
         return None
-    return snapshot if _owns_profile(db, user, snapshot.diver_id) else None
+    return snapshot
+
+
+def _snapshot(db: Session, user: AppUser) -> Snapshot | None:
+    if not user.is_active:
+        return None
+    root = _root()
+    manual = _read_snapshot(root / f"{user.id}.json", user.id)
+    config = _read_model(root / "automation.json", Automation)
+    automatic = None
+    if config and config.owner_user_id == user.id:
+        automatic = _read_snapshot(root / f"{user.id}-auto.json", user.id)
+        if automatic and config.diver_id != automatic.diver_id:
+            automatic = None
+    snapshot = manual or automatic
+    if snapshot is None or not _owns_profile(db, user, snapshot.diver_id):
+        return None
+    if manual and automatic and manual.diver_id == automatic.diver_id:
+        combined = {item.id: item for item in automatic.items}
+        combined.update({item.id: item for item in manual.items})
+        order = dict.fromkeys([item.id for item in manual.items] + list(combined))
+        snapshot = snapshot.model_copy(update={"items": [combined[key] for key in list(order)[:MAX_SUGGESTIONS]]})
+    return snapshot
+
+
+def automation_start(agent_id: str) -> int | None:
+    config = _read_model(_root() / "automation.json", Automation)
+    return config.start_after_id if config and config.agent_id == agent_id else None
+
+
+def publish_automatic(db: Session, payload: AutomaticSuggestions) -> dict:
+    root = _root()
+    config = _read_model(root / "automation.json", Automation)
+    if config is None or config.agent_id != payload.agent_id:
+        raise HTTPException(404, "Personal automation unavailable")
+    user = db.get(AppUser, config.owner_user_id)
+    if user is None or not user.is_active or not _owns_profile(db, user, config.diver_id):
+        raise HTTPException(404, "Personal automation unavailable")
+    candidates = {
+        row.id: (row, video)
+        for row, video in db.query(SessionClipCandidate, SessionVideo).join(
+            SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id,
+        ).filter(
+            SessionClipCandidate.id.in_([item.id for item in payload.items]),
+            *triage._manageable_video_filter(user),
+        ).all()
+    }
+    incoming = {item.id: item for item in payload.items
+                if item.id > config.start_after_id and item.id in candidates and _matches(item, *candidates[item.id])}
+    db.rollback()
+    if not incoming:
+        return {"stored": 0}
+    accepted = len(incoming)
+    path = root / f"{config.owner_user_id}-auto.json"
+    try:
+        with (root / ".automation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            previous = _read_snapshot(path, config.owner_user_id)
+            if previous and previous.diver_id == config.diver_id:
+                for item in previous.items:
+                    incoming.setdefault(item.id, item)
+            snapshot = Snapshot(
+                owner_user_id=config.owner_user_id, diver_id=config.diver_id,
+                expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+                items=list(incoming.values())[:MAX_SUGGESTIONS],
+            )
+            with NamedTemporaryFile(dir=root, mode="w", delete=False) as handle:
+                staging = Path(handle.name)
+                try:
+                    handle.write(snapshot.model_dump_json())
+                    handle.flush()
+                    staging.replace(path)
+                finally:
+                    staging.unlink(missing_ok=True)
+    except OSError as exc:
+        raise HTTPException(503, "Unable to update personal queue") from exc
+    return {"stored": accepted}
 
 
 def _owns_profile(db: Session, user: AppUser, diver_id: int) -> bool:
