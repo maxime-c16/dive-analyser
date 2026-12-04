@@ -87,7 +87,10 @@ def align(scene, reference, lanes, max_shift=MAX_SHIFT, min_visible=VISIBLE_SAMP
     if not cv2.isContourConvex(corners) or displacement.max() > max_shift:
         return None
     # Ensure the source image still contains nearly all of each crossing line.
-    inverse = np.linalg.inv(transform)
+    try:
+        inverse = np.linalg.inv(transform)
+    except np.linalg.LinAlgError:
+        return None
     for left, right, upper, lower in lanes:
         x = np.linspace(left, right - 1, 16)
         ends = [(column, y) for y in (upper - 2, lower + 2) for column in x]
@@ -126,6 +129,8 @@ def choose_camera(
     scenes, references, geometry, *, max_shift=MAX_SHIFT, min_visible=VISIBLE_SAMPLES,
     spread=corner_spread, tolerance=7, required=2,
 ):
+    if len(scenes) < required:
+        raise UnknownCamera("Too few frames to confirm the camera view.")
     candidates = {}
     for scene in scenes:
         for key, reference in references.items():
@@ -135,7 +140,6 @@ def choose_camera(
             if result is not None:
                 candidates.setdefault(key, []).append(result)
     consistent = []
-    required = min(required, len(scenes))
     for key, results in candidates.items():
         distances = spread([matrix for _, matrix in results], geometry[key])
         votes = np.array([score for score, _ in results])
@@ -174,29 +178,195 @@ def load_references(path):
         }
 
 
+def describe_at(ffmpeg, video, time):
+    try:
+        return describe(frame_at(ffmpeg, video, time))
+    except (ValueError, subprocess.CalledProcessError):
+        return None
+
+
 def survey_times(start, end):
     margin = 0.02 * (end - start)
     count = int(np.clip((end - start) // SURVEY_SPACING, 8, SURVEY_FRAMES))
     return np.linspace(start + margin, end - margin, count).tolist()
 
 
-def match_recording(ffmpeg, video, start, end, geometry, archive):
-    references = load_references(archive)
+def opening_times(start, end):
     # Sample a few seconds apart to avoid selecting a view based on one moving person.
-    times = [
+    return [
         start + min(offset, (end - start) * fraction)
         for offset, fraction in ((5, 0.15), (22, 0.45), (44, 0.75))
     ]
-    scenes = [describe(frame_at(ffmpeg, video, time)) for time in times]
+
+
+def recognize_recording(scene_at, start, end, geometry, references):
+    scenes = [scene for time in opening_times(start, end) if (scene := scene_at(time)) is not None]
     try:
         return choose_camera(scenes, references, geometry)
     except UnknownCamera:
         pass
     # The opening often shows the phone being set up. Survey the whole session.
-    scenes = []
-    for time in survey_times(start, end):
-        try:
-            scenes.append(describe(frame_at(ffmpeg, video, time)))
-        except (ValueError, subprocess.CalledProcessError):
-            continue
+    scenes = [scene for time in survey_times(start, end) if (scene := scene_at(time)) is not None]
     return survey_camera(scenes, references, geometry)
+
+
+def match_recording(ffmpeg, video, start, end, geometry, archive):
+    return recognize_recording(
+        lambda time: describe_at(ffmpeg, video, time), start, end, geometry, load_references(archive),
+    )
+
+
+def same_view(first, second, geometry):
+    if first is None or second is None:
+        return first is second
+    camera, matrix = first
+    other_camera, other_matrix = second
+    if camera != other_camera:
+        return False
+    matrices = [np.eye(3) if item is None else item for item in (matrix, other_matrix)]
+    return line_spread(matrices, geometry[camera]).max() <= 2 * LINE_TOLERANCE
+
+
+def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=False):
+    """Return scan intervals and their independently confirmed camera views."""
+    references = load_references(archive)
+    sampled = {}
+    frames = {}
+
+    def scene_at(time):
+        if time not in sampled:
+            try:
+                frame = frame_at(ffmpeg, video, time)
+            except (ValueError, subprocess.CalledProcessError):
+                sampled[time] = None
+            else:
+                sampled[time] = describe(frame)
+                if backgrounds:
+                    frames[time] = frame
+        return sampled[time]
+
+    try:
+        fallback = recognize_recording(scene_at, start, end, geometry, references)
+    except UnknownCamera:
+        fallback = None
+
+    def align_view(scene, view):
+        if scene is None or view is None:
+            return None
+        camera = view[0]
+        if (result := align(scene, references[camera], geometry[camera], REAIMED_SHIFT, REAIMED_VISIBLE_SAMPLES)) is not None:
+            return camera, result[1]
+        return None
+
+    def confirm(time, scene, preferred):
+        # Nearby frames separate a real new pose from an occluder or one false
+        # correspondence. Avoid probing neighbouring frames on a stable view.
+        if not any(
+            camera in geometry and align(
+                scene, reference, geometry[camera], REAIMED_SHIFT, REAIMED_VISIBLE_SAMPLES,
+            ) is not None
+            for camera, reference in references.items()
+        ):
+            return None
+        step = min(1.0, (end - start) / 4)
+        if time - step < start:
+            neighbours = (time + step, time + 2 * step)
+        elif time + step >= end:
+            neighbours = (time - 2 * step, time - step)
+        else:
+            neighbours = (time - step, time + step)
+        scenes = [scene, *(scene_at(t) for t in neighbours)]
+        if any(item is None for item in scenes):
+            return None
+        candidates = [{preferred[0]: references[preferred[0]]}, references] if preferred else [references]
+        for presets in candidates:
+            try:
+                return survey_camera(scenes, presets, geometry)
+            except UnknownCamera:
+                continue
+        return None
+
+    def visible_edge(known, unknown, view):
+        while abs(known - unknown) > 1:
+            probe = (known + unknown) / 2
+            if same_view(align_view(scene_at(probe), view), view, geometry):
+                known = probe
+            else:
+                unknown = probe
+        return known
+
+    def boundary(left, right, old_view, new_view):
+        if old_view is None:
+            if same_view(align_view(scene_at(left), new_view), new_view, geometry):
+                return left, left
+            edge = visible_edge(right, left, new_view)
+            return edge, edge
+        if new_view is None:
+            edge = visible_edge(left, right, old_view)
+            return edge, edge
+        # Refine the change point, keeping the scan independent of the number
+        # of intervening frames. Unknown frames are never used as evidence.
+        while right - left > 1:
+            mid = (left + right) / 2
+            scene = scene_at(mid)
+            if same_view(align_view(scene, old_view), old_view, geometry):
+                left = mid
+            elif same_view(align_view(scene, new_view), new_view, geometry):
+                right = mid
+            else:
+                # Resolve each visible edge independently. Leave the interval
+                # between them uncalibrated if the move itself is obscured.
+                return visible_edge(left, mid, old_view), visible_edge(right, mid, new_view)
+        edge = (left + right) / 2
+        return edge, edge
+
+    def background_frame(left, right, view):
+        if not backgrounds or view is None:
+            return None
+        # Use agreement with the span geometry to keep setup and obstruction
+        # frames out of the reference. Three nearby measurements are enough.
+        center = (left + right) / 2
+        candidates = sorted((t for t in frames if left <= t < right), key=lambda t: abs(t - center))
+        clear = []
+        for time in candidates:
+            if same_view(align_view(sampled[time], view), view, geometry):
+                clear.append(frames[time])
+                if len(clear) == 3:
+                    break
+        if len(clear) != 3:
+            return None
+        background = np.median(clear, axis=0).astype(np.uint8)
+        matrix = view[1]
+        return background if matrix is None else cv2.warpPerspective(background, matrix, (SIZE, SIZE))
+
+    spans = []
+    active = None
+    span_start = start
+    last_seen = start
+    checkpoints = sorted({start, *opening_times(start, end), *survey_times(start, end)})
+    for time in checkpoints:
+        scene = scene_at(time)
+        if same_view(align_view(scene, active), active, geometry) and active is not None:
+            last_seen = time
+            continue
+        found = confirm(time, scene, active or fallback) if scene is not None and scene[1] is not None else None
+        if found is None and active is not None and fallback is not None:
+            # One missing view can be an obstruction. The frame-level filter
+            # decides visibility without assigning a new timeline geometry.
+            continue
+        if same_view(found, active, geometry):
+            last_seen = time
+            continue
+        old_end, new_start = boundary(last_seen, time, active, found)
+        if span_start < old_end:
+            spans.append((span_start, old_end, active))
+        if old_end < new_start:
+            spans.append((old_end, new_start, None))
+        span_start, last_seen, active = new_start, time, found
+    spans.append((span_start, end, active))
+    if not any(view is not None for _, _, view in spans):
+        raise UnknownCamera("Could not confidently recognize a view in any interval.")
+    return [
+        (left, right, view, background_frame(left, right, view))
+        for left, right, view in spans
+    ]

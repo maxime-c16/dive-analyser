@@ -447,16 +447,22 @@ else
 fi
 
 prev="$(cat "$CODE/.deployed-sha" 2>/dev/null || echo unknown)"
-if [ "$prev" = "$sha" ] && [ "$force" != 1 ] && [ ! -d "$STAGE/mac-agent/detector-assets" ]; then
-    echo "✓ mac agent already at ${sha:0:7} — nothing to do (use --force to redeploy)"
-    exit 0
-fi
 [ -d "$STAGE/mac-agent/src" ] || { echo "✗ staged code missing at $STAGE"; exit 3; }
 
 if [ -d "$STAGE/mac-agent/detector-assets" ]; then
     (cd "$STAGE/mac-agent/detector-assets" && shasum -a 256 -c ../src/dive_detector/assets.sha256) \
         || { echo "✗ detector bundle checksum mismatch — nothing changed"; exit 3; }
     echo "  detector bundle verified"
+elif [ -f "$STAGE/mac-agent/src/dive_detector/assets.sha256" ]; then
+    [ -d "$CODE/detector-assets" ] \
+        || { echo "✗ detector bundle is missing — set DIVE_DETECTOR_ASSETS to the matching bundle"; exit 3; }
+    (cd "$CODE/detector-assets" && shasum -a 256 -c "$STAGE/mac-agent/src/dive_detector/assets.sha256") \
+        || { echo "✗ installed detector bundle is incompatible — set DIVE_DETECTOR_ASSETS to the matching bundle"; exit 3; }
+fi
+
+if [ "$prev" = "$sha" ] && [ "$force" != 1 ] && [ ! -d "$STAGE/mac-agent/detector-assets" ]; then
+    echo "✓ mac agent already at ${sha:0:7} — nothing to do (use --force to redeploy)"
+    exit 0
 fi
 
 echo "  ${prev:0:7} -> ${sha:0:7}"

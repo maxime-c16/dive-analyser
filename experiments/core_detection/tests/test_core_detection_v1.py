@@ -20,6 +20,7 @@ import pytest
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
+from benchmark_session_calibration import evaluate  # noqa: E402
 from detect_events import EventCandidate, eventness, pick_candidates  # noqa: E402
 from evaluate_events import (  # noqa: E402
     GtDive,
@@ -41,6 +42,29 @@ from protocol import (  # noqa: E402
     SCAN_FPS,
 )
 from scan_features import ScanFeatures, compute_features  # noqa: E402
+
+
+def test_calibration_benchmark_counts_each_accepted_label_once(tmp_path):
+    baseline = tmp_path / "baseline"
+    variant = tmp_path / "variant"
+    baseline.mkdir()
+    variant.mkdir()
+    (baseline / "20.json").write_text(json.dumps({"camera": "known", "events": [[10, 1], [20, 1]]}))
+    (variant / "20.json").write_text(json.dumps({"camera": "known", "events": [[10.5, 1]]}))
+    labels = {
+        "20": {
+            "duration": 30,
+            "labels": [
+                {"t_s": 10, "triage_status": "kept"},
+                {"t_s": 20, "triage_status": "kept"},
+                {"t_s": 10.5, "triage_status": "rejected"},
+            ],
+        }
+    }
+    result = evaluate(labels, baseline, variant, 1)["totals"]
+    assert result["kept_matched_after"] == 1
+    assert result["kept_lost"] == 1
+    assert result["rejected_matched_after"] == 0
 
 
 # ---------------------------------------------------------------- corpus ----
