@@ -531,3 +531,12 @@ format as review clips become eligible. No additional SQL migration is needed.
 Apply `backend/migrations/add_library_sharing.sql` before deploying the
 backend. The historical publication is a separate operator action after
 members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
+
+### Automatic personal clip suggestions
+
+Apply `backend/migrations/add_personal_clip_suggestions.sql` before merging the
+automatic personal triage feature. The table stores worker suggestions before
+acknowledgement and uses additive foreign keys and indexes. Previous versions
+can keep running after this migration. Deploy frontend and backend, then the
+Mac worker. See [pilot activation](../experiments/diver_id/PILOT.md#alimenter-le-lot-depuis-le-mac-serveur)
+for the private profile, worker binding and rollback.

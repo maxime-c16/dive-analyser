@@ -274,3 +274,27 @@ class SessionClipOrphanObject(Base):
     eligible_after = Column(DateTime, nullable=False)
     reclaimed_at = Column(DateTime, nullable=True)
     last_error = Column(String(240), nullable=True)
+
+
+class PersonalClipSuggestion(Base):
+    """Acknowledged automatic suggestion, versioned against the candidate."""
+
+    __tablename__ = "personal_clip_suggestions"
+    __table_args__ = (
+        Index("ix_personal_clip_suggestions_candidate", "candidate_id"),
+        Index("ix_personal_clip_suggestions_diver", "diver_id"),
+        Index("ix_personal_clip_suggestions_video", "video_id"),
+        {"info": _MIGRATION_ONLY},
+    )
+
+    owner_user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
+    diver_id = Column(Integer, ForeignKey("divers.id", ondelete="CASCADE"), primary_key=True)
+    candidate_id = Column(Integer, ForeignKey("session_clip_candidates.id", ondelete="CASCADE"), primary_key=True)
+    provenance = Column(String(64), primary_key=True)
+    video_id = Column(Integer, ForeignKey("session_videos.id", ondelete="CASCADE"), nullable=False)
+    revision = Column(Integer, nullable=False)
+    etag = Column(String(80), nullable=False)
+    start_s = Column(Float, nullable=False)
+    end_s = Column(Float, nullable=False)
+    detection_s = Column(Float, nullable=False)
+    detector_stamp = Column(Text, nullable=False)

@@ -9,6 +9,16 @@ Une sévérité de bot n'est pas une adjudication. Un APPROVE ne suffit pas à
 classer une correction comme prouvée. Ne pas stocker de tokens, URL signées,
 corps privés ou exceptions brutes. Les preuves renvoient aux tests versionnés.
 
+## File des suggestions personnelles · 4 décembre 2026
+
+- [Review du head `a74310f4`](https://github.com/maxime-c16/dive-analyser/pull/251#issuecomment-7422426196), confirmé. L’instantané plafonné à 200 pouvait évincer une suggestion que le Mac avait déjà reçue comme livrée. La table `personal_clip_suggestions` conserve les références acquittées et distingue leurs révisions. La lecture calcule le total en SQL et ne charge que la page demandée. La retenue des résultats non acquittés sur le Mac protège aussi les reprises après indisponibilité du backend.
+- Preuve, `test_automatic_personal_queue_retains_and_pages_past_200` publie 205 suggestions, rejoue un lot et confirme la plus ancienne après parcours complet. `test_personal_batch_waits_for_recording_context_and_retries_delivery` vérifie la reprise malgré la purge de la fenêtre de calcul.
+- [Review du head `94db2bdf`](https://github.com/maxime-c16/dive-analyser/pull/251#issuecomment-7426375956), confirmé. Exclure toutes les suggestions non envoyées de la purge SQLite laissait la file locale croître sans borne pendant une panne prolongée du backend. Ajout d’une contre-pression bornée (`MAX_UNSENT = 200` dans `mac-agent/src/personal_clip_jobs.py` et `mac-agent/src/clip_preview_jobs.py`) : dès que la limite est atteinte, le worker n’insère plus de nouvelles observations et n’uploade plus d’aperçus personnels, laissant les candidats reprenables côté serveur jusqu’à reprise de la livraison (les aperçus ordinaires sans payload personnel continuent normalement).
+- [Review du head `a545e271`](https://github.com/maxime-c16/dive-analyser/pull/251#issuecomment-7426586637), deux points confirmés :
+  1. Liaison d’identité du profil (`backend/app/services/personal_clip_suggestions.py`, `backend/app/services/clip_previews.py`, `mac-agent/src/personal_clip_jobs.py`, `mac-agent/src/sync_client.py`, `experiments/diver_id/train_mac_profile.py`) : `profile.json`, la table SQLite locale (`profile_key`), les jobs `personal_target` et le payload `AutomaticSuggestions` portent désormais explicitement `owner_user_id` et `diver_id`, et le backend rejette en `409` tout décalage avec `automation.json`.
+  2. Respect strict de `MAX_UNSENT` pendant la promotion (`mac-agent/src/personal_clip_jobs.py`) : `_score_video` ne promeut au plus que `MAX_UNSENT - unsent` lignes par passe et marque le surplus `deferred=1`, qui est automatiquement promu et livré dans `_mark_sent` dès que la file se vide.
+- Preuve, `test_registered_preview_worker_adds_current_suggestions_without_assigning` vérifie le rejet `409` sur décalage de profil, et `test_personal_queue_applies_backpressure_and_keeps_work_retryable` vérifie le plafond strict `MAX_UNSENT = 5` sur une passe de 8 clips, l’isolation lors d’un changement de profil, le report d’aperçu personnel, la continuité des aperçus ordinaires et la livraison complète des 3 clips en surplus après vidage.
+
 ## Détection, tri et téléchargements · 2 décembre 2026
 
 Source — deuxième tour du conseil, Opus 5.5 et Sol 6.2, sur les changements

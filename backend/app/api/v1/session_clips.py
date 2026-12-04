@@ -452,7 +452,7 @@ def clip_triage_review_pace(
 def list_personal_suggestions(
     response: Response,
     session_id: int | None = Query(default=None, ge=1),
-    after: int | None = Query(default=None, ge=1),
+    after: int | None = Query(default=None),
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1013,7 +1013,21 @@ def next_clip_preview_jobs(
     db: Session = Depends(get_db),
 ):
     _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
-    return {"jobs": clip_previews.next_preview_jobs(db, limit=payload.limit)}
+    return {"jobs": clip_previews.next_preview_jobs(
+        db, limit=payload.limit, personal_target=personal_clip_suggestions.automation_target(payload.agent_id),
+    )}
+
+
+@router.post("/media/clip-previews/personal", dependencies=[Depends(require_enabled)])
+def publish_automatic_personal_suggestions(
+    payload: personal_clip_suggestions.AutomaticSuggestions = Depends(
+        _bounded_model_dep(personal_clip_suggestions.AutomaticSuggestions, MAX_CLIP_CONTROL_JSON_BYTES)
+    ),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
+    return personal_clip_suggestions.publish_automatic(db, payload)
 
 
 @router.put("/media/clip-previews/{candidate_id}", status_code=204, dependencies=[Depends(require_enabled)])

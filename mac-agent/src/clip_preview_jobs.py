@@ -164,11 +164,22 @@ async def render_preview(
 
 async def process_clip_preview_once(config: Config, sync_client: SyncClient, agent_id: str) -> int:
     """Render and upload at most one preview. Returns 1 when one was published."""
+    from .personal_clip_jobs import (
+        PersonalQueueFull,
+        flush_personal_suggestions,
+        observe_personal_preview,
+        personal_queue_full,
+    )
+
+    await flush_personal_suggestions(sync_client, agent_id)
     jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=1)
     processed = 0
     for job in jobs:
         candidate_id = int(job["candidate_id"])
         if not job.get("source_url"):
+            continue
+        if "personal" in job and await personal_queue_full(job.get("personal_target")):
+            logger.warning("Clip preview %s deferred: personal suggestion queue full", candidate_id)
             continue
         out_dir = Path(config.media.temp_dir).expanduser() / f"clip-preview-{candidate_id}"
         shutil.rmtree(out_dir, ignore_errors=True)
@@ -180,6 +191,7 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
                 job=job,
                 out_dir=out_dir,
             )
+            await observe_personal_preview(config.media.ffmpeg_path, path, job)
             await sync_client.upload_clip_preview(
                 candidate_id=candidate_id,
                 agent_id=agent_id,
@@ -188,9 +200,12 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
                 mp4_path=str(path),
             )
             processed += 1
+            await flush_personal_suggestions(sync_client, agent_id)
             logger.info("Clip preview %s published (%s bytes)", candidate_id, path.stat().st_size)
         except asyncio.CancelledError:
             raise
+        except PersonalQueueFull:
+            logger.warning("Clip preview %s deferred: personal suggestion queue full", candidate_id)
         except SyncHTTPError as exc:
             if exc.status_code == 409:
                 logger.info("Clip preview %s discarded: candidate window changed", candidate_id)
