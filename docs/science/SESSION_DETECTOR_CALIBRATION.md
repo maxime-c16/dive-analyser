@@ -31,6 +31,22 @@ eligible even when another lane is blocked.
   11 confirmed dives inspected in its candidate list. A separate recording
   that mostly showed the ceiling stayed unsupported.
 
+## Replay against triage decisions
+
+The private corpus contains 427 accepted and 177 rejected windows across six
+recordings. Full scans on three recordings matched 73 of 75 accepted windows
+both before and after the change. Two legacy windows were already unmatched.
+One of these recordings was also replayed directly from the original iPhone
+video. All 31 accepted windows and both rejected matches were retained.
+
+On the other three recordings, the experiment replayed the obstruction check
+around every historical detector timestamp directly from the originals. The
+selected rule flagged zero of 352 accepted windows and one of 172 rejected
+windows. Reducing the foreground coverage requirement from 50% to 35% would
+have flagged six rejected windows and one accepted window. The production
+rule keeps the 50% threshold. This point replay isolates obstruction filtering.
+It does not measure changes in full-session event proposals.
+
 ## Replay
 
 Keep originals, detector bundles and triage exports in private storage. Run
