@@ -28,6 +28,7 @@ import { MobileShellActions } from '../navigation/mobileShellActions'
 import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavigation'
 import { framesRendered } from '../components/session-video/playability'
 import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
+import { PersonalClipSuggestions } from '../components/session-video/PersonalClipSuggestions'
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
@@ -41,6 +42,7 @@ import {
   listClipTriageCandidates,
   listClipTriageDivers,
   listClipTriageSessions,
+  listPersonalClipSuggestions,
   patchClipCandidate,
   retryClipExtraction,
   type CandidatePatch,
@@ -50,6 +52,7 @@ import {
   type ClipTriageSessionSummary,
   type ClipTriageSummary,
   type ReviewPace,
+  type PersonalClipPage,
   type TriageDiver,
 } from '../services/clipTriageApi'
 import { performanceLabel } from '../utils/attemptPresentation'
@@ -336,6 +339,31 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [summary, setSummary] = useState<ClipTriageSummary | null>(null)
   const [reviewPace, setReviewPace] = useState<ReviewPace>({})
   const canManageQueue = summary?.can_manage === true
+  const personalScope = tab === 'incomplete' && canManageQueue && diverFilter == null ? queueScope : null
+  const personalResume = useRef<{ sessionId: number | null; after: number } | null>(null)
+  const [personal, setPersonal] = useState<{ scope: string; page: PersonalClipPage | null } | null>(null)
+  useEffect(() => {
+    if (personalScope == null) {
+      setPersonal(null)
+      return
+    }
+    const controller = new AbortController()
+    const after = personalResume.current?.sessionId === sessionFilter ? personalResume.current.after : undefined
+    void listPersonalClipSuggestions(sessionFilter, after, controller.signal).catch(error => {
+      if (!controller.signal.aborted && after != null && error?.response?.status === 409) {
+        personalResume.current = null
+        return listPersonalClipSuggestions(sessionFilter, undefined, controller.signal)
+      }
+      return null
+    }).then(page => {
+      if (!controller.signal.aborted) setPersonal({ scope: personalScope, page })
+    }).catch(() => {
+      if (!controller.signal.aborted) setPersonal({ scope: personalScope, page: null })
+    })
+    return () => controller.abort()
+  }, [personalScope, sessionFilter])
+  const waitingForPersonal = personalScope != null && personal?.scope !== personalScope
+  const personalPage = personalScope != null && personal?.scope === personalScope ? personal.page : null
   useEffect(() => {
     if (!canManageQueue) return
     const controller = new AbortController()
@@ -1508,6 +1536,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       else el.pause()
     }
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest('.triage-personal-dialog')) return
       if (diverEditTarget) {
         if (e.key === 'Escape' && !e.isComposing) closeDiverEdit()
         return
@@ -1762,9 +1791,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   useEffect(() => {
     if (tab === 'recent' || loadedQueueScope !== queueScope || !summary?.can_manage
-      || loading || loadingMore || hasMore || items.length || pendingQueueActions || error) return
+      || loading || loadingMore || hasMore || items.length || pendingQueueActions || error
+      || waitingForPersonal || personalPage?.items.length) return
     void setTab(tab === 'pending' ? 'incomplete' : 'recent', undefined, true)
-  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, setTab])
+  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, waitingForPersonal, personalPage?.total, setTab])
 
   const loadMoreSessions = useCallback(async () => {
     if (!sessionsHasMore || sessionsNextOffset == null || loadingMoreSessions) return
@@ -2471,6 +2501,19 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     <span className="sr-only" aria-live="polite">{platformPrefix ? t('clipTriage.kbdPlatformPick') : ''}</span>
   )
 
+  const personalSuggestions = personalPage && personalPage.items.length > 0 && (
+    <PersonalClipSuggestions
+      key={personalScope}
+      firstPage={personalPage}
+      sessionId={sessionFilter}
+      onOpen={() => videoRef.current?.pause()}
+      onConfirmed={(id) => {
+        personalResume.current = { sessionId: sessionFilter, after: id }
+        void setTab('incomplete', id)
+      }}
+    />
+  )
+
   if (showMobileFullscreen && active && draft) {
     return (
       <div
@@ -2528,6 +2571,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                 </button>
               ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
             </header>
+            {personalSuggestions}
             {reviewProgress}
           </div>
 
@@ -2775,6 +2819,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
       </header>
 
+      {personalSuggestions}
       {!showEditor && !loading && reviewControls}
 
       {error && <p role="alert" className="border-l-2 border-red-400 bg-app-panel px-3 py-2 text-sm text-red-300">{error}</p>}

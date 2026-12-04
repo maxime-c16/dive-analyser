@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import '../i18n'
 import ClipTriage from './ClipTriage'
 import * as triageApi from '../services/clipTriageApi'
@@ -103,6 +103,7 @@ describe('ClipTriage fast workflow', () => {
     vi.restoreAllMocks()
     framesRenderedMock.mockReturnValue(true)
     vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
+    vi.spyOn(triageApi, 'listPersonalClipSuggestions').mockResolvedValue({ items: [], total: 0, remaining: 0, next_after: null })
     vi.spyOn(triageApi, 'getClipTriageReviewPace').mockResolvedValue({ pending: { mobile: 10, desktop: 10 } })
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120), makeCandidate(11, 240)],
@@ -111,6 +112,44 @@ describe('ClipTriage fast workflow', () => {
       divers: sampleDivers,
     })
   })
+
+  it('keeps the second tab open for suggestions and opens details after confirmation', async () => {
+    const suggestion = { id: 21, preview_url: '/preview/21', token: 'test-token', date: null }
+    const saved = makeCandidate(21, 360, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
+    const proto = HTMLDialogElement.prototype
+    const savedShow = Object.getOwnPropertyDescriptor(proto, 'showModal')
+    const savedClose = Object.getOwnPropertyDescriptor(proto, 'close')
+    Object.defineProperties(proto, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', '') } },
+      close: { configurable: true, value(this: HTMLDialogElement) {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      } },
+    })
+    onTestFinished(() => {
+      if (savedShow) Object.defineProperty(proto, 'showModal', savedShow)
+      else Reflect.deleteProperty(proto, 'showModal')
+      if (savedClose) Object.defineProperty(proto, 'close', savedClose)
+      else Reflect.deleteProperty(proto, 'close')
+    })
+    vi.mocked(triageApi.listPersonalClipSuggestions).mockResolvedValueOnce({
+      items: [suggestion], total: 1, remaining: 1, next_after: null,
+    })
+    vi.mocked(triageApi.listClipTriageCandidates).mockResolvedValue({
+      items: [], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    vi.spyOn(triageApi, 'getClipTriageCandidate').mockResolvedValue(saved)
+    const confirm = vi.spyOn(triageApi, 'confirmPersonalClipSuggestion').mockResolvedValue(saved)
+    render(<MemoryRouter initialEntries={['/?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /mes clips probables|likely my clips/i }, { timeout: 5000 }))
+    expect(confirm).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: /confirmer et compléter|confirm and add details/i }))
+    expect(confirm).toHaveBeenCalledWith(suggestion)
+    await waitFor(() => expect(triageApi.listPersonalClipSuggestions).toHaveBeenCalledWith(null, 21, expect.any(AbortSignal)))
+    await expectActiveClip(360)
+  }, 10000)
 
   it('autoadvances on reject with serialized undo and supports 1-tap express keep without fabricating height', async () => {
     const order: string[] = []

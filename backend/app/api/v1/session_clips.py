@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews, notification_service, session_detection
+from app.services import browser_upload, clip_previews, notification_service, personal_clip_suggestions, session_detection
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -446,6 +446,37 @@ def clip_triage_review_pace(
 ):
     secure_headers(response)
     return triage.review_pace(db, user)
+
+
+@router.get("/clip-triage/personal-suggestions", dependencies=[Depends(require_enabled)])
+def list_personal_suggestions(
+    response: Response,
+    session_id: int | None = Query(default=None, ge=1),
+    after: int | None = Query(default=None, ge=1),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return personal_clip_suggestions.list_suggestions(db, user, session_id=session_id, after=after)
+
+
+class PersonalSuggestionAction(BaseModel):
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post(
+    "/clip-triage/personal-suggestions/{candidate_id}/confirm",
+    dependencies=[Depends(require_enabled), Depends(same_origin)],
+)
+def confirm_personal_suggestion(
+    candidate_id: int,
+    response: Response,
+    payload: PersonalSuggestionAction = Depends(_bounded_model_dep(PersonalSuggestionAction, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return personal_clip_suggestions.confirm_suggestion(db, user, candidate_id, payload.token)
 
 
 @router.get("/clip-triage/sessions", dependencies=[Depends(require_enabled)])

@@ -341,3 +341,36 @@ export function formatClipTime(seconds: number): string {
     ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
     : `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
 }
+
+export type PersonalClipSuggestion = {
+  id: number
+  date: string | null
+  preview_url: string
+  token: string
+}
+
+export type PersonalClipPage = {
+  items: PersonalClipSuggestion[]
+  total: number
+  remaining: number
+  next_after: number | null
+}
+
+export async function listPersonalClipSuggestions(
+  sessionId: number | null,
+  after?: number,
+  signal?: AbortSignal,
+): Promise<PersonalClipPage> {
+  const { data } = await api.get<PersonalClipPage>('/api/v1/clip-triage/personal-suggestions', {
+    params: { session_id: sessionId ?? undefined, after },
+    signal,
+  })
+  return data
+}
+
+export async function confirmPersonalClipSuggestion(item: PersonalClipSuggestion): Promise<ClipCandidate> {
+  const { data } = await api.post<ClipCandidate>(`/api/v1/clip-triage/personal-suggestions/${item.id}/confirm`, {
+    token: item.token,
+  })
+  return data
+}
