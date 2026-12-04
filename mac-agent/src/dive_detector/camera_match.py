@@ -277,9 +277,23 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
                 continue
         return None
 
+    def visible_edge(known, unknown, view):
+        while abs(known - unknown) > 1:
+            probe = (known + unknown) / 2
+            if same_view(align_view(scene_at(probe), view), view, geometry):
+                known = probe
+            else:
+                unknown = probe
+        return known
+
     def boundary(left, right, old_view, new_view):
-        if old_view is None or new_view is None:
-            edge = (left + right) / 2
+        if old_view is None:
+            if same_view(align_view(scene_at(left), new_view), new_view, geometry):
+                return left, left
+            edge = visible_edge(right, left, new_view)
+            return edge, edge
+        if new_view is None:
+            edge = visible_edge(left, right, old_view)
             return edge, edge
         # Refine the change point, keeping the scan independent of the number
         # of intervening frames. Unknown frames are never used as evidence.
@@ -293,15 +307,6 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
             else:
                 # Resolve each visible edge independently. Leave the interval
                 # between them uncalibrated if the move itself is obscured.
-                def visible_edge(known, unknown, view):
-                    while abs(known - unknown) > 1:
-                        probe = (known + unknown) / 2
-                        if same_view(align_view(scene_at(probe), view), view, geometry):
-                            known = probe
-                        else:
-                            unknown = probe
-                    return known
-
                 return visible_edge(left, mid, old_view), visible_edge(right, mid, new_view)
         edge = (left + right) / 2
         return edge, edge
@@ -343,7 +348,8 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
             last_seen = time
             continue
         old_end, new_start = boundary(last_seen, time, active, found)
-        spans.append((span_start, old_end, active))
+        if span_start < old_end:
+            spans.append((span_start, old_end, active))
         if old_end < new_start:
             spans.append((old_end, new_start, None))
         span_start, last_seen, active = new_start, time, found

@@ -551,3 +551,5 @@ Source [review OpenCode](https://github.com/maxime-c16/dive-analyser/actions/run
 | --- | --- | --- |
 | Confirmé | Cinq sondes laissaient une transition trop imprécise sur les vidéos longues. Le recalage affine jusqu'à une seconde et borne séparément les portions visibles quand la transition est masquée. | Cas de quatre heures avec et sans obstruction dans `test_camera_match.py`. |
 | Confirmé | Le déploiement pouvait passer sans bundle malgré le manifeste du commit cible. La vérification précède aussi le raccourci de version déjà installée. | Exécution du script Mac à blanc dans `test_ship_env_forwarding.py`, sans bundle et avec le même SHA. |
+
+[Deuxième review](https://github.com/maxime-c16/dive-analyser/actions/runs/47296263407), head `cb3353d04b40bae3a1b908d7e1ae2314be53729c`. Confirmé. Sans vue globale, les correspondances locales étaient extrapolées jusqu'au milieu d'un intervalle non reconnu. La recherche borne désormais le début et la fin à des images qui correspondent à la vue. Le scénario à deux sondes visibles de `test_camera_match.py` vérifie que le début et la fin de la vidéo restent sans calibration.

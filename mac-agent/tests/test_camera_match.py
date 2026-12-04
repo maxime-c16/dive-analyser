@@ -137,3 +137,23 @@ def test_long_recording_localizes_reaim_even_when_transition_is_hidden(preset, m
     else:
         assert len(spans) == 2
         assert spans[0][1] == spans[1][0] == pytest.approx(change, abs=1)
+
+
+def test_local_match_only_calibrates_visible_part_of_video(preset, monkeypatch):
+    references, geometry, image = preset
+
+    def frame_at(ffmpeg, video, time):
+        return image if 72 <= time <= 146 else setup_frame(99)
+
+    # Only two of these checkpoints see the pool. The opening and whole-video
+    # surveys cannot select a camera, while nearby frames confirm the local view.
+    monkeypatch.setattr(cm, "frame_at", frame_at)
+    monkeypatch.setattr(cm, "load_references", lambda _: references)
+    monkeypatch.setattr(cm, "survey_times", lambda *_: [20, 80, 140, 200])
+    setup, pool, departure = cm.camera_spans("ffmpeg", "video", 0, 240, geometry, "assets")
+
+    assert setup[0] == 0 and setup[2] is None
+    assert setup[1] == pool[0] and 72 <= pool[0] <= 73
+    assert pool[2] == ("pool", None)
+    assert pool[1] == departure[0] and 145 <= pool[1] <= 146
+    assert departure[1] == 240 and departure[2] is None
