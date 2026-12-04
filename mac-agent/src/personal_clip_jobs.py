@@ -14,11 +14,16 @@ import time
 
 logger = logging.getLogger(__name__)
 MAX_OBSERVATIONS = 1000
+MAX_UNSENT = 200
 RECORDING_WINDOW = 128
 MIN_RECORDING_OBSERVATIONS = 8
 BATCH_SIZE = 24
 RETRY_SECONDS = 60
 _next_retry = 0.0
+
+
+class PersonalQueueFull(RuntimeError):
+    """Raised when unacknowledged personal suggestions reached the local disk bound."""
 
 
 def _root() -> Path:
@@ -93,12 +98,32 @@ def _describe(frames, detect):
     return describe(frames, detect)
 
 
+def _unsent_count_in(db: sqlite3.Connection) -> int:
+    return int(db.execute("SELECT COUNT(*) FROM observation WHERE sent=0 AND score IS NOT NULL").fetchone()[0])
+
+
+def _unsent_count() -> int:
+    path = _root() / "observations.sqlite3"
+    if not _profile_path().is_file() or not path.is_file():
+        return 0
+    with closing(_connect(path)) as db:
+        return _unsent_count_in(db)
+
+
+async def personal_queue_full() -> bool:
+    if not _profile_path().is_file():
+        return False
+    return await asyncio.to_thread(_unsent_count) >= MAX_UNSENT
+
+
 def _observe(ffmpeg: str, preview: Path, candidate: dict) -> None:
     import numpy as np
 
     path = _profile_path()
     if not path.is_file():
         return
+    if _unsent_count() >= MAX_UNSENT:
+        raise PersonalQueueFull("Personal suggestion queue reached capacity")
     fill, center, scale, weights, intercept, threshold, detect = _load_profile(path, path.stat().st_mtime_ns)
     frames = _preview_frames(ffmpeg, preview, candidate["detection_s"] - candidate["start_s"] - 3)
     vector = _describe(frames, detect)
@@ -107,6 +132,8 @@ def _observe(ffmpeg: str, preview: Path, candidate: dict) -> None:
     values = [float(value) if np.isfinite(value) else None for value in vector]
     candidate_json = json.dumps(candidate, separators=(",", ":"), allow_nan=False)
     with closing(_connect(path.parent / "observations.sqlite3")) as db, db:
+        if _unsent_count_in(db) >= MAX_UNSENT:
+            raise PersonalQueueFull("Personal suggestion queue reached capacity")
         db.execute("""
             INSERT INTO observation (id, video, candidate, features) VALUES (?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET candidate=excluded.candidate, features=excluded.features,
@@ -176,5 +203,7 @@ async def observe_personal_preview(ffmpeg: str, preview: Path, job: dict) -> Non
         return
     try:
         await asyncio.to_thread(_observe, ffmpeg, preview, job["personal"])
+    except PersonalQueueFull:
+        raise
     except Exception as exc:
         logger.warning("Personal preview analysis skipped (%s)", type(exc).__name__)
