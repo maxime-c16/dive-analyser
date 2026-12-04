@@ -57,6 +57,8 @@ class Automation(BaseModel):
 
 class AutomaticSuggestions(BaseModel):
     agent_id: str = Field(min_length=1, max_length=100)
+    owner_user_id: int = Field(ge=1)
+    diver_id: int = Field(ge=1)
     items: list[Suggestion] = Field(min_length=1, max_length=24)
 
 
@@ -111,9 +113,15 @@ def _detector_stamp():
     return cast(SessionClipCandidate.detector_meta["t_s"].as_string(), String)
 
 
-def automation_start(agent_id: str) -> int | None:
+def automation_target(agent_id: str) -> dict[str, int] | None:
     config = _read_model(_root() / "automation.json", Automation)
-    return config.start_after_id if config and config.agent_id == agent_id else None
+    if config is None or config.agent_id != agent_id:
+        return None
+    return {
+        "start_after_id": config.start_after_id,
+        "owner_user_id": config.owner_user_id,
+        "diver_id": config.diver_id,
+    }
 
 
 def publish_automatic(db: Session, payload: AutomaticSuggestions) -> dict:
@@ -121,6 +129,8 @@ def publish_automatic(db: Session, payload: AutomaticSuggestions) -> dict:
     config = _read_model(root / "automation.json", Automation)
     if config is None or config.agent_id != payload.agent_id:
         raise HTTPException(404, "Personal automation unavailable")
+    if config.owner_user_id != payload.owner_user_id or config.diver_id != payload.diver_id:
+        raise HTTPException(409, "Personal automation profile mismatch")
     user = db.get(AppUser, config.owner_user_id)
     if user is None or not user.is_active or not _owns_profile(db, user, config.diver_id):
         raise HTTPException(404, "Personal automation unavailable")

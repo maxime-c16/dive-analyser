@@ -150,7 +150,9 @@ def _needs_preview(candidate):
     )
 
 
-def next_preview_jobs(db: Session, *, limit: int = 1, personal_after_id: int | None = None) -> list[dict[str, Any]]:
+def next_preview_jobs(
+    db: Session, *, limit: int = 1, personal_target: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     """Unfinished review windows without a preview, newest recording first."""
     from app.services import session_videos as sv_service
 
@@ -216,7 +218,7 @@ def next_preview_jobs(db: Session, *, limit: int = 1, personal_after_id: int | N
                     "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
                     "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
                 }
-                if personal_after_id is not None and cid > personal_after_id and etag
+                if personal_target is not None and cid > personal_target["start_after_id"] and etag
                 and status == "pending" and diver_id is None
                 and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
             )
@@ -228,7 +230,16 @@ def next_preview_jobs(db: Session, *, limit: int = 1, personal_after_id: int | N
                     "color_transfer": transfer,
                     "source_etag": etag,
                     "source_url": url,
-                    **({"personal": personal} if personal else {}),
+                    **(
+                        {
+                            "personal": personal,
+                            "personal_target": {
+                                "owner_user_id": personal_target["owner_user_id"],
+                                "diver_id": personal_target["diver_id"],
+                            },
+                        }
+                        if personal else {}
+                    ),
                 }
             )
         if jobs:

@@ -178,7 +178,7 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
         candidate_id = int(job["candidate_id"])
         if not job.get("source_url"):
             continue
-        if "personal" in job and await personal_queue_full():
+        if "personal" in job and await personal_queue_full(job.get("personal_target")):
             logger.warning("Clip preview %s deferred: personal suggestion queue full", candidate_id)
             continue
         out_dir = Path(config.media.temp_dir).expanduser() / f"clip-preview-{candidate_id}"

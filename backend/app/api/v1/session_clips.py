@@ -1014,7 +1014,7 @@ def next_clip_preview_jobs(
 ):
     _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
     return {"jobs": clip_previews.next_preview_jobs(
-        db, limit=payload.limit, personal_after_id=personal_clip_suggestions.automation_start(payload.agent_id),
+        db, limit=payload.limit, personal_target=personal_clip_suggestions.automation_target(payload.agent_id),
     )}
 
 

@@ -3757,9 +3757,18 @@ def test_registered_preview_worker_adds_current_suggestions_without_assigning(cl
 
     worker = TestClient(app)
     url = "/api/v1/media/clip-previews/personal"
-    payload = {"agent_id": "mac-media-01", "items": [item]}
+    payload = {
+        "agent_id": "mac-media-01",
+        "owner_user_id": clip_env["admin_id"],
+        "diver_id": clip_env["alice_diver_id"],
+        "items": [item],
+    }
     assert worker.post(url, headers={"X-API-Key": OTHER_WORKER_KEY}, json=payload).status_code == 403
     headers = {"X-API-Key": WORKER_KEY}
+    # Scores from a different account/profile pair must be rejected without writing rows.
+    mismatch = worker.post(url, headers=headers, json={**payload, "diver_id": clip_env["alice_diver_id"] + 99})
+    assert mismatch.status_code == 409
+    assert clip_env["as_user"]("alice").get("/api/v1/clip-triage/personal-suggestions").json()["total"] == 0
     stale = worker.post(url, headers=headers, json={**payload, "items": [{**item, "etag": "other"}]})
     assert stale.json() == {"stored": 0}
     assert worker.post(url, headers=headers, json=payload).json() == {"stored": 1}
@@ -3805,11 +3814,17 @@ def test_automatic_personal_queue_retains_and_pages_past_200(clip_env):
         for index in range(0, len(entries), 24):
             batch = entries[index:index+24]
             result = worker.post(url, headers={"X-API-Key": WORKER_KEY}, json={
-                "agent_id": "mac-media-01", "items": batch,
+                "agent_id": "mac-media-01",
+                "owner_user_id": clip_env["admin_id"],
+                "diver_id": clip_env["alice_diver_id"],
+                "items": batch,
             })
             assert result.json() == {"stored": len(batch)}
         assert worker.post(url, headers={"X-API-Key": WORKER_KEY}, json={
-            "agent_id": "mac-media-01", "items": entries[:1],
+            "agent_id": "mac-media-01",
+            "owner_user_id": clip_env["admin_id"],
+            "diver_id": clip_env["alice_diver_id"],
+            "items": entries[:1],
         }).json() == {"stored": 1}
 
     alice = clip_env["as_user"]("alice")

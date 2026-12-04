@@ -11,6 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--history", required=True, type=Path)
     parser.add_argument("--history-features", required=True, nargs=2, type=Path)
+    parser.add_argument("--owner-user-id", required=True, type=int)
     parser.add_argument("--diver-id", required=True, type=int)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -31,6 +32,8 @@ def main():
     ))
     write_snapshot(args.output, {
         "version": 1,
+        "owner_user_id": args.owner_user_id,
+        "diver_id": args.diver_id,
         "fill": imputer.statistics_.tolist(),
         "center": scaler.mean_.tolist(),
         "scale": scaler.scale_.tolist(),

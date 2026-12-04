@@ -44,6 +44,12 @@ def _load_profile(path: Path, _modified: int):
         raw = json.load(handle)
     if raw.get("version") != 1:
         raise ValueError("Unsupported personal clip profile")
+    owner_user_id, diver_id = raw.get("owner_user_id"), raw.get("diver_id")
+    if (
+        type(owner_user_id) is not int or owner_user_id < 1
+        or type(diver_id) is not int or diver_id < 1
+    ):
+        raise ValueError("Personal clip profile missing owner_user_id or diver_id")
     arrays = tuple(np.asarray(raw[k], dtype=float) for k in ("fill", "center", "scale", "weights"))
     if any(v.shape != (PALETTE_SIZE * 2,) or not np.isfinite(v).all() for v in arrays):
         raise ValueError("Invalid personal clip profile")
@@ -52,7 +58,24 @@ def _load_profile(path: Path, _modified: int):
     if (scale <= 0).any() or not (0 < threshold <= 1) or not np.isfinite(intercept):
         raise ValueError("Invalid personal clip calibration")
     detect = PersonDetector(path.parent / "person.onnx")
-    return fill, center, scale, weights, intercept, threshold, detect
+    return owner_user_id, diver_id, fill, center, scale, weights, intercept, threshold, detect
+
+
+def _profile_key(owner_user_id: int, diver_id: int) -> str:
+    return f"{owner_user_id}:{diver_id}"
+
+
+def _active_profile():
+    path = _profile_path()
+    if not path.is_file():
+        return None
+    return _load_profile(path, path.stat().st_mtime_ns)
+
+
+def _target_matches(target: dict | None, owner_user_id: int, diver_id: int) -> bool:
+    if target is None:
+        return True
+    return target.get("owner_user_id") == owner_user_id and target.get("diver_id") == diver_id
 
 
 def _preview_frames(ffmpeg: str, preview: Path, offset: float):
@@ -85,9 +108,15 @@ def _connect(path: Path):
     db.execute("""
         CREATE TABLE IF NOT EXISTS observation (
            id INTEGER PRIMARY KEY, video INTEGER NOT NULL, candidate TEXT NOT NULL,
-           features TEXT NOT NULL, score REAL, sent INTEGER NOT NULL DEFAULT 0
+           features TEXT NOT NULL, score REAL, sent INTEGER NOT NULL DEFAULT 0,
+           profile_key TEXT, deferred INTEGER NOT NULL DEFAULT 0
         )
     """)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(observation)")}
+    if "profile_key" not in columns:
+        db.execute("ALTER TABLE observation ADD COLUMN profile_key TEXT")
+    if "deferred" not in columns:
+        db.execute("ALTER TABLE observation ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0")
     db.execute("CREATE INDEX IF NOT EXISTS observation_video ON observation(video, id)")
     return db
 
@@ -98,90 +127,167 @@ def _describe(frames, detect):
     return describe(frames, detect)
 
 
-def _unsent_count_in(db: sqlite3.Connection) -> int:
-    return int(db.execute("SELECT COUNT(*) FROM observation WHERE sent=0 AND score IS NOT NULL").fetchone()[0])
+def _unsent_count_in(db: sqlite3.Connection, profile_key: str) -> int:
+    return int(db.execute(
+        "SELECT COUNT(*) FROM observation WHERE sent=0 AND score IS NOT NULL AND profile_key=?",
+        (profile_key,),
+    ).fetchone()[0])
 
 
-def _unsent_count() -> int:
+def _unsent_count(profile_key: str | None = None) -> int:
     path = _root() / "observations.sqlite3"
-    if not _profile_path().is_file() or not path.is_file():
+    if not path.is_file():
         return 0
+    if profile_key is None:
+        profile = _active_profile()
+        if profile is None:
+            return 0
+        profile_key = _profile_key(profile[0], profile[1])
     with closing(_connect(path)) as db:
-        return _unsent_count_in(db)
+        return _unsent_count_in(db, profile_key)
 
 
-async def personal_queue_full() -> bool:
+async def personal_queue_full(target: dict | None = None) -> bool:
     if not _profile_path().is_file():
         return False
-    return await asyncio.to_thread(_unsent_count) >= MAX_UNSENT
+
+    def _check() -> bool:
+        profile = _active_profile()
+        if profile is None or not _target_matches(target, profile[0], profile[1]):
+            return False
+        return _unsent_count(_profile_key(profile[0], profile[1])) >= MAX_UNSENT
+
+    try:
+        return await asyncio.to_thread(_check)
+    except Exception:
+        return False
 
 
-def _observe(ffmpeg: str, preview: Path, candidate: dict) -> None:
+def _score_video(db: sqlite3.Connection, video_id: int, profile) -> None:
     import numpy as np
 
-    path = _profile_path()
-    if not path.is_file():
+    owner_user_id, diver_id, fill, center, scale, weights, intercept, threshold, _ = profile
+    profile_key = _profile_key(owner_user_id, diver_id)
+    rows = db.execute("""
+        SELECT id, features, sent, score FROM observation WHERE video=?
+        ORDER BY id DESC LIMIT ?
+    """, (video_id, RECORDING_WINDOW)).fetchall()
+    if len(rows) < MIN_RECORDING_OBSERVATIONS:
         return
-    if _unsent_count() >= MAX_UNSENT:
+    vectors = np.array([json.loads(row[1]) for row in rows], dtype=float)
+    median = np.ma.median(np.ma.masked_invalid(vectors), axis=0).filled(np.nan)
+    relative = np.concatenate((vectors, vectors - median), axis=1)
+    relative = np.where(np.isfinite(relative), relative, fill)
+    logits = ((relative - center) / scale) @ weights + intercept
+    scores = 1 / (1 + np.exp(-np.clip(logits, -50, 50)))
+    eligible = sorted(
+        (
+            (float(score), row[0])
+            for row, score in zip(rows, scores)
+            if score >= threshold and row[2] == 0 and row[3] is None
+        ),
+        key=lambda pair: (-pair[0], pair[1]),
+    )
+    db.execute(
+        "UPDATE observation SET deferred=0 WHERE video=? AND deferred=1 AND profile_key=?",
+        (video_id, profile_key),
+    )
+    if not eligible:
+        return
+    slots = max(0, MAX_UNSENT - _unsent_count_in(db, profile_key))
+    promote = eligible[:slots]
+    overflow = eligible[slots:]
+    if promote:
+        db.executemany(
+            "UPDATE observation SET score=?, profile_key=?, deferred=0 WHERE id=? AND sent=0 AND score IS NULL",
+            [(score, profile_key, row_id) for score, row_id in promote],
+        )
+    if overflow:
+        db.executemany(
+            "UPDATE observation SET deferred=1, profile_key=? WHERE id=? AND sent=0 AND score IS NULL",
+            [(profile_key, row_id) for _, row_id in overflow],
+        )
+
+
+def _observe(ffmpeg: str, preview: Path, candidate: dict, target: dict | None = None) -> None:
+    import numpy as np
+
+    profile = _active_profile()
+    if profile is None:
+        return
+    owner_user_id, diver_id = profile[0], profile[1]
+    if not _target_matches(target, owner_user_id, diver_id):
+        return
+    profile_key = _profile_key(owner_user_id, diver_id)
+    if _unsent_count(profile_key) >= MAX_UNSENT:
         raise PersonalQueueFull("Personal suggestion queue reached capacity")
-    fill, center, scale, weights, intercept, threshold, detect = _load_profile(path, path.stat().st_mtime_ns)
+    detect = profile[8]
     frames = _preview_frames(ffmpeg, preview, candidate["detection_s"] - candidate["start_s"] - 3)
     vector = _describe(frames, detect)
     if vector is None:
         return
     values = [float(value) if np.isfinite(value) else None for value in vector]
     candidate_json = json.dumps(candidate, separators=(",", ":"), allow_nan=False)
-    with closing(_connect(path.parent / "observations.sqlite3")) as db, db:
-        if _unsent_count_in(db) >= MAX_UNSENT:
+    with closing(_connect(_root() / "observations.sqlite3")) as db, db:
+        if _unsent_count_in(db, profile_key) >= MAX_UNSENT:
             raise PersonalQueueFull("Personal suggestion queue reached capacity")
+        db.execute(
+            "UPDATE observation SET score=NULL, deferred=0, profile_key=NULL "
+            "WHERE sent=0 AND (profile_key IS NULL OR profile_key!=?) AND (score IS NOT NULL OR deferred=1)",
+            (profile_key,),
+        )
         db.execute("""
             INSERT INTO observation (id, video, candidate, features) VALUES (?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET candidate=excluded.candidate, features=excluded.features,
-                score=NULL, sent=0
+                score=NULL, sent=0, profile_key=NULL, deferred=0
             WHERE observation.candidate!=excluded.candidate
         """, (candidate["id"], candidate["video_id"], candidate_json, json.dumps(values)))
         db.execute("""
             DELETE FROM observation WHERE id IN (
-                SELECT id FROM observation WHERE sent=1 OR score IS NULL ORDER BY id DESC LIMIT -1 OFFSET ?
+                SELECT id FROM observation WHERE sent=1 OR score IS NULL
+                ORDER BY deferred DESC, id DESC LIMIT -1 OFFSET ?
             )
         """, (MAX_OBSERVATIONS,))
-        rows = db.execute("""
-            SELECT id, features, sent FROM observation WHERE video=?
-            ORDER BY id DESC LIMIT ?
-        """, (candidate["video_id"], RECORDING_WINDOW)).fetchall()
-        if len(rows) < MIN_RECORDING_OBSERVATIONS:
-            return
-        vectors = np.array([json.loads(row[1]) for row in rows], dtype=float)
-        median = np.ma.median(np.ma.masked_invalid(vectors), axis=0).filled(np.nan)
-        relative = np.concatenate((vectors, vectors - median), axis=1)
-        relative = np.where(np.isfinite(relative), relative, fill)
-        logits = ((relative - center) / scale) @ weights + intercept
-        scores = 1 / (1 + np.exp(-np.clip(logits, -50, 50)))
-        db.executemany("UPDATE observation SET score=? WHERE id=? AND sent=0 AND score IS NULL", [
-            (float(score), row[0]) for row, score in zip(rows, scores) if score >= threshold
-        ])
+        _score_video(db, candidate["video_id"], profile)
 
 
 def _unsent() -> list[dict]:
-    root = _root()
-    path = root / "observations.sqlite3"
-    if not _profile_path().is_file() or not path.is_file():
+    profile = _active_profile()
+    path = _root() / "observations.sqlite3"
+    if profile is None or not path.is_file():
         return []
+    profile_key = _profile_key(profile[0], profile[1])
     with closing(_connect(path)) as db:
         return [
             json.loads(row[0]) for row in db.execute("""
-                SELECT candidate FROM observation WHERE sent=0 AND score IS NOT NULL
+                SELECT candidate FROM observation WHERE sent=0 AND score IS NOT NULL AND profile_key=?
                 ORDER BY score DESC, id LIMIT ?
-            """, (BATCH_SIZE,))
+            """, (profile_key, BATCH_SIZE))
         ]
 
 
-def _mark_sent(items: list[dict]) -> None:
+def _mark_sent(items: list[dict], profile_key: str) -> None:
     with closing(_connect(_root() / "observations.sqlite3")) as db, db:
         db.executemany(
-            "UPDATE observation SET sent=1 WHERE id=? AND candidate=?",
-            [(item["id"], json.dumps(item, separators=(",", ":"), allow_nan=False)) for item in items],
+            "UPDATE observation SET sent=1, deferred=0 WHERE id=? AND candidate=? AND profile_key=?",
+            [(item["id"], json.dumps(item, separators=(",", ":"), allow_nan=False), profile_key) for item in items],
         )
+        videos = [
+            row[0]
+            for row in db.execute(
+                "SELECT DISTINCT video FROM observation WHERE deferred=1 AND sent=0 AND score IS NULL AND profile_key=? ORDER BY video",
+                (profile_key,),
+            ).fetchall()
+        ]
+        if not videos:
+            return
+        profile = _active_profile()
+        if profile is None or _profile_key(profile[0], profile[1]) != profile_key:
+            return
+        for video_id in videos:
+            if _unsent_count_in(db, profile_key) >= MAX_UNSENT:
+                break
+            _score_video(db, video_id, profile)
 
 
 async def flush_personal_suggestions(sync_client, agent_id: str) -> None:
@@ -189,10 +295,29 @@ async def flush_personal_suggestions(sync_client, agent_id: str) -> None:
     if not _profile_path().is_file() or time.monotonic() < _next_retry:
         return
     try:
-        items = await asyncio.to_thread(_unsent)
-        if items:
-            await sync_client.publish_personal_clip_suggestions(agent_id, items)
-            await asyncio.to_thread(_mark_sent, items)
+        def _next_batch():
+            profile = _active_profile()
+            if profile is None:
+                return None
+            owner_user_id, diver_id = profile[0], profile[1]
+            profile_key = _profile_key(owner_user_id, diver_id)
+            path = _root() / "observations.sqlite3"
+            if not path.is_file():
+                return None
+            with closing(_connect(path)) as db:
+                items = [
+                    json.loads(row[0]) for row in db.execute("""
+                        SELECT candidate FROM observation WHERE sent=0 AND score IS NOT NULL AND profile_key=?
+                        ORDER BY score DESC, id LIMIT ?
+                    """, (profile_key, BATCH_SIZE))
+                ]
+            return (owner_user_id, diver_id, profile_key, items) if items else None
+
+        batch = await asyncio.to_thread(_next_batch)
+        if batch:
+            owner_user_id, diver_id, profile_key, items = batch
+            await sync_client.publish_personal_clip_suggestions(agent_id, owner_user_id, diver_id, items)
+            await asyncio.to_thread(_mark_sent, items, profile_key)
     except Exception as exc:
         _next_retry = time.monotonic() + RETRY_SECONDS
         logger.warning("Personal preview result delivery will retry (%s)", type(exc).__name__)
@@ -202,7 +327,7 @@ async def observe_personal_preview(ffmpeg: str, preview: Path, job: dict) -> Non
     if "personal" not in job or not _profile_path().is_file():
         return
     try:
-        await asyncio.to_thread(_observe, ffmpeg, preview, job["personal"])
+        await asyncio.to_thread(_observe, ffmpeg, preview, job["personal"], job.get("personal_target"))
     except PersonalQueueFull:
         raise
     except Exception as exc:
