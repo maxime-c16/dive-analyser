@@ -1,0 +1,8 @@
+{
+  "id": "personal-clip-pilot",
+  "date": "2026-12-04",
+  "title": "Review your likely clips",
+  "body": "When a personal shortlist is available, review it in Dive details and confirm a clip to start filling in its details.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

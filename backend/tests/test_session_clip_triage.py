@@ -3662,3 +3662,69 @@ def test_detection_settlement_survives_an_inbox_write_failure(clip_env, monkeypa
     assert session_detection.sweep_settlements(db) == 1
     assert db.query(Notification).filter_by(type="session_detection").count() == 2
     assert session_detection.sweep_settlements(db) == 0
+
+
+def test_personal_shortlist_is_private_paged_and_confirms_only_current_clip(clip_env):
+    import json
+    from datetime import timezone
+    from app.services.clip_previews import preview_path
+
+    db = clip_env["db"]
+    rows = [
+        SessionClipCandidate(
+            session_video_id=clip_env["video_id"], start_s=10.0 * i, end_s=10.0 * i + 7,
+            detector_meta={"t_s": 10.0 * i + 4},
+        )
+        for i in range(1, 15)
+    ]
+    db.add_all(rows)
+    db.commit()
+    entries = [
+        {
+            "id": row.id, "video_id": row.session_video_id, "revision": row.cut_revision,
+            "etag": "etag-v1", "start_s": row.start_s, "end_s": row.end_s,
+            "detection_s": row.detector_meta["t_s"],
+        }
+        for row in rows
+    ]
+    for row in rows:
+        path = preview_path(row.id, row.start_s, row.end_s)
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"preview")
+
+    snapshot_dir = clip_env["tmp_path"] / "triage-pilot"
+    snapshot_dir.mkdir()
+    (snapshot_dir / f'{clip_env["admin_id"]}.json').write_text(json.dumps({
+        "owner_user_id": clip_env["admin_id"],
+        "diver_id": clip_env["alice_diver_id"],
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        "items": entries,
+    }))
+    as_user = clip_env["as_user"]
+    url = "/api/v1/clip-triage/personal-suggestions"
+    assert as_user("bob").get(url).json() == {"items": [], "total": 0, "remaining": 0, "next_after": None}
+    assert as_user("alice").get(url, params={"session_id": clip_env["session_id"] + 999}).json()["total"] == 0
+    page = as_user("alice").get(url).json()
+    assert page["total"] == 14
+    assert len(page["items"]) == 12
+    assert len(as_user("alice").get(url, params={"after": page["next_after"]}).json()["items"]) == 2
+
+    first, second = page["items"][:2]
+
+    def action(item):
+        return f'{url}/{item["id"]}/confirm'
+    assert as_user("bob").post(action(first), headers=ORIGIN, json={"token": first["token"]}).status_code == 404
+
+    db.get(SessionClipCandidate, second["id"]).detector_meta = {"t_s": 25}
+    db.commit()
+    assert as_user("alice").post(action(second), headers=ORIGIN, json={"token": second["token"]}).status_code == 409
+    assert db.get(SessionClipCandidate, second["id"]).triage_status == "pending"
+
+    saved = as_user("alice").post(action(first), headers=ORIGIN, json={"token": first["token"]})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["triage_status"] == "kept"
+    assert saved.json()["diver_id"] == clip_env["alice_diver_id"]
+    assert saved.json()["publish_requested"] is False
+    assert saved.json()["dive_id"] is None
+    assert as_user("alice").post(action(first), headers=ORIGIN, json={"token": first["token"]}).status_code == 409
+    assert as_user("alice").get(url).json()["total"] == 12

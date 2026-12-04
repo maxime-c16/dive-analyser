@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from statistics import median
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import Float, String, and_, case, cast, exists, func, literal, or_, select, union_all
@@ -2471,6 +2471,8 @@ def update_candidate(
     user: AppUser,
     candidate_id: int,
     updates: dict[str, Any],
+    *,
+    precondition: Callable[[SessionClipCandidate, SessionVideo], None] | None = None,
 ) -> dict[str, Any]:
     """Fast single-request autosave / keep / reject / skip / undo / trim / publish.
 
@@ -2483,6 +2485,7 @@ def update_candidate(
     video = (
         db.query(SessionVideo)
         .filter(SessionVideo.id == cand_row[0])
+        .populate_existing()
         .with_for_update()
         .first()
     )
@@ -2492,11 +2495,15 @@ def update_candidate(
     cand = (
         db.query(SessionClipCandidate)
         .filter(SessionClipCandidate.id == candidate_id)
+        .populate_existing()
         .with_for_update()
         .first()
     )
     if cand is None:
         raise HTTPException(404, "Clip candidate not found")
+
+    if precondition is not None:
+        precondition(cand, video)
 
     if "published_dive_id" in updates:
         return _edit_published_candidate(db, user, cand, video, updates)
