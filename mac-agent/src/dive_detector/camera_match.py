@@ -191,13 +191,16 @@ def survey_times(start, end):
     return np.linspace(start + margin, end - margin, count).tolist()
 
 
-def recognize_recording(scene_at, start, end, geometry, references):
+def opening_times(start, end):
     # Sample a few seconds apart to avoid selecting a view based on one moving person.
-    times = [
+    return [
         start + min(offset, (end - start) * fraction)
         for offset, fraction in ((5, 0.15), (22, 0.45), (44, 0.75))
     ]
-    scenes = [scene for time in times if (scene := scene_at(time)) is not None]
+
+
+def recognize_recording(scene_at, start, end, geometry, references):
+    scenes = [scene for time in opening_times(start, end) if (scene := scene_at(time)) is not None]
     try:
         return choose_camera(scenes, references, geometry)
     except UnknownCamera:
@@ -265,8 +268,14 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
             for camera, reference in references.items()
         ):
             return None
-        delta = min(1.0, time - start, end - time)
-        scenes = [scene_at(time - delta), scene, scene_at(time + delta)]
+        step = min(1.0, (end - start) / 4)
+        if time - step < start:
+            neighbours = (time + step, time + 2 * step)
+        elif time + step >= end:
+            neighbours = (time - 2 * step, time - step)
+        else:
+            neighbours = (time - step, time + step)
+        scenes = [scene, *(scene_at(t) for t in neighbours)]
         if any(item is None for item in scenes):
             return None
         candidates = [{preferred[0]: references[preferred[0]]}, references] if preferred else [references]
@@ -331,16 +340,17 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
         return background if matrix is None else cv2.warpPerspective(background, matrix, (SIZE, SIZE))
 
     spans = []
-    active = fallback
+    active = None
     span_start = start
     last_seen = start
-    for time in survey_times(start, end):
+    checkpoints = sorted({start, *opening_times(start, end), *survey_times(start, end)})
+    for time in checkpoints:
         scene = scene_at(time)
         if same_view(align_view(scene, active), active, geometry) and active is not None:
             last_seen = time
             continue
-        found = confirm(time, scene, active) if scene is not None and scene[1] is not None else None
-        if found is None and fallback is not None:
+        found = confirm(time, scene, active or fallback) if scene is not None and scene[1] is not None else None
+        if found is None and active is not None and fallback is not None:
             # One missing view can be an obstruction. The frame-level filter
             # decides visibility without assigning a new timeline geometry.
             continue

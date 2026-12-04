@@ -157,3 +157,20 @@ def test_local_match_only_calibrates_visible_part_of_video(preset, monkeypatch):
     assert pool[2] == ("pool", None)
     assert pool[1] == departure[0] and 145 <= pool[1] <= 146
     assert departure[1] == 240 and departure[2] is None
+
+
+def test_survey_fallback_does_not_calibrate_opening_setup(preset, monkeypatch):
+    references, geometry, image = preset
+    duration = 3600
+    setup_end = 63
+
+    def frame_at(ffmpeg, video, time):
+        return setup_frame(99) if time < setup_end else image
+
+    monkeypatch.setattr(cm, "frame_at", frame_at)
+    monkeypatch.setattr(cm, "load_references", lambda _: references)
+    setup, pool = cm.camera_spans("ffmpeg", "video", 0, duration, geometry, "assets")
+
+    assert setup[0] == 0 and setup[2] is None
+    assert setup[1] == pool[0] and setup_end <= pool[0] <= setup_end + 1
+    assert pool[1] == duration and pool[2] == ("pool", None)
