@@ -21,10 +21,12 @@ FPS = 15
 CHUNK_SECONDS = 300
 CAMERAS = Path(__file__).with_name("crossing_cameras.json")
 VISUAL_THRESHOLDS = {"snmt-oct04": 10.0, "f0s003-visual": 9.0}
-NOVEMBER_VISUAL_THRESHOLDS = {
+STABLE_VISUAL_THRESHOLDS = {
     "snmt-nov25": 10.0,
     "insep-platform-nov10": 9.0,
     "snmt-nov14": 10.0,
+    "snmt-dec05-portrait-wide": 7.0,
+    "snmt-dec05-portrait-boards": 8.0,
     "insep-water-level": 10.0,
 }
 

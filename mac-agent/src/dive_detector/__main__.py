@@ -11,10 +11,10 @@ import cv2
 import numpy as np
 
 from .camera_match import UnknownCamera, camera_spans, match_recording
-from .crossing import FPS, NOVEMBER_VISUAL_THRESHOLDS, VISUAL_THRESHOLDS, proposals
+from .crossing import FPS, STABLE_VISUAL_THRESHOLDS, VISUAL_THRESHOLDS, proposals
 from .occlusion import Occlusion
 
-VISUAL = VISUAL_THRESHOLDS | NOVEMBER_VISUAL_THRESHOLDS
+VISUAL = VISUAL_THRESHOLDS | STABLE_VISUAL_THRESHOLDS
 
 
 def decoder_profiles(stream, *, mac, use_fast=True):
@@ -105,8 +105,8 @@ def scan(args, on_progress=None):
             VISUAL.get(camera, 0.35),
             [136, 192, 153, 176] if camera == "insep-sep29" else None,
             profiles=profiles,
-            spacing=math.ceil(min(1.4 if camera in NOVEMBER_VISUAL_THRESHOLDS else 2.4, stop - start) * FPS),
-            stable_camera=camera in NOVEMBER_VISUAL_THRESHOLDS or camera == "insep-nov24",
+            spacing=math.ceil(min(1.4 if camera in STABLE_VISUAL_THRESHOLDS else 2.4, stop - start) * FPS),
+            stable_camera=camera in STABLE_VISUAL_THRESHOLDS or camera == "insep-nov24",
             alignment=alignment,
             on_progress=segment_progress if on_progress is not None else None,
             occlusion=None if args.global_camera else Occlusion(background, geometry[camera], valid_pixels),
