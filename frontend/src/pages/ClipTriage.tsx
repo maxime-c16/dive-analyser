@@ -396,7 +396,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // Active clip in the fast triage stage (index 0 for pending, or selected clip in incomplete)
   const [activeId, setActiveId] = useState<number | null>(null)
-  const [draftState, setDraft] = useState<Draft | null>(null)
+  const [draftState, setDraft] = useState<{ candidateId: number; value: Draft } | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [expressMode, setExpressMode] = useState(false)
   const [trimOpen, setTrimOpen] = useState(false)
@@ -490,8 +490,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // The draft trails `active` by one render after a clip switch; only trust it
   // once it belongs to the active clip, else the source would flip twice.
-  const draftOwnerRef = useRef<number | null>(null)
-  const ownDraft = draftState && draftOwnerRef.current === active?.id ? draftState : null
+  const ownDraft = draftState && draftState.candidateId === active?.id ? draftState.value : null
   const draft = ownDraft ?? (active ? draftFromCandidate(active) : null)
   draftRef.current = draft
   const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : ASSIGNMENT_LOOP_HALF_S
@@ -518,21 +517,24 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const activeMediaUrl = source ? withRetryParam(source.url, videoRetry) : undefined
   const activeMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
-  // Keep the standby element keyed by its media so promotion retains its buffer and seek.
-  const nextCandidate = active && tab !== 'recent'
-    ? items[items.indexOf(active) + 1] ?? items.find((item) => item.id !== active.id)
-    : undefined
-  const nextLoop = nextCandidate
-    ? playbackWindow(nextCandidate.detection_s, nextCandidate.effective_start_s, nextCandidate.effective_end_s, defaultLoopHalf)
-    : null
-  const nextSource = nextCandidate && nextLoop ? playbackSource(nextCandidate, nextLoop.start, nextLoop.end) : null
-  const standby = nextSource && nextLoop && nextSource.url === nextCandidate?.preview_url
-    ? {
-      key: JSON.stringify([nextSource.key, nextSource.url]),
-      url: nextSource.url,
-      start: Math.max(0, nextLoop.start - nextSource.offset),
-    }
-    : null
+  // Prepare the next two queue entries and keep their media keys on promotion.
+  const activePosition = active ? items.indexOf(active) : -1
+  const nextCandidates = !active || tab === 'recent' ? [] : (
+    activePosition === 0
+      ? items.slice(1, 3)
+      : [items[0], items[activePosition + 1] ?? items[1]].filter((item) => item && item.id !== active.id)
+  )
+  const standbys = nextCandidates.flatMap((candidate) => {
+    const candidateLoop = playbackWindow(candidate.detection_s, candidate.effective_start_s, candidate.effective_end_s, defaultLoopHalf)
+    const preview = playbackSource(candidate, candidateLoop.start, candidateLoop.end)
+    if (preview.url !== candidate.preview_url) return []
+    return [{
+      key: JSON.stringify([preview.key, preview.url]),
+      url: preview.url,
+      poster: candidate.video_poster_url,
+      start: Math.max(0, candidateLoop.start - preview.offset),
+    }]
+  })
 
   const initializeVideo = useCallback((element: HTMLVideoElement) => {
     if (element !== videoRef.current || loopStart == null) return
@@ -827,8 +829,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setSaveState('idle')
       return
     }
-    draftOwnerRef.current = active.id
-    setDraft(draftFromCandidate(active))
+    setDraft({ candidateId: active.id, value: draftFromCandidate(active) })
     setSaveState('idle')
     const initial = playbackWindow(
       active.detection_s,
@@ -840,7 +841,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     // Seamless same-video Range seek without destroying <video>
     const el = videoRef.current
     if (el && el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.url === el.src) {
-      el.currentTime = Math.max(0, initial - offsetRef.current)
+      const start = Math.max(0, initial - offsetRef.current)
+      if (Math.abs(el.currentTime - start) > 0.01) el.currentTime = start
       void el.play().catch(() => {})
     }
   }, [activeCandidateId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -964,7 +966,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const updateDraft = useCallback((partial: Partial<Draft>, immediatePatch?: CandidatePatch) => {
     const currentActive = active
     if (!currentActive || inFlightRemovedRef.current.has(currentActive.id)) return
-    setDraft((prev) => (prev ? { ...prev, ...partial } : prev))
+    setDraft((prev) => prev?.candidateId === currentActive.id ? { ...prev, value: { ...prev.value, ...partial } } : prev)
     if (immediatePatch && !editingRecent) {
       scheduleAutosave(currentActive.id, immediatePatch)
     }
@@ -984,7 +986,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
     if (nextStart === draft.trimmed_start_s && nextEnd === draft.trimmed_end_s) return
     if (!editingRecent) trimDirtyRef.current.add(active.id)
-    setDraft({ ...draft, trimmed_start_s: nextStart, trimmed_end_s: nextEnd })
+    setDraft({ candidateId: active.id, value: { ...draft, trimmed_start_s: nextStart, trimmed_end_s: nextEnd } })
     if (videoRef.current && videoRef.current.readyState >= 1) {
       const target = edge === 'start' ? nextStart : Math.max(nextStart, nextEnd - 1.2)
       videoRef.current.currentTime = Math.max(0, target - offsetRef.current)
@@ -1167,7 +1169,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [setSearch])
 
   const commitKeep = useCallback(async (overrideDiver?: TriageDiver) => {
-    if (!active || !draft || draftOwnerRef.current !== active.id || inFlightRemovedRef.current.has(active.id)) return
+    if (!active || !draft || !ownDraft || inFlightRemovedRef.current.has(active.id)) return
     const diverId = overrideDiver?.id ?? draft.diver_id
     if (diverId == null || (!overrideDiver && !canAssign)) return
     if (editingDetails && codeClean && !codeValid) {
@@ -1329,7 +1331,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       setQueueActionPending(snapshot.id, false)
     }
-  }, [active, draft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
+  }, [active, draft, ownDraft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
     clearCandidateTimer, enqueueCandidateOp, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
   const handleDiverChipClick = useCallback((diver: TriageDiver) => {
@@ -2464,16 +2466,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }
 
   const videoPlayers = active && [
-    { key: activeMediaKey, url: activeMediaUrl, start: null },
-    ...(standby ? [standby] : []),
-  ].map(({ key, url, start }) => {
+    { key: activeMediaKey, url: activeMediaUrl, poster: active.video_poster_url, start: null },
+    ...standbys,
+  ].map(({ key, url, poster, start }) => {
     const warmup = start !== null
     return (
       <video
         key={key}
         ref={warmup ? undefined : videoRef}
         src={url}
-        poster={warmup ? undefined : active.video_poster_url}
+        poster={poster}
         aria-hidden={warmup || undefined}
         className={[
           showMobileFullscreen && 'triage-mobile-video',

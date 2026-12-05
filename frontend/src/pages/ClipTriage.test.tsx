@@ -1083,7 +1083,7 @@ describe('ClipTriage fast workflow', () => {
     // The next clip has no preview yet: nothing to prefetch, and it would play the original.
     expect(fetchSpy).not.toHaveBeenCalled()
   })
-  it.each([false, true])('prepares and promotes one upcoming preview on skip (mobile: %s)', async (mobile) => {
+  it.each([false, true])('promotes both prepared previews on successive skips (mobile: %s)', async (mobile) => {
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: mobile,
       addEventListener: vi.fn(),
@@ -1097,26 +1097,36 @@ describe('ClipTriage fast workflow', () => {
     })
     const first = preview(10, 120)
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
-      items: [first, preview(11, 240), preview(12, 360)],
+      items: [first, preview(11, 240), preview(12, 360), preview(13, 480)],
       has_more: false, next_offset: null, divers: sampleDivers,
     })
-    vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(first)
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(first)
     const { container } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
 
     await expectActiveClip(124)
-    expect(container.querySelectorAll('video')).toHaveLength(2)
-    const standby = container.querySelector<HTMLVideoElement>('video[aria-hidden="true"]')!
-    expect(standby.src).toContain('/11/preview')
-    Object.defineProperty(standby, 'readyState', { configurable: true, value: 3 })
-    fireEvent.loadedMetadata(standby)
-    expect(standby.currentTime).toBe(4)
+    expect(container.querySelectorAll('video')).toHaveLength(3)
+    const standbys = [...container.querySelectorAll<HTMLVideoElement>('video[aria-hidden="true"]')]
+    expect(standbys.map(video => new URL(video.src).pathname)).toEqual([
+      '/api/v1/clip-triage/candidates/11/preview',
+      '/api/v1/clip-triage/candidates/12/preview',
+    ])
+    for (const standby of standbys) {
+      Object.defineProperty(standby, 'readyState', { configurable: true, value: 3 })
+      fireEvent.loadedMetadata(standby)
+      expect(standby.currentTime).toBe(4)
+    }
 
-    if (mobile) fireEvent.click(screen.getByRole('button', { name: 'Ignore' }))
-    else fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight' })
-    await expectActiveClip(244)
-    expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standby)
-    expect(standby.currentTime).toBe(4)
-    expect(container.querySelector<HTMLVideoElement>('video[aria-hidden="true"]')?.src).toContain('/12/preview')
+    for (const [index, time] of [244, 364].entries()) {
+      if (mobile) fireEvent.click(screen.getByRole('button', { name: 'Ignore' }))
+      else fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight' })
+      await expectActiveClip(time)
+      expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standbys[index])
+      expect(standbys[index].currentTime).toBe(4)
+    }
+    expect(patch.mock.calls.map(([id, update]) => [id, update])).toEqual([
+      [10, { skip: true }],
+      [11, { skip: true }],
+    ])
     expect(container.querySelectorAll('video')).toHaveLength(2)
   })
 

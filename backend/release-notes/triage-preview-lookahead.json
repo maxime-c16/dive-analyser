@@ -1,0 +1,8 @@
+{
+  "id": "triage-preview-lookahead",
+  "date": "2026-12-05",
+  "title": "Faster clip review",
+  "body": "Clip review prepares the next two previews to reduce the wait when you move through the queue.",
+  "audience": "all",
+  "components": ["frontend"]
+}
