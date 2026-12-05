@@ -31,6 +31,27 @@ eligible even when another lane is blocked.
   11 confirmed dives inspected in its candidate list. A separate recording
   that mostly showed the ceiling stayed unsupported.
 
+### SNMT portrait recordings, December 5
+
+The original bundle rejected all twelve sampled windows from the two
+recordings. The portrait views differ in horizontal aim and show different
+parts of the pool. Each now uses its own landmark reference and crossing
+lines. The visual scorer and obstruction check use the existing scan path.
+
+The replay used six 26-second windows from each recording. The new bundle
+recognized all twelve. On eleven annotated windows, the proposals matched
+15 of 16 visible entries in the wider view and 12 of 16 in the view aimed
+at the boards, allowing one second per match and pairing entries one to
+one. The wider view had two unmatched proposals. The boards view had
+closely spaced entries from separate boards that the detector still missed.
+The twelfth window was checked for camera recognition only.
+
+Four 45-second controls from the previously supported tilted SNMT view
+produced identical camera spans, timestamps and scores with both bundles.
+Reference descriptors are built from frames near 1,420 s in the wider view
+and 850 s in the boards view. Keep the updated reference archive private and
+pair it with the unchanged crossing-model archive.
+
 ## Replay against triage decisions
 
 The private corpus contains 427 accepted and 177 rejected windows across six
