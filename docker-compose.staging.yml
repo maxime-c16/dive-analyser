@@ -112,6 +112,10 @@ services:
       MEDIA_PLAYBACK_GRANT_TTL_SECONDS: "300"
       # Read-only B2 playback credentials, exported by ci/staging.sh from the
       # server's protected browser-upload.env. Nothing else passes through.
+      # The canary flag must be on for the presigned-playback routes to serve
+      # at all; ci/staging.sh withholds the credentials for unmerged refs,
+      # which keeps those routes inert for untrusted code.
+      B2_PLAYBACK_CANARY_ENABLED: "true"
       B2_PLAYBACK_REGION: ${B2_PLAYBACK_REGION:-}
       B2_PLAYBACK_ENDPOINT_URL: ${B2_PLAYBACK_ENDPOINT_URL:-}
       B2_PLAYBACK_KEY_ID: ${B2_PLAYBACK_KEY_ID:-}
@@ -162,7 +166,10 @@ services:
       AUTH_LOGIN_FAILURE_WINDOW_SECONDS: "900"
       AUTH_SESSION_CLEANUP_RETENTION_SECONDS: "86400"
       MAC_AGENT_API_KEYS: ""
-      CORS_ALLOW_ORIGINS: https://192.168.1.57:6445,https://deb-serv:6445,https://192.168.1.57:6443
+      # Staging origins only: cookies ignore ports, so allowing the
+      # production origin (or any other host-served app) would let that
+      # page make credentialed requests to staging with a da_staging cookie.
+      CORS_ALLOW_ORIGINS: https://192.168.1.57:6445,https://deb-serv:6445
       # Smaller pools than production: staging shares the box with prod.
       DATABASE_POOL_SIZE: "3"
       DATABASE_MAX_OVERFLOW: "2"
