@@ -169,7 +169,10 @@ services:
       # Staging origins only: cookies ignore ports, so allowing the
       # production origin (or any other host-served app) would let that
       # page make credentialed requests to staging with a da_staging cookie.
-      CORS_ALLOW_ORIGINS: https://192.168.1.57:6445,https://deb-serv:6445
+      # https://localhost:6445 is the documented tunnel origin for unmerged
+      # refs (loopback-only door); the auth Origin check stays active for
+      # every other origin.
+      CORS_ALLOW_ORIGINS: https://192.168.1.57:6445,https://deb-serv:6445,https://localhost:6445
       # Smaller pools than production: staging shares the box with prod.
       DATABASE_POOL_SIZE: "3"
       DATABASE_MAX_OVERFLOW: "2"
