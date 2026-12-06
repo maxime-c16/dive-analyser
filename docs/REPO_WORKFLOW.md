@@ -582,6 +582,14 @@ only on these routes. The public Funnel still requires a browser session.
 A backend deployment picks up these settings. Existing recording and detection
 feature flags and their migrations apply.
 
+Run the normal server deployment through `ci/ship.sh server` after previewing
+it with `--dry-run`. Verify that both nginx front doors reload after the
+backend is recreated. The ship command performs this step and rolls back if
+it fails. This Compose change adds backend environment variables, so the
+reload applies the upstream change. The generic proxy recreation warning
+also covers changes to nginx mounts or configuration, which require a separate
+proxy recreation.
+
 | Question | GET path |
 |---|---|
 | Which account and diver profile? | `/accounts?q=NAME`, then `/accounts/{user_id}/profiles` |

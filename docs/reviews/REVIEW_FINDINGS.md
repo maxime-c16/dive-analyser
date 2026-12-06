@@ -13,6 +13,7 @@ corps privés ou exceptions brutes. Les preuves renvoient aux tests versionnés.
 
 - [Review OpenCode du head `2c495aca31397e0afcf42df7311943109040f86d`](https://github.com/maxime-c16/dive-analyser/pull/254#issuecomment-7456052373), run `47639581052`, rejeté. `message_payloads` présente tous les messages de l’équipe comme sortants pour l’opérateur courant. `MessageBubble` installe l’observateur de lecture uniquement sur les messages entrants, et `Messages` applique ce même filtre à la livraison.
 - Preuve, `Messages.test.tsx` couvre les deux directions dans le même écran et vérifie que les deux accusés portent uniquement sur la réponse du membre. `test_official_message_round_trip_and_shared_inbox` vérifie le contrat côté API avec un autre administrateur.
+- [Review OpenCode du head `5042e4f4e933260bb438c93ad8ebf7a6344de7bf`](https://github.com/maxime-c16/dive-analyser/pull/254#issuecomment-7456325598), run `47641411567`, confirmé pour la documentation. Le guide de déploiement indique le rechargement des deux proxys après la recréation du backend. `ci/deploy.sh` exécute déjà cette étape et lance le rollback si elle échoue.
 
 ## File des suggestions personnelles · 4 décembre 2026
 
