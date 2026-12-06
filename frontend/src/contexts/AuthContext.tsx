@@ -28,24 +28,56 @@ export function isFriend(user: AuthUser | null): boolean {
 interface AuthState {
   user: AuthUser | null
   checking: boolean
-  refresh: () => Promise<void>
+  unavailable: boolean
+  refresh: (options?: { sessionChanged?: boolean }) => Promise<void>
   signOut: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthState>({
   user: null,
   checking: true,
+  unavailable: false,
   refresh: async () => {},
   signOut: async () => {},
 })
 
+const SESSION_RETRY_DELAYS_MS = [0, 400, 1000, 2500, 6000, 10_000, 10_000]
+
+function waitForRetry(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const done = () => {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = window.setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+async function readIdentity(url: string, signal: AbortSignal) {
+  const request = new AbortController()
+  const cancel = () => request.abort()
+  signal.addEventListener('abort', cancel, { once: true })
+  const timeout = window.setTimeout(cancel, 6000)
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', signal: request.signal })
+    return { res, body: res.ok ? await res.json() : null }
+  } finally {
+    window.clearTimeout(timeout)
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [checking, setChecking] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
   const userRef = useRef<AuthUser | null>(null)
   userRef.current = user
 
   const generation = useRef(0)
+  const inFlight = useRef<AbortController | null>(null)
   const signingOut = useRef(false)
   const signOutPromise = useRef<Promise<void> | null>(null)
 
@@ -56,65 +88,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearCodeCommunityCache()
   }
 
-  const refresh = async () => {
+  const refresh = async ({ sessionChanged = false } = {}) => {
     // A login submitted while logout is pending must not read the session
     // before the logout response has been applied: queue this refresh until
-    // the logout settles, then perform the single /me fetch below. Without
+    // the logout settles, then verify the new session. Without
     // the wait, Login.tsx would navigate while `user` is still null.
     if (signingOut.current && signOutPromise.current) {
       await signOutPromise.current
       if (signingOut.current) return
     }
     const started = ++generation.current
+    inFlight.current?.abort()
+    const attempt = new AbortController()
+    inFlight.current = attempt
+    if (sessionChanged && userRef.current) {
+      clearNavigationSession(userRef.current.user_id)
+      resetPlaybackWarming()
+      userRef.current = null
+      setUser(null)
+    }
+    if (!userRef.current) setChecking(true)
+    setUnavailable(false)
     clearDerivedReads()
     clearBootstrapSeed()
     try {
-      // A session start (first load, login) mounts the shell widgets, so read
-      // their first payloads in the same request. A signed-in refresh (profile
-      // edit) only needs identity. 404 = backend without /bootstrap yet.
-      let res: Response | null = null
-      if (!userRef.current) {
-        res = await fetch('/api/v1/bootstrap', { credentials: 'same-origin' })
-        if (res.status === 404) res = null
+      for (const delay of SESSION_RETRY_DELAYS_MS) {
+        if (delay) await waitForRetry(delay, attempt.signal)
+        if (attempt.signal.aborted) return
+        try {
+          // Prefer the combined shell read at startup. During recovery only
+          // identity is required, so retries use the direct session endpoint.
+          let result = !delay && !userRef.current ? await readIdentity('/api/v1/bootstrap', attempt.signal) : null
+          if (attempt.signal.aborted) return
+          if (result && (result.res.status === 404 || result.res.status >= 500)) result = null
+          const bootstrapped = result !== null
+          const { res, body } = result ?? await readIdentity('/api/v1/auth/me', attempt.signal)
+          if (attempt.signal.aborted) return
+          if (res.status === 401 || res.status === 403) {
+            clearNavigationSession()
+            resetPlaybackWarming()
+            setUser(null)
+            return
+          }
+          if (!res.ok) continue
+          const data = bootstrapped ? body?.me : body
+          if (!Number.isInteger(data?.user_id) || data.user_id <= 0 || typeof data.email !== 'string') continue
+          if (userRef.current && userRef.current.user_id !== data.user_id) {
+            clearNavigationSession(userRef.current.user_id)
+            resetPlaybackWarming()
+          }
+          clearDerivedReads()
+          if (bootstrapped) storeBootstrapSeed(data.user_id, body)
+          setUser({
+            user_id: data.user_id,
+            email: data.email,
+            display_name: data.display_name ?? data.email,
+            avatar_url: data.avatar_url ?? null,
+            avatar_hud: data.avatar_hud ?? 'reticle',
+            is_admin: data.is_admin === true,
+            library_sharing_enabled: data.library_sharing_enabled,
+            role: data.role === 'friend' ? 'friend' : data.role === 'diver' ? 'diver' : 'owner',
+            divers: Array.isArray(data.divers) ? data.divers : [],
+            features: { calendar: data.features?.calendar === true, shared_sessions: data.features?.shared_sessions === true },
+          })
+          return
+        } catch {
+          if (attempt.signal.aborted) return
+          // Transport and response parsing failures do not decide identity.
+        }
       }
-      const bootstrapped = res !== null
-      res ??= await fetch('/api/v1/auth/me', { credentials: 'same-origin' })
-      if (started !== generation.current) return
-      if (res.ok) {
-        const body = await res.json()
-        if (started !== generation.current) return
-        const data = bootstrapped ? body.me : body
-        clearDerivedReads()
-        if (bootstrapped) storeBootstrapSeed(data.user_id, body)
-        setUser({
-          user_id: data.user_id,
-          email: data.email,
-          display_name: data.display_name ?? data.email,
-          avatar_url: data.avatar_url ?? null,
-          avatar_hud: data.avatar_hud ?? 'reticle',
-          is_admin: data.is_admin === true,
-          library_sharing_enabled: data.library_sharing_enabled,
-          role: data.role === 'friend' ? 'friend' : data.role === 'diver' ? 'diver' : 'owner',
-          divers: Array.isArray(data.divers) ? data.divers : [],
-          features: { calendar: data.features?.calendar === true, shared_sessions: data.features?.shared_sessions === true },
-        })
-      } else {
-        // Signed-out responses tear down media authorization; any warm in
-        // flight must not keep pulling potentially signed URLs after that.
-        if (res.status === 401 || res.status === 403) clearNavigationSession()
-        clearLibraryCache()
-        resetPlaybackWarming()
-        setUser(null)
-      }
-    } catch {
-      if (started !== generation.current) return
-      clearLibraryCache()
-      // A transport error resolving /me leaves us signed out locally; warms
-      // started while authenticated must still be torn down.
-      resetPlaybackWarming()
-      setUser(null)
+      if (!attempt.signal.aborted) setUnavailable(true)
     } finally {
       if (started === generation.current) {
+        inFlight.current = null
         clearDerivedReads()
         setChecking(false)
       }
@@ -125,11 +171,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (signOutPromise.current) return signOutPromise.current
     signingOut.current = true
     const started = ++generation.current
+    inFlight.current?.abort()
+    inFlight.current = null
     clearNavigationSession(user?.user_id)
     clearDerivedReads()
     clearBootstrapSeed()
     setUser(null)
     setChecking(false)
+    setUnavailable(false)
     // Sign-out begins here: tear warm transfers down before the network
     // round-trip, so a stalled logout cannot keep signed-URL pulls running.
     resetPlaybackWarming()
@@ -169,11 +218,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     refresh()
-    return () => { ++generation.current }
+    return () => { ++generation.current; inFlight.current?.abort() }
   }, [])
 
+  useEffect(() => {
+    if (!unavailable) return
+    const recover = () => { if (!inFlight.current) void refresh() }
+    window.addEventListener('online', recover)
+    window.addEventListener('focus', recover)
+    return () => {
+      window.removeEventListener('online', recover)
+      window.removeEventListener('focus', recover)
+    }
+  }, [unavailable])
+
   return (
-    <AuthContext.Provider value={{ user, checking, refresh, signOut }}>
+    <AuthContext.Provider value={{ user, checking, unavailable, refresh, signOut }}>
       {children}
     </AuthContext.Provider>
   )

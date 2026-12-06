@@ -1,0 +1,8 @@
+{
+  "id": "session-recovery-during-updates",
+  "date": "2026-12-06",
+  "title": "Stay signed in during updates",
+  "body": "When the app briefly loses contact with the server, it retries your session check and keeps you on the same page.",
+  "audience": "all",
+  "components": ["frontend"]
+}

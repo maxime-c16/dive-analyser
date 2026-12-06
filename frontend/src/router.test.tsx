@@ -6,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Router, { CompetitionsRedirect, breadcrumbTrail } from './router'
 import { readTabContext } from './navigation/mobileNavigation'
 
-const role = vi.hoisted(() => ({ isAdmin: true, calendar: true }))
+const role = vi.hoisted(() => ({ isAdmin: true, calendar: true, signedIn: true, unavailable: false }))
 
 vi.mock('./contexts/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useAuth: () => ({
-    user: { user_id: 1, email: 'test@example.com', is_admin: role.isAdmin, divers: [{ diver_id: 1, access_kind: 'OWNER' }], features: { calendar: role.calendar } },
+    user: role.signedIn ? { user_id: 1, email: 'test@example.com', is_admin: role.isAdmin, divers: [{ diver_id: 1, access_kind: 'OWNER' }], features: { calendar: role.calendar } } : null,
     checking: false,
+    unavailable: role.unavailable,
     refresh: async () => {},
   }),
 }))
@@ -55,6 +56,8 @@ function renderAt(path: string) {
 
 beforeEach(() => {
   role.isAdmin = true;
+  role.signedIn = true;
+  role.unavailable = false;
   vi.mocked(api.get).mockImplementation((url: string) => {
     if (url === '/api/v1/journey') {
       return Promise.resolve({
@@ -409,4 +412,13 @@ it('mobile menu isolates the page and restores its avatar after nested update hi
 it('uses translated breadcrumb keys for community and evaluation routes', () => {
   expect(breadcrumbTrail('/community')).toEqual([{ labelKey: 'nav.community' }])
   expect(breadcrumbTrail('/evaluations')).toEqual([{ labelKey: 'nav.evaluations' }])
+})
+
+it('offers session recovery on a protected URL while the API is unavailable', async () => {
+  role.signedIn = false
+  role.unavailable = true
+  renderAt('/dives?scope=all&clip=42')
+  expect(await screen.findByText('Can’t check your session right now. Try reconnecting.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
 })

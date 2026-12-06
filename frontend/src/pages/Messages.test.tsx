@@ -7,7 +7,8 @@ import * as api from '../services/messagesApi'
 import { searchMembers } from '../services/communityApi'
 import type { Message } from '../services/messagesApi'
 import { MobileShellContext } from '../navigation/mobileShellActions'
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { user_id: 1 } }) }))
+const account = vi.hoisted(() => ({ user_id: 1, is_admin: false }))
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: account }) }))
 vi.mock('../services/messagesApi', () => ({ getConversation: vi.fn(), listConversations: vi.fn(), getMessages: vi.fn(), acknowledgeMessages: vi.fn(), sendMessage: vi.fn(), reactToMessage: vi.fn(), startConversation: vi.fn(), startGroup: vi.fn(), leaveConversation: vi.fn() }))
 vi.mock('../services/communityApi', () => ({ searchMembers: vi.fn() }))
 const message: Message = { id: 7, conversation_id: 3, sender_id: 2, client_id: 'x', body: 'Hello from Fouiny', mentions: [], created_at: '2026-10-08T12:00:00Z', dive: null, receipts: [], reactions: [] }
@@ -17,6 +18,7 @@ function showWithShell(entry: string, claim: () => () => void) {
   return render(<MobileShellContext.Provider value={{ actions: <span data-testid="shell-actions" />, claim }}><MemoryRouter initialEntries={[entry]}><Routes><Route path="/messages" element={<Messages />} /><Route path="/messages/:conversationId" element={<Messages />} /></Routes></MemoryRouter></MobileShellContext.Provider>)
 }
 beforeEach(() => {
+  account.is_admin = false
   sessionStorage.clear()
   vi.resetAllMocks()
   vi.stubGlobal('IntersectionObserver', class { constructor(callback: typeof visible) { visible = callback } observe() {} disconnect() {} })
@@ -27,6 +29,58 @@ beforeEach(() => {
   vi.mocked(api.getMessages).mockResolvedValue({ items: [message], next_before: null })
   vi.mocked(api.acknowledgeMessages).mockResolvedValue(undefined)
 })
+
+it('labels the official sender and lets a member reply in the same thread', async () => {
+  vi.mocked(api.getConversation).mockResolvedValue({ id: 3, kind: 'direct', official: true,
+    members: [{ user_id: -1, display_name: 'Équipe Dive Analyser', handle: null, bio: '', avatar_url: null }] })
+  vi.mocked(api.getMessages).mockResolvedValue({ items: [{ ...message, sender_id: -1 }], next_before: null })
+  vi.mocked(api.sendMessage).mockResolvedValue({ ...message, id: 8, sender_id: 1, body: 'Thanks!' })
+  show()
+  expect(await screen.findByText('Official')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /Équipe Dive Analyser/ })).not.toBeInTheDocument()
+  await screen.findByText(message.body)
+  fireEvent.change(screen.getByRole('textbox', { name: 'Your message' }), { target: { value: 'Thanks!' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText('Thanks!')).toBeInTheDocument()
+  expect(api.sendMessage).toHaveBeenCalledWith(3, expect.objectContaining({ body: 'Thanks!' }))
+})
+
+it('uses the team mailbox and inserts a welcome draft without sending it', async () => {
+  account.is_admin = true
+  vi.mocked(api.getConversation).mockResolvedValue({ id: 3, kind: 'direct', official: true, team_operator: true,
+    members: [{ user_id: 2, display_name: 'Jo', handle: null, bio: '', avatar_url: null }] })
+  vi.mocked(api.getMessages).mockResolvedValue({ items: [], next_before: null })
+  showWithShell('/messages/3?mailbox=team', () => () => {})
+  fireEvent.click(await screen.findByRole('button', { name: 'Insert a welcome message' }))
+  expect((screen.getByRole('textbox', { name: 'Your message' }) as HTMLTextAreaElement).value).toContain('welcome to Dive Analyser')
+  expect(api.sendMessage).not.toHaveBeenCalled()
+  expect(api.listConversations).toHaveBeenCalledWith(undefined, true)
+})
+
+it('acknowledges member replies only when team messages and replies are visible together', async () => {
+  account.is_admin = true
+  const observers = new Map<Element, typeof visible>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: typeof visible) {}
+    observe(target: Element) { observers.set(target, this.callback) }
+    disconnect() {}
+  })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.mocked(api.getConversation).mockResolvedValue({ id: 3, kind: 'direct', official: true, team_operator: true,
+    members: [{ user_id: 2, display_name: 'Jo', handle: null, bio: '', avatar_url: null }] })
+  vi.mocked(api.getMessages).mockResolvedValue({
+    items: [{ ...message, id: 6, sender_id: account.user_id, body: 'Welcome from the team' }, message],
+    next_before: null,
+  })
+  showWithShell('/messages/3?mailbox=team', () => () => {})
+  const reply = (await screen.findByText(message.body)).closest('article')!
+  expect([...observers.keys()]).toEqual([reply])
+  await act(async () => { for (const show of observers.values()) show([{ intersectionRatio: 1 }]) })
+  expect(api.acknowledgeMessages).toHaveBeenNthCalledWith(1, 3, [7], false)
+  expect(api.acknowledgeMessages).toHaveBeenNthCalledWith(2, 3, [7], true)
+  focus.mockRestore()
+})
+
 it('acknowledges delivery after receiving, and reading only while visible and focused', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   show()

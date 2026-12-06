@@ -52,6 +52,14 @@ class MessageReaction(Base):
     emoji = Column(String(16), nullable=False, default='❤️')
 
 
+class TeamReplyReceipt(Base):
+    """A member's reply is read once by the team, independent of staffing."""
+    __tablename__ = 'team_reply_receipts'
+    message_id = Column(Integer, ForeignKey('direct_messages.id', ondelete='CASCADE'), primary_key=True)
+    delivered_at = Column(DateTime, nullable=True)
+    read_at = Column(DateTime, nullable=True)
+
+
 class ConversationTitle(Base):
     """Optional group name, editable by any current member.
 

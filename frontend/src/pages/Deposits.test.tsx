@@ -16,7 +16,7 @@ const admin = { user_id: 1, is_admin: true, divers: [{ diver_id: 1, access_kind:
 const batch = { batch_id: 'fanny', diver_id: 2, diver_name: 'FANNY', total: 6, pending: 6, first_created: null }
 
 beforeEach(() => {
-  vi.mocked(useAuth).mockReturnValue({ user: admin, checking: false, refresh: vi.fn(), signOut: vi.fn() })
+  vi.mocked(useAuth).mockReturnValue({ user: admin, checking: false, unavailable: false, refresh: vi.fn(), signOut: vi.fn() })
   vi.mocked(listPendingBatches).mockResolvedValue([batch])
   vi.mocked(getBatch).mockResolvedValue({ ...batch, dives: [{ id: 10, diver_id: 2, dive_code: '103B', height: '1m', performance: 'G' } as any] })
 })
@@ -43,7 +43,7 @@ it('hides acceptance controls for an admin who does not own the diver', async ()
 })
 
 it('keeps pickup and acceptance available for the actual owner', async () => {
-  vi.mocked(useAuth).mockReturnValue({ user: { ...admin, is_admin: false, divers: [{ diver_id: 2, access_kind: 'OWNER' }] }, checking: false, refresh: vi.fn(), signOut: vi.fn() })
+  vi.mocked(useAuth).mockReturnValue({ user: { ...admin, is_admin: false, divers: [{ diver_id: 2, access_kind: 'OWNER' }] }, checking: false, unavailable: false, refresh: vi.fn(), signOut: vi.fn() })
   review()
   expect(await screen.findByRole('button', { name: 'Accept all' })).toBeInTheDocument()
   expect(screen.getByRole('checkbox')).toBeInTheDocument()
@@ -57,7 +57,7 @@ it('counts only owned clips in the library pickup banner', async () => {
 })
 
 function owner() {
-  vi.mocked(useAuth).mockReturnValue({ user: { ...admin, divers: [{ diver_id: 2, access_kind: 'OWNER' }] }, checking: false, refresh: vi.fn(), signOut: vi.fn() })
+  vi.mocked(useAuth).mockReturnValue({ user: { ...admin, divers: [{ diver_id: 2, access_kind: 'OWNER' }] }, checking: false, unavailable: false, refresh: vi.fn(), signOut: vi.fn() })
 }
 
 it('shows completion when the final acceptance removes the pending batch', async () => {

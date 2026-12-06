@@ -96,7 +96,7 @@ export default function Invite() {
       })
       setPassword('')
       setConfirm('')
-      await refresh()
+      await refresh({ sessionChanged: true })
       // Same rule as Login/Register: a full document load after submitting
       // credentials drops the password manager's capture of this form.
       replaceDocument('/dives')

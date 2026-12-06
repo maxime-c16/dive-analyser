@@ -99,6 +99,11 @@ services:
       AUTO_IMPORT: "true"
       NEW_VIDEO_AUTO_MEDIA_ENABLED: "${NEW_VIDEO_AUTO_MEDIA_ENABLED:-false}"
       MAC_AGENT_API_KEYS: ${MAC_AGENT_API_KEYS:-}
+      OFFICIAL_MESSAGE_API_TOKEN: ${OFFICIAL_MESSAGE_API_TOKEN:-}
+      OFFICIAL_MESSAGE_API_ACTOR_ID: ${OFFICIAL_MESSAGE_API_ACTOR_ID:-0}
+      SUPPORT_READ_API_TOKEN: ${SUPPORT_READ_API_TOKEN:-}
+      SUPPORT_REPAIR_API_TOKEN: ${SUPPORT_REPAIR_API_TOKEN:-}
+      SUPPORT_API_ACTOR_ID: ${SUPPORT_API_ACTOR_ID:-0}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://192.168.1.57:6090,http://deb-serv:6090,http://localhost:6090,https://192.168.1.57:6443,https://deb-serv:6443}
       # P5 user auth + B2 playback canary (feature flags default OFF/fail-closed)
       # Calendar pilot: keep off until migrations, source review and worker gate.

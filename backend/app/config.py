@@ -3,7 +3,7 @@
 import os
 from functools import lru_cache
 from typing import List
-from pydantic import ConfigDict
+from pydantic import ConfigDict, SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     api_title: str = os.getenv("API_TITLE", "Diving Analytics API")
     api_version: str = os.getenv("API_VERSION", "1.0.0")
     mac_agent_api_keys: str = os.getenv("MAC_AGENT_API_KEYS", "")
+    official_message_api_token: SecretStr = SecretStr("")
+    official_message_api_actor_id: int = 0
+    support_read_api_token: SecretStr = SecretStr("")
+    support_repair_api_token: SecretStr = SecretStr("")
+    support_api_actor_id: int = 0
     cors_allow_origins: str = os.getenv("CORS_ALLOW_ORIGINS", "")
 
     # File paths

@@ -593,14 +593,15 @@ function NotFound() {
 
 /** Redirect unauthenticated visitors to /login, preserving the intended URL. */
 function AuthGuard({ children }: { children: React.ReactNode }) {
-  const { user, checking } = useAuth();
+  const { user, checking, unavailable } = useAuth();
   const location = useLocation();
   if (checking) {
     // App boot (session check) — same bouncing-cards state as every page.
     return <PageLoading fullscreen />;
   }
   if (!user) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    if (unavailable) return <SessionRecovery />;
+    return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
   }
   return <>{children}</>;
 }
@@ -616,14 +617,26 @@ function OwnerGuard({ children }: { children: React.ReactNode }) {
 
 /** Logged-in visitors never need the auth pages. */
 function AnonymousOnly({ children }: { children: React.ReactNode }) {
-  const { user, checking } = useAuth();
+  const { user, checking, unavailable } = useAuth();
   if (checking) {
     return <PageLoading fullscreen />;
   }
   if (user) {
     return <Navigate to="/" replace />;
   }
+  if (unavailable) return <SessionRecovery />;
   return <>{children}</>;
+}
+
+function SessionRecovery() {
+  const { refresh } = useAuth();
+  const { t } = useTranslation();
+  return <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-4 text-center">
+    <p role="status">{t("login.sessionCheckUnavailable")}</p>
+    <button type="button" className="touch-target border border-app-accent px-4" onClick={() => void refresh()}>
+      {t("common.retry")}
+    </button>
+  </div>;
 }
 
 /** Feature off (SHARED_SESSIONS_ENABLED): session videos fall back to the Library. */

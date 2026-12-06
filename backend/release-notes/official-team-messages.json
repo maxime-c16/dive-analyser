@@ -1,0 +1,8 @@
+{
+  "id": "official-team-messages",
+  "date": "2026-12-06",
+  "title": "Messages from the Dive Analyser team",
+  "body": "You can recognize official welcome and support messages in your inbox and reply directly in the same conversation.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AuthProvider, useAuth } from './AuthContext'
 import { takeBootstrapSeed } from '../services/bootstrap'
+import { clearNavigationSession } from '../navigation/sessionContext'
 
 vi.mock('../navigation/sessionContext', () => ({ clearNavigationSession: vi.fn() }))
 vi.mock('../services/libraryCache', () => ({ clearLibraryCache: vi.fn() }))
@@ -27,13 +28,15 @@ function Probe() {
   return <>
     <output aria-label="account">{auth.user?.user_id ?? 'signed out'}</output>
     <output aria-label="checking">{String(auth.checking)}</output>
+    <output aria-label="unavailable">{String(auth.unavailable)}</output>
     <button onClick={() => void auth.refresh()}>Refresh</button>
+    <button onClick={() => void auth.refresh({ sessionChanged: true })}>Switch session</button>
     <button onClick={() => void auth.signOut()}>Sign out</button>
   </>
 }
 
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()) })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 it.each(['success', 'denial', 'transport error'] as const)(
   'keeps the newer account when an older refresh finishes with %s', async outcome => {
@@ -82,7 +85,7 @@ it('queues a refresh issued during a pending logout until the logout settles', a
   expect(fetch).toHaveBeenCalledTimes(3)
   await act(async () => { logout.resolve({ ok: true } as Response) })
   expect(fetch).toHaveBeenCalledTimes(4)
-  expect(fetch).toHaveBeenLastCalledWith('/api/v1/bootstrap', { credentials: 'same-origin' })
+  expect(fetch).toHaveBeenLastCalledWith('/api/v1/bootstrap', expect.objectContaining({ credentials: 'same-origin' }))
   await act(async () => {})
   expect(screen.getByLabelText('account')).toHaveTextContent('2')
 })
@@ -110,7 +113,7 @@ it('starts a session with one bootstrap read and seeds the shell once', async ()
   await act(async () => {})
   expect(screen.getByLabelText('account')).toHaveTextContent('7')
   expect(fetch).toHaveBeenCalledTimes(1)
-  expect(fetch).toHaveBeenCalledWith('/api/v1/bootstrap', { credentials: 'same-origin' })
+  expect(fetch).toHaveBeenCalledWith('/api/v1/bootstrap', expect.objectContaining({ credentials: 'same-origin' }))
   expect(takeBootstrapSeed('messages_unread', 8)).toBeUndefined()
   expect(takeBootstrapSeed('messages_unread', 7)).toEqual({ unread_count: 3 })
   expect(takeBootstrapSeed('messages_unread', 7)).toBeUndefined()
@@ -134,4 +137,73 @@ it('refreshes a signed-in identity without re-reading the shell', async () => {
   await act(async () => { fireEvent.click(screen.getByText('Refresh')) })
   expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/v1/bootstrap', '/api/v1/auth/me'])
   expect(screen.getByLabelText('account')).toHaveTextContent('1')
+})
+
+it('waits out a deployment on startup and restores the session from the same cookie', async () => {
+  vi.useFakeTimers()
+  const unavailable = { ok: false, status: 502 } as Response
+  vi.mocked(fetch).mockResolvedValueOnce(unavailable).mockResolvedValueOnce(unavailable)
+    .mockResolvedValueOnce(response(1))
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await act(async () => {})
+  expect(screen.getByLabelText('checking')).toHaveTextContent('true')
+  expect(clearNavigationSession).not.toHaveBeenCalled()
+  await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('1')
+  expect(screen.getByLabelText('checking')).toHaveTextContent('false')
+})
+
+it('keeps the active account through a failed fetch, then clears it on a verified denial', async () => {
+  vi.useFakeTimers()
+  vi.mocked(fetch).mockResolvedValueOnce(response(1)).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ok: false, status: 401 } as Response)
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await act(async () => {})
+  await act(async () => { fireEvent.click(screen.getByText('Refresh')) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('1')
+  expect(clearNavigationSession).not.toHaveBeenCalled()
+  await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('signed out')
+  expect(clearNavigationSession).toHaveBeenCalledOnce()
+})
+
+it('cancels a scheduled recovery when the user signs out', async () => {
+  vi.useFakeTimers()
+  vi.mocked(fetch).mockResolvedValueOnce(response(1)).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ok: true } as Response)
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await act(async () => {})
+  await act(async () => { fireEvent.click(screen.getByText('Refresh')) })
+  await act(async () => { fireEvent.click(screen.getByText('Sign out')) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('signed out')
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('distinguishes an extended outage from an anonymous session and retries when online', async () => {
+  vi.useFakeTimers()
+  vi.mocked(fetch).mockRejectedValue(new Error('offline'))
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  expect(screen.getByLabelText('checking')).toHaveTextContent('false')
+  expect(screen.getByLabelText('unavailable')).toHaveTextContent('true')
+  expect(clearNavigationSession).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValueOnce(response(1))
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('1')
+  expect(screen.getByLabelText('unavailable')).toHaveTextContent('false')
+})
+
+it('drops the old identity if a claim changed the cookie before an outage', async () => {
+  vi.useFakeTimers()
+  vi.mocked(fetch).mockResolvedValueOnce(response(1)).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(response(2))
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await act(async () => {})
+  await act(async () => { fireEvent.click(screen.getByText('Switch session')) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('signed out')
+  expect(screen.getByLabelText('checking')).toHaveTextContent('true')
+  expect(clearNavigationSession).toHaveBeenCalledWith(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  expect(screen.getByLabelText('account')).toHaveTextContent('2')
 })

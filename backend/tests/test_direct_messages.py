@@ -1,4 +1,5 @@
 from uuid import uuid4
+from pydantic import SecretStr
 from tests.test_member_dive_visibility import workspace
 from app.models.direct_message import Conversation, DirectMessage, MessageReceipt, ConversationParticipant
 from app.models.notification import Notification
@@ -181,3 +182,87 @@ def test_any_group_member_names_the_group(workspace):
     direct = start(login, users)
     assert login('alice').put(f'/api/v1/messages/conversations/{direct}/title', json={'title': 'Nope'}).status_code == 409
     assert login('alice').get(f'/api/v1/messages/conversations/{direct}').json()['title'] is None
+
+
+def test_official_message_round_trip_and_shared_inbox(workspace):
+    db, login, _, users, _ = workspace
+    alice, bob, viewer = (users[name].id for name in ('alice', 'bob', 'viewer'))
+    from app.models.user_auth import AppUser
+
+    db.get(AppUser, alice).is_admin = True
+    db.commit()
+    official = '/api/v1/messages/official'
+    assert login('viewer').post(official + '/conversations', json={'user_id': bob}).status_code == 403
+    assert login('viewer').get('/api/v1/messages/conversations?official=true').status_code == 403
+
+    draft = login('alice').post(official + '/conversations', json={'user_id': bob})
+    assert draft.status_code == 200
+    cid = draft.json()['id']
+    url = f'/api/v1/messages/conversations/{cid}'
+    payload = {'user_id': bob, 'body': 'Bienvenue !', 'client_id': str(uuid4())}
+    assert login('bob').get(url).status_code == 404
+    assert login('bob').get('/api/v1/messages/conversations').json()['items'] == []
+    admin = login('alice')
+    assert admin.post(official + '/send', json=payload, headers={'Origin': 'https://evil.test'}).status_code == 403
+    posted = admin.post(official + '/send', json=payload)
+    assert posted.status_code == 201, posted.text
+    message_id = posted.json()['id']
+    assert posted.json()['conversation_id'] == cid
+    assert admin.post(official + '/send', json=payload).json()['id'] == message_id
+    assert login('viewer').get(url).status_code == 404
+
+    recipient = login('bob')
+    thread = recipient.get(url).json()
+    assert thread['official'] is True
+    assert thread['team_operator'] is False
+    identity = next(m for m in thread['members'] if m['user_id'] != bob)
+    assert identity['display_name'] == 'Équipe Dive Analyser'
+    assert recipient.get(url + '/messages').json()['items'][0]['sender_id'] == identity['user_id']
+    assert db.get(DirectMessage, message_id).sender_id == alice
+    note = db.query(Notification).filter_by(conversation_id=cid).one()
+    assert note.body == 'Équipe Dive Analyser sent you a message.'
+    assert recipient.post(url + '/receipts', json={'message_ids': [message_id], 'read': True}).status_code == 204
+    reply = send(recipient, cid, body='Merci !')
+    assert reply.status_code == 201, reply.text
+
+    db.get(AppUser, viewer).is_admin = True
+    db.commit()
+    second_admin = login('viewer')
+    assert second_admin.get('/api/v1/messages/conversations').json()['items'] == []
+    inbox = second_admin.get('/api/v1/messages/conversations?official=true').json()['items']
+    assert [(row['id'], row['unread_count']) for row in inbox] == [(cid, 1)]
+    assert second_admin.get('/api/v1/messages/unread-count').json()['unread_count'] == 1
+    history = second_admin.get(url + '/messages').json()['items']
+    assert [row['sender_id'] for row in history] == [viewer, bob]
+    assert second_admin.post(url + '/receipts', json={'message_ids': [reply.json()['id']], 'read': True}).status_code == 204
+    assert login('alice').get('/api/v1/messages/conversations?official=true').json()['items'][0]['unread_count'] == 0
+    assert login('alice').get('/api/v1/messages/unread-count').json()['unread_count'] == 0
+    private_id = start(login, users)
+    assert login('viewer').get(f'/api/v1/messages/conversations/{private_id}/messages').status_code == 404
+
+
+def test_official_bearer_only_authorizes_sends(workspace, monkeypatch):
+    from app.config import get_settings
+    from app.models.user_auth import AppUser
+
+    db, login, _, users, _ = workspace
+    alice, bob = users['alice'].id, users['bob'].id
+    db.get(AppUser, alice).is_admin = True
+    db.commit()
+    settings = get_settings()
+    token = str(uuid4())
+    monkeypatch.setattr(settings, 'official_message_api_token', SecretStr(token))
+    monkeypatch.setattr(settings, 'official_message_api_actor_id', alice)
+    headers = {'Authorization': f'Bearer {token}'}
+    client = login('alice')
+    client.cookies.clear()
+    url = '/api/v1/messages/official/send'
+    payload = {'user_id': bob, 'body': 'Bienvenue !', 'client_id': str(uuid4())}
+    assert client.post(url, json=payload, headers={'Authorization': 'Bearer wrong'}).status_code == 401
+    result = client.post(url, json=payload, headers=headers)
+    assert result.status_code == 201, result.text
+    assert client.get('/api/v1/messages/conversations?official=true', headers=headers).status_code == 401
+    assert client.post('/api/v1/messages/official/conversations', json={'user_id': bob}, headers=headers).status_code == 401
+    db.get(AppUser, alice).is_admin = False
+    db.commit()
+    assert client.post(url, json=payload, headers=headers).status_code == 403
