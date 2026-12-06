@@ -114,9 +114,10 @@ resolve_ref() {
     git -C "$ROOT" fetch --quiet --prune origin \
         || ci_die "git fetch origin failed — this host cannot reach GitHub"
     case "$REF" in
-        pull/*)
-            [ "${REF%/head}" != "$REF" ] || ci_die "pull refs must look like pull/<N>/head"
-            git -C "$ROOT" fetch --quiet --no-tags origin "refs/${REF%/}/head" \
+        pull/*/head)
+            n="${REF#pull/}"; n="${n%/head}"
+            case "$n" in ""|*[!0-9]*) ci_die "pull refs must look like pull/<N>/head (numeric N)" ;; esac
+            git -C "$ROOT" fetch --quiet --no-tags origin "refs/$REF" \
                 || ci_die "cannot fetch $REF from GitHub"
             SHA="$(git -C "$ROOT" rev-parse --verify --quiet FETCH_HEAD^{commit})" \
                 || ci_die "cannot resolve $REF"
