@@ -106,7 +106,7 @@ services:
       MEDIA_DERIVATIVE_TRANSFORM_VERSION: "ffmpeg-h264-web-v4"
       MEDIA_DERIVATIVE_SERVED_TRANSFORM_VERSIONS: "ffmpeg-h264-web-v4,ffmpeg-h264-web-v3,ffmpeg-h264-web-v2,ffmpeg-h264-web-v1"
       MEDIA_HLS_TRANSFORM_VERSIONS: "ffmpeg-h264-web-v4"
-      MEDIA_HLS_CORS_ORIGINS: "http://192.168.1.57:6095"
+      MEDIA_HLS_CORS_ORIGINS: "https://192.168.1.57:6445"
       MEDIA_PLAYBACK_PRESIGN_TTL_SECONDS: "120"
       MEDIA_PLAYBACK_HEAD_CACHE_SECONDS: "300"
       MEDIA_PLAYBACK_GRANT_TTL_SECONDS: "300"
@@ -131,7 +131,7 @@ services:
       SMTP_PASSWORD: ""
       EMAIL_FROM: ""
       INGEST_DEPOSITOR_EMAIL: ""
-      APP_PUBLIC_URL: http://192.168.1.57:6095
+      APP_PUBLIC_URL: https://192.168.1.57:6445
       BATCH_EMAIL_DELAY_MINUTES: "45"
       CLAIM_TOKEN_TTL_SECONDS: "604800"
       SHARED_SESSIONS_ENABLED: "false"
@@ -149,18 +149,20 @@ services:
       CALENDAR_ENABLED: "false"
       FRIEND_REGISTRATION_ENABLED: "false"
       # Real login against the seeded database so the UI can be exercised as
-      # users see it. Cookie name/secure differ from production on purpose:
-      # cookies ignore ports, and staging is served over plain HTTP.
+      # users see it. Secure cookies are enforced (HTTPS door). The cookie
+      # name differs from production on purpose: cookies ignore ports, so a
+      # staging session must not clobber a production session in the same
+      # browser.
       USER_AUTH_ENABLED: "true"
       AUTH_COOKIE_NAME: "da_staging"
-      AUTH_COOKIE_SECURE: "false"
+      AUTH_COOKIE_SECURE: "true"
       AUTH_SESSION_TTL_SECONDS: "604800"
       AUTH_LOGIN_MAX_FAILURES: "20"
       AUTH_LOGIN_IP_MAX_FAILURES: "10"
       AUTH_LOGIN_FAILURE_WINDOW_SECONDS: "900"
       AUTH_SESSION_CLEANUP_RETENTION_SECONDS: "86400"
       MAC_AGENT_API_KEYS: ""
-      CORS_ALLOW_ORIGINS: http://192.168.1.57:6095,http://localhost:6095,http://deb-serv:6095,https://192.168.1.57:6443
+      CORS_ALLOW_ORIGINS: https://192.168.1.57:6445,https://deb-serv:6445,https://192.168.1.57:6443
       # Smaller pools than production: staging shares the box with prod.
       DATABASE_POOL_SIZE: "3"
       DATABASE_MAX_OVERFLOW: "2"
@@ -201,15 +203,18 @@ services:
           cpus: '0.25'
           memory: 64M
 
-  # LAN front door: HTTP only, port 6095. nginx/staging.conf routes /api to
-  # the staging backend and everything else to the staging frontend.
+  # LAN front door: HTTPS on port 6445 (same certificate as production,
+  # mounted read-only from the live checkout), port 80 redirects to it.
+  # Secure cookies work because the door is HTTPS-only.
   nginx:
     image: nginx:1.29.4-alpine
     restart: unless-stopped
     ports:
       - "6095:80"
+      - "6445:443"
     volumes:
       - ./src/nginx/staging.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${HOME}/dive-analyser/nginx/ssl:/etc/nginx/ssl:ro
     depends_on:
       - backend
       - frontend

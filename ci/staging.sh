@@ -2,6 +2,7 @@
 # Staging stack: test an exact commit on deb-serv BEFORE merging it to users.
 #
 #   ci/staging.sh up    [--ref <ref>] [--data full|schema|none] [--down-after-smoke] [--force]
+#                       [--i-trust-this-code]
 #   ci/staging.sh smoke                       re-run health probes on a running stack
 #   ci/staging.sh down    [--purge]           stop it (purge: also drop DB, images, staged code)
 #   ci/staging.sh status
@@ -10,9 +11,14 @@
 # `up` reseeds a fresh staging database from production (full copy by default,
 # 121 MB — fast, stays on this box), builds the same SHA-labelled images as
 # ci/deploy.sh from the staged commit, starts an isolated compose project
-# (dive-staging) on port 6095, and health-checks it like a production deploy.
-# Nothing user-facing can fire from staging: SMTP, web push, uploads, B2
-# uploads, sessions and Telegram are pinned off in docker-compose.staging.yml.
+# (dive-staging, HTTPS on port 6445, port 80 redirects), and health-checks it
+# like a production deploy. Nothing user-facing can fire from staging: SMTP,
+# web push, uploads, B2 uploads, sessions and Telegram are pinned off in
+# docker-compose.staging.yml.
+#
+# Unmerged refs are treated as untrusted code: --data full is refused without
+# --i-trust-this-code, and production B2 playback credentials are withheld
+# unless that flag is set (or the commit is merged). See docs/STAGING.md.
 #
 # Runs from any checkout that can fetch GitHub (the laptop, or deb-serv itself
 # for the nightly gate via ops/nightly-staging.sh). It serializes against
@@ -39,7 +45,7 @@ GITHUB_SLUG="maxime-c16/dive-analyser"
 BACKEND_IMAGE="${DIVE_BACKEND_IMAGE:-dive-analyser-backend}"
 FRONTEND_IMAGE="${DIVE_FRONTEND_IMAGE:-dive-analyser-frontend}"
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -53,6 +59,8 @@ DATA_MODE="full"
 DOWN_AFTER_SMOKE=0
 FORCE=0
 PURGE=0
+TRUST_CODE=0
+IS_MERGED=0
 LOG_SERVICE=""
 LOG_TAIL="${DIVE_STAGING_LOG_TAIL:-100}"
 
@@ -65,6 +73,7 @@ while [ $# -gt 0 ]; do
         --down-after-smoke) DOWN_AFTER_SMOKE=1 ;;
         --force) FORCE=1 ;;
         --purge) PURGE=1 ;;
+        --i-trust-this-code) TRUST_CODE=1 ;;
         -*) ci_die "unknown option: $1" ;;
         *) [ -z "$LOG_SERVICE" ] || ci_die "logs takes one service"; LOG_SERVICE="$1" ;;
     esac
@@ -119,10 +128,28 @@ resolve_ref() {
     esac
     SHORT="${SHA:0:7}"
     if git -C "$ROOT" merge-base --is-ancestor "$SHA" origin/master 2>/dev/null; then
+        IS_MERGED=1
         ci_log "staging $SHORT  $(git -C "$ROOT" log -1 --format=%s "$SHA")"
     else
+        IS_MERGED=0
         ci_warn "staging UNMERGED commit $SHORT — that is the point; merge only after it tests green"
         ci_log "staging $SHORT  $(git -C "$ROOT" log -1 --format=%s "$SHA")"
+    fi
+}
+
+# Unmerged code is arbitrary code. It must not run against a full copy of
+# user data, and it gets no production B2 credentials, unless the operator
+# explicitly vouches for it with --i-trust-this-code.
+gate_unmerged() {
+    [ "$IS_MERGED" = 1 ] && return 0
+    if [ "$DATA_MODE" = full ] && [ "$TRUST_CODE" != 1 ]; then
+        ci_die "unmerged code would run against a FULL copy of user data.
+    Recommended: --data schema (schema only, no user rows).
+    If you wrote and reviewed this code, pass --i-trust-this-code to stage it
+    with production data and credentials."
+    fi
+    if [ "$TRUST_CODE" != 1 ]; then
+        ci_log "unmerged ref: production B2 playback credentials are withheld (schema/none seed); see docs/STAGING.md for staging-only credentials"
     fi
 }
 
@@ -152,22 +179,25 @@ STAGE_NGINX="dive-staging-nginx-1"
 compose() { ( cd "$STAGE_ROOT" && $COMPOSE -p dive-staging -f docker-compose.staging.yml "$@" ); }
 staging_containers() { docker ps -aq --filter "name=dive-staging-" 2>/dev/null | wc -l | tr -d " "; }
 memory_guard() {
-    local avail
+    local want_force="${1:-0}" avail
     avail="$(awk "/MemAvailable/{print \$2}" /proc/meminfo 2>/dev/null || echo 999999999)"
-    if [ "$(staging_containers)" -eq 0 ] \
+    if [ "$want_force" != 1 ] \
+        && [ "$(staging_containers)" -eq 0 ] \
         && [ "$avail" -lt "${DIVE_STAGING_MIN_AVAIL_KB:-1200000}" ]; then
         echo "✗ only ${avail} kB MemAvailable — the staging stack needs ~800 MB."
         echo "  Free memory first (e.g. ci/staging.sh down --purge, or stop big containers),"
         echo "  or pass --force to start it anyway."
         exit 3
     fi
+    [ "$want_force" = 1 ] \
+        && echo "! --force: starting below the memory guard (${avail} kB available)"
     return 0
 }
 
 sub="$1"; shift
 case "$sub" in
     up)
-        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"
+        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"
         LOCK="$STATE/deploy.lock"; SLOCK="$STATE/staging.lock"
         mkdir "$SLOCK" 2>/dev/null || { echo "✗ another staging run holds $SLOCK (remove it if stale)"; exit 3; }
         # Serialize with production deploys: never build/serve staging while a
@@ -183,7 +213,7 @@ case "$sub" in
         # written for the staging ROOT, not for inside the staged tree.
         cp "$STAGE_ROOT/src/docker-compose.staging.yml" "$STAGE_ROOT/docker-compose.staging.yml" \
             || { echo "✗ cannot place the compose file at $STAGE_ROOT"; exit 3; }
-        memory_guard
+        memory_guard "$force"
 
         echo "==> staging: build images $short"
         if ! ci_run staging-build-backend nice -n 10 docker build \
@@ -258,9 +288,11 @@ case "$sub" in
         # the same bucket as production). The compose file interpolates ONLY
         # these four names; SMTP/VAPID/upload/session secrets are pinned to
         # empty literals in docker-compose.staging.yml, so exporting the file
-        # here cannot leak anything into the staging containers.
+        # here cannot leak anything into the staging containers. For unmerged
+        # refs the client withholds these credentials entirely: arbitrary PR
+        # code must not hold production access.
         UPLOAD_ENV="$HOME/.config/diveanalyzer/browser-upload.env"
-        if [ -f "$UPLOAD_ENV" ]; then
+        if [ "$creds" = 1 ] && [ -f "$UPLOAD_ENV" ]; then
             set -a
             . "$UPLOAD_ENV"
             set +a
@@ -272,18 +304,18 @@ case "$sub" in
         sleep 3
         ok=1
         ci_wait_http "http://127.0.0.1:6003/api/v1/health" "backend direct" 240 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/health" "front door" 60 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/api/v1/health" "front door -> backend" 240 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/" "frontend serving" 60 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/health" "front door (https)" 60 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/api/v1/health" "front door -> backend" 240 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/" "frontend serving" 60 || ok=0
         if [ "$ok" != 1 ]; then
             echo "✗ staging verification FAILED — stack left UP for debugging:"
             echo "    ci/staging.sh logs backend   (then: ci/staging.sh down)"
             docker logs --tail 25 "$STAGE_BACKEND" 2>&1 | sed "s/^/    /" | head -30
-            printf "%s staging up %s data=%s FAILED by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
+            printf "%s staging up %s data=%s creds=%s FAILED by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "$creds" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
             exit 1
         fi
-        printf "%s staging up %s data=%s ok by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
-        echo "✓ staging is up at http://$LAN_IP:6095 (backend sha $short, db: $data_mode)"
+        printf "%s staging up %s data=%s creds=%s ok by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "$creds" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
+        echo "✓ staging is up at https://$LAN_IP:6445 (backend sha $short, db: $data_mode, b2 creds: $creds)"
         echo "  stop it: ci/staging.sh down   (logs: ci/staging.sh logs backend)"
         if [ "$down_after" = 1 ]; then
             compose down -v --remove-orphans >/dev/null 2>&1
@@ -313,9 +345,9 @@ case "$sub" in
         if [ "$(staging_containers)" -eq 0 ]; then echo "✗ staging is not running (ci/staging.sh up)"; exit 3; fi
         ok=1
         ci_wait_http "http://127.0.0.1:6003/api/v1/health" "backend direct" 60 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/health" "front door" 30 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/api/v1/health" "front door -> backend" 60 || ok=0
-        ci_wait_http "http://127.0.0.1:6095/" "frontend serving" 30 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/health" "front door (https)" 30 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/api/v1/health" "front door -> backend" 60 || ok=0
+        ci_wait_http "https://127.0.0.1:6445/" "frontend serving" 30 || ok=0
         [ "$ok" = 1 ] && { echo "✓ staging smoke passed"; exit 0; }
         docker logs --tail 25 "$STAGE_BACKEND" 2>&1 | sed "s/^/    /" | head -30
         exit 1
@@ -350,6 +382,8 @@ esac
 case "$cmd" in
     up)
         resolve_ref
+        gate_unmerged
+        if [ "$IS_MERGED" = 1 ] || [ "$TRUST_CODE" = 1 ]; then CREDS_MODE=1; else CREDS_MODE=0; fi
         ci_step "staging: stream $SHORT to $SERVER_HOSTNAME"
         # Only deploy-relevant trees need to cross; the whole tracked tree is
         # small and keeps build contexts intact (backend/, frontend/, nginx/,
@@ -361,7 +395,7 @@ case "$cmd" in
         git -C "$ROOT" archive --format=tar "$SHA" \
             | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -rf "$R/src.incoming"; mkdir -p "$R/src.incoming" && LC_ALL=C tar -x -C "$R/src.incoming" && rm -rf "$R/src.old" && { [ ! -d "$R/src" ] || mv "$R/src" "$R/src.old"; } && mv "$R/src.incoming" "$R/src" && rm -rf "$R/src.old"' \
             || ci_die "could not stage $SHORT on the server"
-        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE"
+        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE"
         ;;
     down)
         run_on_server "$staging_server_script" down "$([ "$PURGE" = 1 ] && echo 1 || echo 0)"

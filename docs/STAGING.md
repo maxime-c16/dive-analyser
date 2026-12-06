@@ -15,7 +15,7 @@ own network, own volume, own ports, own DB credentials.
 
 | Service | Port (host) | Note |
 |---|---|---|
-| `nginx` | **6095 (LAN, HTTP)** | staging front door, config in `nginx/staging.conf` |
+| `nginx` | **6445 (LAN, HTTPS)**, 6095 (HTTP, redirects) | staging front door, config in `nginx/staging.conf` |
 | `frontend` | 127.0.0.1:6004 | static bundle from `frontend/Dockerfile.deploy` |
 | `backend` | 127.0.0.1:6003 | 2 uvicorn workers, source bind-mounted from the staged tree |
 | `postgres` | 127.0.0.1:5434 | fresh volume, reseeded on every `up` |
@@ -23,10 +23,15 @@ own network, own volume, own ports, own DB credentials.
 Memory while up: ~0.7–0.8 GB (postgres 512M cap, backend 768M, rest small).
 Idle: zero (nothing runs until you call `up`).
 
-`ci/staging.sh up` builds SHA-labelled images with the exact `docker build`
-invocations of `ci/deploy.sh` (APP_SHA cache fence included), verifies them
-with the same three health probes as a production deploy (backend, front door
-→ API, frontend), and appends a line to `~/.cache/dive-ci/staging.log`.
+The door is **HTTPS with the same certificate production uses** (mounted
+read-only from the live checkout's `nginx/ssl`), so Secure cookies stay
+enabled — the app's own contract allows insecure cookies only for a plain-HTTP
+local test environment — and login passwords are never sent over plaintext
+WiFi/ethernet. `ci/staging.sh up` builds SHA-labelled images with the exact
+`docker build` invocations of `ci/deploy.sh` (APP_SHA cache fence included),
+verifies them with the same three health probes as a production deploy
+(backend, front door → API, frontend), and appends a line to
+`~/.cache/dive-ci/staging.log`.
 
 ## Usage
 
@@ -43,14 +48,33 @@ Options for `up`: `--ref <ref>` (default `origin/master`; unmerged commits are
 the point and are labelled as such), `--data full|schema|none` (default
 `full`), `--down-after-smoke` (tear the stack down after the checks pass —
 used by the nightly gate), `--force` (start even when free memory is under
-`DIVE_STAGING_MIN_AVAIL_KB`, default 1200000 kB).
+`DIVE_STAGING_MIN_AVAIL_KB`, default 1200000 kB), `--i-trust-this-code` (see
+below).
 
 The database is a full `pg_dump` from the production container streamed into
 the staging one (121 MB, seconds). Full data means you can log into the
 staging UI with a real account and see real dives. It stays on the same box
 under the same credentials — nothing leaves the host. The staging cookie name
-(`da_staging`) and HTTP-only serving are deliberate: cookies ignore ports, so
-staging sessions must not clobber production sessions in the same browser.
+(`da_staging`) prevents staging sessions from clobbering production sessions
+in the same browser (cookies ignore ports); Secure cookies are enforced.
+
+## Unmerged refs are untrusted code
+
+A PR head is arbitrary code, and staging gives that code the production
+database contents. Two rules apply whenever `--ref` points at a commit that is
+not on `origin/master`:
+
+- `--data full` is **refused** unless you also pass `--i-trust-this-code`
+  (for commits you wrote and reviewed). `--data schema` (no user rows) and
+  `--data none` always work.
+- Production B2 playback credentials are **withheld** (staging playback via
+  B2 is degraded) unless `--i-trust-this-code` is set or the commit is
+  already merged.
+
+Long-term fix, not yet wired: create a second B2 application key scoped
+read-only to a dedicated staging bucket (or an isolated prefix) and store it
+in `~/.config/diveanalyzer/staging.env`; staging would then always use
+staging-only credentials and this rule could relax.
 
 ## What staging cannot do (by design)
 
@@ -62,9 +86,10 @@ credentials are passed through (sourced from the server's
 `~/.config/diveanalyzer/browser-upload.env` by `ci/staging.sh`), so video
 playback can be tested against the same B2 bucket as production.
 
-Also unlike production: HTTP only on port 6095 (no TLS, no Tailscale Funnel),
-no signed-media byte serving through nginx, no adminer. Production's hardened
-nginx config is untouched; `nginx/staging.conf` is a separate minimal file.
+Also unlike production: no signed-media byte serving through nginx, no
+adminer, and the door is on its own port (6445) with the shared certificate.
+Production's hardened nginx config is untouched; `nginx/staging.conf` is a
+separate minimal file.
 
 ## Nightly release loop
 
