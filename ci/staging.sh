@@ -160,10 +160,12 @@ staging_server_script='
 set -uo pipefail
 STAGE_ROOT="${DIVE_STAGING_ROOT:-$HOME/dive-staging}"
 STATE="$HOME/.cache/dive-ci"; mkdir -p "$STATE"
-# ci_run/ci_wait_http/ci_* helpers come from the staged tree (up and smoke
-# need them). Guarded: down/status/logs work without a staged tree.
-if [ -f "$STAGE_ROOT/src/ci/lib.sh" ]; then
-    . "$STAGE_ROOT/src/ci/lib.sh"
+# ci_run/ci_wait_http/ci_* helpers come from the trusted copy streamed from
+# the invoking checkout (up and smoke need them). Guarded: down/status/logs
+# work without it. NEVER source anything under src/ — that tree may contain
+# unmerged, untrusted code.
+if [ -f "$STAGE_ROOT/ci/lib.sh" ]; then
+    . "$STAGE_ROOT/ci/lib.sh"
     set +e
 fi
 COMPOSE="${DIVE_COMPOSE_CMD:-docker-compose}"
@@ -392,12 +394,14 @@ case "$cmd" in
         git -C "$ROOT" archive --format=tar "$SHA" \
             | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -rf "$R/src.incoming"; mkdir -p "$R/src.incoming" && LC_ALL=C tar -x -C "$R/src.incoming" && rm -rf "$R/src.old" && { [ ! -d "$R/src" ] || mv "$R/src" "$R/src.old"; } && mv "$R/src.incoming" "$R/src" && rm -rf "$R/src.old"' \
             || ci_die "could not stage $SHORT on the server"
-        # Trusted configuration, streamed from the INVOKING checkout (not the
-        # staged ref): the compose file and the nginx front door stay under
-        # operator control even when staging unmerged PR code. Runtime secret
-        # mounts (nginx/ssl) live outside the staged tree.
-        tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf \
-            | pipe_to_server 'set -e; mkdir -p "$HOME/dive-staging/nginx" && tar -x -C "$HOME/dive-staging"' \
+        # Trusted configuration and helpers, streamed from the INVOKING
+        # checkout (not the staged ref): the compose file, the nginx front
+        # door and ci/lib.sh (sourced by the server script for
+        # ci_run/ci_wait_http) stay under operator control even when staging
+        # unmerged PR code. Runtime secret mounts (nginx/ssl) live outside
+        # the staged tree.
+        COPYFILE_DISABLE=1 tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf ci/lib.sh \
+            | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -f "$R"/._* "$R"/ci/._* "$R"/nginx/._* 2>/dev/null; mkdir -p "$R/nginx" "$R/ci" && tar -x -C "$R"' \
             || ci_die "could not stream the trusted staging configuration"
         run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE"
         ;;

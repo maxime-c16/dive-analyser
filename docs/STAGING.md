@@ -78,14 +78,17 @@ staging-only credentials and this rule could relax.
 
 ## What comes from where (trust boundary)
 
-The staged ref controls exactly two things: the **backend and frontend code**
+The staged ref controls exactly one thing: the **backend and frontend code**
 (built into the images — that is the code being tested) and nothing else.
-The **compose file and the nginx front-door configuration are streamed from
-the checkout that invoked `ci/staging.sh`**, never from the staged ref, so
-unmerged PR code cannot alter the mounted nginx config, the port bindings or
-the secret mounts (the TLS key mount lives outside the staged tree entirely).
-Run `ci/staging.sh` from a checkout you trust (e.g. `master`); the nightly
-gate runs it from the live checkout, which only ever holds merged commits.
+Everything the server-side script **executes or sources** — the compose file,
+the nginx front-door configuration and `ci/lib.sh` (for the
+`ci_run`/`ci_wait_http` helpers) — is streamed from the checkout that invoked
+`ci/staging.sh`, never from the staged ref, so unmerged PR code cannot alter
+the mounted nginx config, the port bindings, the secret mounts (the TLS key
+mount lives outside the staged tree entirely) or the tooling that runs as the
+operator. Run `ci/staging.sh` from a checkout you trust (e.g. `master`); the
+nightly gate runs it from the live checkout, which only ever holds merged
+commits.
 
 ## What staging cannot do (by design)
 
