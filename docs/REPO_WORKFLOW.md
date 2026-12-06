@@ -90,11 +90,11 @@ release workflow tag each merge `vX.Y.Z`, and `ops/auto-deploy.sh` (cron on
 `deploy.lock`. The catalog now carries a `version` shown in "What's new".
 Full setup and rationale: `docs/CD.md`.
 
-**Test before merging**: `ci/staging.sh up --ref pull/<N>/head` runs the PR
-head on an isolated staging stack (same images pipeline, fresh DB copy,
-~0.8 GB while up). The nightly gate (`ops/nightly-staging.sh`) plus an
-optional `DIVE_CD_WINDOW` batch merges into a nightly release. Setup, memory
-budget and limits: `docs/STAGING.md`.
+**Test before merging**: `ci/staging.sh up --ref pull/<N>/head --data schema`
+runs the PR head on an isolated staging stack (same images pipeline,
+schema-only DB for unmerged refs, ~0.8 GB while up). The nightly gate
+(`ops/nightly-staging.sh`) plus an optional `DIVE_CD_WINDOW` batch merges
+into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
 
 **Server deploy** (`ci/ship.sh server`):
 

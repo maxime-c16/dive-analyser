@@ -198,14 +198,38 @@ memory_guard() {
 
 sub="$1"; shift
 case "$sub" in
-    up)
-        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"
-        LOCK="$STATE/deploy.lock"; SLOCK="$STATE/staging.lock"
+    acquire)
+        # Taken by the client BEFORE streaming, so a concurrent up can never
+        # replace the staged tree (or build it under another run) and label
+        # one SHA with commits from another. Released by the up branch EXIT
+        # trap, or by `release` when the client dies in between.
+        SLOCK="$STATE/staging.lock"; LOCK="$STATE/deploy.lock"
         mkdir "$SLOCK" 2>/dev/null || { echo "✗ another staging run holds $SLOCK (remove it if stale)"; exit 3; }
-        # Serialize with production deploys: never build/serve staging while a
-        # prod deploy swaps containers (and never let a deploy rebuild under us).
         mkdir "$LOCK" 2>/dev/null \
             || { echo "✗ a production deploy holds $LOCK — retry when it finishes"; rmdir "$SLOCK"; exit 3; }
+        echo "locks held"
+        exit 0
+        ;;
+    release)
+        rmdir "$STATE/staging.lock" 2>/dev/null
+        rmdir "$STATE/deploy.lock" 2>/dev/null
+        exit 0
+        ;;
+    up)
+        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"; locked="$7"
+        LOCK="$STATE/deploy.lock"; SLOCK="$STATE/staging.lock"
+        if [ "$locked" = 1 ]; then
+            # The client acquired both locks before streaming (acquire):
+            # verify they still exist so a cleared lock is caught early.
+            [ -d "$SLOCK" ] && [ -d "$LOCK" ] \
+                || { echo "✗ staging locks vanished mid-run — aborting"; exit 3; }
+        else
+            mkdir "$SLOCK" 2>/dev/null || { echo "✗ another staging run holds $SLOCK (remove it if stale)"; exit 3; }
+            # Serialize with production deploys: never build/serve staging while a
+            # prod deploy swaps containers (and never let a deploy rebuild under us).
+            mkdir "$LOCK" 2>/dev/null \
+                || { echo "✗ a production deploy holds $LOCK — retry when it finishes"; rmdir "$SLOCK"; exit 3; }
+        fi
         cleanup() { rmdir "$LOCK" 2>/dev/null; rmdir "$SLOCK" 2>/dev/null; }
         trap cleanup EXIT
 
@@ -375,6 +399,12 @@ case "$sub" in
         ;;
 esac
 '
+# The server script is a single-quoted heredoc: a stray apostrophe in the
+# body truncates it silently (bash -n still passes). Assert both ends.
+case "$staging_server_script" in
+    *"set -uo pipefail"*"esac"*) ;;
+    *) ci_die "the embedded server script is truncated — check for an apostrophe in its body" ;;
+esac
 
 # ------------------------------------------------------------------- actions
 
@@ -389,8 +419,11 @@ case "$cmd" in
         # docker-compose.staging.yml, .dockerignore files).
         bash "$SCRIPT_DIR/checkhost.sh" --scope ship --target server --brief \
             || ci_warn "preflight FAIL lines above are advisory"
-        run_on_server 'mkdir -p "$HOME/dive-staging"' \
-            || ci_die "cannot create the staging dir on the server"
+        run_on_server "$staging_server_script" acquire \
+            || ci_die "could not acquire the staging locks (see message above)"
+        # Release the server locks if the client dies between acquire and the
+        # up run; the up branch's own EXIT trap releases them afterwards.
+        trap 'run_on_server "$staging_server_script" release >/dev/null 2>&1 || true' EXIT
         git -C "$ROOT" archive --format=tar "$SHA" \
             | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -rf "$R/src.incoming"; mkdir -p "$R/src.incoming" && LC_ALL=C tar -x -C "$R/src.incoming" && rm -rf "$R/src.old" && { [ ! -d "$R/src" ] || mv "$R/src" "$R/src.old"; } && mv "$R/src.incoming" "$R/src" && rm -rf "$R/src.old"' \
             || ci_die "could not stage $SHORT on the server"
@@ -401,9 +434,9 @@ case "$cmd" in
         # unmerged PR code. Runtime secret mounts (nginx/ssl) live outside
         # the staged tree.
         COPYFILE_DISABLE=1 tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf ci/lib.sh \
-            | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -f "$R"/._* "$R"/ci/._* "$R"/nginx/._* 2>/dev/null; mkdir -p "$R/nginx" "$R/ci" && tar -x -C "$R"' \
+            | pipe_to_server 'set -e; mkdir -p "$HOME/dive-staging/nginx" "$HOME/dive-staging/ci" && tar -x -C "$HOME/dive-staging"' \
             || ci_die "could not stream the trusted staging configuration"
-        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE"
+        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE" 1
         ;;
     down)
         run_on_server "$staging_server_script" down "$([ "$PURGE" = 1 ] && echo 1 || echo 0)"

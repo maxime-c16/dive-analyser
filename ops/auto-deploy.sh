@@ -45,7 +45,7 @@ if [ -n "${DIVE_CD_WINDOW:-}" ]; then
         local hhmm="$1"
         printf '%d' $(( (10#${hhmm%%:*} * 60) + 10#${hhmm#*:} ))
     }
-    now_min=$(( $(date +%H) * 60 + 10#$(date +%M) ))
+    now_min=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
     if [ "$now_min" -lt "$(window_min "${DIVE_CD_WINDOW%%-*}")" ] \
         || [ "$now_min" -ge "$(window_min "${DIVE_CD_WINDOW#*-}")" ]; then
         log "outside deploy window $DIVE_CD_WINDOW - target ${target:0:7} waits"

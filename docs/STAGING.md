@@ -37,7 +37,7 @@ verifies them with the same three health probes as a production deploy
 
 ```bash
 ci/staging.sh up                                   # stage origin/master, full DB copy
-ci/staging.sh up --ref pull/253/head               # stage a PR branch before merge
+ci/staging.sh up --ref pull/253/head --data schema # stage a PR branch before merge
 ci/staging.sh up --ref origin/master --data schema # schema only, no user data
 ci/staging.sh status | smoke | logs backend
 ci/staging.sh down                                 # stop (keeps images)
@@ -114,16 +114,18 @@ Two pieces, both opt-in, on `deb-serv`'s crontab:
 30 2 * * * /home/mcauchy/dive-analyser/ops/nightly-staging.sh >> /home/mcauchy/.cache/dive-ci/nightly-staging.log 2>&1
 
 # The regular CD poller, restricted to a release window (server local time):
-7,17,27,37,47,57 * * * * DIVE_CD_WINDOW="02:00-05:00" PATH=/usr/local/bin:/usr/bin:/bin /home/mcauchy/dive-analyser/ops/auto-deploy.sh >>/home/mcauchy/.cache/dive-ci/auto-deploy.log 2>&1
+# the window opens AFTER the nightly gate normally finishes (02:30 + a few
+# minutes), so the tested commit is the shipped one.
+7,17,27,37,47,57 * * * * DIVE_CD_WINDOW="03:00-05:00" PATH=/usr/local/bin:/usr/bin:/bin /home/mcauchy/dive-analyser/ops/auto-deploy.sh >>/home/mcauchy/.cache/dive-ci/auto-deploy.log 2>&1
 ```
 
-With the window set, merges made during the day wait until 02:00, are staged
-green at 02:30, and ship between 02:00 and 05:00. Note the ordering: the
-deploy poller ships any tagged commit inside the window and does not read the
-staging verdict — the nightly gate is advisory (read the log the next
-morning). If you want staging to *block* deploys, that is a follow-up: wire
-`nightly-staging.sh`'s state file into `auto-deploy.sh` once the gate has run
-for a while.
+With the window set, merges made during the day wait until 03:00. The gate
+stages `origin/master` green at ~02:35, so a poller tick can only ship a
+commit that already passed the nightly smoke. The gate is still advisory
+(the poller does not read the staging verdict) — read the log the next
+morning. If you want staging to *block* deploys, that is a follow-up: wire
+`nightly-staging.sh`'s state file into `auto-deploy.sh` once the gate has
+run for a while.
 
 Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
 unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`
