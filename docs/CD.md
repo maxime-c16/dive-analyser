@@ -62,6 +62,13 @@ cron on `deb-serv`, fetches `origin/master`, and — once the target commit has 
 release tag — runs `ci/ship.sh server`. It no-ops when the live checkout is
 already at that commit.
 
+Optionally set `DIVE_CD_WINDOW="02:00-05:00"` (server local time) in the
+crontab line to batch the day's merges into a nightly release: outside the
+window the target just waits for the next tick. Pair it with the nightly
+staging gate (`ops/nightly-staging.sh`) so `origin/master` is validated on the
+staging stack before the window opens. Both default to previous behaviour
+when unset. See `docs/STAGING.md`.
+
 Install:
 
 ```bash

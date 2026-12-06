@@ -1,0 +1,114 @@
+# Staging stack (`ci/staging.sh`)
+
+Test an exact commit on `deb-serv` **before** merging it to `master` and
+reaching users, using the same image pipeline as production deploys — plain
+Docker, no Kubernetes. Rationale: `deb-serv` has 2 vCPUs and ~8 GB RAM, runs
+the production stack plus the rest of the homelab, and already carries several
+GB in swap. A k3s/k3d cluster plus a duplicated app stack would need ~2 GB
+just to boot; an isolated compose project doing the same job needs ~0.8 GB and
+nothing while idle.
+
+## What runs
+
+Project `dive-staging`, fully isolated from production (`dive-analyser`):
+own network, own volume, own ports, own DB credentials.
+
+| Service | Port (host) | Note |
+|---|---|---|
+| `nginx` | **6095 (LAN, HTTP)** | staging front door, config in `nginx/staging.conf` |
+| `frontend` | 127.0.0.1:6004 | static bundle from `frontend/Dockerfile.deploy` |
+| `backend` | 127.0.0.1:6003 | 2 uvicorn workers, source bind-mounted from the staged tree |
+| `postgres` | 127.0.0.1:5434 | fresh volume, reseeded on every `up` |
+
+Memory while up: ~0.7–0.8 GB (postgres 512M cap, backend 768M, rest small).
+Idle: zero (nothing runs until you call `up`).
+
+`ci/staging.sh up` builds SHA-labelled images with the exact `docker build`
+invocations of `ci/deploy.sh` (APP_SHA cache fence included), verifies them
+with the same three health probes as a production deploy (backend, front door
+→ API, frontend), and appends a line to `~/.cache/dive-ci/staging.log`.
+
+## Usage
+
+```bash
+ci/staging.sh up                                   # stage origin/master, full DB copy
+ci/staging.sh up --ref pull/253/head               # stage a PR branch before merge
+ci/staging.sh up --ref origin/master --data schema # schema only, no user data
+ci/staging.sh status | smoke | logs backend
+ci/staging.sh down                                 # stop (keeps images)
+ci/staging.sh down --purge                         # also drop DB, images, staged code
+```
+
+Options for `up`: `--ref <ref>` (default `origin/master`; unmerged commits are
+the point and are labelled as such), `--data full|schema|none` (default
+`full`), `--down-after-smoke` (tear the stack down after the checks pass —
+used by the nightly gate), `--force` (start even when free memory is under
+`DIVE_STAGING_MIN_AVAIL_KB`, default 1200000 kB).
+
+The database is a full `pg_dump` from the production container streamed into
+the staging one (121 MB, seconds). Full data means you can log into the
+staging UI with a real account and see real dives. It stays on the same box
+under the same credentials — nothing leaves the host. The staging cookie name
+(`da_staging`) and HTTP-only serving are deliberate: cookies ignore ports, so
+staging sessions must not clobber production sessions in the same browser.
+
+## What staging cannot do (by design)
+
+Everything that could reach a real user is pinned off in
+`docker-compose.staging.yml`, not just left unset: no SMTP email, no web push
+(VAPID), no B2 uploads, no deposit emails, no session Telegram, no calendar
+pilot, no mac-agent API keys, no media auto-import. Read-only B2 **playback**
+credentials are passed through (sourced from the server's
+`~/.config/diveanalyzer/browser-upload.env` by `ci/staging.sh`), so video
+playback can be tested against the same B2 bucket as production.
+
+Also unlike production: HTTP only on port 6095 (no TLS, no Tailscale Funnel),
+no signed-media byte serving through nginx, no adminer. Production's hardened
+nginx config is untouched; `nginx/staging.conf` is a separate minimal file.
+
+## Nightly release loop
+
+Two pieces, both opt-in, on `deb-serv`'s crontab:
+
+```cron
+# 02:30: stage origin/master on the staging stack, smoke it, tear it down.
+30 2 * * * /home/mcauchy/dive-analyser/ops/nightly-staging.sh >> /home/mcauchy/.cache/dive-ci/nightly-staging.log 2>&1
+
+# The regular CD poller, restricted to a release window (server local time):
+7,17,27,37,47,57 * * * * DIVE_CD_WINDOW="02:00-05:00" PATH=/usr/local/bin:/usr/bin:/bin /home/mcauchy/dive-analyser/ops/auto-deploy.sh >>/home/mcauchy/.cache/dive-ci/auto-deploy.log 2>&1
+```
+
+With the window set, merges made during the day wait until 02:00, are staged
+green at 02:30, and ship between 02:00 and 05:00. Note the ordering: the
+deploy poller ships any tagged commit inside the window and does not read the
+staging verdict — the nightly gate is advisory (read the log the next
+morning). If you want staging to *block* deploys, that is a follow-up: wire
+`nightly-staging.sh`'s state file into `auto-deploy.sh` once the gate has run
+for a while.
+
+Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
+unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`
+that already staged green is skipped.
+
+## Safety model
+
+- `up` takes the shared `deploy.lock`, so a staging run can never overlap a
+  production deploy (and production deploys wait for staging to finish —
+  auto-deploy retries on its next tick).
+- `up` refuses to start the stack when free RAM is below
+  `DIVE_STAGING_MIN_AVAIL_KB` and staging is not already running; `--force`
+  overrides.
+- Everything is bounded: builds run niced under `timeout` (like all CI jobs),
+  health checks use the shared `ci_wait_http` deadline helper, and the nightly
+  job tears the stack down after a green smoke test.
+- Production is untouched on any staging failure: images are separate tags,
+  the seed reads from the production DB, the compose project has its own
+  volume and network.
+
+## Files
+
+- `ci/staging.sh` — orchestrator (client + embedded server-side script)
+- `docker-compose.staging.yml` — the isolated stack
+- `nginx/staging.conf` — staging front door
+- `ops/nightly-staging.sh` — cron wrapper for the nightly gate
+- `ops/auto-deploy.sh` — gained the optional `DIVE_CD_WINDOW` release window

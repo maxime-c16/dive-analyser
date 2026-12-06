@@ -36,6 +36,23 @@ if ! git describe --tags --exact-match --match 'v*' "$target" >/dev/null 2>&1; t
     exit 0
 fi
 
+# Optional release window (server local time), e.g. DIVE_CD_WINDOW="02:00-05:00"
+# in the crontab line. Unset = deploy any time (previous behaviour). Outside
+# the window the target simply waits for the next tick, so merges made during
+# the day ship together in the nightly release. Full rationale: docs/CD.md.
+if [ -n "${DIVE_CD_WINDOW:-}" ]; then
+    window_min() {
+        local hhmm="$1"
+        printf '%d' $(( (10#${hhmm%%:*} * 60) + 10#${hhmm#*:} ))
+    }
+    now_min=$(( $(date +%H) * 60 + 10#$(date +%M) ))
+    if [ "$now_min" -lt "$(window_min "${DIVE_CD_WINDOW%%-*}")" ] \
+        || [ "$now_min" -ge "$(window_min "${DIVE_CD_WINDOW#*-}")" ]; then
+        log "outside deploy window $DIVE_CD_WINDOW - target ${target:0:7} waits"
+        exit 0
+    fi
+fi
+
 log "deploying ${current:0:7} -> ${target:0:7}"
 # Pin the exact tagged SHA we just verified. Without --ref, ship.sh re-resolves
 # origin/master and could ship a newer, untagged commit if master advances.

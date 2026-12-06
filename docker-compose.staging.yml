@@ -1,0 +1,227 @@
+# Staging copy of the dive-analyser app stack, isolated from production.
+#
+# Purpose: test a commit on deb-serv (same images pipeline as ci/deploy.sh)
+# BEFORE it merges to master and reaches users. Project `dive-staging` never
+# touches the prod project `dive-analyser`: separate network, volumes and
+# ports, and every environment variable that could reach a real user is pinned
+# to a literal safe value here (no SMTP, no web push, no uploads, no B2
+# uploads, no Telegram). Only read-only B2 playback credentials may pass
+# through, sourced by ci/staging.sh.
+#
+# Images are built by ci/staging.sh from the staged checkout (same
+# `docker build` invocations as ci/deploy.sh, SHA-labelled); compose only
+# consumes the tags. Backend source is bind-mounted from the staged tree like
+# production bind-mounts the live checkout.
+#
+# Memory budget while up: ~0.7-0.8 GB total (postgres cap 512M, backend cap
+# 768M with 2 uvicorn workers like production, nginx+frontend ~30M). Bring it
+# down with `ci/staging.sh down` when done.
+#
+# Ops notes: docs/STAGING.md
+
+services:
+  # PostgreSQL for staging. Fresh volume per `up` (ci/staging.sh reseeds it
+  # from production before starting the backend).
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    # Same HDD-friendly tuning as production (single 5400 rpm drive).
+    command:
+      - postgres
+      - -c
+      - wal_compression=zstd
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - synchronous_commit=off
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - staging_pgdata:/var/lib/postgresql/data
+    environment:
+      # Not a secret: the staging network is compose-internal and the port is
+      # loopback-only. Deliberately different from production credentials.
+      POSTGRES_DB: diving_analyzer_db
+      POSTGRES_USER: diving
+      POSTGRES_PASSWORD: staging-local
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U diving -d diving_analyzer_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits:
+          cpus: '0.75'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+
+  # FastAPI backend, same shape as production: 2 uvicorn workers, source
+  # bind-mounted from the staged checkout, tini for zombie reaping, explicit
+  # upstream resolvers for B2/SMTP from the compose bridge network.
+  backend:
+    image: ${STAGING_BACKEND_IMAGE:-dive-analyser-backend:staging}
+    init: true
+    cpu_shares: 1024
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6003:8000"
+    volumes:
+      - ./src/backend:/app
+      - ./src:/app/legacy_scripts:ro
+      - ./state/logs:/app/logs
+      - ./state/reports:/app/reports
+      - ./state/media-cache:/app/media-cache
+      - ./state/analysis-artifacts:/app/analysis-artifacts
+    environment:
+      DATABASE_URL: postgresql://diving:staging-local@postgres:5432/diving_analyzer_db
+      PYTHONUNBUFFERED: "1"
+      LEGACY_MODE: "true"
+      MEDIA_CACHE_ROOT: /app/media-cache
+      ANALYSIS_ARTIFACT_ROOT: /app/analysis-artifacts
+      API_TITLE: Diving Analytics API (staging)
+      PRIMARY_DIVER_NAME: ${PRIMARY_DIVER_NAME:-Maxime}
+      # No media ingestion from staging: never import, never upload, never
+      # queue fleet work. Playback may read B2 directly (read-only creds).
+      AUTO_IMPORT: "false"
+      NEW_VIDEO_AUTO_MEDIA_ENABLED: "false"
+      MEDIA_JOBS_B2_SOURCE_ENABLED: "false"
+      MEDIA_MAX_ACTIVE_PACKAGES: "0"
+      MEDIA_WEB_PACKAGES_ENABLED: "false"
+      MEDIA_WEB_PACKAGES_AUTO_INGEST_ENABLED: "false"
+      MEDIA_WEB_PACKAGES_AUTO_INGEST_SINCE: ""
+      MEDIA_JOBS_REQUIRE_LEASE_TOKEN: "false"
+      # Byte-serving nginx delivery is a production front-door feature; the
+      # staging door (nginx/staging.conf) has no signed-media locations.
+      MEDIA_SIGNING_SECRET: ""
+      MEDIA_SIGNED_URLS_ENABLED: "false"
+      MEDIA_XACCEL_ENABLED: "false"
+      MEDIA_DERIVATIVE_TRANSFORM_VERSION: "ffmpeg-h264-web-v4"
+      MEDIA_DERIVATIVE_SERVED_TRANSFORM_VERSIONS: "ffmpeg-h264-web-v4,ffmpeg-h264-web-v3,ffmpeg-h264-web-v2,ffmpeg-h264-web-v1"
+      MEDIA_HLS_TRANSFORM_VERSIONS: "ffmpeg-h264-web-v4"
+      MEDIA_HLS_CORS_ORIGINS: "http://192.168.1.57:6095"
+      MEDIA_PLAYBACK_PRESIGN_TTL_SECONDS: "120"
+      MEDIA_PLAYBACK_HEAD_CACHE_SECONDS: "300"
+      MEDIA_PLAYBACK_GRANT_TTL_SECONDS: "300"
+      # Read-only B2 playback credentials, exported by ci/staging.sh from the
+      # server's protected browser-upload.env. Nothing else passes through.
+      B2_PLAYBACK_REGION: ${B2_PLAYBACK_REGION:-}
+      B2_PLAYBACK_ENDPOINT_URL: ${B2_PLAYBACK_ENDPOINT_URL:-}
+      B2_PLAYBACK_KEY_ID: ${B2_PLAYBACK_KEY_ID:-}
+      B2_PLAYBACK_KEY_SECRET: ${B2_PLAYBACK_KEY_SECRET:-}
+      # --- user-reaching integrations: pinned OFF, never interpolated ---
+      B2_UPLOAD_KEY_ID: ""
+      B2_UPLOAD_KEY_SECRET: ""
+      B2_UPLOAD_REGION: ""
+      B2_UPLOAD_ENDPOINT_URL: ""
+      B2_UPLOAD_ENVIRONMENT: "dev"
+      VAPID_PUBLIC_KEY: ""
+      VAPID_PRIVATE_KEY: ""
+      VAPID_SUBJECT: ""
+      SMTP_HOST: ""
+      SMTP_PORT: "587"
+      SMTP_USER: ""
+      SMTP_PASSWORD: ""
+      EMAIL_FROM: ""
+      INGEST_DEPOSITOR_EMAIL: ""
+      APP_PUBLIC_URL: http://192.168.1.57:6095
+      BATCH_EMAIL_DELAY_MINUTES: "45"
+      CLAIM_TOKEN_TTL_SECONDS: "604800"
+      SHARED_SESSIONS_ENABLED: "false"
+      SESSION_DETECTION_ENABLED: "false"
+      SESSION_DETECTION_AUTO_START: "false"
+      SHARED_SESSIONS_OWNER_EMAIL: ""
+      SESSIONS_B2_BUCKET: ""
+      SESSIONS_B2_REGION: ""
+      SESSIONS_B2_ENDPOINT_URL: ""
+      SESSIONS_B2_KEY_ID: ""
+      SESSIONS_B2_KEY_SECRET: ""
+      SESSIONS_B2_EVENT_SECRET: ""
+      SESSIONS_TELEGRAM_BOT_TOKEN: ""
+      SESSIONS_TELEGRAM_CHAT_ID: ""
+      CALENDAR_ENABLED: "false"
+      FRIEND_REGISTRATION_ENABLED: "false"
+      # Real login against the seeded database so the UI can be exercised as
+      # users see it. Cookie name/secure differ from production on purpose:
+      # cookies ignore ports, and staging is served over plain HTTP.
+      USER_AUTH_ENABLED: "true"
+      AUTH_COOKIE_NAME: "da_staging"
+      AUTH_COOKIE_SECURE: "false"
+      AUTH_SESSION_TTL_SECONDS: "604800"
+      AUTH_LOGIN_MAX_FAILURES: "20"
+      AUTH_LOGIN_IP_MAX_FAILURES: "10"
+      AUTH_LOGIN_FAILURE_WINDOW_SECONDS: "900"
+      AUTH_SESSION_CLEANUP_RETENTION_SECONDS: "86400"
+      MAC_AGENT_API_KEYS: ""
+      CORS_ALLOW_ORIGINS: http://192.168.1.57:6095,http://localhost:6095,http://deb-serv:6095,https://192.168.1.57:6443
+      # Smaller pools than production: staging shares the box with prod.
+      DATABASE_POOL_SIZE: "3"
+      DATABASE_MAX_OVERFLOW: "2"
+      SLOW_QUERY_LOG_MS: "250"
+      SLOW_REQUEST_LOG_MS: "500"
+      DIVE_ANALYSIS_CACHE_TTL_SECONDS: "60"
+      ANALYTICS_CACHE_TTL_SECONDS: "60"
+      PERSONAL_DIVE_VALUE_ENABLED: "true"
+      PERSONAL_DIVE_VALUE_CACHE_TTL_SECONDS: "120"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${STAGING_BACKEND_WORKERS:-2}
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 768M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+
+  # React frontend: static assets baked by Dockerfile.deploy (same build as
+  # production, APP_SHA cache fence).
+  frontend:
+    image: ${STAGING_FRONTEND_IMAGE:-dive-analyser-frontend:staging}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6004:80"
+    depends_on:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 64M
+
+  # LAN front door: HTTP only, port 6095. nginx/staging.conf routes /api to
+  # the staging backend and everything else to the staging frontend.
+  nginx:
+    image: nginx:1.29.4-alpine
+    restart: unless-stopped
+    ports:
+      - "6095:80"
+    volumes:
+      - ./src/nginx/staging.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.1'
+          memory: 32M
+
+volumes:
+  staging_pgdata:
+    driver: local
