@@ -642,3 +642,13 @@ Source — automated review ([run 47662698229](https://github.com/maxime-c16/div
 | Confirmé | `_tier_manifest_load` copiait tout le mapping à chaque lookup (`preview_fields` l'appelle par ligne). Retourne désormais l'objet caché partagé (discipline copy-on-write : seul `_tier_manifest_store` remplace l'objet), écritures évitées quand la clé est déjà présente. | Aucune copie sur le chemin de lecture ; `test_evicted_preview_stays_advertised_and_servable` inchangé et vert. |
 | Partiellement confirmé | Le LRU parcourait tout le cache à chaque passe (vrai) ; en revanche aucun `disk_bytes` par éviction n'existait dans le head reviewé (total suivi en continu). Fenêtre rotative par shard avec plafond par shard et au total, tri de la seule fenêtre, éviction oldest-first bornée par `limit`, sans relecture. Reste un unique walk de gate plafonné avec sortie anticipée (~50 ms mesurés pour 876 previews sur deb-serv, O(1) mémoire) : c'est le seul oracle exact du dépassement de budget, les alternatives (total sidecar inter-processus) coûtent plus cher qu'elles n'économisent à cette cadence (1 passe / 10 min). | `test_preview_lru_evicts_oldest_first_up_to_limit`, `test_preview_lru_rotates_across_shards` (convergence bornée) verts. |
 | Confirmé | Double `logger.info` identique dans `_evict_over_budget_lru`. Supprimé, un seul log avec octets évincés. | Relecture. |
+
+## Tiered session-clip storage, round 7 · PR #256
+
+Source — automated review ([run 47662698232](https://github.com/maxime-c16/dive-analyser/actions/runs/47662698232)), head `572a4795`. Verdict COMMENT, one Low finding, confirmed and fixed.
+No new backend findings: serve gate, no-copy manifest, rotating LRU window,
+journal orphans, atomic byte-level eviction and proxy note all hold.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Double garde `if url is None: raise HTTPException(404)` laissée par l'ajout de la gate manifest/HEAD dans `get_clip_preview` (deuxième branche inatteignable). Supprimée, une seule gate conservée. | `test_preview_serve_404_without_warm_copy` et le test de serve warm-tier restent verts. |

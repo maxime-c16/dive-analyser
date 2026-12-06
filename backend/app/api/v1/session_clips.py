@@ -1141,8 +1141,6 @@ def get_clip_preview(
             url = clip_previews.presigned_b2_preview(key)
         if url is None:
             raise HTTPException(404, "Preview not found")
-        if url is None:
-            raise HTTPException(404, "Preview not found")
         # no-cache: every play re-runs this authorization (the signed URL
         # itself expires within minutes).
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-cache"})
