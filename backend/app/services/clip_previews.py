@@ -88,10 +88,13 @@ _preview_reclaim_start_after: Optional[str] = None
 # Rotation cursor for the DB-driven backfill sweep: last examined candidate
 # id; wraps to the head when a page comes back short.
 _backfill_candidate_after: int = 0
-# Warm-tier reclaim cursor: last listed B2 key; wraps on listing completion.
-_preview_reclaim_start_after: Optional[str] = None
-# LRU heap size: oldest previews retained for eviction choice per pass.
-PREVIEW_LRU_KEEP = 256
+# LRU window bounds: rotating fixed-stride shard subsets (hash sharding
+# keeps shards uniform; the 1 GiB budget caps the total corpus regardless).
+_SHARD_COUNT = 256
+PREVIEW_LRU_SHARDS_PER_PASS = 16
+PREVIEW_LRU_PER_SHARD = 64
+PREVIEW_LRU_WINDOW = 512
+_lru_shard_cursor: int = 0
 
 
 def _root() -> Path:
@@ -480,6 +483,7 @@ def next_preview_jobs(
     )
     now = time.time()
     jobs: list[dict[str, Any]] = []
+    manifest = _tier_manifest_load() if b2_tier_enabled() else {}
     wrapped = _scan_offset == 0
     for _ in range(JOB_SCAN_PAGES):
         rows = db.execute(query.offset(_scan_offset)).all()
@@ -493,6 +497,11 @@ def next_preview_jobs(
             if len(jobs) >= limit:
                 break
             if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
+                continue
+            if manifest and preview_b2_key(cid, start_s, end_s) in manifest:
+                # Warm tier already serves this window (LRU-evicted locally):
+                # handing out a render job would pointlessly re-render it.
+                _release(cid)
                 continue
             try:
                 url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
@@ -706,59 +715,59 @@ def _drop_finished_b2_copy(candidate_id: int) -> None:
 def _evict_over_budget_lru(limit: int) -> int:
     """Evict oldest local previews down to the disk budget. Returns files removed.
 
-    Single streaming pass: every preview contributes its size to a running
-    total (no separate disk_bytes walk, no rescan per eviction) while a
-    bounded max-heap retains only the oldest PREVIEW_LRU_KEEP files — O(1)
-    retained state plus the heap, never the full listing. The heap is then
+    Single rotating window per pass (fixed shard stride with wrap, streaming
+    take capped per shard and in total): the window is sorted by mtime and
     drained oldest-first (warm-tier copy ensured first, so a working B2 tier
-    makes eviction lossless) until the budget holds or ``limit`` is hit.
+    makes eviction lossless) until ``limit`` is hit. A single capped
+    disk_bytes walk gates the pass; no rescans inside the eviction loop —
+    evicted bytes are tracked in a running total instead. Shard rotation
+    spreads eviction across the cache; over-eviction is bounded by ``limit``
+    and self-corrects.
     """
-    import heapq
-
+    global _lru_shard_cursor
+    if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) < PREVIEW_DISK_BUDGET_BYTES:
+        return 0
     tier_on = b2_tier_enabled()
     root = _root()
     if root.is_symlink() or not root.is_dir():
         return 0
-    # One streaming walk: running total plus a bounded max-heap of the
-    # oldest files. heapq is a min-heap, so entries are stored negated.
-    total = 0
-    oldest: list[tuple[float, int, int, Path]] = []
-    seq = 0
+    # Rotating window: S consecutive shards per pass (wrap), streaming
+    # readdir-order take capped per shard and in total. No sorting of
+    # listings; only the bounded window is sorted, by mtime.
+    window: list[tuple[float, int, Path]] = []
     try:
-        shards = tuple(
-            p for p in root.iterdir()
-            if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
-        )
+        for i in range(PREVIEW_LRU_SHARDS_PER_PASS):
+            if len(window) >= PREVIEW_LRU_WINDOW:
+                break
+            shard = f"{(_lru_shard_cursor + i) % _SHARD_COUNT:02x}"
+            shard_dir = root / shard
+            try:
+                it = os.scandir(shard_dir)
+            except OSError:
+                continue
+            with it:
+                taken = 0
+                for entry in it:
+                    if taken >= PREVIEW_LRU_PER_SHARD or len(window) >= PREVIEW_LRU_WINDOW:
+                        break
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        name = entry.name
+                        if not _NAME_RE.match(name):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    window.append((st.st_mtime, st.st_size, shard_dir / name))
+                    taken += 1
     except OSError:
         return 0
-    for shard in shards:
-        try:
-            it = os.scandir(shard)
-        except OSError:
-            continue
-        with it:
-            for entry in it:
-                try:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    name = entry.name
-                    if not _NAME_RE.match(name):
-                        continue
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                total += st.st_size
-                seq += 1
-                item = (-st.st_mtime, -seq, st.st_size, shard / name)
-                if len(oldest) < PREVIEW_LRU_KEEP:
-                    heapq.heappush(oldest, item)
-                elif item[:2] > oldest[0][:2]:
-                    heapq.heapreplace(oldest, item)
-    if total < PREVIEW_DISK_BUDGET_BYTES:
-        return 0
+    _lru_shard_cursor = (_lru_shard_cursor + PREVIEW_LRU_SHARDS_PER_PASS) % _SHARD_COUNT
     evicted = 0
-    for _, _, size, path in sorted(oldest, reverse=True):
-        if evicted >= limit or total < PREVIEW_DISK_BUDGET_BYTES:
+    evicted_bytes = 0
+    for _, size, path in sorted(window, key=lambda item: item[0]):
+        if evicted >= limit:
             break
         match = _NAME_RE.match(path.name)
         if tier_on and match is not None:
@@ -770,9 +779,13 @@ def _evict_over_budget_lru(limit: int) -> int:
         try:
             path.unlink()
             evicted += 1
-            total -= size
+            evicted_bytes += size
         except FileNotFoundError:
-            total -= size
+            continue
+    if evicted:
+        logger.info(
+            "clip previews: LRU-evicted %d local preview(s) (%d bytes) over budget",
+            evicted, evicted_bytes)
     if evicted:
         logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
     return evicted

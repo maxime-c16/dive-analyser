@@ -83,8 +83,8 @@ def fake_b2(monkeypatch):
     monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
     monkeypatch.setattr(clip_previews, "_preview_reclaim_start_after", None)
     monkeypatch.setattr(clip_previews, "_backfill_candidate_after", 0)
+    monkeypatch.setattr(clip_previews, "_lru_shard_cursor", 0)
     monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
-    monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
     return client
 
@@ -113,19 +113,47 @@ def _write_preview(cand, size=2048, age_s=0):
 # ---------------------------------------------------------- preview LRU ---
 
 
-def test_preview_lru_evicts_oldest_pending_down_to_budget(clip_env, monkeypatch):
+def test_preview_lru_evicts_oldest_first_up_to_limit(clip_env, monkeypatch, fake_b2):
     db = clip_env["db"]
     video_id = clip_env["video_id"]
     cands = [_pending_candidate(db, video_id, s, s + 10.0) for s in (100.0, 200.0, 300.0)]
     db.commit()
     for i, cand in enumerate(cands):
         _write_preview(cand, size=1024, age_s=(3 - i) * 100)
-    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 2500)
-    removed = clip_previews.cleanup_previews(db)
-    assert removed == 1
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1500)
+    # Bounded per pass, oldest first, no rescan in the loop. The single
+    # capped gate walk runs once up front.
+    assert clip_previews._evict_over_budget_lru(2) == 2
     assert clip_previews.existing_preview(cands[0]) is None
-    assert clip_previews.existing_preview(cands[1]) is not None
+    assert clip_previews.existing_preview(cands[1]) is None
     assert clip_previews.existing_preview(cands[2]) is not None
+    # Warm-tier copies were ensured first, oldest first.
+    assert list(fake_b2.store)[0].endswith(
+        f"{cands[0].id}-{int(100.0 * 1000)}-{int(110.0 * 1000)}-v2.mp4"
+    )
+
+
+def test_preview_lru_rotates_across_shards(clip_env, monkeypatch):
+    """Rotating windows eventually cover every shard: no shard starves."""
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cands = [_pending_candidate(db, video_id, s, s + 10.0) for s in (100.0, 200.0, 300.0)]
+    db.commit()
+    for cand in cands:
+        _write_preview(cand, size=1024)
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 100)
+    monkeypatch.setattr(clip_previews, "PREVIEW_LRU_SHARDS_PER_PASS", 1)
+    monkeypatch.setattr(clip_previews, "_lru_shard_cursor", 0)
+    removed = 0
+    for _ in range(300):
+        n = clip_previews._evict_over_budget_lru(10)
+        assert n <= 10
+        removed += n
+        if removed >= 3:
+            break
+    assert removed == 3
+    for cand in cands:
+        assert clip_previews.existing_preview(cand) is None
 
 
 def test_preview_finished_still_removed_before_lru(clip_env, monkeypatch):
@@ -212,6 +240,31 @@ def test_evicted_preview_stays_advertised_and_servable(clip_env, fake_b2, monkey
     served = alice.get(item["preview_url"], follow_redirects=False)
     assert served.status_code == 302
     assert served.headers["location"].startswith("https://b2.example/")
+
+
+def test_evicted_preview_is_not_re_rendered(clip_env, fake_b2, monkeypatch):
+    """A warm-tier preview suppresses Mac re-render jobs (no churn)."""
+    clip_previews._claims.clear()
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    _write_preview(cand)
+    assert clip_previews.backfill_missing_b2_previews(db) == 1
+    # Simulate LRU eviction without touching the warm copy.
+    preview = clip_previews.preview_path(cand_id, 500.0, 514.0)
+    preview.unlink()
+    assert clip_previews.existing_preview(db.get(SessionClipCandidate, cand_id)) is None
+
+    jobs = clip_previews.next_preview_jobs(db, limit=4)
+    assert jobs == []
+    # ...while a candidate with neither local nor warm copy still gets one.
+    live = _pending_candidate(db, video_id, 700.0, 714.0)
+    db.commit()
+    jobs = clip_previews.next_preview_jobs(db, limit=4)
+    assert [j["candidate_id"] for j in jobs] == [live.id]
 
 
 def test_preview_b2_tier_inactive_without_remote_playback(clip_env, monkeypatch):
@@ -453,6 +506,15 @@ def test_reclaim_advances_past_ineligible_head(clip_env, monkeypatch):
     assert not tail_mp4.exists()
 
 
+def _old_dir(path: Path, age_h: float = 48.0):
+    import os
+    import time
+
+    old = time.time() - age_h * 3600
+    for p in [path, *(p for p in path.rglob("*") if p.is_file())]:
+        os.utime(p, (old, old))
+
+
 def test_reclaim_orphan_clip_folders(clip_env):
     from app.services.session_clip_triage import reclaim_orphan_clip_folders
 
@@ -461,25 +523,31 @@ def test_reclaim_orphan_clip_folders(clip_env):
     root = tmp_path / "session-clips"
     root.mkdir(parents=True, exist_ok=True)
 
+    # Live cut: referenced by a cache row — journal entry dropped, dir kept.
     cand, entry, mp4 = _backed_original(
         db, tmp_path, clip_env["video_id"], age_days=1, uuid="clip-uuid-orphan-ref")
+    live_dir = Path(entry.storage_path).parent
+    triage_service.record_clip_staging(live_dir.name)
+    # Crashed upload: old, unreferenced — deleted, journal cleaned.
     stray = root / "cand-424242-r1-deadbeef"
     stray.mkdir(parents=True, exist_ok=True)
     (stray / "original.mp4").write_bytes(b"stale")
-    import os, time
-
-    old = time.time() - 48 * 3600
-    os.utime(stray / "original.mp4", (old, old))
-    os.utime(stray, (old, old))
-    fresh_stray = root / "cand-777-r1-fresh"
-    fresh_stray.mkdir(parents=True, exist_ok=True)
-    (fresh_stray / "original.mp4").write_bytes(b"uploading")
+    _old_dir(stray)
+    triage_service.record_clip_staging(stray.name)
+    # In-flight upload: fresh folder, no row yet — kept AND kept journaled.
+    fresh = root / "cand-777-r1-fresh"
+    fresh.mkdir(parents=True, exist_ok=True)
+    (fresh / "original.mp4").write_bytes(b"uploading")
+    triage_service.record_clip_staging(fresh.name)
+    # Vanished folder: stale journal entry, nothing on disk — just cleaned.
+    triage_service.record_clip_staging("cand-999-r1-gone")
 
     stats = reclaim_orphan_clip_folders(db)
     assert stats["removed_folders"] == 1
     assert not stray.exists()
     assert mp4.exists()
-    assert fresh_stray.exists()
+    assert fresh.exists()
+    assert triage_service._staging_journal_read() == [fresh.name]
 
 
 # ------------------------------------------------------- TTL contract ---
@@ -560,30 +628,51 @@ def test_backfill_rotates_past_scan_cap(clip_env, fake_b2, monkeypatch):
         assert key in fake_b2.store
 
 
-def test_orphan_folders_rotate_past_scan_cap(clip_env, monkeypatch):
-    """A capped orphan-folder scan must still reach later folders."""
-    import os
-    import time
-
-    from app.services.session_clip_triage import reclaim_orphan_clip_folders
-
-    monkeypatch.setattr(triage_service, "ORPHAN_FOLDER_SCAN_CAP", 1)
-    monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
+def test_orphan_folders_bounded_batch_and_rotation(clip_env, monkeypatch):
+    """Each pass handles a bounded journal batch; leftovers rotate to the back."""
+    monkeypatch.setattr(triage_service, "ORPHAN_FOLDER_JOURNAL_BATCH", 2)
     db = clip_env["db"]
     root = Path(clip_env["tmp_path"]) / "session-clips"
     root.mkdir(parents=True, exist_ok=True)
-    strays = []
-    for name in ("cand-100-r1-aa", "cand-200-r1-bb", "cand-300-r1-cc"):
-        folder = root / name
+    names = []
+    for stem in ("cand-100-r1-aa", "cand-200-r1-bb", "cand-300-r1-cc"):
+        folder = root / stem
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "original.mp4").write_bytes(b"stale")
-        old = time.time() - 48 * 3600
-        os.utime(folder / "original.mp4", (old, old))
-        os.utime(folder, (old, old))
-        strays.append(folder)
+        _old_dir(folder)
+        triage_service.record_clip_staging(stem)
+        names.append(stem)
 
-    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
-    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
-    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
-    for folder in strays:
-        assert not folder.exists()
+    from app.services.session_clip_triage import reclaim_orphan_clip_folders
+
+    assert reclaim_orphan_clip_folders(db, limit=1)["removed_folders"] == 1
+    assert reclaim_orphan_clip_folders(db, limit=1)["removed_folders"] == 1
+    assert reclaim_orphan_clip_folders(db, limit=1)["removed_folders"] == 1
+    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 0
+    for stem in names:
+        assert not (root / stem).exists()
+    assert triage_service._staging_journal_read() == []
+
+
+def test_orphan_quarantines_bloated_folder(clip_env, monkeypatch, caplog):
+    """A folder over the walk cap is quarantined, not auto-deleted."""
+    import logging
+
+    monkeypatch.setattr(triage_service, "ORPHAN_FOLDER_RGLOB_CAP", 3)
+    db = clip_env["db"]
+    root = Path(clip_env["tmp_path"]) / "session-clips"
+    root.mkdir(parents=True, exist_ok=True)
+    fat = root / "cand-555-r1-fat"
+    fat.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        (fat / f"part-{i}.bin").write_bytes(b"x")
+    _old_dir(fat)
+    triage_service.record_clip_staging(fat.name)
+
+    from app.services.session_clip_triage import reclaim_orphan_clip_folders
+
+    with caplog.at_level(logging.ERROR):
+        stats = reclaim_orphan_clip_folders(db)
+    assert stats["removed_folders"] == 0
+    assert fat.exists()  # left for the operator
+    assert any("quarantined" in r.message for r in caplog.records)

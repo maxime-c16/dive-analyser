@@ -883,6 +883,10 @@ async def complete_clip_cut(
 
         folder = root / f"cand-{candidate_id}-r{x_cut_revision}-{uuid4().hex[:8]}"
         folder.mkdir(parents=True, exist_ok=True)
+        # Track the in-flight staging folder: a crash from here on leaves a
+        # journal entry that the orphan reclaimer handles. Discarded below on
+        # both success (DB-tracked) and failure (folder removed).
+        triage.record_clip_staging(folder.name)
         mp4_path = folder / "original.mp4"
         poster_path = folder / "poster.jpg"
 
@@ -991,6 +995,8 @@ async def complete_clip_cut(
         _COMPLETE_SLOTS.release()
         if not committed_flag["ok"] and folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
+        if folder is not None:
+            triage.discard_clip_staging(folder.name)
 
 
 # ------------------------------------------------------- Review previews ---

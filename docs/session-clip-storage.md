@@ -41,12 +41,13 @@ least-privilege credential:
 ## Budgets and background work
 
 - `PREVIEW_DISK_BUDGET_BYTES` = 1 GiB (was 3 GiB). `cleanup_previews`
-  removes finished/stale previews, then LRU-evicts down to budget in one
-  streaming pass: every preview contributes its size to a running total
-  while a bounded max-heap (256) retains only the oldest files — O(1)
-  retained state plus the heap, never the full listing, no rescan per
-  eviction. The heap drains oldest-first, uploading each evicted preview
-  to the warm tier first, so a working tier makes eviction lossless.
+  removes finished/stale previews, then LRU-evicts oldest-first from a
+  rotating window: a fixed stride of shards per pass (wrap), streaming
+  take capped per shard and in total (no sorting of listings, no rescan
+  in the loop — a single capped disk_bytes walk gates the pass and
+  over-eviction is bounded by the per-pass limit). Each evicted preview
+  is uploaded to the warm tier first, so a working tier makes eviction
+  lossless for triage speed.
 - `backfill_missing_b2_previews` (DB page of 50 live candidates per pass,
   id cursor with wrap, ≤100 HEADs, ≤20 uploads) uploads local previews
   missing a warm copy; the presence manifest skips already-tiered files
@@ -62,15 +63,15 @@ least-privilege credential:
   rotation with wrap) deletes local originals whose exact bytes have a
   verified PROD B2 replica, only when no candidate on the asset is
   mid-extraction/leased. Eligibility — including the byte-level B2 check —
-  is evaluated atomically inside the DELETE itself; files are unlinked
-  after commit.
-- `reclaim_orphan_clip_folders` (50 deletions/pass, 24 h min age) removes
-  `session-clips/cand-*` dirs with no referencing cache row (crashed
-  uploads): one streaming directory walk retains at most 200 names past
-  the rotation cursor (bounded heap, never the full listing), liveness is
-  checked with one window-scoped OR query, and recursive sizes are computed
-  only for deleted folders. The cursor wraps so every folder is eventually
-  examined.
+  is evaluated atomically inside the DELETE itself (no selection-side
+  uuid/materialization step); files are unlinked after commit.
+- `reclaim_orphan_clip_folders` (deletions capped per pass, 24 h min age)
+  removes crashed-upload staging folders tracked in the local upload
+  journal (written on upload start, discarded on commit or cleanup — so
+  only a process crash leaves an entry): no directory walk at all, one
+  bounded OR liveness query, folders older than the grace deleted,
+  bloated ones quarantined with an operator warning instead of
+  auto-deleted.
 - All four run inside the session reconciler tick (`session_videos`),
   next to the existing orphan-object and preview cleanups. Every step is
   bounded and fail-closed: no B2 credential, no remote playback, or any

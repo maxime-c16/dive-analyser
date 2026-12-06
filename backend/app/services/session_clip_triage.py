@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import base64
 import bisect
+import fcntl
 import json
 import logging
 import math
+import os
 import re
 import unicodedata
 import uuid
@@ -366,18 +368,77 @@ MAX_B2_BACKED_RECLAIM_BATCH = 100
 # Staging folders without any referencing cache row (crashed uploads).
 ORPHAN_FOLDER_MIN_AGE = timedelta(hours=24)
 MAX_ORPHAN_FOLDER_RECLAIM_BATCH = 50
-# Cap on directory entries examined per orphan-folder pass; the scan rotates
-# from the last examined name and wraps, so no folder starves the others.
-ORPHAN_FOLDER_SCAN_CAP = 200
-# Cap on files walked per deleted folder when accounting reclaimed bytes
-# (crash leftovers hold two files by construction; accounting is best
-# effort, deletion never depends on it).
+# Cap on journal entries examined per orphan-folder pass; unprocessed entries
+# rotate to the back so every entry is eventually examined.
+ORPHAN_FOLDER_JOURNAL_BATCH = 100
+# Cap on entries walked per orphan folder: accounting and quarantine share
+# one bounded rglob. Crash leftovers hold two files; anything over the cap
+# is quarantined (logged, journal entry dropped, folder left for the
+# operator) instead of auto-deleted.
 ORPHAN_FOLDER_RGLOB_CAP = 1000
-_orphan_folder_after: str = ""
 # Rotation cursor for the verified-replica reclaim scan: resumes after the
 # last examined row so an ineligible head can never starve later rows; wraps
 # on completion. Same pattern as the session reconciler's inbox cursor.
 _reclaim_scan_after_id = 0
+
+
+def _staging_journal_path() -> Path:
+    from app.config import get_settings
+
+    return Path(get_settings().media_cache_root).resolve() / "session-clips" / ".upload-journal.json"
+
+
+def _staging_journal_read() -> list[str]:
+    """In-flight cut staging folders (crash set). Best effort, never raises."""
+    try:
+        raw = _staging_journal_path().read_text()
+    except OSError:
+        return []
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return [n for n in data if isinstance(n, str) and n.startswith("cand-")][:1000]
+
+
+def _staging_journal_write(names: list[str]) -> None:
+    try:
+        path = _staging_journal_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.parent / ".upload-journal.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(names[-1000:]))
+            os.replace(tmp, path)
+    except OSError as exc:
+        logger.warning("clip triage: staging journal write failed (%s)", type(exc).__name__)
+
+
+def record_clip_staging(folder_name: str) -> None:
+    """Track an in-flight cut staging folder; removed on commit or cleanup.
+
+    Only a process crash between this call and the matching
+    ``discard_clip_staging`` leaves the entry behind — exactly the orphan
+    case the reclaimer handles. Never raises.
+    """
+    try:
+        names = _staging_journal_read()
+        if folder_name not in names:
+            names.append(folder_name)
+        _staging_journal_write(names)
+    except Exception as exc:
+        logger.warning("clip triage: staging journal record failed (%s)", type(exc).__name__)
+
+
+def discard_clip_staging(folder_name: str) -> None:
+    """Forget a staging folder: committed (DB-tracked) or cleaned up. Never raises."""
+    try:
+        names = _staging_journal_read()
+        if folder_name in names:
+            names.remove(folder_name)
+            _staging_journal_write(names)
+    except Exception as exc:
+        logger.warning("clip triage: staging journal discard failed (%s)", type(exc).__name__)
 
 
 def _sql_max2(a, b):
@@ -3902,47 +3963,14 @@ def reclaim_orphan_clip_objects(
     return stats
 
 
-def _backed_clip_uuids(db: Session, uuids: list[str]) -> set[str]:
-    """Clip uuids whose CURRENT revision has a verified PROD B2 replica.
-
-    Plain SELECT (group-by max revision per uuid, then join the verified
-    location): no correlated nesting, so it compiles identically on SQLite
-    and PostgreSQL. Session-cut uuids rotate on every re-trim, so each uuid
-    normally owns exactly one revision; the max() keeps the check honest if
-    a uuid ever gains a second one.
-    """
-    if not uuids:
-        return set()
-    latest = (
-        select(MediaRevision.video_uuid, func.max(MediaRevision.id).label("mid"))
-        .where(MediaRevision.video_uuid.in_(uuids))
-        .group_by(MediaRevision.video_uuid)
-        .subquery()
-    )
-    rows = db.execute(
-        select(latest.c.video_uuid)
-        .join(MediaRevision, MediaRevision.id == latest.c.mid)
-        .join(MediaBlobLocation, MediaBlobLocation.blob_sha256 == MediaRevision.blob_sha256)
-        .where(
-            MediaBlobLocation.verified.is_(True),
-            MediaBlobLocation.environment == "prod",
-            func.lower(MediaBlobLocation.storage_backend) == "b2",
-        )
-    ).all()
-    db.rollback()
-    return {row[0] for row in rows}
-
-
-def _b2_backed_delete_conditions(cutoff, backed_uuids: set[str]):
+def _b2_backed_delete_conditions(cutoff):
     """Full eligibility for evicting a local session-clip original, as SQL.
 
     The local file may go only when NO candidate on the asset is still working
-    (extraction finalized, no active lease) AND a finalized candidate carries
-    a uuid from ``backed_uuids`` (verified PROD B2 replica of its current
-    revision, resolved selection-side) AND the exact bytes of this row have a
-    verified PROD B2 replica (entry checksum — evaluated atomically inside the
-    DELETE, so a concurrent revision change can only match zero rows, never
-    evict an unverified file).
+    (extraction finalized, no active lease) AND the exact bytes of this row
+    have a verified PROD B2 replica (entry checksum — evaluated atomically
+    inside the DELETE, so a concurrent revision change can only match zero
+    rows, never evict an unverified file).
     """
     cand = aliased(SessionClipCandidate)
     entry_bytes_backed = (
@@ -3966,7 +3994,6 @@ def _b2_backed_delete_conditions(cutoff, backed_uuids: set[str]):
             cand.extraction_status.in_(("ready", "published")),
             cand.lease_token.is_(None),
             cand.clip_video_uuid.is_not(None),
-            cand.clip_video_uuid.in_(backed_uuids) if backed_uuids else False,
         )
         .exists()
     )
@@ -4047,35 +4074,11 @@ def reclaim_b2_backed_clip_originals(
     db.rollback()
     _reclaim_scan_after_id = max(c[0] for c in candidates)
 
-    # Resolve, selection-side, which clip uuids on these assets are B2-backed.
-    try:
-        asset_ids = list({
-            row[0]
-            for row in db.execute(
-                select(MediaCacheEntry.photos_asset_id).where(
-                    MediaCacheEntry.id.in_([c[0] for c in candidates])
-                )
-            ).all()
-        })
-        uuids = [
-            row[0]
-            for row in db.execute(
-                select(SessionClipCandidate.clip_video_uuid).where(
-                    SessionClipCandidate.photos_asset_id.in_(asset_ids),
-                    SessionClipCandidate.clip_video_uuid.is_not(None),
-                )
-            ).all()
-        ]
-    except (OperationalError, ProgrammingError):
-        db.rollback()
-        return stats
-    db.rollback()
-    backed_uuids = _backed_clip_uuids(db, uuids)
-    if not backed_uuids:
-        return stats
-
+    # No selection-side B2 lookup: the atomic DELETE below re-checks the
+    # exact bytes against verified PROD B2 replicas itself, so there is no
+    # unbounded uuid/materialization step between selection and deletion.
     removed_paths: list[Path] = []
-    conditions = _b2_backed_delete_conditions(cutoff, backed_uuids)
+    conditions = _b2_backed_delete_conditions(cutoff)
     for entry_id, storage_path, size_bytes in candidates:
         if stats["removed_entries"] >= bounded:
             break
@@ -4127,21 +4130,21 @@ def reclaim_orphan_clip_folders(
     limit: int = MAX_ORPHAN_FOLDER_RECLAIM_BATCH,
     min_age: timedelta = ORPHAN_FOLDER_MIN_AGE,
 ) -> dict[str, int]:
-    """Delete ``session-clips/cand-*`` dirs no cache row references anymore.
+    """Delete crashed-upload staging folders tracked in the upload journal.
 
-    Crashed uploads (folder left behind when the request died before the DB
-    commit) and superseded revisions otherwise accumulate forever: the folder
-    name is not tracked in the database, so only a filesystem sweep finds
-    them. Only folders older than ``min_age`` are touched, so an in-flight
-    chunked upload is never disturbed. Bounded per pass: one streaming
-    directory walk retains at most ORPHAN_FOLDER_SCAN_CAP names (a bounded
-    heap of the smallest names past the cursor — never the full listing),
-    one window-scoped liveness query, deletions capped at ``limit``. The
-    cursor rotates with wrap so every folder is eventually examined. No DB
-    writes.
+    The API records every in-flight cut folder in ``.upload-journal.json``
+    and discards the entry on commit or cleanup — so only a process crash
+    between the two leaves an entry behind. Each pass examines at most
+    ORPHAN_FOLDER_JOURNAL_BATCH journaled names (oldest first, unprocessed
+    entries rotate to the back): no directory walk at all. A name is
+    dropped when its folder is gone (nothing to do) or referenced by a
+    cache row (committed after all); folders older than ``min_age`` with no
+    row are removed (deletions capped at ``limit`` per pass). A folder
+    hitting the ORPHAN_FOLDER_RGLOB_CAP walk cap is quarantined, not
+    deleted — a crash leftover cannot be that large — and an error is
+    logged for the operator. No DB writes.
     Returns ``{removed_folders, removed_bytes}``.
     """
-    global _orphan_folder_after
     import shutil as _shutil
 
     from app.config import get_settings
@@ -4154,48 +4157,20 @@ def reclaim_orphan_clip_folders(
         return stats
     if root.is_symlink() or not root.is_dir():
         return stats
-    # Cursor-based directory scan with bounded memory: one streaming walk
-    # retains at most SCAN_CAP smallest names past the cursor (never the full
-    # listing); rotation wraps so every folder is eventually examined.
-    import os as _os
-
-    window: list[str] = []
-    after = _orphan_folder_after or None
-    try:
-        with _os.scandir(root) as it:
-            for entry in it:
-                try:
-                    name = entry.name
-                except OSError:
-                    continue
-                if not name.startswith("cand-"):
-                    continue
-                if after is not None and name <= after:
-                    continue
-                if len(window) < ORPHAN_FOLDER_SCAN_CAP:
-                    bisect.insort(window, name)
-                elif name < window[-1]:
-                    bisect.insort(window, name)
-                    window.pop()
-    except OSError:
+    journal = _staging_journal_read()
+    if not journal:
         return stats
-    _orphan_folder_after = window[-1] if window else ""
-    db.rollback()
-    if not window:
-        # Nothing past the cursor: wrap so the next pass restarts from head.
-        return stats
-    # Liveness is checked only for this window: one query with a bounded OR
-    # of path prefixes instead of fetching every matching row. Names come
-    # from the filesystem, so LIKE wildcards are escaped (an over-broad
-    # match can only skip a deletion, never cause one).
+    batch, rest = journal[:ORPHAN_FOLDER_JOURNAL_BATCH], journal[ORPHAN_FOLDER_JOURNAL_BATCH:]
+    # Liveness is checked only for this batch: one query with a bounded OR
+    # of path prefixes. Names come from our own journal, but LIKE wildcards
+    # are still escaped (an over-broad match can only skip a deletion,
+    # never cause one).
     def _like_prefix(name: str):
         safe = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return MediaCacheEntry.storage_path.like(f"%/session-clips/{safe}/%", escape="\\")
 
     try:
-        like_clauses = [
-            _like_prefix(name) for name in window if name.startswith("cand-")
-        ]
+        like_clauses = [_like_prefix(name) for name in batch if name.startswith("cand-")]
         referenced: set[str] = set()
         if like_clauses:
             or_clause = like_clauses[0]
@@ -4213,36 +4188,50 @@ def reclaim_orphan_clip_folders(
         return stats
     db.rollback()
     now = datetime.now(timezone.utc).timestamp()
-    for name in window:
+    keep: list[str] = []
+    for name in batch:
         if stats["removed_folders"] >= bounded:
-            break
+            keep.append(name)
+            continue
         folder = root / name
         try:
-            if (
-                folder.is_symlink()
-                or not folder.is_dir()
-                or not name.startswith("cand-")
-                or name in referenced
-                or now - folder.stat().st_mtime < min_age.total_seconds()
-            ):
+            if not name.startswith("cand-") or folder.is_symlink() or not folder.exists():
+                continue  # stale journal entry: nothing on disk
+            if name in referenced:
+                continue  # committed after all: DB-tracked, drop the entry
+            if not folder.is_dir():
                 continue
-            # Crash leftovers hold two files by construction; cap the walk
-            # so a bloated folder cannot stall the pass (accounting stays
-            # best-effort, deletion does not depend on it).
+            if now - folder.stat().st_mtime < min_age.total_seconds():
+                keep.append(name)  # possibly still in flight: retry next pass
+                continue
+            # One bounded walk counts bytes and detects bloat. A crash
+            # leftover holds two files; anything over the cap is
+            # quarantined (logged, journal entry dropped, folder left for
+            # the operator) instead of auto-deleted.
             total = 0
-            for i, p in enumerate(folder.rglob("*")):
-                if i >= ORPHAN_FOLDER_RGLOB_CAP:
+            bloated = False
+            for _i, p in enumerate(folder.rglob("*")):
+                if _i >= ORPHAN_FOLDER_RGLOB_CAP:
+                    bloated = True
                     break
                 try:
                     if p.is_file():
                         total += p.stat().st_size
                 except OSError:
                     continue
+            if bloated:
+                logger.error(
+                    "clip triage: quarantined oversized orphan folder %s; manual review required",
+                    name,
+                )
+                continue
             _shutil.rmtree(folder, ignore_errors=True)
             stats["removed_folders"] += 1
             stats["removed_bytes"] += total
         except OSError:
+            keep.append(name)
             continue
+    _staging_journal_write(keep + rest)
     if stats["removed_folders"]:
         logger.info(
             "clip triage: reclaimed %d orphan clip folder(s) (%d bytes)",
