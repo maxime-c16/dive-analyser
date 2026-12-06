@@ -571,3 +571,93 @@ Source [review OpenCode](https://github.com/maxime-c16/dive-analyser/actions/run
 [Deuxième review](https://github.com/maxime-c16/dive-analyser/actions/runs/47296263407), head `cb3353d04b40bae3a1b908d7e1ae2314be53729c`. Confirmé. Sans vue globale, les correspondances locales étaient extrapolées jusqu'au milieu d'un intervalle non reconnu. La recherche borne désormais le début et la fin à des images qui correspondent à la vue. Le scénario à deux sondes visibles de `test_camera_match.py` vérifie que le début et la fin de la vidéo restent sans calibration.
 
 [Troisième review](https://github.com/maxime-c16/dive-analyser/actions/runs/47297164988), head `72a56dd1cbe630a2b5da3c4e23cdedfb889cecaa`. Confirmé. La vue globale oriente la recherche sans calibrer la première image. Les sondes d'ouverture amorcent une vue après confirmation locale et la recherche du bord laisse l'installation hors scan. Le test d'ouverture sur une heure vérifie la transition avant la première sonde du balayage.
+
+## Tiered session-clip storage · PR #256
+
+Source — automated review ([run 47649607968](https://github.com/maxime-c16/dive-analyser/actions/runs/47649607968)), head `47c02616`. Both findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Les deux reclaimers pouvaient affamer les éléments éligibles : la passe originaux sélectionnait toujours les 100 plus anciens avant la vérification B2, et le reclaim previews ne listait que les 1000 premières clés sans continuation. Les scans portent désormais un curseur avec wrap (id pour les originaux, StartAfter S3 pour les clés B2). | `test_reclaim_advances_past_ineligible_head` (head inéligible puis éligible, deux passes à `limit=1`) et `test_preview_b2_reclaim_rotates_past_scan_cap` (page d'une clé). |
+| Confirmé | La clé `B2_UPLOAD_*` de prod est prefix-locked à `blobs/sha256/` (`docs/features/SHARED_SESSIONS.md`) et ne peut pas écrire `session-previews/`. Le tier utilise un credential dédié `PREVIEW_B2_*` (bucket explicite, Compose, `previews-b2.env` sourcé par `ship.sh`) et presigne avec cette même clé. | `test_preview_b2_tier_inactive_without_credential` : sans les settings, le tier reste inactif et les previews locales restent annoncées. |
+
+Second tour — automated review ([run 47655099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47655099974)), head `3c07ccc9`. All four findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé (High) | Le DELETE vérifiait le réplica B2 hors transaction, avant la passe. Le gate est désormais atomique : le DELETE exige un `MediaBlobLocation` vérifié PROD pour le checksum exact de la ligne (corrélé un niveau, sans agrégat — compatible SQLite), plus l'état candidat finalisé et l'absence d'in-flight. | `test_reclaim_keeps_entry_whose_bytes_lack_verified_replica` : un uuid dont seule une *autre* révision est vérifiée garde son fichier local. |
+| Confirmé | `backfill_missing_b2_previews` collectait tous les non-tierés et requêtait tous leurs candidats. Le scan est borné (`PREVIEW_B2_BACKFILL_SCAN` = 200) et rotatif (curseur, wrap). | `test_backfill_rotates_past_scan_cap` (3 fichiers, fenêtre de 2 : 2 + 1 + 0). |
+| Confirmé | `reclaim_orphan_clip_folders` parcourait tout le dossier. Fenêtre bornée (`ORPHAN_FOLDER_SCAN_CAP` = 200) avec curseur et wrap ; la déduplication par `rglob` ne court que sur les dossiers supprimés (≤ 50). | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1 sur 3 passes). |
+| Confirmé | Changement Compose sans note d'exploitation : `docs/session-clip-storage.md` documente que `ship.sh server` recrée le backend (prise en compte des vars, pas de reload nginx — aucun volume/route touché) et l'étape opérateur unique (clé + `previews-b2.env`). | Fast gate verte (contrôle release-notes). |
+
+## Tiered session-clip storage, round 3 · PR #256
+
+Source — automated review ([run 47656099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47656099974)), head `b816550a`. All three findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé (High) | Le DELETE vérifiait le réplica B2 hors transaction. Le gate est désormais atomique et porte sur les octets exacts de la ligne : un `EXISTS` corrélé (un niveau, sans agrégat — la forme `max()` imbriquée étant rejetée par SQLite) exige un `MediaBlobLocation` vérifié PROD pour le checksum de la ligne, plus candidat finalisé et absence d'in-flight. | `test_reclaim_keeps_entry_whose_bytes_lack_verified_replica` : un uuid dont seule une *autre* révision est vérifiée garde son fichier local. |
+| Confirmé | Le backfill collectait tous les non-tierés et requêtait tous leurs candidats. Scan borné (200 fichiers examinés, ordre shards, curseur avec wrap), une seule requête pour la fenêtre, 100 HEAD et 20 uploads max par passe. | `test_backfill_rotates_past_scan_cap` (2 + 1 + 0 sur 3 passes à fenêtre 2). |
+| Confirmé | Le LRU re-scannait tout le cache à chaque éviction ; le reclaim orphelins listait/triait tout le dossier et récupérait tous les chemins. LRU en un seul scan trié par mtime ; dossiers orphelins en fenêtre bornée (200 noms, curseur avec wrap, une requête OR fenêtrée, `rglob` seulement sur les dossiers supprimés). | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_orphan_clip_folders` existant. |
+
+## Tiered session-clip storage, round 4 · PR #256
+
+Source — automated review ([run 47657099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47657099974)), head `1ef14d6c`. All four findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Le backfill collectait tous les non-tierés (hors manifest) puis triait avant de borner. Il est désormais drivé par la DB : une page id-ordonnée de 50 candidats vivants par passe (curseur avec wrap), aucun parcours de dossier — lignes examinées/retenues, requête unique, checks fichiers et HEADs tous bornés. | `test_backfill_rotates_past_scan_cap` (2 + 1 + 0 sur 3 passes à page 2). |
+| Confirmé | Le LRU collectait et triait tout le cache à chaque éviction. Fenêtre rotative shard-ordonnée (200 fichiers max examinés, curseur avec wrap), triée par mtime, éviction des plus vieux d'abord jusqu'au budget ou à la limite — approximation CLOCK bornée en mémoire, sans tri global ni rescan. | `test_preview_lru_evicts_oldest_pending_down_to_budget` et `test_evicted_preview_stays_advertised_and_servable` inchangés et verts. |
+| Confirmé | Le reclaim orphelins triait et retenait tous les noms avant de trancher. Un seul walk streaming ne retient qu'un heap borné (200) des plus petits noms passés le curseur — jamais le listing complet ; vivacité par un OR fenêtré, `rglob` seulement sur les dossiers supprimés, curseur avec wrap. | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_reclaim_orphan_clip_folders` verts. |
+| Confirmé | La note disait aucun reload/recreate proxy. `docs/REPO_WORKFLOW.md` exige l'action proxy pour tout changement de `docker-compose.yml` : la doc impose désormais `docker-compose up -d --force-recreate nginx` après `ship.sh server` (+ l'étape unique `previews-b2.env`). | Fast gate verte (contrôle release-notes). |
+
+## Tiered session-clip storage, round 5 · PR #256
+
+Source — automated review ([run 47657099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47657099974), head `dc69cb44`). Both findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Le LRU triait tous les aperçus d'un shard et re-scannait le cache à chaque éviction. Un seul passage streaming : total suivi en continu (plus de `disk_bytes()` ni par éviction ni en gate séparé) et max-heap borné (256) des plus vieux — O(1) d'état retenu plus le heap, jamais le listing complet, pas de rescan. Vidange oldest-first avec tier B2 préalable. | `test_preview_lru_evicts_oldest_pending_down_to_budget` et `test_evicted_preview_stays_advertised_and_servable` inchangés et verts : 3 fichiers → 1 évincé, URL maintenue via le tier. |
+| Confirmé | Le reclaim orphelins triait/retient tous les noms et `rglob` sans borne. Walk streaming avec heap borné (200 plus petits noms passés le curseur, wrap), une requête OR fenêtrée pour la vivacité, `rglob` plafonné à 1000 entrées par dossier supprimé. | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_reclaim_orphan_clip_folders` verts. |
+
+## Tiered session-clip storage, round 6 · PR #256
+
+Source — automated review ([run 47659843876](https://github.com/maxime-c16/dive-analyser/actions/runs/47659843876)), head `53af3ecc`. Three findings confirmed and fixed; one was already fixed.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Le LRU re-scannait tout le cache à chaque passe (l'itération ne retenait qu'un heap borné). Fenêtre rotative : stride fixe de shards avec wrap, take streaming borné par shard et au total, tri de la seule fenêtre par mtime, éviction oldest-first jusqu'à `limit`, sans relecture pendant l'éviction (une seule passe `disk_bytes` plafonnée en gate). Le gate reste nécessaire : seul un total global dit si on est au-dessus du budget. | `test_preview_lru_evicts_oldest_first_up_to_limit` (ordre oldest-first, borne `limit`) et `test_preview_lru_rotates_across_shards` (convergence multi-passes, ≤ `limit` par passe). |
+| Confirmé (partiel — le `disk_bytes` par éviction n'existait pas dans le head reviewé) | Pas de rescan par éviction dans le code reviewé (total suivi en continu) ; le gate unique demeure, borné et à O(1) d'état. Réponse avec mesure dans la PR. |
+| Confirmé | Le reclaim orphelins parcourait tout le dossier. Remplacé par un journal d'upload (`session-clips/.upload-journal.json`, écrit à l'arrivée, jeté au commit/nettoyage) : aucun parcours de répertoire, une seule requête OR fenêtrée, suppression plafonnée, dossiers gonflés mis en quarantaine avec avertissement opérateur au lieu d'être auto-supprimés. Vérifié zéro orphelin en prod avant bascule. | `test_reclaim_orphan_clip_folders` (crash/livé/frais/disparu), `test_orphan_folders_bounded_batch_and_rotation`, `test_orphan_quarantines_bloated_folder`. |
+| Confirmé | Le `.all()` des uuids candidats n'était pas borné. Supprimé : le DELETE atomique vérifie déjà les octets exacts contre B2, plus besoin de résolution côté sélection. | `test_reclaim_keeps_entry_whose_bytes_lack_verified_replica` inchangé et vert ; suites voisines vertes. |
+| Déjà corrigé | La note proxy citée datait d'avant le round 5 : le head reviewé contient déjà `docker-compose up -d --force-recreate nginx` après `ship.sh server` (docs/session-clip-storage.md, section Deploy). Aucun changement. |
+
+## Tiered session-clip storage, round 6 · PR #256
+
+Source — automated review ([run 47662698229](https://github.com/maxime-c16/dive-analyser/actions/runs/47662698229)), head `dc8963a9`. Three confirmed and fixed; one partially confirmed with a measured defense.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | `get_clip_preview` présignait sans vérifier la présence : 302 vers une clé B2 possiblement absente au lieu du 404 documenté. La route exige désormais le manifeste (ou un HEAD concluant, avec réparation du manifeste) avant de signer, sinon 404 et repli session existant. | `test_preview_serve_404_without_warm_copy` (tier actif, aucun local ni distant → 404, jamais de 302). |
+| Confirmé | `_tier_manifest_load` copiait tout le mapping à chaque lookup (`preview_fields` l'appelle par ligne). Retourne désormais l'objet caché partagé (discipline copy-on-write : seul `_tier_manifest_store` remplace l'objet), écritures évitées quand la clé est déjà présente. | Aucune copie sur le chemin de lecture ; `test_evicted_preview_stays_advertised_and_servable` inchangé et vert. |
+| Partiellement confirmé | Le LRU parcourait tout le cache à chaque passe (vrai) ; en revanche aucun `disk_bytes` par éviction n'existait dans le head reviewé (total suivi en continu). Fenêtre rotative par shard avec plafond par shard et au total, tri de la seule fenêtre, éviction oldest-first bornée par `limit`, sans relecture. Reste un unique walk de gate plafonné avec sortie anticipée (~50 ms mesurés pour 876 previews sur deb-serv, O(1) mémoire) : c'est le seul oracle exact du dépassement de budget, les alternatives (total sidecar inter-processus) coûtent plus cher qu'elles n'économisent à cette cadence (1 passe / 10 min). | `test_preview_lru_evicts_oldest_first_up_to_limit`, `test_preview_lru_rotates_across_shards` (convergence bornée) verts. |
+| Confirmé | Double `logger.info` identique dans `_evict_over_budget_lru`. Supprimé, un seul log avec octets évincés. | Relecture. |
+
+## Tiered session-clip storage, round 7 · PR #256
+
+Source — automated review ([run 47662698232](https://github.com/maxime-c16/dive-analyser/actions/runs/47662698232)), head `572a4795`. Verdict COMMENT, one Low finding, confirmed and fixed.
+No new backend findings: serve gate, no-copy manifest, rotating LRU window,
+journal orphans, atomic byte-level eviction and proxy note all hold.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Double garde `if url is None: raise HTTPException(404)` laissée par l'ajout de la gate manifest/HEAD dans `get_clip_preview` (deuxième branche inatteignable). Supprimée, une seule gate conservée. | `test_preview_serve_404_without_warm_copy` et le test de serve warm-tier restent verts. |
+
+## Tiered session-clip storage, round 7 · PR #256
+
+Source — automated review ([run 47662698232](https://github.com/maxime-c16/dive-analyser/actions/runs/47662698232)), head `84dee338`. Verdict COMMENT (aucun bloquant) : un seul Low confirmé et fixé — garde 404 dupliquée dans `get_clip_preview` (résidu de l'ajout de la gate manifest/HEAD), une seule gate conservée.
+Preuve : `test_preview_serve_404_without_warm_copy` et le test de serve warm-tier verts.
+
+## Approbation finale · PR #256
+
+Source — automated review ([run 47664130059](https://github.com/maxime-c16/dive-analyser/actions/runs/47664130059)), head `84dee338`. Verdict APPROVE : relecture du diff complet et des appelants directs (gate serve, manifeste, bornes LRU/backfill/reclaim, DELETE atomique, journal orphelins, scope du credential preview, note de déploiement, secrets, tests dont le cas 404 sans copie warm) ; tous les invariants High/Medium précédents tiennent, sans nouvelle violation auth, bounded-work, domaine, déploiement ou secret.

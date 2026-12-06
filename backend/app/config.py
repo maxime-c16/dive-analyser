@@ -184,6 +184,16 @@ class Settings(BaseSettings):
     b2_upload_region: str = os.getenv("B2_UPLOAD_REGION", "")
     b2_upload_endpoint_url: str = os.getenv("B2_UPLOAD_ENDPOINT_URL", "")
     b2_upload_environment: str = os.getenv("B2_UPLOAD_ENVIRONMENT", "dev")
+    # Warm tier for triage review previews (session-previews/ prefix). This
+    # MUST be a separate least-privilege key: the backbone upload key is
+    # prefix-locked to blobs/sha256/ (see docs/features/SHARED_SESSIONS.md)
+    # and cannot write anywhere else. Empty = tier inactive (local-only
+    # previews, exactly as before). Runtime env only, never in Git.
+    preview_b2_key_id: str = os.getenv("PREVIEW_B2_KEY_ID", "")
+    preview_b2_key_secret: str = os.getenv("PREVIEW_B2_KEY_SECRET", "")
+    preview_b2_region: str = os.getenv("PREVIEW_B2_REGION", "")
+    preview_b2_endpoint_url: str = os.getenv("PREVIEW_B2_ENDPOINT_URL", "")
+    preview_b2_bucket: str = os.getenv("PREVIEW_B2_BUCKET", "")
     b2_playback_region: str = os.getenv("B2_PLAYBACK_REGION", "")
     b2_playback_endpoint_url: str = os.getenv("B2_PLAYBACK_ENDPOINT_URL", "")
     b2_playback_key_id: str = os.getenv("B2_PLAYBACK_KEY_ID", "")
