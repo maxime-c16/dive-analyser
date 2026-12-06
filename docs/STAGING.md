@@ -15,7 +15,7 @@ own network, own volume, own ports, own DB credentials.
 
 | Service | Port (host) | Note |
 |---|---|---|
-| `nginx` | **6445 (LAN, HTTPS)**, 6095 (HTTP, redirects) | staging front door, config in `nginx/staging.conf` |
+| `nginx` | **6445 (HTTPS)**, 6095 (HTTP, redirects) — bound LAN for merged refs, loopback-only for unmerged refs | staging front door, config in `nginx/staging.conf` |
 | `frontend` | 127.0.0.1:6004 | static bundle from `frontend/Dockerfile.deploy` |
 | `backend` | 127.0.0.1:6003 | 2 uvicorn workers, source bind-mounted from the staged tree |
 | `postgres` | 127.0.0.1:5434 | fresh volume, reseeded on every `up` |
@@ -54,9 +54,34 @@ below).
 The database is a full `pg_dump` from the production container streamed into
 the staging one (121 MB, seconds). Full data means you can log into the
 staging UI with a real account and see real dives. It stays on the same box
-under the same credentials — nothing leaves the host. The staging cookie name
-(`da_staging`) prevents staging sessions from clobbering production sessions
-in the same browser (cookies ignore ports); Secure cookies are enforced.
+under the same credentials — nothing leaves the host. Secure cookies are
+enforced (HTTPS door).
+
+**Cookies across same-host origins.** Cookies ignore ports but not
+hostnames, and the isolation runs in *both* directions:
+
+- The staging cookie name (`da_staging`) differs from production's, so a
+  staging login never clobbers a production session in the same browser.
+- The reverse direction matters more: a browser visiting
+  `https://192.168.1.57:6445` still **sends** the production `da_session`
+  cookie (scoped to host `192.168.1.57`) to the staging backend, where
+  unmerged code could read it from the `Cookie` header. For **unmerged
+  refs** the door is therefore bound to loopback only
+  (`STAGING_DOOR_BIND=127.0.0.1:`) — the only way in is a tunnel, and
+  browsing via `https://localhost:6445` sends only `localhost`-scoped
+  cookies, never the production ones:
+
+  ```bash
+  ssh -L 6445:127.0.0.1:6445 diveanalyzer-server   # then open https://localhost:6445
+  ```
+
+  The staging certificate names `192.168.1.57`, so the browser shows a
+  hostname-mismatch warning once per browser — same class of warning as the
+  prod LAN door. Byte-range HLS playback through the tunnel may be blocked
+  by the B2 bucket CORS rule (it lists the LAN origins, not `localhost`);
+  add the tunnel origin to the bucket rule if you need playback while
+  testing an unmerged ref. Merged refs (and the nightly gate) keep the LAN
+  door.
 
 ## Unmerged refs are untrusted code
 

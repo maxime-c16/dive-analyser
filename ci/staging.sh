@@ -179,7 +179,7 @@ STAGE_BACKEND="dive-staging-backend-1"
 STAGE_FRONT="dive-staging-frontend-1"
 STAGE_NGINX="dive-staging-nginx-1"
 compose() { ( cd "$STAGE_ROOT" && $COMPOSE -p dive-staging -f docker-compose.staging.yml "$@" ); }
-staging_containers() { docker ps -aq --filter "name=dive-staging-" 2>/dev/null | wc -l | tr -d " "; }
+staging_containers() { docker ps -q --filter "name=dive-staging-" 2>/dev/null | wc -l | tr -d " "; }
 memory_guard() {
     local want_force="${1:-0}" avail
     avail="$(awk "/MemAvailable/{print \$2}" /proc/meminfo 2>/dev/null || echo 999999999)"
@@ -216,7 +216,7 @@ case "$sub" in
         exit 0
         ;;
     up)
-        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"; locked="$7"
+        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"; door="$7"; locked="$8"
         LOCK="$STATE/deploy.lock"; SLOCK="$STATE/staging.lock"
         if [ "$locked" = 1 ]; then
             # The client acquired both locks before streaming (acquire):
@@ -321,8 +321,20 @@ case "$sub" in
             set +a
             set +e   # operator-written env files must not change shell behaviour
         fi
+        # The door binding: merged refs expose the door on the LAN; unmerged
+        # refs keep it loopback-only so the only access is an ssh tunnel and
+        # the browser never sends production cookies (scoped to
+        # 192.168.1.57) to the PR-controlled backend. The health probes and
+        # the nightly smoke run on the server loopback either way.
+        if [ "$door" = lan ]; then
+            STAGING_DOOR_BIND=""
+            door_hint="https://$LAN_IP:6445"
+        else
+            STAGING_DOOR_BIND="127.0.0.1:"
+            door_hint="loopback-only (unmerged code): ssh -L 6445:127.0.0.1:6445 <your deb-serv ssh alias>, then https://localhost:6445"
+        fi
+        export STAGING_DOOR_BIND
         compose up -d --remove-orphans || { echo "✗ staging stack failed to start"; exit 3; }
-
         echo "==> staging: verify"
         sleep 3
         ok=1
@@ -337,8 +349,9 @@ case "$sub" in
             printf "%s staging up %s data=%s creds=%s FAILED by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "$creds" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
             exit 1
         fi
-        printf "%s staging up %s data=%s creds=%s ok by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "$creds" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
-        echo "✓ staging is up at https://$LAN_IP:6445 (backend sha $short, db: $data_mode, b2 creds: $creds)"
+        printf "%s staging up %s data=%s creds=%s door=%s ok by %s\n" "$(date -u +%FT%TZ)" "$short" "$data_mode" "$creds" "$door" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
+        echo "✓ staging is up — access: $door_hint"
+        echo "  backend sha $short, db: $data_mode, b2 creds: $creds"
         echo "  stop it: ci/staging.sh down   (logs: ci/staging.sh logs backend)"
         if [ "$down_after" = 1 ]; then
             compose down -v --remove-orphans >/dev/null 2>&1
@@ -348,6 +361,8 @@ case "$sub" in
         ;;
     down)
         purge="$1"
+        # Running containers only: a stopped stack consumes no RAM and should
+        # not silence the memory guard.
         [ "$(staging_containers)" -gt 0 ] || echo "  staging is not running"
         if [ "$purge" = 1 ]; then
             compose down -v --remove-orphans >/dev/null 2>&1
@@ -412,6 +427,11 @@ case "$cmd" in
     up)
         resolve_ref
         gate_unmerged
+        # Door binding: merged refs open the LAN door; unmerged refs (trusted
+        # or not) keep it loopback-only so the browser never sends
+        # production cookies to the PR-controlled backend (cookies ignore
+        # ports but not hostnames).
+        if [ "$IS_MERGED" = 1 ]; then DOOR_MODE=lan; else DOOR_MODE=loopback; fi
         if [ "$IS_MERGED" = 1 ] || [ "$TRUST_CODE" = 1 ]; then CREDS_MODE=1; else CREDS_MODE=0; fi
         ci_step "staging: stream $SHORT to $SERVER_HOSTNAME"
         # Only deploy-relevant trees need to cross; the whole tracked tree is
@@ -436,7 +456,7 @@ case "$cmd" in
         COPYFILE_DISABLE=1 tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf ci/lib.sh \
             | pipe_to_server 'set -e; mkdir -p "$HOME/dive-staging/nginx" "$HOME/dive-staging/ci" && tar -x -C "$HOME/dive-staging"' \
             || ci_die "could not stream the trusted staging configuration"
-        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE" 1
+        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE" "$DOOR_MODE" 1
         ;;
     down)
         run_on_server "$staging_server_script" down "$([ "$PURGE" = 1 ] && echo 1 || echo 0)"

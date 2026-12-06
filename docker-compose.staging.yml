@@ -216,12 +216,19 @@ services:
   # and this compose file always come from the checkout that INVOKED
   # ci/staging.sh, never from the staged ref: unmerged PR code must not
   # control the front door or its secret mounts.
+  #
+  # STAGING_DOOR_BIND prefixes the host binding: empty (merged refs) binds
+  # the door on all interfaces; "127.0.0.1:" (unmerged refs) keeps the door
+  # loopback-only so the only way in is an ssh tunnel — browsing via
+  # https://localhost:6445 then sends only localhost-scoped cookies, never
+  # the production da_session cookie for 192.168.1.57 (cookies ignore
+  # ports, but they do not cross hostnames).
   nginx:
     image: nginx:1.29.4-alpine
     restart: unless-stopped
     ports:
-      - "6095:80"
-      - "6445:443"
+      - "${STAGING_DOOR_BIND:-}6095:80"
+      - "${STAGING_DOOR_BIND:-}6445:443"
     volumes:
       - ./nginx/staging.conf:/etc/nginx/conf.d/default.conf:ro
       - ${HOME}/dive-analyser/nginx/ssl:/etc/nginx/ssl:ro
