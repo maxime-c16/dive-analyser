@@ -21,7 +21,7 @@ from statistics import median
 from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import Float, String, and_, case, cast, exists, func, literal, or_, select, union_all
+from sqlalchemy import Float, String, and_, case, cast, delete, exists, func, literal, or_, select, union_all
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
 
@@ -354,6 +354,18 @@ ORPHAN_B2_GRACE_PERIOD = timedelta(hours=24)
 ORPHAN_DELETE_CLAIM_TTL = timedelta(minutes=10)
 ORPHAN_B2_RETRY_BACKOFF = timedelta(minutes=30)
 MAX_ORPHAN_RECLAIM_BATCH = 20
+# Local session-clip originals are a cache, not the durable copy: every cut
+# is roundtrip-verified into B2 before publication, and published dives play
+# from the revision-addressed B2 original. Keep a week of local playback,
+# then let the verified-replica reclaimer below take the rest.
+CLIP_ORIGINAL_LOCAL_TTL = timedelta(days=7)
+# Verified-replica eviction: local originals older than this with a verified
+# PROD B2 replica are deleted (playback falls back to B2, same bytes).
+B2_BACKED_RECLAIM_GRACE = timedelta(days=3)
+MAX_B2_BACKED_RECLAIM_BATCH = 100
+# Staging folders without any referencing cache row (crashed uploads).
+ORPHAN_FOLDER_MIN_AGE = timedelta(hours=24)
+MAX_ORPHAN_FOLDER_RECLAIM_BATCH = 50
 
 
 def _sql_max2(a, b):
@@ -3878,6 +3890,275 @@ def reclaim_orphan_clip_objects(
     return stats
 
 
+def _backed_clip_uuids(db: Session, uuids: list[str]) -> set[str]:
+    """Clip uuids whose CURRENT revision has a verified PROD B2 replica.
+
+    Plain SELECT (group-by max revision per uuid, then join the verified
+    location): no correlated nesting, so it compiles identically on SQLite
+    and PostgreSQL. Session-cut uuids rotate on every re-trim, so each uuid
+    normally owns exactly one revision; the max() keeps the check honest if
+    a uuid ever gains a second one.
+    """
+    if not uuids:
+        return set()
+    latest = (
+        select(MediaRevision.video_uuid, func.max(MediaRevision.id).label("mid"))
+        .where(MediaRevision.video_uuid.in_(uuids))
+        .group_by(MediaRevision.video_uuid)
+        .subquery()
+    )
+    rows = db.execute(
+        select(latest.c.video_uuid)
+        .join(MediaRevision, MediaRevision.id == latest.c.mid)
+        .join(MediaBlobLocation, MediaBlobLocation.blob_sha256 == MediaRevision.blob_sha256)
+        .where(
+            MediaBlobLocation.verified.is_(True),
+            MediaBlobLocation.environment == "prod",
+            func.lower(MediaBlobLocation.storage_backend) == "b2",
+        )
+    ).all()
+    db.rollback()
+    return {row[0] for row in rows}
+
+
+def _b2_backed_delete_conditions(cutoff, backed_uuids: set[str]):
+    """Full eligibility for evicting a local session-clip original, as SQL.
+
+    The local file may go only when NO candidate on the asset is still working
+    (extraction finalized, no active lease) AND a finalized candidate carries
+    a uuid from ``backed_uuids`` (verified PROD B2 replica of its current
+    revision, resolved selection-side). Evaluated atomically inside the
+    DELETE, so a concurrent re-trim/lease can only make the DELETE match zero
+    rows — never evict an in-flight cut.
+    """
+    cand = aliased(SessionClipCandidate)
+    finalized = (
+        select(cand.id)
+        .where(
+            cand.photos_asset_id == MediaCacheEntry.photos_asset_id,
+            cand.extraction_status.in_(("ready", "published")),
+            cand.lease_token.is_(None),
+            cand.clip_video_uuid.is_not(None),
+            cand.clip_video_uuid.in_(backed_uuids) if backed_uuids else False,
+        )
+        .exists()
+    )
+    in_flight = (
+        select(cand.id)
+        .where(
+            cand.photos_asset_id == MediaCacheEntry.photos_asset_id,
+            or_(
+                ~cand.extraction_status.in_(("ready", "published")),
+                cand.lease_token.is_not(None),
+            ),
+        )
+        .exists()
+    )
+    return [
+        MediaCacheEntry.rendition == "original",
+        MediaCacheEntry.status == "ready",
+        MediaCacheEntry.pinned.is_(False),
+        MediaCacheEntry.storage_path.like("%/session-clips/%"),
+        MediaCacheEntry.created_at < cutoff,
+        finalized,
+        ~in_flight,
+    ]
+
+
+def reclaim_b2_backed_clip_originals(
+    db: Session,
+    *,
+    grace_days: int = 3,
+    limit: int = MAX_B2_BACKED_RECLAIM_BATCH,
+) -> dict[str, int]:
+    """Evict local session-clip originals whose bytes are durable in B2.
+
+    Every cut is roundtrip-verified into B2 before publication, and published
+    dives play from the revision-addressed B2 original — the local
+    ``session-clips/*/original.mp4`` is a playback cache, not a sole copy.
+    Deletes are atomic per row (candidate state and the verified B2 replica
+    re-checked inside the DELETE itself) and files are unlinked only after
+    the commit, so a crash leaks a file but never loses a byte. Bounded per
+    pass. Returns ``{removed_entries, removed_bytes}``.
+    """
+    from app.services.browser_upload import remote_playback_configured
+
+    stats = {"removed_entries": 0, "removed_bytes": 0}
+    if not remote_playback_configured():
+        return stats
+    bounded = max(1, min(int(limit), MAX_B2_BACKED_RECLAIM_BATCH))
+    cutoff = datetime.utcnow() - timedelta(days=max(0, grace_days))
+    try:
+        candidates = (
+            db.query(
+                MediaCacheEntry.id,
+                MediaCacheEntry.storage_path,
+                MediaCacheEntry.size_bytes,
+            )
+            .filter(
+                MediaCacheEntry.rendition == "original",
+                MediaCacheEntry.status == "ready",
+                MediaCacheEntry.pinned.is_(False),
+                MediaCacheEntry.storage_path.like("%/session-clips/%"),
+                MediaCacheEntry.created_at < cutoff,
+            )
+            .order_by(MediaCacheEntry.created_at.asc(), MediaCacheEntry.id.asc())
+            .limit(bounded)
+            .all()
+        )
+    except (OperationalError, ProgrammingError):
+        db.rollback()
+        return stats
+    db.rollback()
+    if not candidates:
+        return stats
+
+    # Resolve, selection-side, which clip uuids on these assets are B2-backed.
+    try:
+        asset_ids = list({
+            row[0]
+            for row in db.execute(
+                select(MediaCacheEntry.photos_asset_id).where(
+                    MediaCacheEntry.id.in_([c[0] for c in candidates])
+                )
+            ).all()
+        })
+        uuids = [
+            row[0]
+            for row in db.execute(
+                select(SessionClipCandidate.clip_video_uuid).where(
+                    SessionClipCandidate.photos_asset_id.in_(asset_ids),
+                    SessionClipCandidate.clip_video_uuid.is_not(None),
+                )
+            ).all()
+        ]
+    except (OperationalError, ProgrammingError):
+        db.rollback()
+        return stats
+    db.rollback()
+    backed_uuids = _backed_clip_uuids(db, uuids)
+    if not backed_uuids:
+        return stats
+
+    removed_paths: list[Path] = []
+    conditions = _b2_backed_delete_conditions(cutoff, backed_uuids)
+    for entry_id, storage_path, size_bytes in candidates:
+        if stats["removed_entries"] >= bounded:
+            break
+        try:
+            result = db.execute(
+                delete(MediaCacheEntry).where(MediaCacheEntry.id == entry_id, *conditions)
+            )
+        except (OperationalError, ProgrammingError):
+            # A failed statement poisons the transaction: roll everything
+            # back (no file has been unlinked yet) and retry next pass.
+            db.rollback()
+            removed_paths.clear()
+            stats["removed_entries"] = 0
+            stats["removed_bytes"] = 0
+            break
+        if (result.rowcount or 0) != 1:
+            # Zero rows: a concurrent re-trim/lease changed eligibility after
+            # selection. The statement itself is a no-op — keep the
+            # transaction (and earlier deletes) intact and move on.
+            continue
+        # Safety note: the candidate + B2 gates above are evaluated inside the
+        # DELETE's snapshot. A concurrent re-trim rotates clip_video_uuid and
+        # deletes these same rows via _invalidate_cut_lease (already gone here
+        # → zero rows → skip); dives reference the B2-backed video_uuid, never
+        # the local path, so no stale dive can point at an evicted file.
+        removed_paths.append(Path(storage_path))
+        stats["removed_entries"] += 1
+        stats["removed_bytes"] += int(size_bytes or 0)
+    db.commit()
+    for path in removed_paths:
+        try:
+            path.unlink(missing_ok=True)
+            parent = path.parent
+            if parent.name.startswith("cand-"):
+                parent.rmdir()
+        except OSError:
+            pass
+    if stats["removed_entries"]:
+        logger.info(
+            "clip triage: evicted %d B2-backed local original(s) (%d bytes)",
+            stats["removed_entries"], stats["removed_bytes"],
+        )
+    return stats
+
+
+def reclaim_orphan_clip_folders(
+    db: Session,
+    *,
+    limit: int = MAX_ORPHAN_FOLDER_RECLAIM_BATCH,
+    min_age: timedelta = ORPHAN_FOLDER_MIN_AGE,
+) -> dict[str, int]:
+    """Delete ``session-clips/cand-*`` dirs no cache row references anymore.
+
+    Crashed uploads (folder left behind when the request died before the DB
+    commit) and superseded revisions otherwise accumulate forever: the folder
+    name is not tracked in the database, so only a filesystem sweep finds
+    them. Only folders older than ``min_age`` are touched, so an in-flight
+    chunked upload is never disturbed. Bounded per pass. No DB writes.
+    Returns ``{removed_folders, removed_bytes}``.
+    """
+    import shutil as _shutil
+
+    from app.config import get_settings
+
+    stats = {"removed_folders": 0, "removed_bytes": 0}
+    bounded = max(1, min(int(limit), MAX_ORPHAN_FOLDER_RECLAIM_BATCH))
+    try:
+        root = Path(get_settings().media_cache_root).resolve() / "session-clips"
+    except Exception:
+        return stats
+    if root.is_symlink() or not root.is_dir():
+        return stats
+    try:
+        referenced = {
+            Path(row[0]).parent.name
+            for row in db.execute(
+                select(MediaCacheEntry.storage_path).where(
+                    MediaCacheEntry.storage_path.like("%/session-clips/%")
+                )
+            ).all()
+            if row[0]
+        }
+    except (OperationalError, ProgrammingError):
+        db.rollback()
+        return stats
+    db.rollback()
+    now = datetime.now(timezone.utc).timestamp()
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return stats
+    for folder in entries:
+        if stats["removed_folders"] >= bounded:
+            break
+        try:
+            if (
+                folder.is_symlink()
+                or not folder.is_dir()
+                or not folder.name.startswith("cand-")
+                or folder.name in referenced
+                or now - folder.stat().st_mtime < min_age.total_seconds()
+            ):
+                continue
+            total = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+            _shutil.rmtree(folder, ignore_errors=True)
+            stats["removed_folders"] += 1
+            stats["removed_bytes"] += total
+        except OSError:
+            continue
+    if stats["removed_folders"]:
+        logger.info(
+            "clip triage: reclaimed %d orphan clip folder(s) (%d bytes)",
+            stats["removed_folders"], stats["removed_bytes"],
+        )
+    return stats
+
+
 # --------------------------------------------------- Mac-agent clip cut lease ---
 
 
@@ -4266,7 +4547,7 @@ def complete_clip_cut(
             mp4_size_bytes,
             mp4_sha256,
             pinned=not remote_ok,
-            expires_at=now + timedelta(days=30),
+            expires_at=now + CLIP_ORIGINAL_LOCAL_TTL,
         )
         if poster_path is not None and poster_sha256 and poster_size_bytes:
             _upsert_cache(

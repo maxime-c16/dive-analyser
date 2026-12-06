@@ -7,15 +7,21 @@ up as pauses and black frames. The Mac agent instead renders one 720p H.264
 preview per candidate window (hardware decode, ~10 s, a few MB, keyframe every
 0.5 s) and uploads it here; nginx serves it from the media cache.
 
-Previews are disposable derivatives: there is no database state, file
-presence is the status, and the file name binds the candidate's raw window so
-a changed window never plays stale video. Disk use is capped by
+Previews are tiered derivatives: the local file under ``_root()`` is the hot
+cache (budgeted, LRU-evicted), and a best-effort copy in the backbone B2
+bucket (``session-previews/`` prefix, same file name) is the warm tier. The
+local budget caps deb-serv disk, not preview availability: a cold preview
+redirects to a short-lived B2 presigned URL, and the triage UI already falls
+back to the session video when no preview exists at all. There is no database
+state, file presence is the status, and the file name binds the candidate's
+raw window so a changed window never plays stale video. Disk use is capped by
 PREVIEW_DISK_BUDGET_BYTES; previews of triaged-and-finished candidates are
-removed by `cleanup_previews`.
+removed from both tiers by ``cleanup_previews``.
 """
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -23,7 +29,7 @@ import re
 import subprocess
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 from sqlalchemy import and_, or_, select
@@ -37,8 +43,19 @@ logger = logging.getLogger(__name__)
 
 PREVIEW_VERSION = 2
 MAX_PREVIEW_BYTES = 40 * 1024 * 1024
-PREVIEW_DISK_BUDGET_BYTES = 3 * 1024 * 1024 * 1024
+# Hot-cache budget on deb-serv disk. The B2 warm tier (below) carries
+# availability, so this caps disk rather than triage coverage.
+PREVIEW_DISK_BUDGET_BYTES = 1 * 1024 * 1024 * 1024
 MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
+# B2 warm tier: same file names under this prefix in the backbone bucket.
+# Best effort: when the tier is unavailable the module behaves exactly as
+# before (local-only previews, range-seek fallback in the UI).
+PREVIEW_B2_PREFIX = "session-previews"
+PREVIEW_B2_GRACE_S = 24 * 3600
+PREVIEW_B2_BACKFILL_BATCH = 20
+PREVIEW_B2_BACKFILL_CHECKS = 100
+PREVIEW_B2_RECLAIM_BATCH = 100
+PREVIEW_SERVE_TTL_S = 300
 # A handed-out job is not handed out again for this long (single-process
 # best effort; a duplicate render is only wasted work, never a wrong file).
 JOB_CLAIM_TTL_S = 300
@@ -56,6 +73,9 @@ _NAME_RE = re.compile(r"^(\d+)-(\d+)-(\d+)-v(\d+)\.mp4$")
 _claims: dict[int, float] = {}
 _scan_offset = 0
 _claims_lock = threading.Lock()
+_b2_upload_client = None
+_b2_upload_fingerprint = None
+_b2_client_lock = threading.Lock()
 
 
 def _root() -> Path:
@@ -78,18 +98,263 @@ def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
     return path if path.is_file() and not path.is_symlink() else None
 
 
+def _tier_manifest_path() -> Path:
+    return _root() / ".b2tier.json"
+
+
+_manifest_cache: dict = {"stat": None, "data": {}}
+
+
+def _tier_manifest_load() -> dict[str, float]:
+    """Warm-tier presence manifest: B2 key -> upload epoch. Best effort."""
+    try:
+        st = _tier_manifest_path().stat()
+        stat = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if stat == _manifest_cache["stat"]:
+        return dict(_manifest_cache["data"])
+    try:
+        raw = _tier_manifest_path().read_text()
+    except OSError:
+        return {}
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    out: dict[str, float] = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(key, str) and key.startswith(PREVIEW_B2_PREFIX + "/") and isinstance(value, (int, float)):
+                out[key] = float(value)
+    _manifest_cache["stat"] = stat
+    _manifest_cache["data"] = out
+    return dict(out)
+
+
+def _tier_manifest_store(manifest: dict[str, float]) -> None:
+    try:
+        _root().mkdir(parents=True, exist_ok=True)
+        tmp = _tier_manifest_path().with_suffix(".tmp")
+        tmp.write_text(json.dumps(manifest))
+        os.replace(tmp, _tier_manifest_path())
+        try:
+            st = _tier_manifest_path().stat()
+            _manifest_cache["stat"] = (st.st_mtime_ns, st.st_size)
+            _manifest_cache["data"] = dict(manifest)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _tier_manifest_add(key: str) -> None:
+    try:
+        with open(_root() / ".b2tier.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            manifest = _tier_manifest_load()
+            manifest[key] = time.time()
+            _tier_manifest_store(manifest)
+    except OSError:
+        pass
+
+
+def _tier_manifest_drop_candidate(candidate_id: int) -> None:
+    """Forget every warm-tier key of a finished candidate. Best effort."""
+    try:
+        with open(_root() / ".b2tier.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            manifest = _tier_manifest_load()
+            prefix = f"{PREVIEW_B2_PREFIX}/{int(candidate_id) % 256:02x}/{int(candidate_id)}-"
+            pruned = {k: v for k, v in manifest.items() if not k.startswith(prefix)}
+            if len(pruned) != len(manifest):
+                _tier_manifest_store(pruned)
+    except OSError:
+        pass
+
+
+def _tier_manifest_has(key: str) -> bool:
+    return key in _tier_manifest_load()
+
+
+def preview_b2_key(candidate_id: int, start_s: float, end_s: float) -> str:
+    """B2 warm-tier key for a candidate window (same sharding as local)."""
+    shard = f"{int(candidate_id) % 256:02x}"
+    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{PREVIEW_VERSION}.mp4"
+    return f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
+
+
+def _b2_client():
+    """Upload-credential S3 client for the backbone bucket, or None.
+
+    Cached by credential fingerprint; returns None (tier inactive) when the
+    upload credential or environment is not configured. Never raises.
+    """
+    global _b2_upload_client, _b2_upload_fingerprint
+    try:
+        settings = get_settings()
+        if (
+            not settings.b2_upload_key_id
+            or not settings.b2_upload_key_secret
+            or not settings.b2_upload_region
+            or settings.b2_upload_environment not in ("dev", "prod")
+        ):
+            return None
+        fingerprint = (
+            settings.b2_upload_key_id,
+            settings.b2_upload_region,
+            settings.b2_upload_endpoint_url or "",
+            settings.b2_upload_environment,
+        )
+    except Exception:
+        return None
+    try:
+        with _b2_client_lock:
+            if _b2_upload_client is None or _b2_upload_fingerprint != fingerprint:
+                import boto3
+                from botocore.config import Config
+
+                _, _, region, _ = fingerprint
+                endpoint = settings.b2_upload_endpoint_url or f"https://s3.{region}.backblazeb2.com"
+                _b2_upload_client = boto3.client(
+                    "s3",
+                    endpoint_url=endpoint,
+                    region_name=region,
+                    aws_access_key_id=settings.b2_upload_key_id,
+                    aws_secret_access_key=settings.b2_upload_key_secret,
+                    config=Config(connect_timeout=10, read_timeout=120, retries={"total_max_attempts": 2}),
+                )
+                _b2_upload_fingerprint = fingerprint
+        return _b2_upload_client
+    except Exception as exc:
+        logger.warning("clip previews: B2 client unavailable (%s)", type(exc).__name__)
+        return None
+
+
+def b2_tier_enabled() -> bool:
+    """True when previews can be tiered to (and served from) B2.
+
+    Same gate as durable playback: remote playback must be configured, so a
+    local-only deployment never depends on a bucket it cannot read back.
+    """
+    try:
+        from app.services.browser_upload import remote_playback_configured
+        from app.services.media_backbone import environment_bucket
+
+        if not remote_playback_configured():
+            return False
+        environment_bucket(get_settings().b2_upload_environment)
+        return _b2_client() is not None
+    except Exception:
+        return False
+
+
+def b2_copy_exists(key: str) -> Optional[bool]:
+    """HEAD the warm-tier copy. None when the tier is inactive/unreachable."""
+    client = _b2_client()
+    if client is None:
+        return None
+    try:
+        from app.services.media_backbone import environment_bucket
+
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        client.head_object(Bucket=bucket, Key=key)
+        return True
+    except Exception as exc:
+        if type(exc).__name__ in ("ClientError", "NoSuchKey", "404") or "404" in str(exc):
+            return False
+        logger.warning("clip previews: B2 HEAD failed (%s)", type(exc).__name__)
+        return None
+
+
+def ensure_b2_copy(path: Path, key: str) -> bool:
+    """Upload a local preview to the warm tier unless already present.
+
+    Best effort: returns False (never raises) when the tier is inactive or
+    the provider fails, so local serving is never held hostage by B2.
+    """
+    present = b2_copy_exists(key)
+    if present is not False:
+        if present:
+            _tier_manifest_add(key)
+        return bool(present)
+    client = _b2_client()
+    if client is None:
+        return False
+    try:
+        from app.services.media_backbone import environment_bucket
+
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        size = path.stat().st_size
+        if size <= 0 or size > MAX_PREVIEW_BYTES:
+            return False
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        client.upload_file(
+            str(path), bucket, key,
+            ExtraArgs={"ContentType": "video/mp4", "Metadata": {"sha256": digest}},
+        )
+        _tier_manifest_add(key)
+        return True
+    except Exception as exc:
+        logger.warning("clip previews: B2 upload failed for %s (%s)", key, type(exc).__name__)
+        return False
+
+
+def presigned_b2_preview(key: str) -> Optional[str]:
+    """Short-lived GET URL for a warm-tier preview, or None."""
+    try:
+        from app.services import b2_presign
+        from app.services.media_backbone import environment_bucket
+
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        return b2_presign.presign_get(bucket, key, PREVIEW_SERVE_TTL_S).url
+    except Exception as exc:
+        logger.warning("clip previews: B2 presign failed (%s)", type(exc).__name__)
+        return None
+
+
+def delete_b2_copy(key: str) -> bool:
+    """Delete a warm-tier copy. Best effort, never raises."""
+    client = _b2_client()
+    if client is None:
+        return False
+    try:
+        from app.services.media_backbone import environment_bucket
+
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        client.delete_object(Bucket=bucket, Key=key)
+        return True
+    except Exception as exc:
+        logger.warning("clip previews: B2 delete failed for %s (%s)", key, type(exc).__name__)
+        return False
+
+
 def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
     """API fields: the preview covers [start_s, end_s] of the source timeline."""
-    if existing_preview(cand) is None:
-        return {"preview_url": None, "preview_start_s": None, "preview_end_s": None}
-    return {
-        "preview_url": (
-            f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-            f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
-        ),
-        "preview_start_s": cand.start_s,
-        "preview_end_s": cand.end_s,
-    }
+    if existing_preview(cand) is not None:
+        return {
+            "preview_url": (
+                f"/api/v1/clip-triage/candidates/{cand.id}/preview"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+            ),
+            "preview_start_s": cand.start_s,
+            "preview_end_s": cand.end_s,
+        }
+    # Warm tier: the hot file was LRU-evicted but the same bytes are one
+    # redirect away. The serve route re-checks authorization and 404s when the
+    # copy is gone, in which case triage falls back to the session video.
+    if b2_tier_enabled() and _tier_manifest_has(
+        preview_b2_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+    ):
+        return {
+            "preview_url": (
+                f"/api/v1/clip-triage/candidates/{cand.id}/preview"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+            ),
+            "preview_start_s": cand.start_s,
+            "preview_end_s": cand.end_s,
+        }
+    return {"preview_url": None, "preview_start_s": None, "preview_end_s": None}
 
 
 def _preview_files():
@@ -322,6 +587,12 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
 
     Kept: candidates still pending, or kept but not yet published as a dive
     (the incomplete tab reviews them too), whose raw window still matches.
+
+    When the hot cache is still over budget afterwards, the oldest local
+    files are evicted down to the budget (LRU by mtime). Evicted previews
+    stay available from the B2 warm tier when one was uploaded; otherwise
+    triage falls back to range-seeking the session video, exactly as before
+    previews existed.
     """
     removed = 0
     now = time.time()
@@ -359,6 +630,8 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
                     gone += 1
                 except FileNotFoundError:
                     pass
+                else:
+                    _drop_finished_b2_copy(cid)
         batch.clear()
         return gone
 
@@ -370,4 +643,204 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
                 return removed
     if batch:
         removed += _flush()
+    if removed < limit:
+        removed += _evict_over_budget_lru(limit - removed)
     return removed
+
+
+def _drop_finished_b2_copy(candidate_id: int) -> None:
+    """Best-effort delete of every warm-tier key for a finished candidate."""
+    if not b2_tier_enabled():
+        return
+    _tier_manifest_drop_candidate(candidate_id)
+    shard = f"{int(candidate_id) % 256:02x}"
+    prefix = f"{PREVIEW_B2_PREFIX}/{shard}/{int(candidate_id)}-"
+    client = _b2_client()
+    if client is None:
+        return
+    try:
+        from app.services.media_backbone import environment_bucket
+
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        token = None
+        while True:
+            kwargs = {"Bucket": bucket, "Prefix": prefix, "MaxKeys": 100}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = client.list_objects_v2(**kwargs)
+            for obj in page.get("Contents") or []:
+                try:
+                    client.delete_object(Bucket=bucket, Key=obj["Key"])
+                except Exception:
+                    pass
+            token = page.get("NextContinuationToken")
+            if not page.get("IsTruncated") or not token:
+                break
+    except Exception as exc:
+        logger.warning("clip previews: B2 finished-copy delete failed (%s)", type(exc).__name__)
+
+
+def _evict_over_budget_lru(limit: int) -> int:
+    """Evict oldest local previews down to the disk budget. Returns files removed.
+
+    Each eviction first ensures a warm-tier copy exists (best effort), so a
+    working B2 tier makes LRU eviction lossless for triage speed.
+    """
+    evicted = 0
+    tier_on = b2_tier_enabled()
+    while evicted < limit and disk_bytes(PREVIEW_DISK_BUDGET_BYTES) >= PREVIEW_DISK_BUDGET_BYTES:
+        oldest: Optional[Path] = None
+        oldest_mtime = float("inf")
+        for _, path, entry in _preview_files():
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except FileNotFoundError:
+                continue
+            if mtime < oldest_mtime:
+                oldest_mtime, oldest = mtime, path
+        if oldest is None:
+            break
+        match = _NAME_RE.match(oldest.name)
+        if tier_on and match is not None:
+            key = f"{PREVIEW_B2_PREFIX}/{oldest.parent.name}/{oldest.name}"
+            try:
+                ensure_b2_copy(oldest, key)
+            except Exception:
+                pass
+        try:
+            oldest.unlink()
+            evicted += 1
+        except FileNotFoundError:
+            pass
+    if evicted:
+        logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
+    return evicted
+
+
+def backfill_missing_b2_previews(
+    db: Session,
+    *,
+    limit: int = PREVIEW_B2_BACKFILL_BATCH,
+    max_checks: int = PREVIEW_B2_BACKFILL_CHECKS,
+) -> int:
+    """Upload local previews of live candidates missing a warm-tier copy.
+
+    The manifest skips already-tiered files without a HEAD, so every pass
+    sweeps the whole hot cache while provider calls stay bounded; uploads
+    stop at ``limit``. Returns the number of copies uploaded.
+    """
+    if not b2_tier_enabled():
+        return 0
+    manifest = _tier_manifest_load()
+    pending: list[tuple[int, Path]] = []
+    for cid, path, _ in _preview_files():
+        key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
+        if key not in manifest:
+            pending.append((cid, path))
+    if not pending:
+        return 0
+    live: dict[int, tuple[float, float]] = {}
+    for offset in range(0, len(pending), 500):
+        chunk = pending[offset : offset + 500]
+        ids = list({cid for cid, _ in chunk})
+        live.update(
+            {
+                cid: (start_s, end_s)
+                for cid, start_s, end_s in db.execute(
+                    select(SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s)
+                    .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+                    .where(
+                        SessionClipCandidate.id.in_(ids),
+                        SessionVideo.deleted_at.is_(None),
+                        _needs_preview(SessionClipCandidate),
+                    )
+                ).all()
+            }
+        )
+    db.rollback()
+    uploaded = 0
+    checked = 0
+    for cid, path in pending:
+        if uploaded >= limit or checked >= max_checks:
+            break
+        window = live.get(cid)
+        if window is None or path != preview_path(cid, *window):
+            continue
+        checked += 1
+        key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
+        try:
+            if ensure_b2_copy(path, key):
+                uploaded += 1
+        except Exception:
+            pass
+    return uploaded
+
+
+def reclaim_finished_b2_previews(db: Session, *, limit: int = PREVIEW_B2_RECLAIM_BATCH) -> int:
+    """Delete warm-tier copies whose candidate no longer needs a preview.
+
+    Only copies last modified beyond PREVIEW_B2_GRACE_S are deleted, so a
+    just-finished triage still replays from the edge cache. Bounded per pass.
+    Returns the number of keys deleted.
+    """
+    if not b2_tier_enabled():
+        return 0
+    client = _b2_client()
+    if client is None:
+        return 0
+    from app.services.media_backbone import environment_bucket
+
+    try:
+        bucket = environment_bucket(get_settings().b2_upload_environment)
+        page = client.list_objects_v2(Bucket=bucket, Prefix=PREVIEW_B2_PREFIX + "/", MaxKeys=1000)
+    except Exception as exc:
+        logger.warning("clip previews: B2 reclaim listing failed (%s)", type(exc).__name__)
+        return 0
+    now = time.time()
+    keys: list[tuple[str, float]] = []
+    for obj in page.get("Contents") or []:
+        key = obj.get("Key") or ""
+        match = _NAME_RE.match(PurePosixPath(key).name) if "/" in key else None
+        if match is None:
+            continue
+        try:
+            mtime = obj["LastModified"].timestamp()
+        except (KeyError, AttributeError, TypeError):
+            continue
+        if now - mtime >= PREVIEW_B2_GRACE_S:
+            keys.append((key, mtime))
+        if len(keys) >= limit * 5:
+            break
+    if not keys:
+        return 0
+    ids = sorted({int(_NAME_RE.match(PurePosixPath(k).name).group(1)) for k, _ in keys})
+    live_ids = {
+        row[0]
+        for row in db.execute(
+            select(SessionClipCandidate.id)
+            .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+            .where(
+                SessionClipCandidate.id.in_(ids),
+                SessionVideo.deleted_at.is_(None),
+                _needs_preview(SessionClipCandidate),
+            )
+        ).all()
+    }
+    db.rollback()
+    deleted = 0
+    dropped: set[int] = set()
+    for key, _ in keys:
+        if deleted >= limit:
+            break
+        cid = int(_NAME_RE.match(PurePosixPath(key).name).group(1))
+        if cid in live_ids:
+            continue
+        try:
+            client.delete_object(Bucket=bucket, Key=key)
+            deleted += 1
+            dropped.add(cid)
+        except Exception:
+            pass
+    for cid in dropped:
+        _tier_manifest_drop_candidate(cid)
+    return deleted

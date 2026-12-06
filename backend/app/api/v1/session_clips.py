@@ -1099,6 +1099,8 @@ def get_clip_preview(
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from fastapi.responses import RedirectResponse
+
     from app.api.v1.media import _serve_media_file
 
     cand = db.get(triage.SessionClipCandidate, candidate_id)
@@ -1114,7 +1116,16 @@ def get_clip_preview(
     path = clip_previews.existing_preview(cand)
     db.rollback()
     if path is None:
-        raise HTTPException(404, "Preview not found")
+        # Warm tier: same bytes from B2 when the hot cache evicted them.
+        key = clip_previews.preview_b2_key(
+            cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s
+        )
+        url = clip_previews.presigned_b2_preview(key)
+        if url is None:
+            raise HTTPException(404, "Preview not found")
+        # no-cache: every play re-runs this authorization (the signed URL
+        # itself expires within minutes).
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-cache"})
     # no-cache: the browser may keep the bytes but must revalidate, so every
     # play re-runs this authorization (nginx answers 304 when unchanged).
     return _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")

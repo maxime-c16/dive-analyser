@@ -698,6 +698,31 @@ def _reconcile_tick() -> None:
             logger.warning("Clip preview cleanup skipped (%s)", type(exc).__name__)
         finally:
             db.rollback()
+        try:
+            from app.services import clip_previews as _clip_previews
+
+            # Warm-tier backfill keeps LRU-evicted previews playable from B2;
+            # finished-copy reclaim drops B2 keys nobody will review again.
+            _clip_previews.backfill_missing_b2_previews(db)
+            _clip_previews.reclaim_finished_b2_previews(db)
+        except Exception as exc:
+            logger.warning("Clip preview B2 tiering skipped (%s)", type(exc).__name__)
+        finally:
+            db.rollback()
+        try:
+            from app.services.session_clip_triage import (
+                reclaim_b2_backed_clip_originals,
+                reclaim_orphan_clip_folders,
+            )
+
+            # Local session-clip originals are a cache of verified B2 bytes;
+            # orphan staging folders are crash leftovers. Both bounded.
+            reclaim_b2_backed_clip_originals(db)
+            reclaim_orphan_clip_folders(db)
+        except Exception as exc:
+            logger.warning("Clip local-storage reclaim skipped (%s)", type(exc).__name__)
+        finally:
+            db.rollback()
             db.close()
 
 

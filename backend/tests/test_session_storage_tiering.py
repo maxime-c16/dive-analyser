@@ -1,0 +1,397 @@
+"""Tiered review previews (local hot + B2 warm) and B2-backed clip eviction.
+
+Covers the storage-halving work: preview LRU under the 1 GiB hot budget,
+B2 warm-tier backfill/serve/reclaim, the 7-day session-original TTL, and
+the verified-replica + orphan-folder reclaimers. All B2 I/O is faked;
+no network, no credentials.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+from app.main import app
+from app.models.media import MediaCacheEntry
+from app.models.media_backbone import MediaBlobLocation, MediaRevision
+from app.models.photos_asset import PhotosAsset
+from app.models.session_clip_triage import SessionClipCandidate
+from app.services import browser_upload, clip_previews
+from app.services import session_clip_triage as triage_service
+from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_session_clip_triage import clip_env  # noqa: F401
+
+
+class _FakeB2ClientError(Exception):
+    """Mimics botocore ClientError naming for missing keys ("404" in message)."""
+
+
+_FakeB2ClientError.__name__ = "ClientError"
+
+
+class FakeB2:
+    """Dict-backed S3 stand-in: keys -> bytes."""
+
+    def __init__(self):
+        self.store: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    def head_object(self, Bucket, Key):
+        if Key not in self.store:
+            raise _FakeB2ClientError("404 Not Found: " + Key)
+        return {"ContentLength": len(self.store[Key])}
+
+    def upload_file(self, path, bucket, key, ExtraArgs=None):
+        self.store[key] = Path(path).read_bytes()
+
+    def delete_object(self, Bucket, Key):
+        self.deleted.append(Key)
+        self.store.pop(Key, None)
+        return {}
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000, ContinuationToken=None):
+        keys = sorted(k for k in self.store if k.startswith(Prefix))[:MaxKeys]
+        now = datetime.utcnow()
+        return {
+            "Contents": [{"Key": k, "LastModified": now - timedelta(days=2)} for k in keys],
+            "IsTruncated": False,
+        }
+
+
+@pytest.fixture
+def fake_b2(monkeypatch):
+    client = FakeB2()
+    monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
+    monkeypatch.setattr(
+        "app.services.b2_presign.presign_get",
+        lambda bucket, key, ttl=None, **kw: SimpleNamespace(
+            url=f"https://b2.example/{bucket}/{key}", ttl_seconds=ttl or 300
+        ),
+    )
+    return client
+
+
+def _pending_candidate(db, video_id, start_s, end_s):
+    cand = SessionClipCandidate(
+        session_video_id=video_id, start_s=start_s, end_s=end_s, triage_status="pending"
+    )
+    db.add(cand)
+    db.flush()
+    return cand
+
+
+def _write_preview(cand, size=2048, age_s=0):
+    path = clip_previews.preview_path(cand.id, cand.start_s, cand.end_s)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"p" * size)
+    if age_s:
+        old = path.stat().st_mtime - age_s
+        import os
+
+        os.utime(path, (old, old))
+    return path
+
+
+# ---------------------------------------------------------- preview LRU ---
+
+
+def test_preview_lru_evicts_oldest_pending_down_to_budget(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cands = [_pending_candidate(db, video_id, s, s + 10.0) for s in (100.0, 200.0, 300.0)]
+    db.commit()
+    for i, cand in enumerate(cands):
+        _write_preview(cand, size=1024, age_s=(3 - i) * 100)
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 2500)
+    removed = clip_previews.cleanup_previews(db)
+    assert removed == 1
+    assert clip_previews.existing_preview(cands[0]) is None
+    assert clip_previews.existing_preview(cands[1]) is not None
+    assert clip_previews.existing_preview(cands[2]) is not None
+
+
+def test_preview_finished_still_removed_before_lru(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    pending = _pending_candidate(db, video_id, 100.0, 110.0)
+    done = _pending_candidate(db, video_id, 200.0, 210.0)
+    db.commit()
+    _write_preview(pending, size=1024)
+    _write_preview(done, size=1024)
+    done.triage_status = "rejected"
+    db.commit()
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 10 * 1024 * 1024)
+    assert clip_previews.cleanup_previews(db) == 1
+    assert clip_previews.existing_preview(done) is None
+    assert clip_previews.existing_preview(pending) is not None
+
+
+# -------------------------------------------------------------- B2 tier ---
+
+
+def test_preview_b2_backfill_serve_and_reclaim(clip_env, fake_b2):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice = clip_env["as_user"]("alice")
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    # NOTE: every TestClient request closes the shared test session, so capture
+    # plain ids up front and re-fetch ORM objects after any request.
+    cand_id = cand.id
+    path = _write_preview(cand)
+    key = clip_previews.preview_b2_key(cand.id, cand.start_s, cand.end_s)
+
+    assert clip_previews.backfill_missing_b2_previews(db) == 1
+    assert fake_b2.store[key] == path.read_bytes()
+
+    # Local eviction keeps the preview playable from the warm tier.
+    path.unlink()
+    assert clip_previews.existing_preview(cand) is None
+    served = alice.get(
+        f"/api/v1/clip-triage/candidates/{cand_id}/preview", follow_redirects=False
+    )
+    assert served.status_code == 302
+    assert served.headers["location"].startswith("https://b2.example/")
+    assert served.headers["location"].endswith(key)
+
+    # Finishing the candidate reclaims the warm copy (past the grace).
+    cand = db.get(SessionClipCandidate, cand_id)
+    cand.triage_status = "rejected"
+    db.commit()
+    assert clip_previews.reclaim_finished_b2_previews(db) == 1
+    assert key not in fake_b2.store
+
+    # Live candidates are never reclaimed.
+    live = _pending_candidate(db, video_id, 700.0, 714.0)
+    db.commit()
+    live_key = clip_previews.preview_b2_key(live.id, live.start_s, live.end_s)
+    _write_preview(live)
+    assert clip_previews.backfill_missing_b2_previews(db) == 1
+    assert clip_previews.reclaim_finished_b2_previews(db) == 0
+    assert live_key in fake_b2.store
+
+
+def test_evicted_preview_stays_advertised_and_servable(clip_env, fake_b2, monkeypatch):
+    """LRU-evicted previews keep their URL (warm tier) instead of vanishing."""
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice = clip_env["as_user"]("alice")
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    _write_preview(cand, size=2048)
+    assert clip_previews.backfill_missing_b2_previews(db) == 1
+
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1024)
+    assert clip_previews.cleanup_previews(db) == 1
+    assert clip_previews.existing_preview(db.get(SessionClipCandidate, cand_id)) is None
+
+    item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert item["id"] == cand_id
+    assert item["preview_url"] is not None
+    assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)
+
+    served = alice.get(item["preview_url"], follow_redirects=False)
+    assert served.status_code == 302
+    assert served.headers["location"].startswith("https://b2.example/")
+
+
+def test_preview_b2_tier_inactive_without_remote_playback(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    _write_preview(cand)
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: False)
+    assert clip_previews.backfill_missing_b2_previews(db) == 0
+    assert clip_previews.reclaim_finished_b2_previews(db) == 0
+
+
+# --------------------------------------- B2-backed original eviction ---
+
+
+def _backed_original(db, tmp_path, video_id, *, age_days=10, status="kept",
+                     extraction="ready", pinned=False, verified=True, uuid=None):
+    import hashlib as _hashlib
+
+    clip_uuid = uuid or f"clip-uuid-{age_days}-{status}-{verified}"
+    asset = PhotosAsset(video_uuid=clip_uuid, original_filename="cut.mp4", media_type="video")
+    db.add(asset)
+    db.flush()
+    cand = SessionClipCandidate(
+        session_video_id=video_id,
+        start_s=10.0,
+        end_s=20.0,
+        triage_status=status,
+        extraction_status=extraction,
+        clip_video_uuid=clip_uuid,
+        photos_asset_id=asset.id,
+    )
+    db.add(cand)
+    db.flush()
+    folder = Path(tmp_path) / "session-clips" / f"cand-{cand.id}-r1-abc123"
+    folder.mkdir(parents=True, exist_ok=True)
+    mp4 = folder / "original.mp4"
+    mp4.write_bytes(b"fake-cut-bytes")
+    sha = _hashlib.sha256(clip_uuid.encode("utf-8")).hexdigest()
+    entry = MediaCacheEntry(
+        photos_asset_id=asset.id,
+        media_key=f"clip-{cand.id}-original",
+        rendition="original",
+        storage_backend="local_fs",
+        storage_path=str(mp4),
+        content_type="video/mp4",
+        size_bytes=mp4.stat().st_size,
+        status="ready",
+        pinned=pinned,
+        expires_at=datetime.utcnow() + timedelta(days=7),
+    )
+    db.add(entry)
+    db.flush()
+    entry.created_at = datetime.utcnow() - timedelta(days=age_days)
+    db.add(MediaRevision(video_uuid=clip_uuid, blob_sha256=sha))
+    db.add(
+        MediaBlobLocation(
+            blob_sha256=sha,
+            environment="prod",
+            storage_backend="b2",
+            bucket="diveanalyzer-prod-media",
+            object_key=f"media/{sha[:2]}/{sha}",
+            verified=verified,
+        )
+    )
+    db.commit()
+    return cand, entry, mp4
+
+
+def test_reclaim_b2_backed_originals_evicts_only_eligible(clip_env, monkeypatch):
+    db = clip_env["db"]
+    tmp_path = clip_env["tmp_path"]
+    video_id = clip_env["video_id"]
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
+
+    old_ready, old_entry, old_mp4 = _backed_original(db, tmp_path, video_id, age_days=10)
+    fresh, fresh_entry, fresh_mp4 = _backed_original(
+        db, tmp_path, video_id, age_days=1, uuid="clip-uuid-fresh")
+    unverified, _, _ = _backed_original(
+        db, tmp_path, video_id, age_days=10, verified=False, uuid="clip-uuid-unver")
+    queued, _, _ = _backed_original(
+        db, tmp_path, video_id, age_days=10, status="kept",
+        extraction="queued", uuid="clip-uuid-queued")
+
+    stats = None
+    expected_bytes = old_entry.size_bytes
+    old_id, fresh_id = old_entry.id, fresh_entry.id
+    stats = triage_service.reclaim_b2_backed_clip_originals(db)
+    assert stats["removed_entries"] == 1
+    assert db.get(MediaCacheEntry, old_id) is None
+    assert not old_mp4.exists()
+    # Everything else stays: fresh grace, unverified bytes, active queue.
+    assert db.get(MediaCacheEntry, fresh_id) is not None
+    assert fresh_mp4.exists()
+    assert stats["removed_bytes"] == expected_bytes
+
+
+def test_reclaim_b2_backed_originals_disabled_without_remote_playback(
+    clip_env, monkeypatch
+):
+    db = clip_env["db"]
+    _backed_original(db, clip_env["tmp_path"], clip_env["video_id"], age_days=30)
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: False)
+    stats = triage_service.reclaim_b2_backed_clip_originals(db)
+    assert stats == {"removed_entries": 0, "removed_bytes": 0}
+
+
+def test_reclaim_orphan_clip_folders(clip_env):
+    from app.services.session_clip_triage import reclaim_orphan_clip_folders
+
+    db = clip_env["db"]
+    tmp_path = Path(clip_env["tmp_path"])
+    root = tmp_path / "session-clips"
+    root.mkdir(parents=True, exist_ok=True)
+
+    cand, entry, mp4 = _backed_original(
+        db, tmp_path, clip_env["video_id"], age_days=1, uuid="clip-uuid-orphan-ref")
+    stray = root / "cand-424242-r1-deadbeef"
+    stray.mkdir(parents=True, exist_ok=True)
+    (stray / "original.mp4").write_bytes(b"stale")
+    import os, time
+
+    old = time.time() - 48 * 3600
+    os.utime(stray / "original.mp4", (old, old))
+    os.utime(stray, (old, old))
+    fresh_stray = root / "cand-777-r1-fresh"
+    fresh_stray.mkdir(parents=True, exist_ok=True)
+    (fresh_stray / "original.mp4").write_bytes(b"uploading")
+
+    stats = reclaim_orphan_clip_folders(db)
+    assert stats["removed_folders"] == 1
+    assert not stray.exists()
+    assert mp4.exists()
+    assert fresh_stray.exists()
+
+
+# ------------------------------------------------------- TTL contract ---
+
+
+def test_complete_cut_registers_seven_day_local_ttl(clip_env):
+    """New cuts stay cached locally for a week, not a month (B2 is durable)."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_session_clip_triage import API_KEY, ORIGIN, WORKER_KEY, _make_real_mp4_bytes
+
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    api_client = TestClient(app)
+    mp4_2s = _make_real_mp4_bytes(clip_env["tmp_path"], duration_s=2.0, name="cut_ttl.mp4")
+    api_client.post(
+        f"/api/v1/session-videos/{video_id}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "core_detection",
+            "detector_version": "v1.4",
+            "candidates": [{"start_s": 500.0, "end_s": 502.5, "confidence": 0.95}],
+        },
+    )
+    admin_client = clip_env["as_user"]("alice")
+    cand = admin_client.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    kept = admin_client.patch(
+        f"/api/v1/clip-triage/candidates/{cand['id']}",
+        headers=ORIGIN,
+        json={
+            "diver_id": clip_env["alice_diver_id"],
+            "dive_code": "103B",
+            "height": "3m",
+            "performance": "G",
+            "triage_status": "kept",
+            "confirm_publish": True,
+        },
+    )
+    assert kept.status_code == 200
+    lease = api_client.post(
+        "/api/v1/media/clip-cuts/lease",
+        headers={"X-API-Key": WORKER_KEY},
+        json={"agent_id": "mac-media-01", "limit": 1},
+    )
+    job = lease.json()["jobs"][0]
+    comp = api_client.post(
+        f"/api/v1/media/clip-cuts/{cand['id']}/complete",
+        headers={
+            "X-API-Key": WORKER_KEY,
+            "X-Media-Agent-Id": "mac-media-01",
+            "X-Lease-Token": job["lease_token"],
+            "X-Cut-Revision": str(job["cut_revision"]),
+        },
+        content=mp4_2s,
+    )
+    assert comp.status_code == 200
+    db.expire_all()
+    entry = db.query(MediaCacheEntry).filter_by(rendition="original").one()
+    delta = entry.expires_at - datetime.utcnow()
+    assert timedelta(days=6) < delta < timedelta(days=8)
+    assert triage_service.CLIP_ORIGINAL_LOCAL_TTL == timedelta(days=7)
