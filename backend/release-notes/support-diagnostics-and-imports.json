@@ -1,0 +1,8 @@
+{
+  "id": "support-diagnostics-and-imports",
+  "date": "2026-12-06",
+  "title": "Diagnose and repair video issues",
+  "body": "Support can check what an account can see, follow video imports and processing, and retry failed preparation without asking members to start over when the source is still available.",
+  "audience": "admin",
+  "components": ["backend"]
+}

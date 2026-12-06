@@ -242,6 +242,11 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
             or path.startswith("/api/v1/deposits/claim/")
             # Backblaze event hook: no session, HMAC-signed body checked by the route.
             or path == "/api/v1/session-videos/b2-events"
+            # This exact route validates its own send-only bearer credential.
+            or (path == "/api/v1/messages/official/send"
+                and request.scope.get("method") == "POST" and request.headers.get("authorization"))
+            # Support router validates its own read/repair credential.
+            or (path.startswith("/api/v1/admin/support/") and request.headers.get("authorization"))
             or path.startswith("/api/v1/health") or _valid_machine_api_key(request)
             or registered_media_key(db, path, request.headers.get("x-api-key") or "")):
         yield

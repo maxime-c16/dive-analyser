@@ -21,7 +21,7 @@ vi.mock('../contexts/AuthContext', () => ({
       user_id: 1, email: 'me@example.com', display_name: 'Me', role: 'owner', is_admin: false,
       divers: [{ diver_id: 1, access_kind: 'OWNER' }],
     },
-    checking: false, refresh: vi.fn(), signOut: vi.fn(),
+    checking: false, unavailable: false, refresh: vi.fn(), signOut: vi.fn(),
   }),
 }))
 vi.mock('../components/clip-viewer/ClipViewer', () => ({

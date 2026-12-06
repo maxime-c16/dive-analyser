@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Check, LogOut, Play, Plus, Send, Users, X } from 'lucide-react'
+import { ArrowLeft, BadgeCheck, Check, LogOut, Play, Plus, Send, Users, X } from 'lucide-react'
 import ConversationAvatar from '../components/messages/ConversationAvatar'
 import type { MemberIdentity } from '../services/communityApi'
 import { format, isToday, isYesterday, differenceInCalendarDays } from 'date-fns'
@@ -59,7 +59,7 @@ function inboxTime(iso: string | undefined, yesterday: string) {
   return format(date, 'd MMM', { locale: appLocale() }).replace('.', '')
 }
 
-function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) {
+function Thread({ id, onLeave, inboxHref }: { id: number; onLeave: (id: number) => void; inboxHref: string }) {
   const { user } = useAuth()
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -192,7 +192,7 @@ function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) 
   const pinned = phone ? { position: 'fixed', left: 0, right: 0, top: visibleBox.top, height: visibleBox.height, zIndex: 45 } as React.CSSProperties : {}
   return <section ref={thread} className={`message-thread msg-thread${typing ? ' is-typing' : ''}`} style={{ '--message-viewport-height': `${viewport.height}px`, ...pinned } as React.CSSProperties}>
     <header className="msg-thread-head">
-      <Link to="/messages" className="msg-icon-btn msg-back" aria-label={t('messages.title')}><ArrowLeft size={18} /></Link>
+      <Link to={inboxHref} className="msg-icon-btn msg-back" aria-label={t('messages.title')}><ArrowLeft size={18} /></Link>
       {!conversation && <span className="msg-peer msg-peer-loading" aria-busy="true"><span className="msg-peer-name"><b>{t('messages.conversation')}</b></span></span>}
       {group
         ? <div className="msg-menu msg-group-head">
@@ -223,9 +223,14 @@ function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) 
               }}><LogOut size={16} />{t('messages.leave')}</button>
             </div>}
           </div>
-        : peers.map(m => <Link key={m.user_id} to={`/users/${m.user_id}`} className="msg-peer">
+        : peers.map(m => m.user_id < 0 ? <span key={m.user_id} className="msg-peer">
             <MemberAvatar member={m} size={phone ? 36 : 40} />
-            <span className="msg-peer-name"><b>{m.display_name}</b>{m.handle && <small>@{m.handle}</small>}</span>
+            <span className="msg-peer-name"><b>{m.display_name}</b><small><BadgeCheck className="msg-official" size={14} aria-hidden /> {t('messages.official')}</small></span>
+          </span> : <Link key={m.user_id} to={`/users/${m.user_id}`} className="msg-peer">
+            <MemberAvatar member={m} size={phone ? 36 : 40} />
+            <span className="msg-peer-name"><b>{m.display_name}</b>{conversation?.team_operator
+              ? <small>{t('messages.sendingAsTeam')}</small>
+              : m.handle && <small>@{m.handle}</small>}</span>
           </Link>)}
       {/* Phones: this row replaces the tab title, so it carries the shell actions like every tab heading. */}
       {phone && <MobileShellActions />}
@@ -236,7 +241,9 @@ function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) 
       {before && <button type="button" disabled={loading || busy} className="msg-older" onClick={() => void load(before)}>{t('messages.older')}</button>}
       {!loading && !messages.length && <div className="msg-empty-thread">
         {peers[0] && <MemberAvatar member={peers[0]} size={72} />}
-        <p>{t('messages.begin')}</p>
+        {conversation?.team_operator && !body.body
+          ? <button type="button" className="msg-older" onClick={() => changeBody({ body: t('messages.welcomeTemplate'), mentions: [] })}>{t('messages.useWelcomeTemplate')}</button>
+          : <p>{t('messages.begin')}</p>}
       </div>}
       {messages.map((message, index) => {
         const previous = messages[index - 1], next = messages[index + 1]
@@ -245,7 +252,7 @@ function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) 
           && Math.abs(Date.parse(b.created_at) - Date.parse(a.created_at)) < GROUP_GAP_MS)
         return <React.Fragment key={message.id}>
           {newDay && <div className="msg-day" role="separator"><span>{dayLabel(message.created_at)}</span></div>}
-          <MessageBubble message={message} userId={me} busy={busy} onVisible={onVisible} onReact={() => react(message)}
+          <MessageBubble message={message} userId={me} busy={busy} onVisible={onVisible} onReact={conversation?.team_operator ? undefined : () => react(message)}
             first={newDay || !joins(previous, message)} last={!joins(message, next)}
             status={message === lastMine ? statusOf(message) : null}
             fresh={baseline.current != null && message.id > baseline.current}
@@ -279,11 +286,19 @@ function Thread({ id, onLeave }: { id: number; onLeave: (id: number) => void }) 
 }
 
 export default function Messages() {
+  const { user } = useAuth()
+  const [params] = useSearchParams()
+  const official = Boolean(user?.is_admin && params.get('mailbox') === 'team')
+  return <Mailbox key={`${user?.user_id}:${official}`} official={official} />
+}
+
+function Mailbox({ official }: { official: boolean }) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { conversationId } = useParams()
   const id = Number(conversationId)
   const navigate = useNavigate()
+  const mailboxQuery = official ? '?mailbox=team' : ''
   const [items, setItems] = useState<Conversation[]>([])
   const [before, setBefore] = useState<string | null>(null)
   const [error, setError] = useState(false)
@@ -304,7 +319,7 @@ export default function Messages() {
     let alive = true, pending = false
     const load = async () => {
       if (pending) return; pending = true
-      try { const page = await api.listConversations(); if (alive) {
+      try { const page = await (official ? api.listConversations(undefined, true) : api.listConversations()); if (alive) {
         setItems(previous => [...new Map([...previous, ...page.items].map(c => [c.id, c])).values()].sort((a,b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? '') || b.id-a.id))
         if (!inboxInitialized.current) { setBefore(page.next_before); inboxInitialized.current = true }
         setError(false)
@@ -315,11 +330,15 @@ export default function Messages() {
     void load()
     const timer = setInterval(() => { if (document.visibilityState === 'visible') void load() }, 5000)
     return () => { alive = false; clearInterval(timer) }
-  }, [retry, id])
+  }, [retry, id, official])
   const me = user?.user_id
   const startWith = async (member: { user_id: number }) => {
     setStarting(true)
-    try { const c = await api.startConversation(member.user_id); closeSheet(); navigate(`/messages/${c.id}`); setRetry(n => n + 1) }
+    try {
+      const start = official ? api.startOfficialConversation : api.startConversation
+      const c = await start(member.user_id)
+      closeSheet(); navigate(`/messages/${c.id}${mailboxQuery}`); setRetry(n => n + 1)
+    }
     catch { setError(true) } finally { setStarting(false) }
   }
   const createGroup = async () => {
@@ -335,7 +354,10 @@ export default function Messages() {
   const removeConversation = useCallback((cid: number) => setItems(rows => rows.filter(c => c.id !== cid)), [])
   return <div className={`messages-page msg-page ${id > 0 ? 'messages-page-thread' : ''}`}>
     <div className="messages-heading msg-head">
-      <h1>{t('messages.title')}</h1>
+      <h1>{t(official ? 'messages.teamInbox' : 'messages.title')}</h1>
+      {user?.is_admin && <Link to={official ? '/messages' : '/messages?mailbox=team'} className="msg-older msg-mailbox">
+        {t(official ? 'messages.personalInbox' : 'messages.teamInbox')}
+      </Link>}
       <button type="button" className="msg-new-btn" onClick={() => choose ? closeSheet() : setChoose(true)} aria-expanded={choose} aria-label={t('messages.new')}><Plus size={18} /><span>{t('messages.newShort')}</span></button>
       {(!(id > 0) || !phone) && <MobileShellActions />}
       {choose && <>
@@ -343,13 +365,13 @@ export default function Messages() {
         <div className="msg-sheet" role="dialog" style={phone ? { bottom: `${Math.max(0, window.innerHeight - visible.top - visible.height)}px`, maxHeight: `${Math.max(240, visible.height - 24)}px` } : undefined} aria-label={t(groupMode ? 'messages.newGroup' : 'messages.new')} onKeyDown={e => { if (e.key === 'Escape') closeSheet() }}>
           <div className="msg-sheet-head">
             {groupMode && <button type="button" className="msg-icon-btn" aria-label={t('common.back')} onClick={() => { setGroupMode(false); setPicked([]) }}><ArrowLeft size={18} /></button>}
-            <b>{t(groupMode ? 'messages.newGroup' : 'messages.new')}</b>
+            <b>{t(official ? 'messages.writeAsTeam' : groupMode ? 'messages.newGroup' : 'messages.new')}</b>
             {groupMode
               ? <button type="button" className="msg-new-btn msg-create" disabled={picked.length < 2 || picked.length > GROUP_MAX_OTHERS || starting} onClick={() => void createGroup()}
                   aria-label={picked.length < 2 ? t('messages.pickTwo') : t('messages.createGroup', { count: picked.length + 1 })}>{t('messages.create')}{picked.length >= 2 && <span className="msg-create-count">{picked.length + 1}</span>}</button>
               : <button type="button" className="msg-icon-btn" aria-label={t('common.close')} onClick={closeSheet}><X size={18} /></button>}
           </div>
-          {!groupMode && <button type="button" className="msg-mode" onClick={() => setGroupMode(true)}><span className="msg-mode-icon"><Users size={20} /></span><b>{t('messages.newGroup')}</b></button>}
+          {!official && !groupMode && <button type="button" className="msg-mode" onClick={() => setGroupMode(true)}><span className="msg-mode-icon"><Users size={20} /></span><b>{t('messages.newGroup')}</b></button>}
           {groupMode && <label className="msg-search msg-name-field"><span className="sr-only">{t('messages.groupName')}</span>
             <input value={groupTitle} maxLength={TITLE_MAX} onChange={e => setGroupTitle(e.target.value)} placeholder={t('messages.groupNamePlaceholder')} />
           </label>}
@@ -365,7 +387,7 @@ export default function Messages() {
     </div>
     {error && <p role="alert" className="msg-alert">{t('messages.error')} <button type="button" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button></p>}
     <div className="messages-grid msg-grid">
-      <aside className={`msg-inbox${id ? ' is-behind' : ''}`} aria-label={t('messages.inbox')}>
+      <aside className={`msg-inbox${id ? ' is-behind' : ''}`} aria-label={t(official ? 'messages.teamInbox' : 'messages.inbox')}>
         {loading && items.length === 0 && <div className="grid min-h-[30vh] place-items-center"><PageLoading /></div>}
         {!loading && !error && !items.length && <div className="msg-empty">
           <p>{t('messages.empty')}</p>
@@ -376,11 +398,11 @@ export default function Messages() {
           const latest = c.latest
           const preview = latest?.body || (latest?.dive ? [latest.dive.dive_code, latest.dive.height].filter(Boolean).join(' · ') || t('messages.diveCard') : t('messages.begin'))
           const unread = c.unread_count ?? 0
-          return <Link key={c.id} to={`/messages/${c.id}`} className={`msg-row${c.id === id ? ' is-active' : ''}${unread ? ' is-unread' : ''}`} style={{ '--i': Math.min(index, 12) } as React.CSSProperties}
+          return <Link key={c.id} to={`/messages/${c.id}${mailboxQuery}`} className={`msg-row${c.id === id ? ' is-active' : ''}${unread ? ' is-unread' : ''}`} style={{ '--i': Math.min(index, 12) } as React.CSSProperties}
             aria-current={c.id === id ? 'page' : undefined}>
             <ConversationAvatar peers={peers} size={52} />
             <span className="msg-row-main">
-              <span className="msg-row-top"><b>{nameOf(c, peers)}</b><time dateTime={c.updated_at}>{inboxTime(latest?.created_at ?? c.updated_at, t('messages.yesterday'))}</time></span>
+              <span className="msg-row-top"><b>{nameOf(c, peers)} {c.official && <BadgeCheck className="msg-official" size={14} aria-label={t('messages.official')} />}</b><time dateTime={c.updated_at}>{inboxTime(latest?.created_at ?? c.updated_at, t('messages.yesterday'))}</time></span>
               <span className="msg-row-bottom">
                 <span className="msg-row-preview">{latest && latest.sender_id === me && <span className="msg-row-you">{t('messages.you')} </span>}{latest && c.kind === 'group' && latest.sender_id !== me && <span className="msg-row-you">{c.members.find(m => m.user_id === latest.sender_id)?.display_name ?? ''} : </span>}{latest?.dive && <Play size={12} fill="currentColor" aria-hidden="true" className="msg-row-dive" />}{preview}</span>
                 {unread > 0 && <span className="msg-badge" aria-label={t('messages.unread', { count: unread })}>{unread}</span>}
@@ -388,9 +410,9 @@ export default function Messages() {
             </span>
           </Link>
         })}
-        {before && <button type="button" className="msg-older" onClick={async () => { try { const page = await api.listConversations(before); setItems(rows => [...new Map([...rows, ...page.items].map(c => [c.id,c])).values()]); setBefore(page.next_before) } catch { setError(true) } }}>{t('messages.more')}</button>}
+        {before && <button type="button" className="msg-older" onClick={async () => { try { const page = await api.listConversations(before, official); setItems(rows => [...new Map([...rows, ...page.items].map(c => [c.id,c])).values()]); setBefore(page.next_before) } catch { setError(true) } }}>{t('messages.more')}</button>}
       </aside>
-      {Number.isSafeInteger(id) && id > 0 ? <Thread key={`${user?.user_id}:${id}`} id={id} onLeave={removeConversation} /> : <div className="msg-pane-empty"><p>{t('messages.choose')}</p></div>}
+      {Number.isSafeInteger(id) && id > 0 ? <Thread key={`${user?.user_id}:${id}`} id={id} onLeave={removeConversation} inboxHref={`/messages${mailboxQuery}`} /> : <div className="msg-pane-empty"><p>{t('messages.choose')}</p></div>}
     </div>
   </div>
 }

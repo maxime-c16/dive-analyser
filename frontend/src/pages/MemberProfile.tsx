@@ -14,6 +14,7 @@ import MemberAvatar from '../components/MemberAvatar'
 import MemberLink from '../components/activity/MemberLink'
 import ProfileDiveGrid from '../components/ProfileDiveGrid'
 import ProfileMessageButton from '../components/messages/ProfileMessageButton'
+import { useAuth } from '../contexts/AuthContext'
 import ProfileEditor from '../components/ProfileEditor'
 import AchievementsPanel from '../components/achievements/AchievementsPanel'
 import CodeCards, { type CodeSort } from '../components/code-analysis/CodeCards'
@@ -76,6 +77,7 @@ function ActivityTimeline({ items }: { items: ActivityItem[] }) {
 }
 
 export default function MemberProfile() {
+  const { user } = useAuth()
   const { userId } = useParams()
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -174,7 +176,10 @@ export default function MemberProfile() {
               <button type="button" className="cm-btn" onClick={() => setEditing(value => !value)} aria-expanded={editing}><Pencil size={16} aria-hidden="true" />{t('community.edit')}</button>
               <Link to="/series" className="cm-btn"><Layers size={16} aria-hidden="true" />{t('series.mySeries')}</Link>
             </>
-          : <ProfileMessageButton userId={profile.user_id} className="cm-btn is-primary" />}
+          : <>
+              <ProfileMessageButton userId={profile.user_id} className="cm-btn is-primary" />
+              {user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-btn" official />}
+            </>}
       </div>
     </header>
     {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}

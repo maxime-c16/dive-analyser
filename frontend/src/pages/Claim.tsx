@@ -55,7 +55,7 @@ export default function Claim() {
     setError(false)
     try {
       const data = await redeemClaim(token)
-      await refresh()
+      await refresh({ sessionChanged: true })
       const path = batchReviewPath(data.batch_id, data.diver_id)
       navigate(download ? `${path}${path.includes('?') ? '&' : '?'}download=1` : path, { replace: true })
     } catch {

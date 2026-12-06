@@ -540,3 +540,80 @@ acknowledgement and uses additive foreign keys and indexes. Previous versions
 can keep running after this migration. Deploy frontend and backend, then the
 Mac worker. See [pilot activation](../experiments/diver_id/PILOT.md#alimenter-le-lot-depuis-le-mac-serveur)
 for the private profile, worker binding and rollback.
+
+### Official team messages
+
+Admins can start an official conversation from a member’s profile or from the
+team inbox in Messages. Admins share the same inbox and team read receipts.
+The app records the actual sender while the member sees Équipe Dive Analyser.
+Personal conversations still require participation.
+
+To send an official DM with the API, use
+`POST /api/v1/messages/official/send` with a signed-in admin session or a
+dedicated bearer token. Example JSON body:
+
+```json
+{"user_id": 42, "client_id": "674c86b8-497d-4870-8c82-c0ec4a8f3d9b", "body": "Bienvenue sur Dive Analyser !"}
+```
+
+The response includes the message and conversation IDs. Reuse the same
+`client_id` and sender identity when retrying the same send. A fresh message
+needs a fresh UUID. Members can reply in the same conversation.
+
+For unattended sends, set `OFFICIAL_MESSAGE_API_TOKEN` to an independently
+generated high-entropy secret and `OFFICIAL_MESSAGE_API_ACTOR_ID` to the active
+admin account accountable for those sends in deb-serv’s protected
+`~/.config/diveanalyzer/sessions.env`. Use the LAN or private Tailnet HTTPS API
+with `Authorization: Bearer <token>`. The public Funnel requires a session.
+The token authorizes this send endpoint only. Remove it and recreate the
+backend to disable token-based sends. Session-based sends remain available.
+The backend creates the shared receipt table at startup.
+
+### Support diagnostics and processing
+
+The support API is under `/api/v1/admin/support`. It accepts an admin session.
+For operator access without a browser session, set `SUPPORT_API_ACTOR_ID` to an
+active app-admin account and configure independent high-entropy
+`SUPPORT_READ_API_TOKEN` and `SUPPORT_REPAIR_API_TOKEN` values in deb-serv’s
+protected `~/.config/diveanalyzer/sessions.env`. Use the LAN or private Tailnet
+HTTPS API and send the relevant token as `Authorization: Bearer <token>`.
+The read key authorizes GET requests and the repair key authorizes POST requests
+only on these routes. The public Funnel still requires a browser session.
+A backend deployment picks up these settings. Existing recording and detection
+feature flags and their migrations apply.
+
+| Question | GET path |
+|---|---|
+| Which account and diver profile? | `/accounts?q=NAME`, then `/accounts/{user_id}/profiles` |
+| Which dive? | `/dives?diver_id=ID&code=101B` |
+| Can this account see, manage or play it? | `/accounts/{user_id}/dives/{dive_id}` |
+| Which video preparation attempts ran? | `/dives/{dive_id}/media-jobs` |
+| What happened to a browser import? | `/accounts/{user_id}/imports` or `/accounts/{user_id}/imports/{import_id}` |
+| What happened to a session recording? | `/recordings?session_id=ID` or `/recordings/{video_id}` |
+| What happened to a cut? | `/recordings/{video_id}/clips` or `/recordings/{video_id}/clips/{candidate_id}` |
+
+List pages accept `limit` (maximum 50) and `before`. Pass `next_before` as
+`before` with the same filters, until it is null. Browser imports and
+recordings also accept a `status` filter. Diagnosis distinguishes
+Community and My dives without browser-specific filters. It checks local
+playback files and distinguishes storage-advertised remote media from verified
+local files. It does not open a playback session or test the member's device.
+
+To preview a repair, POST to the appropriate path with the JSON shown:
+
+| Repair | POST path | Preview |
+|---|---|---|
+| Share one accepted dive with the club | `/accounts/{user_id}/dives/{dive_id}/repair` | `{"action":"share_with_club"}` |
+| Requeue an eligible video preview | same | `{"action":"retry_preview"}` |
+| Restart recording ingest after automatic retries are exhausted | `/recordings/{video_id}/retry-ingest` | `{}` |
+| Requeue a recording scan | `/recordings/{video_id}/retry-detection` | `{}` |
+| Requeue a failed kept clip | `/recordings/{video_id}/clips/{candidate_id}/retry-extraction` | `{}` |
+
+Check `outcome` and `reason`. For `ready`, add the returned `revision` to the
+same JSON and POST again. A changed or blocked operation returns 409. An
+applied operation records the operator and returns the new state. Repeating an
+already satisfied operation is a no-op. After an asynchronous repair, poll the
+corresponding GET until the job settles. Use the existing club administration
+API for group changes. Browser imports whose staged bytes have been removed
+must be resubmitted by the uploader. A stale local cache record may need
+storage recovery. Sharing respects owner opt-outs and pending acceptance.

@@ -14,7 +14,7 @@ import type { MemberIdentity } from '../../services/communityApi'
  * keyboard and shows on hover.
  */
 export default function MessageBubble({ message, userId, onReact, onVisible, busy, first = true, last = true, status, fresh = false, sender }: {
-  message: Message; userId: number; onReact: () => void; onVisible: (id: number, visible: boolean) => void; busy: boolean
+  message: Message; userId: number; onReact?: () => void; onVisible: (id: number, visible: boolean) => void; busy: boolean
   first?: boolean; last?: boolean; status?: string | null; fresh?: boolean
   /** In groups: who sent it (name on the first bubble, avatar beside the last). */
   sender?: MemberIdentity | null
@@ -40,7 +40,7 @@ export default function MessageBubble({ message, userId, onReact, onVisible, bus
     onPointerUp={e => {
       if (e.target instanceof Element && e.target.closest('a,button')) return
       const now = Date.now()
-      if (now - tap.current < 300 && !busy) { onReact(); tap.current = 0 } else tap.current = now
+      if (now - tap.current < 300 && !busy) { onReact?.(); tap.current = 0 } else tap.current = now
     }}>
     {sender !== undefined && !mine && first && <p className="msg-sender">{sender?.display_name ?? t('messages.formerMember')}</p>}
     {sender !== undefined && !mine && last && <span className="msg-sender-avatar" aria-hidden="true">{sender ? <MemberAvatar member={sender} size={28} /> : null}</span>}
@@ -59,9 +59,9 @@ export default function MessageBubble({ message, userId, onReact, onVisible, bus
           : <p className="msg-dive-gone">{t('messages.diveUnavailable')}</p>)}
         {count > 0 && <span className="msg-reaction" aria-hidden="true"><Heart size={11} fill="currentColor" />{count > 1 ? count : ''}</span>}
       </div>
-      <button type="button" className={`msg-react${reacted ? ' is-on' : ''}`} disabled={busy} aria-label={t('messages.react')} aria-pressed={reacted} onClick={onReact}>
+      {onReact && <button type="button" className={`msg-react${reacted ? ' is-on' : ''}`} disabled={busy} aria-label={t('messages.react')} aria-pressed={reacted} onClick={onReact}>
         <Heart size={15} fill={reacted ? 'currentColor' : 'none'} />
-      </button>
+      </button>}
     </div>
     {(last || status) && <div className="msg-meta">
       {last && <time dateTime={message.created_at}>{time}</time>}
