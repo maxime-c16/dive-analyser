@@ -181,11 +181,22 @@ STAGE_FRONT="dive-staging-frontend-1"
 STAGE_NGINX="dive-staging-nginx-1"
 compose() { ( cd "$STAGE_ROOT" && $COMPOSE -p dive-staging -f docker-compose.staging.yml "$@" ); }
 staging_containers() { docker ps -q --filter "name=dive-staging-" 2>/dev/null | wc -l | tr -d " "; }
+# A PARTIAL stack (e.g. postgres-only after a failed seed) is not a running
+# staging environment: the next up tears it down and pays full build load, so
+# the memory guard must treat it as not running.
+staging_stack_running() {
+    local c
+    for c in dive-staging-postgres-1 dive-staging-backend-1 \
+             dive-staging-frontend-1 dive-staging-nginx-1; do
+        [ "$(docker inspect -f "{{.State.Running}}" "$c" 2>/dev/null)" = true ] || return 1
+    done
+    return 0
+}
 memory_guard() {
     local want_force="${1:-0}" avail
     avail="$(awk "/MemAvailable/{print \$2}" /proc/meminfo 2>/dev/null || echo 999999999)"
     if [ "$want_force" != 1 ] \
-        && [ "$(staging_containers)" -eq 0 ] \
+        && ! staging_stack_running \
         && [ "$avail" -lt "${DIVE_STAGING_MIN_AVAIL_KB:-1200000}" ]; then
         echo "✗ only ${avail} kB MemAvailable — the staging stack needs ~800 MB."
         echo "  Free memory first (e.g. ci/staging.sh down --purge, or stop big containers),"
@@ -270,6 +281,9 @@ case "$sub" in
 
         echo "==> staging: fresh database ($data_mode)"
         compose down -v --remove-orphans >/dev/null 2>&1 || true
+        # down -v normally removes the postgres container; remove any lingerer
+        # so a fresh volume+container always backs the seed.
+        docker rm -f "$STAGE_PG" >/dev/null 2>&1 || true
         compose up -d postgres || { echo "✗ staging postgres failed to start"; exit 3; }
         deadline=$(( $(date +%s) + 120 ))
         until [ "$(docker inspect -f "{{.State.Health.Status}}" "$STAGE_PG" 2>/dev/null)" = healthy ]; do
@@ -285,11 +299,20 @@ case "$sub" in
             fi
             # Stream prod -> staging through the host shell; 121 MB full dump
             # takes seconds. ON_ERROR_STOP makes a partial restore fail loudly.
-            if ! docker exec "$PROD_PG" pg_dump -U diving diving_analyzer_db $dump_flags \
-                | docker exec -i "$STAGE_PG" psql -U diving -d diving_analyzer_db -v ON_ERROR_STOP=1 -q; then
-                echo "✗ database seed failed — staging database is not usable"
-                exit 3
-            fi
+            # A just-(re)created postgres can briefly answer then report it is
+            # shutting down (leftover stop from the previous stack): retry a
+            # bounded three times before giving up.
+            seed_ok=0
+            for attempt in 1 2 3; do
+                if docker exec "$PROD_PG" pg_dump -U diving diving_analyzer_db $dump_flags \
+                    | docker exec -i "$STAGE_PG" psql -U diving -d diving_analyzer_db -v ON_ERROR_STOP=1 -q; then
+                    seed_ok=1
+                    break
+                fi
+                echo "  seed attempt $attempt failed — retrying in 5 s"
+                sleep 5
+            done
+            [ "$seed_ok" = 1 ] || { echo "✗ database seed failed after retries — staging database is not usable"; exit 3; }
         fi
 
         echo "==> staging: start stack"
