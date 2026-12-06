@@ -41,13 +41,17 @@ least-privilege credential:
 ## Budgets and background work
 
 - `PREVIEW_DISK_BUDGET_BYTES` = 1 GiB (was 3 GiB). `cleanup_previews`
-  removes finished/stale previews, then LRU-evicts the oldest local files
-  down to budget — uploading each evicted preview to the warm tier first,
-  so a working tier makes eviction lossless for triage speed.
-- `backfill_missing_b2_previews` (scan cap 200 files, 100 HEADs, 20 uploads
-  per pass, shard-ordered scan with wrap cursor) uploads live previews
+  removes finished/stale previews, then LRU-evicts down to budget from a
+  rotating shard-ordered window (200 examined files max per pass, cursor
+  with wrap, oldest-first within the window) — uploading each evicted
+  preview to the warm tier first, so a working tier makes eviction lossless
+  for triage speed.
+- `backfill_missing_b2_previews` (DB page of 50 live candidates per pass,
+  id cursor with wrap, ≤100 HEADs, ≤20 uploads) uploads local previews
   missing a warm copy; the presence manifest skips already-tiered files
-  without a HEAD.
+  without a HEAD. No directory walk at all: the candidate table drives the
+  scan, so examined rows, retained rows, the single candidate query, local
+  file checks and provider calls are all capped per pass.
   `reclaim_finished_b2_previews` (100/pass, 24 h grace on B2 `LastModified`)
   deletes warm copies nobody will review again, rotating through the listing
   with a StartAfter cursor (wraps on completion) so a capped page can never
@@ -59,10 +63,13 @@ least-privilege credential:
   mid-extraction/leased. Eligibility — including the byte-level B2 check —
   is evaluated atomically inside the DELETE itself; files are unlinked
   after commit.
-- `reclaim_orphan_clip_folders` (scan cap 200 names with wrap cursor,
-  50 deletions/pass, 24 h min age) removes `session-clips/cand-*` dirs with
-  no referencing cache row (crashed uploads); liveness is checked with one
-  window-scoped query instead of fetching every matching row.
+- `reclaim_orphan_clip_folders` (50 deletions/pass, 24 h min age) removes
+  `session-clips/cand-*` dirs with no referencing cache row (crashed
+  uploads): one streaming directory walk retains at most 200 names past
+  the rotation cursor (bounded heap, never the full listing), liveness is
+  checked with one window-scoped OR query, and recursive sizes are computed
+  only for deleted folders. The cursor wraps so every folder is eventually
+  examined.
 - All four run inside the session reconciler tick (`session_videos`),
   next to the existing orphan-object and preview cleanups. Every step is
   bounded and fail-closed: no B2 credential, no remote playback, or any
@@ -92,9 +99,11 @@ in-memory cache, atomic replace, advisory only: a stale entry costs one
 
 - `docker-compose.yml` only gains `PREVIEW_B2_*` env passthrough (no
   volumes, ports or routing changes). `ci/ship.sh server` recreates the
-  backend (`docker-compose up -d --no-deps --force-recreate backend`), which
-  picks the new vars up; no nginx reload/recreate is needed for this change
-  (the generic compose-change warning still fires — nothing to do for it).
+  backend, which picks the new vars up — then run the proxy action required
+  by `docs/REPO_WORKFLOW.md` for any Compose change on deb-serv:
+  `docker-compose up -d --force-recreate nginx` (a reload cannot apply new
+  mounts; harmless here since none changed, but it keeps both proxies
+  pointed at the fresh backend).
 - Operator step (one time): create the dedicated key scoped to
   `session-previews/` and write `~/.config/diveanalyzer/previews-b2.env`
   (`PREVIEW_B2_KEY_ID/SECRET/REGION/ENDPOINT_URL/BUCKET`) on deb-serv before

@@ -4129,10 +4129,12 @@ def reclaim_orphan_clip_folders(
     commit) and superseded revisions otherwise accumulate forever: the folder
     name is not tracked in the database, so only a filesystem sweep finds
     them. Only folders older than ``min_age`` are touched, so an in-flight
-    chunked upload is never disturbed. Bounded per pass (at most
-    ORPHAN_FOLDER_SCAN_CAP entries examined, deletions capped at ``limit``);
-    the scan rotates from the last examined name and wraps, so every folder
-    is eventually examined. No DB writes.
+    chunked upload is never disturbed. Bounded per pass: one streaming
+    directory walk retains at most ORPHAN_FOLDER_SCAN_CAP names (a bounded
+    heap of the smallest names past the cursor — never the full listing),
+    one window-scoped liveness query, deletions capped at ``limit``. The
+    cursor rotates with wrap so every folder is eventually examined. No DB
+    writes.
     Returns ``{removed_folders, removed_bytes}``.
     """
     global _orphan_folder_after
@@ -4148,32 +4150,35 @@ def reclaim_orphan_clip_folders(
         return stats
     if root.is_symlink() or not root.is_dir():
         return stats
-    # Cursor-based directory scan: names are discovery metadata from a single
-    # readdir (unavoidable to know what exists); rotation slices a bounded
-    # window from the sorted names so every folder is eventually examined.
-    # Everything expensive — stats, recursive sizes, DB rows, deletions — is
-    # window-scoped below.
+    # Cursor-based directory scan with bounded memory: one streaming walk
+    # retains at most SCAN_CAP smallest names past the cursor (never the full
+    # listing); rotation wraps so every folder is eventually examined.
+    import os as _os
+
     window: list[str] = []
-    completed = True
     after = _orphan_folder_after or None
     try:
-        names = sorted(p.name for p in root.iterdir())
+        with _os.scandir(root) as it:
+            for entry in it:
+                try:
+                    name = entry.name
+                except OSError:
+                    continue
+                if not name.startswith("cand-"):
+                    continue
+                if after is not None and name <= after:
+                    continue
+                if len(window) < ORPHAN_FOLDER_SCAN_CAP:
+                    bisect.insort(window, name)
+                elif name < window[-1]:
+                    bisect.insort(window, name)
+                    window.pop()
     except OSError:
         return stats
-    if after is not None:
-        resume = next((i for i, name in enumerate(names) if name > after), None)
-        if resume is None:
-            names = []
-        else:
-            names = names[resume:]
-    window = names[:ORPHAN_FOLDER_SCAN_CAP]
-    completed = len(names) <= ORPHAN_FOLDER_SCAN_CAP
     _orphan_folder_after = window[-1] if window else ""
-    if completed:
-        # Whole sweep fit in the window: restart from the head next time.
-        _orphan_folder_after = ""
     db.rollback()
     if not window:
+        # Nothing past the cursor: wrap so the next pass restarts from head.
         return stats
     # Liveness is checked only for this window: one query with a bounded OR
     # of path prefixes instead of fetching every matching row. Names come

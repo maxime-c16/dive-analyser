@@ -82,7 +82,8 @@ def fake_b2(monkeypatch):
     client = FakeB2()
     monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
     monkeypatch.setattr(clip_previews, "_preview_reclaim_start_after", None)
-    monkeypatch.setattr(clip_previews, "_backfill_scan_after", None)
+    monkeypatch.setattr(clip_previews, "_backfill_candidate_after", 0)
+    monkeypatch.setattr(clip_previews, "_lru_scan_after", None)
     monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
     monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
@@ -544,8 +545,7 @@ def test_complete_cut_registers_seven_day_local_ttl(clip_env):
 
 
 def test_backfill_rotates_past_scan_cap(clip_env, fake_b2, monkeypatch):
-    """A capped backfill scan must still reach files past the cap."""
-    monkeypatch.setattr(clip_previews, "PREVIEW_B2_BACKFILL_SCAN", 2)
+    """A capped backfill page must still reach candidates past the cap."""
     db = clip_env["db"]
     video_id = clip_env["video_id"]
     cands = [_pending_candidate(db, video_id, s, s + 10.0) for s in (100.0, 200.0, 300.0)]
@@ -554,9 +554,9 @@ def test_backfill_rotates_past_scan_cap(clip_env, fake_b2, monkeypatch):
         _write_preview(cand)
     keys = [clip_previews.preview_b2_key(c.id, c.start_s, c.end_s) for c in cands]
 
-    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 2
-    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 1
-    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 0
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10, page_size=2) == 2
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10, page_size=2) == 1
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10, page_size=2) == 0
     for key in keys:
         assert key in fake_b2.store
 

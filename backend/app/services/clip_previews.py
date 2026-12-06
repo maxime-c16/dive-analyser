@@ -33,6 +33,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
 
 from app.config import get_settings
@@ -56,7 +57,8 @@ PREVIEW_B2_PREFIX = "session-previews"
 PREVIEW_B2_GRACE_S = 24 * 3600
 PREVIEW_B2_BACKFILL_BATCH = 20
 PREVIEW_B2_BACKFILL_CHECKS = 100
-PREVIEW_B2_BACKFILL_SCAN = 200
+PREVIEW_B2_BACKFILL_PAGE = 50
+PREVIEW_B2_BACKFILL_PAGE_MAX = 200
 PREVIEW_B2_RECLAIM_BATCH = 100
 PREVIEW_B2_LIST_MAX_KEYS = 500
 PREVIEW_SERVE_TTL_S = 300
@@ -83,7 +85,13 @@ _b2_client_lock = threading.Lock()
 # Rotation cursor for warm-tier reclaim listings: resumes after the last
 # listed key so a capped page never starves later keys; wraps on completion.
 _preview_reclaim_start_after: Optional[str] = None
-_backfill_scan_after: Optional[tuple[int, str]] = None
+# Rotation cursor for the DB-driven backfill sweep: last examined candidate
+# id; wraps to the head when a page comes back short.
+_backfill_candidate_after: int = 0
+# Rotation cursor for the LRU window scan: (shard, file name) of the last
+# examined file; wraps to the head when the scan reaches the end.
+_lru_scan_after: Optional[tuple[str, str]] = None
+PREVIEW_LRU_SCAN = 200
 
 
 def _root() -> Path:
@@ -698,74 +706,26 @@ def _drop_finished_b2_copy(candidate_id: int) -> None:
 def _evict_over_budget_lru(limit: int) -> int:
     """Evict oldest local previews down to the disk budget. Returns files removed.
 
-    One filesystem walk collects every preview's size and mtime, then the
-    oldest files go first until the budget holds or ``limit`` is reached —
-    no rescan per eviction. Each eviction first ensures a warm-tier copy
-    exists (best effort), so a working B2 tier makes LRU eviction lossless
-    for triage speed.
+    Rotating window scan (shard-ordered, capped examined files, cursor with
+    wrap): the window is sorted by mtime and the oldest files go first until
+    the budget holds or ``limit`` is reached — a bounded-memory CLOCK-style
+    approximation of LRU. No global sort, no rescan per eviction.
     """
+    global _lru_scan_after
+    if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) < PREVIEW_DISK_BUDGET_BYTES:
+        return 0
     tier_on = b2_tier_enabled()
-    rows: list[tuple[float, int, Path]] = []
-    for _, _, entry in _preview_files():
-        try:
-            st = entry.stat(follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        rows.append((st.st_mtime, st.st_size, Path(entry.path)))
-    total = sum(size for _, size, _ in rows)
-    if total < PREVIEW_DISK_BUDGET_BYTES:
-        return 0
-    evicted = 0
-    for _, size, path in sorted(rows, key=lambda item: item[0]):
-        if evicted >= limit or total < PREVIEW_DISK_BUDGET_BYTES:
-            break
-        match = _NAME_RE.match(path.name)
-        if tier_on and match is not None:
-            key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
-            try:
-                ensure_b2_copy(path, key)
-            except Exception:
-                pass
-        try:
-            path.unlink()
-            evicted += 1
-            total -= size
-        except FileNotFoundError:
-            total -= size
-    if evicted:
-        logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
-    return evicted
-
-
-def backfill_missing_b2_previews(
-    db: Session,
-    *,
-    limit: int = PREVIEW_B2_BACKFILL_BATCH,
-    max_checks: int = PREVIEW_B2_BACKFILL_CHECKS,
-) -> int:
-    """Upload local previews of live candidates missing a warm-tier copy.
-
-    The manifest skips already-tiered files without a HEAD. The scan itself
-    is bounded (PREVIEW_B2_BACKFILL_SCAN files) and rotates from where the
-    previous pass stopped, wrapping to the head — so provider calls
-    (max_checks HEADs) and candidate lookups stay capped per pass while every
-    file is eventually examined. Uploads stop at ``limit``.
-    Returns the number of copies uploaded.
-    """
-    global _backfill_scan_after
-    if not b2_tier_enabled():
-        return 0
-    manifest = _tier_manifest_load()
     root = _root()
     if root.is_symlink() or not root.is_dir():
         return 0
-    # Cursor-based scan: walk shards in order, stop after SCAN examined
-    # files, resume after the last examined key next pass (wrap to head).
-    # Examined files, retained rows, the candidate lookup and provider calls
-    # are all capped per pass; every file is eventually examined.
-    window: list[tuple[int, Path]] = []
+    # Rotating window scan (shard-ordered, capped at PREVIEW_LRU_SCAN examined
+    # files, cursor with wrap): the window is sorted by mtime and the oldest
+    # files go first until the budget holds or ``limit`` is reached — a
+    # bounded-memory CLOCK-style approximation of LRU. No global sort, no
+    # rescan per eviction.
+    window: list[tuple[float, int, Path]] = []
     completed = True
-    after = _backfill_scan_after
+    after = _lru_scan_after
     try:
         shards = sorted(
             p.name for p in root.iterdir()
@@ -787,51 +747,110 @@ def backfill_missing_b2_previews(
         for name in names:
             if after is not None and (shard, name) <= after:
                 continue
-            key = f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
-            if key not in manifest:
-                window.append((int(_NAME_RE.match(name).group(1)), shard_dir / name))
-                if len(window) >= PREVIEW_B2_BACKFILL_SCAN:
-                    completed = False
-                    break
-        if len(window) >= PREVIEW_B2_BACKFILL_SCAN:
+            try:
+                st = (shard_dir / name).stat(follow_symlinks=False)
+            except OSError:
+                continue
+            window.append((st.st_mtime, st.st_size, shard_dir / name))
+            if len(window) >= PREVIEW_LRU_SCAN:
+                completed = False
+                break
+        if len(window) >= PREVIEW_LRU_SCAN:
             completed = False
             break
     if not window:
-        _backfill_scan_after = None
+        _lru_scan_after = None
         return 0
-    if completed:
-        # Whole sweep fit in one pass: restart from the head next time.
-        _backfill_scan_after = None
-    else:
-        last_path = window[-1][1]
-        _backfill_scan_after = (last_path.parent.name, last_path.name)
-    live: dict[int, tuple[float, float]] = {}
-    ids = list({cid for cid, _ in window})
-    live.update(
-        {
-            cid: (start_s, end_s)
-            for cid, start_s, end_s in db.execute(
-                select(SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s)
+    last = window[-1][2]
+    _lru_scan_after = None if completed else (last.parent.name, last.name)
+    evicted = 0
+    for _, size, path in sorted(window, key=lambda item: item[0]):
+        if evicted >= limit or disk_bytes(PREVIEW_DISK_BUDGET_BYTES) < PREVIEW_DISK_BUDGET_BYTES:
+            break
+        match = _NAME_RE.match(path.name)
+        if tier_on and match is not None:
+            key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
+            try:
+                ensure_b2_copy(path, key)
+            except Exception:
+                pass
+        try:
+            path.unlink()
+            evicted += 1
+        except FileNotFoundError:
+            pass
+    if evicted:
+        logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
+    return evicted
+
+
+def backfill_missing_b2_previews(
+    db: Session,
+    *,
+    limit: int = PREVIEW_B2_BACKFILL_BATCH,
+    max_checks: int = PREVIEW_B2_BACKFILL_CHECKS,
+    page_size: int = PREVIEW_B2_BACKFILL_PAGE,
+) -> int:
+    """Upload local previews of live candidates missing a warm-tier copy.
+
+    DB-driven: one id-ordered candidate page per pass (cursor with wrap), so
+    examined rows, retained rows, the single candidate query, local file
+    checks and provider calls (max_checks HEADs) are all capped per pass —
+    no directory walk at all. The manifest skips already-tiered files
+    without a HEAD. Uploads stop at ``limit``.
+    Returns the number of copies uploaded.
+    """
+    global _backfill_candidate_after
+    if not b2_tier_enabled():
+        return 0
+    manifest = _tier_manifest_load()
+    bounded = max(1, min(int(page_size), PREVIEW_B2_BACKFILL_PAGE_MAX))
+    # DB-driven page: the id cursor rotates with wrap, so examined rows,
+    # retained rows, the single candidate query and local file checks stay
+    # capped per pass while every live candidate is eventually examined.
+    try:
+        rows = list(
+            db.execute(
+                select(
+                    SessionClipCandidate.id,
+                    SessionClipCandidate.assignment_parent_id,
+                    SessionClipCandidate.start_s,
+                    SessionClipCandidate.end_s,
+                )
                 .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
                 .where(
-                    SessionClipCandidate.id.in_(ids),
+                    SessionClipCandidate.id > _backfill_candidate_after,
                     SessionVideo.deleted_at.is_(None),
                     _needs_preview(SessionClipCandidate),
                 )
+                .order_by(SessionClipCandidate.id.asc())
+                .limit(bounded)
             ).all()
-        }
-    )
+        )
+    except (OperationalError, ProgrammingError):
+        db.rollback()
+        return 0
     db.rollback()
+    if not rows:
+        _backfill_candidate_after = 0
+        return 0
+    _backfill_candidate_after = max(r[0] for r in rows)
+    if len(rows) < bounded:
+        # Last page of the sweep: restart from the head next time.
+        _backfill_candidate_after = 0
     uploaded = 0
     checked = 0
-    for cid, path in window:
+    for cand_id, parent_id, start_s, end_s in rows:
         if uploaded >= limit or checked >= max_checks:
             break
-        window_bounds = live.get(cid)
-        if window_bounds is None or path != preview_path(cid, *window_bounds):
+        pid = parent_id or cand_id
+        path = preview_path(pid, start_s, end_s)
+        if not path.is_file() or path.is_symlink():
+            continue
+        key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
+        if key in manifest:
             continue
         checked += 1
-        key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
         try:
             if ensure_b2_copy(path, key):
                 uploaded += 1
