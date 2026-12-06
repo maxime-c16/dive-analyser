@@ -47,14 +47,17 @@ MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 # availability, so this caps disk rather than triage coverage.
 PREVIEW_DISK_BUDGET_BYTES = 1 * 1024 * 1024 * 1024
 MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
-# B2 warm tier: same file names under this prefix in the backbone bucket.
+# B2 warm tier: same file names under this prefix in the preview bucket.
 # Best effort: when the tier is unavailable the module behaves exactly as
-# before (local-only previews, range-seek fallback in the UI).
+# before (local-only previews, range-seek fallback in the UI). The tier uses
+# a DEDICATED least-privilege credential (PREVIEW_B2_*): the backbone upload
+# key is prefix-locked to blobs/sha256/ and cannot write anywhere else.
 PREVIEW_B2_PREFIX = "session-previews"
 PREVIEW_B2_GRACE_S = 24 * 3600
 PREVIEW_B2_BACKFILL_BATCH = 20
 PREVIEW_B2_BACKFILL_CHECKS = 100
 PREVIEW_B2_RECLAIM_BATCH = 100
+PREVIEW_B2_LIST_MAX_KEYS = 500
 PREVIEW_SERVE_TTL_S = 300
 # A handed-out job is not handed out again for this long (single-process
 # best effort; a duplicate render is only wasted work, never a wrong file).
@@ -76,6 +79,9 @@ _claims_lock = threading.Lock()
 _b2_upload_client = None
 _b2_upload_fingerprint = None
 _b2_client_lock = threading.Lock()
+# Rotation cursor for warm-tier reclaim listings: resumes after the last
+# listed key so a capped page never starves later keys; wraps on completion.
+_preview_reclaim_start_after: Optional[str] = None
 
 
 def _root() -> Path:
@@ -185,26 +191,26 @@ def preview_b2_key(candidate_id: int, start_s: float, end_s: float) -> str:
 
 
 def _b2_client():
-    """Upload-credential S3 client for the backbone bucket, or None.
+    """Preview-tier S3 client (dedicated least-privilege credential), or None.
 
     Cached by credential fingerprint; returns None (tier inactive) when the
-    upload credential or environment is not configured. Never raises.
+    PREVIEW_B2_* credential or bucket is not configured. Never raises.
     """
     global _b2_upload_client, _b2_upload_fingerprint
     try:
         settings = get_settings()
         if (
-            not settings.b2_upload_key_id
-            or not settings.b2_upload_key_secret
-            or not settings.b2_upload_region
-            or settings.b2_upload_environment not in ("dev", "prod")
+            not settings.preview_b2_key_id
+            or not settings.preview_b2_key_secret
+            or not settings.preview_b2_region
+            or not settings.preview_b2_bucket
         ):
             return None
         fingerprint = (
-            settings.b2_upload_key_id,
-            settings.b2_upload_region,
-            settings.b2_upload_endpoint_url or "",
-            settings.b2_upload_environment,
+            settings.preview_b2_key_id,
+            settings.preview_b2_region,
+            settings.preview_b2_endpoint_url or "",
+            settings.preview_b2_bucket.strip().lower(),
         )
     except Exception:
         return None
@@ -214,14 +220,14 @@ def _b2_client():
                 import boto3
                 from botocore.config import Config
 
-                _, _, region, _ = fingerprint
-                endpoint = settings.b2_upload_endpoint_url or f"https://s3.{region}.backblazeb2.com"
+                _, region, _, bucket = fingerprint
+                endpoint = settings.preview_b2_endpoint_url or f"https://s3.{region}.backblazeb2.com"
                 _b2_upload_client = boto3.client(
                     "s3",
                     endpoint_url=endpoint,
                     region_name=region,
-                    aws_access_key_id=settings.b2_upload_key_id,
-                    aws_secret_access_key=settings.b2_upload_key_secret,
+                    aws_access_key_id=settings.preview_b2_key_id,
+                    aws_secret_access_key=settings.preview_b2_key_secret,
                     config=Config(connect_timeout=10, read_timeout=120, retries={"total_max_attempts": 2}),
                 )
                 _b2_upload_fingerprint = fingerprint
@@ -231,19 +237,26 @@ def _b2_client():
         return None
 
 
+def _preview_bucket() -> str:
+    bucket = (get_settings().preview_b2_bucket or "").strip().lower()
+    if not bucket:
+        raise ValueError("preview B2 bucket not configured")
+    return bucket
+
+
 def b2_tier_enabled() -> bool:
     """True when previews can be tiered to (and served from) B2.
 
-    Same gate as durable playback: remote playback must be configured, so a
-    local-only deployment never depends on a bucket it cannot read back.
+    Same gate as durable playback (remote playback must be configured), plus
+    the dedicated preview credential — so a local-only deployment, or one
+    whose upload key cannot cover this prefix, never depends on the tier.
     """
     try:
         from app.services.browser_upload import remote_playback_configured
-        from app.services.media_backbone import environment_bucket
 
         if not remote_playback_configured():
             return False
-        environment_bucket(get_settings().b2_upload_environment)
+        _preview_bucket()
         return _b2_client() is not None
     except Exception:
         return False
@@ -255,9 +268,7 @@ def b2_copy_exists(key: str) -> Optional[bool]:
     if client is None:
         return None
     try:
-        from app.services.media_backbone import environment_bucket
-
-        bucket = environment_bucket(get_settings().b2_upload_environment)
+        bucket = _preview_bucket()
         client.head_object(Bucket=bucket, Key=key)
         return True
     except Exception as exc:
@@ -282,9 +293,7 @@ def ensure_b2_copy(path: Path, key: str) -> bool:
     if client is None:
         return False
     try:
-        from app.services.media_backbone import environment_bucket
-
-        bucket = environment_bucket(get_settings().b2_upload_environment)
+        bucket = _preview_bucket()
         size = path.stat().st_size
         if size <= 0 or size > MAX_PREVIEW_BYTES:
             return False
@@ -301,13 +310,18 @@ def ensure_b2_copy(path: Path, key: str) -> bool:
 
 
 def presigned_b2_preview(key: str) -> Optional[str]:
-    """Short-lived GET URL for a warm-tier preview, or None."""
+    """Short-lived GET URL for a warm-tier copy, signed by the tier credential."""
+    client = _b2_client()
+    if client is None:
+        return None
     try:
-        from app.services import b2_presign
-        from app.services.media_backbone import environment_bucket
-
-        bucket = environment_bucket(get_settings().b2_upload_environment)
-        return b2_presign.presign_get(bucket, key, PREVIEW_SERVE_TTL_S).url
+        bucket = _preview_bucket()
+        url = client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": key},
+            ExpiresIn=min(PREVIEW_SERVE_TTL_S, 300),
+        )
+        return url or None
     except Exception as exc:
         logger.warning("clip previews: B2 presign failed (%s)", type(exc).__name__)
         return None
@@ -319,9 +333,7 @@ def delete_b2_copy(key: str) -> bool:
     if client is None:
         return False
     try:
-        from app.services.media_backbone import environment_bucket
-
-        bucket = environment_bucket(get_settings().b2_upload_environment)
+        bucket = _preview_bucket()
         client.delete_object(Bucket=bucket, Key=key)
         return True
     except Exception as exc:
@@ -653,15 +665,16 @@ def _drop_finished_b2_copy(candidate_id: int) -> None:
     if not b2_tier_enabled():
         return
     _tier_manifest_drop_candidate(candidate_id)
-    shard = f"{int(candidate_id) % 256:02x}"
-    prefix = f"{PREVIEW_B2_PREFIX}/{shard}/{int(candidate_id)}-"
     client = _b2_client()
     if client is None:
         return
     try:
-        from app.services.media_backbone import environment_bucket
-
-        bucket = environment_bucket(get_settings().b2_upload_environment)
+        bucket = _preview_bucket()
+    except ValueError:
+        return
+    shard = f"{int(candidate_id) % 256:02x}"
+    prefix = f"{PREVIEW_B2_PREFIX}/{shard}/{int(candidate_id)}-"
+    try:
         token = None
         while True:
             kwargs = {"Bucket": bucket, "Prefix": prefix, "MaxKeys": 100}
@@ -781,21 +794,33 @@ def reclaim_finished_b2_previews(db: Session, *, limit: int = PREVIEW_B2_RECLAIM
 
     Only copies last modified beyond PREVIEW_B2_GRACE_S are deleted, so a
     just-finished triage still replays from the edge cache. Bounded per pass.
-    Returns the number of keys deleted.
+    Listings rotate via a StartAfter cursor (wrapping on completion), so a
+    capped page can never starve later keys. Returns the number deleted.
     """
+    global _preview_reclaim_start_after
     if not b2_tier_enabled():
         return 0
     client = _b2_client()
     if client is None:
         return 0
-    from app.services.media_backbone import environment_bucket
-
     try:
-        bucket = environment_bucket(get_settings().b2_upload_environment)
-        page = client.list_objects_v2(Bucket=bucket, Prefix=PREVIEW_B2_PREFIX + "/", MaxKeys=1000)
+        bucket = _preview_bucket()
+        kwargs: dict = {
+            "Bucket": bucket,
+            "Prefix": PREVIEW_B2_PREFIX + "/",
+            "MaxKeys": PREVIEW_B2_LIST_MAX_KEYS,
+        }
+        if _preview_reclaim_start_after is not None:
+            kwargs["StartAfter"] = _preview_reclaim_start_after
+        page = client.list_objects_v2(**kwargs)
     except Exception as exc:
         logger.warning("clip previews: B2 reclaim listing failed (%s)", type(exc).__name__)
         return 0
+    contents = page.get("Contents") or []
+    if contents:
+        _preview_reclaim_start_after = contents[-1].get("Key")
+    if not page.get("IsTruncated"):
+        _preview_reclaim_start_after = None
     now = time.time()
     keys: list[tuple[str, float]] = []
     for obj in page.get("Contents") or []:

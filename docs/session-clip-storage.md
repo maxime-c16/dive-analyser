@@ -12,7 +12,7 @@ not stored — because every byte is durable in B2.
 | Session recording (full) | `diveanalyzer-sessions` inbox, never deleted | Never copied (ffprobe range-reads only) |
 | Cut original (`session-clips/*/original.mp4`) | Backbone bucket, SHA content key, roundtrip-verified before publication | Evictable cache, 7-day TTL, 3-day verified-replica reclaim |
 | Cut poster (`session-clips/*/poster.jpg`) | Nowhere — sole copy | Pinned forever (162 MiB total, kept) |
-| Triage preview (720p) | Warm tier `session-previews/<shard>/<name>` in the backbone bucket | Hot cache, 1 GiB LRU budget |
+| Triage preview (720p) | Warm tier `session-previews/<shard>/<name>` in the preview bucket | Hot cache, 1 GiB LRU budget |
 
 Playback never depends on the cache: published dives play from the
 revision-addressed B2 original (`GET /api/v1/media/revisions/{id}/play`
@@ -20,20 +20,43 @@ revision-addressed B2 original (`GET /api/v1/media/revisions/{id}/play`
 file was evicted, and the triage UI falls back to range-seeking the
 session video when no preview exists at all.
 
+## Credentials: the tier needs its own key
+
+The backbone upload key (`B2_UPLOAD_*`) is prefix-locked to `blobs/sha256/`
+(see `docs/features/SHARED_SESSIONS.md`) and **cannot** write the
+`session-previews/` prefix. The warm tier therefore uses a dedicated
+least-privilege credential:
+
+- Settings: `PREVIEW_B2_KEY_ID/SECRET/REGION/ENDPOINT_URL/BUCKET`
+  (`app/config.py`), passed through `docker-compose.yml`, sourced from
+  `~/.config/diveanalyzer/previews-b2.env` by `ci/ship.sh`.
+- Scope the key to the preview bucket (or prefix) with read/list/write/
+  delete. Serving presigns with this same key, so the playback key's scope
+  is untouched.
+- Without it the tier stays inactive and loudly logs; everything behaves
+  exactly as before (local-only previews, session-video fallback). No
+  partial state: availability URLs are only advertised for keys recorded in
+  the local presence manifest, which is written on successful upload/HEAD.
+
 ## Budgets and background work
 
 - `PREVIEW_DISK_BUDGET_BYTES` = 1 GiB (was 3 GiB). `cleanup_previews`
   removes finished/stale previews, then LRU-evicts the oldest local files
   down to budget — uploading each evicted preview to the warm tier first,
   so a working tier makes eviction lossless for triage speed.
-- `backfill_missing_b2_previews` (20/pass) uploads live previews missing
-  a warm copy; `reclaim_finished_b2_previews` (100/pass, 24 h grace on
-  B2 `LastModified`) deletes warm copies nobody will review again.
+- `backfill_missing_b2_previews` (20/pass, 100 HEAD checks) uploads live
+  previews missing a warm copy; the presence manifest skips already-tiered
+  files without a HEAD so each pass sweeps the whole hot cache.
+  `reclaim_finished_b2_previews` (100/pass, 24 h grace on B2 `LastModified`)
+  deletes warm copies nobody will review again, rotating through the listing
+  with a StartAfter cursor (wraps on completion) so a capped page can never
+  starve later keys.
 - `CLIP_ORIGINAL_LOCAL_TTL` = 7 days (was 30).
-  `reclaim_b2_backed_clip_originals` (100/pass, 3-day grace) deletes local
-  originals whose clip's current revision has a verified PROD B2 replica,
-  only when no candidate on the asset is mid-extraction/leased. Eligibility
-  is re-checked inside the DELETE itself; files are unlinked after commit.
+  `reclaim_b2_backed_clip_originals` (100/pass, 3-day grace, id-cursor
+  rotation with wrap) deletes local originals whose clip's current revision
+  has a verified PROD B2 replica, only when no candidate on the asset is
+  mid-extraction/leased. Eligibility is re-checked inside the DELETE
+  itself; files are unlinked after commit.
 - `reclaim_orphan_clip_folders` (50/pass, 24 h min age) removes
   `session-clips/cand-*` dirs no cache row references (crashed uploads).
 - All four run inside the session reconciler tick (`session_videos`),
@@ -50,9 +73,10 @@ in-memory cache, atomic replace, advisory only: a stale entry costs one
 
 ## Operator notes
 
-- The upload credential needs `PutObject`/`DeleteObject` on the
-  `session-previews/` prefix of the backbone bucket. Without it the tier
-  stays inactive and loudly logs; nothing else changes.
+- The dedicated preview credential (`PREVIEW_B2_*`, see above) needs
+  `PutObject`/`DeleteObject` (+ read/list for HEAD and presigning) on the
+  `session-previews/` prefix. Without it the tier stays inactive and loudly
+  logs; nothing else changes.
 - Extra B2 cost is ~$0: Class A/B/C calls are free, ~3 GiB of previews is
   ~$0.02/mo storage, and triage egress stays inside the 3× allowance.
 - Projected server cache after rollout: ~12 GiB → ~5 GiB (originals

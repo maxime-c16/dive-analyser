@@ -366,6 +366,10 @@ MAX_B2_BACKED_RECLAIM_BATCH = 100
 # Staging folders without any referencing cache row (crashed uploads).
 ORPHAN_FOLDER_MIN_AGE = timedelta(hours=24)
 MAX_ORPHAN_FOLDER_RECLAIM_BATCH = 50
+# Rotation cursor for the verified-replica reclaim scan: resumes after the
+# last examined row so an ineligible head can never starve later rows; wraps
+# on completion. Same pattern as the session reconciler's inbox cursor.
+_reclaim_scan_after_id = 0
 
 
 def _sql_max2(a, b):
@@ -3979,8 +3983,10 @@ def reclaim_b2_backed_clip_originals(
     Deletes are atomic per row (candidate state and the verified B2 replica
     re-checked inside the DELETE itself) and files are unlinked only after
     the commit, so a crash leaks a file but never loses a byte. Bounded per
-    pass. Returns ``{removed_entries, removed_bytes}``.
+    pass; the scan rotates past ineligible heads so every row is eventually
+    examined. Returns ``{removed_entries, removed_bytes}``.
     """
+    global _reclaim_scan_after_id
     from app.services.browser_upload import remote_playback_configured
 
     stats = {"removed_entries": 0, "removed_bytes": 0}
@@ -4001,17 +4007,21 @@ def reclaim_b2_backed_clip_originals(
                 MediaCacheEntry.pinned.is_(False),
                 MediaCacheEntry.storage_path.like("%/session-clips/%"),
                 MediaCacheEntry.created_at < cutoff,
+                MediaCacheEntry.id > _reclaim_scan_after_id,
             )
-            .order_by(MediaCacheEntry.created_at.asc(), MediaCacheEntry.id.asc())
+            .order_by(MediaCacheEntry.id.asc())
             .limit(bounded)
             .all()
         )
+        if not candidates:
+            # Wrapped past the end: restart from the head on the next pass.
+            _reclaim_scan_after_id = 0
+            return stats
     except (OperationalError, ProgrammingError):
         db.rollback()
         return stats
     db.rollback()
-    if not candidates:
-        return stats
+    _reclaim_scan_after_id = max(c[0] for c in candidates)
 
     # Resolve, selection-side, which clip uuids on these assets are B2-backed.
     try:

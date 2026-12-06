@@ -208,6 +208,16 @@ if [ -f "$UPLOAD_ENV" ]; then
     . "$UPLOAD_ENV"
     set +a
 fi
+# Warm tier for triage review previews (dedicated least-privilege B2 key
+# scoped to session-previews/ — the backbone upload key above is
+# prefix-locked to blobs/sha256/ and cannot serve this tier). Same pattern:
+# sourced for Compose, never echoed, never in Git.
+PREVIEWS_ENV="$HOME/.config/diveanalyzer/previews-b2.env"
+if [ -f "$PREVIEWS_ENV" ]; then
+    set -a
+    . "$PREVIEWS_ENV"
+    set +a
+fi
 # Deposit-batch email secrets (free Gmail SMTP maintainer account). Same
 # pattern: sourced for Compose, never echoed, never in Git.
 EMAIL_ENV="$HOME/.config/diveanalyzer/email.env"

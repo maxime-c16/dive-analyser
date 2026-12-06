@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -53,26 +52,37 @@ class FakeB2:
         self.store.pop(Key, None)
         return {}
 
-    def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000, ContinuationToken=None):
-        keys = sorted(k for k in self.store if k.startswith(Prefix))[:MaxKeys]
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000, ContinuationToken=None,
+                        StartAfter=None):
+        keys = sorted(k for k in self.store if k.startswith(Prefix))
+        if StartAfter is not None:
+            keys = [k for k in keys if k > StartAfter]
+        page = keys[:MaxKeys]
         now = datetime.utcnow()
-        return {
-            "Contents": [{"Key": k, "LastModified": now - timedelta(days=2)} for k in keys],
-            "IsTruncated": False,
+        out = {
+            "Contents": [{"Key": k, "LastModified": now - timedelta(days=2)} for k in page],
+            "IsTruncated": len(keys) > len(page),
         }
+        if len(keys) > len(page):
+            out["NextContinuationToken"] = page[-1]
+        return out
+
+    def generate_presigned_url(self, op, Params=None, ExpiresIn=None):
+        params = Params or {}
+        return f"https://b2.example/{params.get('Bucket')}/{params.get('Key')}"
 
 
 @pytest.fixture
 def fake_b2(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "preview_b2_key_id", "test-preview-key")
+    monkeypatch.setattr(settings, "preview_b2_key_secret", "test-preview-secret")
+    monkeypatch.setattr(settings, "preview_b2_region", "eu-central-003")
+    monkeypatch.setattr(settings, "preview_b2_bucket", "test-preview-bucket")
     client = FakeB2()
     monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
+    monkeypatch.setattr(clip_previews, "_preview_reclaim_start_after", None)
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
-    monkeypatch.setattr(
-        "app.services.b2_presign.presign_get",
-        lambda bucket, key, ttl=None, **kw: SimpleNamespace(
-            url=f"https://b2.example/{bucket}/{key}", ttl_seconds=ttl or 300
-        ),
-    )
     return client
 
 
@@ -212,6 +222,46 @@ def test_preview_b2_tier_inactive_without_remote_playback(clip_env, monkeypatch)
     assert clip_previews.reclaim_finished_b2_previews(db) == 0
 
 
+def test_preview_b2_tier_inactive_without_credential(clip_env, monkeypatch):
+    """The backbone upload key cannot cover session-previews/ (prefix-locked),
+    so without the dedicated PREVIEW_B2_* credential the tier stays off."""
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    _write_preview(cand)
+    assert clip_previews.b2_tier_enabled() is False
+    assert clip_previews.backfill_missing_b2_previews(db) == 0
+    item = clip_env["as_user"]("alice").get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert item["preview_url"] is not None  # local hot copy still advertised
+
+
+def test_preview_b2_reclaim_rotates_past_live_head(clip_env, fake_b2, monkeypatch):
+    """A capped warm-tier listing must not starve reclaimable later keys."""
+    monkeypatch.setattr(clip_previews, "PREVIEW_B2_LIST_MAX_KEYS", 1)
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    live = _pending_candidate(db, video_id, 100.0, 114.0)
+    done = _pending_candidate(db, video_id, 700.0, 714.0)
+    db.commit()
+    live_id, done_id = live.id, done.id
+    for cand in (live, done):
+        _write_preview(cand)
+    assert clip_previews.backfill_missing_b2_previews(db) == 2
+    done_key = clip_previews.preview_b2_key(done_id, 700.0, 714.0)
+    live_key = clip_previews.preview_b2_key(live_id, 100.0, 114.0)
+    done = db.get(SessionClipCandidate, done_id)
+    done.triage_status = "rejected"
+    db.commit()
+
+    for _ in range(3):
+        if done_key not in fake_b2.store:
+            break
+        clip_previews.reclaim_finished_b2_previews(db)
+    assert done_key not in fake_b2.store
+    assert live_key in fake_b2.store
+
+
 # --------------------------------------- B2-backed original eviction ---
 
 
@@ -274,6 +324,7 @@ def test_reclaim_b2_backed_originals_evicts_only_eligible(clip_env, monkeypatch)
     tmp_path = clip_env["tmp_path"]
     video_id = clip_env["video_id"]
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
+    monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
 
     old_ready, old_entry, old_mp4 = _backed_original(db, tmp_path, video_id, age_days=10)
     fresh, fresh_entry, fresh_mp4 = _backed_original(
@@ -305,6 +356,30 @@ def test_reclaim_b2_backed_originals_disabled_without_remote_playback(
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: False)
     stats = triage_service.reclaim_b2_backed_clip_originals(db)
     assert stats == {"removed_entries": 0, "removed_bytes": 0}
+
+
+def test_reclaim_advances_past_ineligible_head(clip_env, monkeypatch):
+    """An ineligible oldest row must not starve eligible later rows."""
+    db = clip_env["db"]
+    tmp_path = clip_env["tmp_path"]
+    video_id = clip_env["video_id"]
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
+    monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
+
+    _, _, _ = _backed_original(
+        db, tmp_path, video_id, age_days=10, status="kept",
+        extraction="queued", uuid="clip-uuid-blocker")
+    _, tail_entry, tail_mp4 = _backed_original(
+        db, tmp_path, video_id, age_days=10, uuid="clip-uuid-tail")
+    tail_id, tail_bytes = tail_entry.id, tail_entry.size_bytes
+
+    assert triage_service.reclaim_b2_backed_clip_originals(db, limit=1) == {
+        "removed_entries": 0, "removed_bytes": 0}
+    assert triage_service.reclaim_b2_backed_clip_originals(db, limit=1) == {
+        "removed_entries": 1, "removed_bytes": tail_bytes}
+    db.expire_all()
+    assert db.get(MediaCacheEntry, tail_id) is None
+    assert not tail_mp4.exists()
 
 
 def test_reclaim_orphan_clip_folders(clip_env):
