@@ -157,10 +157,6 @@ Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
 unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`
 that already staged green is skipped.
 
-Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
-unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`
-that already staged green is skipped.
-
 ## Safety model
 
 - `up` takes the shared `deploy.lock`, so a staging run can never overlap a
