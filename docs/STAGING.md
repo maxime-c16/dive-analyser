@@ -76,6 +76,17 @@ read-only to a dedicated staging bucket (or an isolated prefix) and store it
 in `~/.config/diveanalyzer/staging.env`; staging would then always use
 staging-only credentials and this rule could relax.
 
+## What comes from where (trust boundary)
+
+The staged ref controls exactly two things: the **backend and frontend code**
+(built into the images — that is the code being tested) and nothing else.
+The **compose file and the nginx front-door configuration are streamed from
+the checkout that invoked `ci/staging.sh`**, never from the staged ref, so
+unmerged PR code cannot alter the mounted nginx config, the port bindings or
+the secret mounts (the TLS key mount lives outside the staged tree entirely).
+Run `ci/staging.sh` from a checkout you trust (e.g. `master`); the nightly
+gate runs it from the live checkout, which only ever holds merged commits.
+
 ## What staging cannot do (by design)
 
 Everything that could reach a real user is pinned off in

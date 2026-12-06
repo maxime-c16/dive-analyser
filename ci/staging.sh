@@ -208,11 +208,8 @@ case "$sub" in
         trap cleanup EXIT
 
         [ -d "$STAGE_ROOT/src/backend" ] || { echo "✗ staged code missing at $STAGE_ROOT/src"; exit 3; }
-        [ -f "$STAGE_ROOT/src/docker-compose.staging.yml" ] || { echo "✗ docker-compose.staging.yml missing in staged tree"; exit 3; }
-        # The compose file relative paths (./src/backend, ./state/...) are
-        # written for the staging ROOT, not for inside the staged tree.
-        cp "$STAGE_ROOT/src/docker-compose.staging.yml" "$STAGE_ROOT/docker-compose.staging.yml" \
-            || { echo "✗ cannot place the compose file at $STAGE_ROOT"; exit 3; }
+        [ -f "$STAGE_ROOT/docker-compose.staging.yml" ] || { echo "✗ trusted docker-compose.staging.yml missing at $STAGE_ROOT (stream it from a checkout that has ci/staging.sh)"; exit 3; }
+        [ -f "$STAGE_ROOT/nginx/staging.conf" ] || { echo "✗ trusted nginx/staging.conf missing at $STAGE_ROOT"; exit 3; }
         memory_guard "$force"
 
         echo "==> staging: build images $short"
@@ -395,6 +392,13 @@ case "$cmd" in
         git -C "$ROOT" archive --format=tar "$SHA" \
             | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -rf "$R/src.incoming"; mkdir -p "$R/src.incoming" && LC_ALL=C tar -x -C "$R/src.incoming" && rm -rf "$R/src.old" && { [ ! -d "$R/src" ] || mv "$R/src" "$R/src.old"; } && mv "$R/src.incoming" "$R/src" && rm -rf "$R/src.old"' \
             || ci_die "could not stage $SHORT on the server"
+        # Trusted configuration, streamed from the INVOKING checkout (not the
+        # staged ref): the compose file and the nginx front door stay under
+        # operator control even when staging unmerged PR code. Runtime secret
+        # mounts (nginx/ssl) live outside the staged tree.
+        tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf \
+            | pipe_to_server 'set -e; mkdir -p "$HOME/dive-staging/nginx" && tar -x -C "$HOME/dive-staging"' \
+            || ci_die "could not stream the trusted staging configuration"
         run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE"
         ;;
     down)
