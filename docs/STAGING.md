@@ -145,12 +145,17 @@ Two pieces, both opt-in, on `deb-serv`'s crontab:
 ```
 
 With the window set, merges made during the day wait until 03:00. The gate
-stages `origin/master` green at ~02:35, so a poller tick can only ship a
-commit that already passed the nightly smoke. The gate is still advisory
-(the poller does not read the staging verdict) — read the log the next
-morning. If you want staging to *block* deploys, that is a follow-up: wire
-`nightly-staging.sh`'s state file into `auto-deploy.sh` once the gate has
-run for a while.
+stages `origin/master` green at ~02:35 and records that SHA in
+`~/.cache/dive-ci/nightly-staging.state`; the poller only deploys inside the
+window when the target matches that record, so a commit merged after the
+nightly smoke waits for the next night's gate — the tested commit is
+literally the shipped one. If the nightly gate fails, the state file is
+removed and window-mode deploys pause until staging is green again (manual
+`ci/ship.sh server` deploys stay available for hotfixes, same lock).
+
+Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
+unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`
+that already staged green is skipped.
 
 Without `DIVE_CD_WINDOW` the poller keeps deploying any time (default,
 unchanged). `nightly-staging.sh` is idempotent: an unchanged `origin/master`

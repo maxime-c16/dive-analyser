@@ -64,10 +64,12 @@ already at that commit.
 
 Optionally set `DIVE_CD_WINDOW="03:00-05:00"` (server local time) in the
 crontab line to batch the day's merges into a nightly release: outside the
-window the target just waits for the next tick. Open the window AFTER the
-nightly staging gate (`ops/nightly-staging.sh`) normally finishes, so the
-tested commit is the shipped one. Both default to previous behaviour when
-unset. See `docs/STAGING.md`.
+window the target just waits for the next tick, and inside it the poller
+only ships a commit the nightly staging gate (`ops/nightly-staging.sh`)
+validated green — it records that SHA in
+`~/.cache/dive-ci/nightly-staging.state`, and the poller refuses to deploy
+anything the gate has not cleared. Without `DIVE_CD_WINDOW` the poller
+keeps deploying any time (default, unchanged). See `docs/STAGING.md`.
 
 Install:
 

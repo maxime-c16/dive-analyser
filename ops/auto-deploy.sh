@@ -53,6 +53,25 @@ if [ -n "${DIVE_CD_WINDOW:-}" ]; then
     fi
 fi
 
+# In window mode a deploy must be a commit the nightly staging gate
+# validated green (ops/nightly-staging.sh records that SHA in
+# nightly-staging.state on success and removes it on failure). A commit
+# merged after the nightly smoke waits for the next gate, so the tested
+# commit is literally the shipped one. Without a window the poller keeps
+# the previous always-deploy behaviour.
+if [ -n "${DIVE_CD_WINDOW:-}" ]; then
+    STAGE_STATE="$HOME/.cache/dive-ci/nightly-staging.state"
+    if [ ! -f "$STAGE_STATE" ]; then
+        log "no green nightly staging record - target ${target:0:7} waits"
+        exit 0
+    fi
+    staged="$(cat "$STAGE_STATE" 2>/dev/null)"
+    if [ "$staged" != "$target" ]; then
+        log "target ${target:0:7} not staged green (last green: ${staged:0:7}) - waiting for the next gate"
+        exit 0
+    fi
+fi
+
 log "deploying ${current:0:7} -> ${target:0:7}"
 # Pin the exact tagged SHA we just verified. Without --ref, ship.sh re-resolves
 # origin/master and could ship a newer, untagged commit if master advances.
