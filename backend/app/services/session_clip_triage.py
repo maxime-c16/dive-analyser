@@ -4148,34 +4148,62 @@ def reclaim_orphan_clip_folders(
         return stats
     if root.is_symlink() or not root.is_dir():
         return stats
+    # Cursor-based directory scan: names are discovery metadata from a single
+    # readdir (unavoidable to know what exists); rotation slices a bounded
+    # window from the sorted names so every folder is eventually examined.
+    # Everything expensive — stats, recursive sizes, DB rows, deletions — is
+    # window-scoped below.
+    window: list[str] = []
+    completed = True
+    after = _orphan_folder_after or None
     try:
-        referenced = {
-            Path(row[0]).parent.name
-            for row in db.execute(
-                select(MediaCacheEntry.storage_path).where(
-                    MediaCacheEntry.storage_path.like("%/session-clips/%")
-                )
-            ).all()
-            if row[0]
-        }
+        names = sorted(p.name for p in root.iterdir())
+    except OSError:
+        return stats
+    if after is not None:
+        resume = next((i for i, name in enumerate(names) if name > after), None)
+        if resume is None:
+            names = []
+        else:
+            names = names[resume:]
+    window = names[:ORPHAN_FOLDER_SCAN_CAP]
+    completed = len(names) <= ORPHAN_FOLDER_SCAN_CAP
+    _orphan_folder_after = window[-1] if window else ""
+    if completed:
+        # Whole sweep fit in the window: restart from the head next time.
+        _orphan_folder_after = ""
+    db.rollback()
+    if not window:
+        return stats
+    # Liveness is checked only for this window: one query with a bounded OR
+    # of path prefixes instead of fetching every matching row. Names come
+    # from the filesystem, so LIKE wildcards are escaped (an over-broad
+    # match can only skip a deletion, never cause one).
+    def _like_prefix(name: str):
+        safe = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return MediaCacheEntry.storage_path.like(f"%/session-clips/{safe}/%", escape="\\")
+
+    try:
+        like_clauses = [
+            _like_prefix(name) for name in window if name.startswith("cand-")
+        ]
+        referenced: set[str] = set()
+        if like_clauses:
+            or_clause = like_clauses[0]
+            for clause in like_clauses[1:]:
+                or_clause = or_(or_clause, clause)
+            referenced = {
+                Path(row[0]).parent.name
+                for row in db.execute(
+                    select(MediaCacheEntry.storage_path).where(or_clause)
+                ).all()
+                if row[0]
+            }
     except (OperationalError, ProgrammingError):
         db.rollback()
         return stats
     db.rollback()
     now = datetime.now(timezone.utc).timestamp()
-    try:
-        names = sorted(p.name for p in root.iterdir())
-    except OSError:
-        return stats
-    if _orphan_folder_after:
-        resume = next((i for i, name in enumerate(names) if name > _orphan_folder_after), None)
-        window = names[resume : resume + ORPHAN_FOLDER_SCAN_CAP] if resume is not None else names[:ORPHAN_FOLDER_SCAN_CAP]
-    else:
-        window = names[:ORPHAN_FOLDER_SCAN_CAP]
-    _orphan_folder_after = window[-1] if window else ""
-    if len(window) == len(names):
-        # Whole directory fit in one pass: restart from the head next time.
-        _orphan_folder_after = ""
     for name in window:
         if stats["removed_folders"] >= bounded:
             break

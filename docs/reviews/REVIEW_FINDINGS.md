@@ -589,3 +589,13 @@ Second tour — automated review ([run 47655099974](https://github.com/maxime-c1
 | Confirmé | `backfill_missing_b2_previews` collectait tous les non-tierés et requêtait tous leurs candidats. Le scan est borné (`PREVIEW_B2_BACKFILL_SCAN` = 200) et rotatif (curseur, wrap). | `test_backfill_rotates_past_scan_cap` (3 fichiers, fenêtre de 2 : 2 + 1 + 0). |
 | Confirmé | `reclaim_orphan_clip_folders` parcourait tout le dossier. Fenêtre bornée (`ORPHAN_FOLDER_SCAN_CAP` = 200) avec curseur et wrap ; la déduplication par `rglob` ne court que sur les dossiers supprimés (≤ 50). | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1 sur 3 passes). |
 | Confirmé | Changement Compose sans note d'exploitation : `docs/session-clip-storage.md` documente que `ship.sh server` recrée le backend (prise en compte des vars, pas de reload nginx — aucun volume/route touché) et l'étape opérateur unique (clé + `previews-b2.env`). | Fast gate verte (contrôle release-notes). |
+
+## Tiered session-clip storage, round 3 · PR #256
+
+Source — automated review ([run 47656099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47656099974)), head `b816550a`. All three findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé (High) | Le DELETE vérifiait le réplica B2 hors transaction. Le gate est désormais atomique et porte sur les octets exacts de la ligne : un `EXISTS` corrélé (un niveau, sans agrégat — la forme `max()` imbriquée étant rejetée par SQLite) exige un `MediaBlobLocation` vérifié PROD pour le checksum de la ligne, plus candidat finalisé et absence d'in-flight. | `test_reclaim_keeps_entry_whose_bytes_lack_verified_replica` : un uuid dont seule une *autre* révision est vérifiée garde son fichier local. |
+| Confirmé | Le backfill collectait tous les non-tierés et requêtait tous leurs candidats. Scan borné (200 fichiers examinés, ordre shards, curseur avec wrap), une seule requête pour la fenêtre, 100 HEAD et 20 uploads max par passe. | `test_backfill_rotates_past_scan_cap` (2 + 1 + 0 sur 3 passes à fenêtre 2). |
+| Confirmé | Le LRU re-scannait tout le cache à chaque éviction ; le reclaim orphelins listait/triait tout le dossier et récupérait tous les chemins. LRU en un seul scan trié par mtime ; dossiers orphelins en fenêtre bornée (200 noms, curseur avec wrap, une requête OR fenêtrée, `rglob` seulement sur les dossiers supprimés). | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_orphan_clip_folders` existant. |

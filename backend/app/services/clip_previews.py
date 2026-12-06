@@ -698,35 +698,40 @@ def _drop_finished_b2_copy(candidate_id: int) -> None:
 def _evict_over_budget_lru(limit: int) -> int:
     """Evict oldest local previews down to the disk budget. Returns files removed.
 
-    Each eviction first ensures a warm-tier copy exists (best effort), so a
-    working B2 tier makes LRU eviction lossless for triage speed.
+    One filesystem walk collects every preview's size and mtime, then the
+    oldest files go first until the budget holds or ``limit`` is reached —
+    no rescan per eviction. Each eviction first ensures a warm-tier copy
+    exists (best effort), so a working B2 tier makes LRU eviction lossless
+    for triage speed.
     """
-    evicted = 0
     tier_on = b2_tier_enabled()
-    while evicted < limit and disk_bytes(PREVIEW_DISK_BUDGET_BYTES) >= PREVIEW_DISK_BUDGET_BYTES:
-        oldest: Optional[Path] = None
-        oldest_mtime = float("inf")
-        for _, path, entry in _preview_files():
-            try:
-                mtime = entry.stat(follow_symlinks=False).st_mtime
-            except FileNotFoundError:
-                continue
-            if mtime < oldest_mtime:
-                oldest_mtime, oldest = mtime, path
-        if oldest is None:
+    rows: list[tuple[float, int, Path]] = []
+    for _, _, entry in _preview_files():
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        rows.append((st.st_mtime, st.st_size, Path(entry.path)))
+    total = sum(size for _, size, _ in rows)
+    if total < PREVIEW_DISK_BUDGET_BYTES:
+        return 0
+    evicted = 0
+    for _, size, path in sorted(rows, key=lambda item: item[0]):
+        if evicted >= limit or total < PREVIEW_DISK_BUDGET_BYTES:
             break
-        match = _NAME_RE.match(oldest.name)
+        match = _NAME_RE.match(path.name)
         if tier_on and match is not None:
-            key = f"{PREVIEW_B2_PREFIX}/{oldest.parent.name}/{oldest.name}"
+            key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
             try:
-                ensure_b2_copy(oldest, key)
+                ensure_b2_copy(path, key)
             except Exception:
                 pass
         try:
-            oldest.unlink()
+            path.unlink()
             evicted += 1
+            total -= size
         except FileNotFoundError:
-            pass
+            total -= size
     if evicted:
         logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
     return evicted
@@ -751,48 +756,75 @@ def backfill_missing_b2_previews(
     if not b2_tier_enabled():
         return 0
     manifest = _tier_manifest_load()
-    pending: list[tuple[int, Path]] = []
-    for cid, path, _ in _preview_files():
-        key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
-        if key not in manifest:
-            pending.append((cid, path.name, path))
-    if not pending:
+    root = _root()
+    if root.is_symlink() or not root.is_dir():
         return 0
-    ordered = sorted(pending, key=lambda t: (t[0], t[1]))
-    if _backfill_scan_after is not None:
-        resume = next(
-            (i for i, (cid, name, _) in enumerate(ordered) if (cid, name) > _backfill_scan_after),
-            None,
+    # Cursor-based scan: walk shards in order, stop after SCAN examined
+    # files, resume after the last examined key next pass (wrap to head).
+    # Examined files, retained rows, the candidate lookup and provider calls
+    # are all capped per pass; every file is eventually examined.
+    window: list[tuple[int, Path]] = []
+    completed = True
+    after = _backfill_scan_after
+    try:
+        shards = sorted(
+            p.name for p in root.iterdir()
+            if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
         )
-        window = ordered[resume : resume + PREVIEW_B2_BACKFILL_SCAN] if resume is not None else ordered[:PREVIEW_B2_BACKFILL_SCAN]
-    else:
-        window = ordered[:PREVIEW_B2_BACKFILL_SCAN]
-    _backfill_scan_after = (window[-1][0], window[-1][1])
-    if len(window) == len(ordered):
+    except OSError:
+        return 0
+    for shard in shards:
+        if after is not None and shard < after[0]:
+            continue
+        shard_dir = root / shard
+        try:
+            names = sorted(
+                e.name for e in os.scandir(shard_dir)
+                if e.is_file(follow_symlinks=False) and _NAME_RE.match(e.name)
+            )
+        except OSError:
+            continue
+        for name in names:
+            if after is not None and (shard, name) <= after:
+                continue
+            key = f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
+            if key not in manifest:
+                window.append((int(_NAME_RE.match(name).group(1)), shard_dir / name))
+                if len(window) >= PREVIEW_B2_BACKFILL_SCAN:
+                    completed = False
+                    break
+        if len(window) >= PREVIEW_B2_BACKFILL_SCAN:
+            completed = False
+            break
+    if not window:
+        _backfill_scan_after = None
+        return 0
+    if completed:
         # Whole sweep fit in one pass: restart from the head next time.
         _backfill_scan_after = None
+    else:
+        last_path = window[-1][1]
+        _backfill_scan_after = (last_path.parent.name, last_path.name)
     live: dict[int, tuple[float, float]] = {}
-    for offset in range(0, len(window), 500):
-        chunk = window[offset : offset + 500]
-        ids = list({cid for cid, _, _ in chunk})
-        live.update(
-            {
-                cid: (start_s, end_s)
-                for cid, start_s, end_s in db.execute(
-                    select(SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s)
-                    .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
-                    .where(
-                        SessionClipCandidate.id.in_(ids),
-                        SessionVideo.deleted_at.is_(None),
-                        _needs_preview(SessionClipCandidate),
-                    )
-                ).all()
-            }
-        )
+    ids = list({cid for cid, _ in window})
+    live.update(
+        {
+            cid: (start_s, end_s)
+            for cid, start_s, end_s in db.execute(
+                select(SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s)
+                .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+                .where(
+                    SessionClipCandidate.id.in_(ids),
+                    SessionVideo.deleted_at.is_(None),
+                    _needs_preview(SessionClipCandidate),
+                )
+            ).all()
+        }
+    )
     db.rollback()
     uploaded = 0
     checked = 0
-    for cid, _, path in window:
+    for cid, path in window:
         if uploaded >= limit or checked >= max_checks:
             break
         window_bounds = live.get(cid)

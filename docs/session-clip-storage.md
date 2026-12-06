@@ -44,21 +44,25 @@ least-privilege credential:
   removes finished/stale previews, then LRU-evicts the oldest local files
   down to budget — uploading each evicted preview to the warm tier first,
   so a working tier makes eviction lossless for triage speed.
-- `backfill_missing_b2_previews` (20/pass, 100 HEAD checks) uploads live
-  previews missing a warm copy; the presence manifest skips already-tiered
-  files without a HEAD so each pass sweeps the whole hot cache.
+- `backfill_missing_b2_previews` (scan cap 200 files, 100 HEADs, 20 uploads
+  per pass, shard-ordered scan with wrap cursor) uploads live previews
+  missing a warm copy; the presence manifest skips already-tiered files
+  without a HEAD.
   `reclaim_finished_b2_previews` (100/pass, 24 h grace on B2 `LastModified`)
   deletes warm copies nobody will review again, rotating through the listing
   with a StartAfter cursor (wraps on completion) so a capped page can never
   starve later keys.
 - `CLIP_ORIGINAL_LOCAL_TTL` = 7 days (was 30).
   `reclaim_b2_backed_clip_originals` (100/pass, 3-day grace, id-cursor
-  rotation with wrap) deletes local originals whose clip's current revision
-  has a verified PROD B2 replica, only when no candidate on the asset is
-  mid-extraction/leased. Eligibility is re-checked inside the DELETE
-  itself; files are unlinked after commit.
-- `reclaim_orphan_clip_folders` (50/pass, 24 h min age) removes
-  `session-clips/cand-*` dirs no cache row references (crashed uploads).
+  rotation with wrap) deletes local originals whose exact bytes have a
+  verified PROD B2 replica, only when no candidate on the asset is
+  mid-extraction/leased. Eligibility — including the byte-level B2 check —
+  is evaluated atomically inside the DELETE itself; files are unlinked
+  after commit.
+- `reclaim_orphan_clip_folders` (scan cap 200 names with wrap cursor,
+  50 deletions/pass, 24 h min age) removes `session-clips/cand-*` dirs with
+  no referencing cache row (crashed uploads); liveness is checked with one
+  window-scoped query instead of fetching every matching row.
 - All four run inside the session reconciler tick (`session_videos`),
   next to the existing orphan-object and preview cleanups. Every step is
   bounded and fail-closed: no B2 credential, no remote playback, or any
