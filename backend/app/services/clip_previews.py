@@ -125,14 +125,19 @@ _manifest_cache: dict = {"stat": None, "data": {}}
 
 
 def _tier_manifest_load() -> dict[str, float]:
-    """Warm-tier presence manifest: B2 key -> upload epoch. Best effort."""
+    """Warm-tier presence manifest: B2 key -> upload epoch. Best effort.
+
+    Returns the shared cached mapping, NOT a copy: callers must treat it as
+    read-only (all updates go through _tier_manifest_store, which atomically
+    swaps in a new object — safe for concurrent readers).
+    """
     try:
         st = _tier_manifest_path().stat()
         stat = (st.st_mtime_ns, st.st_size)
     except OSError:
         return {}
     if stat == _manifest_cache["stat"]:
-        return dict(_manifest_cache["data"])
+        return _manifest_cache["data"]
     try:
         raw = _tier_manifest_path().read_text()
     except OSError:
@@ -148,7 +153,7 @@ def _tier_manifest_load() -> dict[str, float]:
                 out[key] = float(value)
     _manifest_cache["stat"] = stat
     _manifest_cache["data"] = out
-    return dict(out)
+    return out
 
 
 def _tier_manifest_store(manifest: dict[str, float]) -> None:
@@ -171,7 +176,10 @@ def _tier_manifest_add(key: str) -> None:
     try:
         with open(_root() / ".b2tier.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            manifest = _tier_manifest_load()
+            # Copy-on-write: readers may hold the cached object.
+            manifest = dict(_tier_manifest_load())
+            if key in manifest:
+                return  # already recorded; skip the rewrite
             manifest[key] = time.time()
             _tier_manifest_store(manifest)
     except OSError:
@@ -276,13 +284,19 @@ def b2_tier_enabled() -> bool:
 
 
 def b2_copy_exists(key: str) -> Optional[bool]:
-    """HEAD the warm-tier copy. None when the tier is inactive/unreachable."""
+    """HEAD the warm-tier copy. None when the tier is inactive/unreachable.
+
+    A hit is recorded in the presence manifest (heals a manifest lost
+    out-of-band); callers must still handle a presign failure or a copy
+    deleted between HEAD and GET via their normal fallback.
+    """
     client = _b2_client()
     if client is None:
         return None
     try:
         bucket = _preview_bucket()
         client.head_object(Bucket=bucket, Key=key)
+        _tier_manifest_add(key)
         return True
     except Exception as exc:
         if type(exc).__name__ in ("ClientError", "NoSuchKey", "404") or "404" in str(exc):
@@ -786,8 +800,6 @@ def _evict_over_budget_lru(limit: int) -> int:
         logger.info(
             "clip previews: LRU-evicted %d local preview(s) (%d bytes) over budget",
             evicted, evicted_bytes)
-    if evicted:
-        logger.info("clip previews: LRU-evicted %d local preview(s) over budget", evicted)
     return evicted
 
 

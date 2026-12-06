@@ -44,10 +44,12 @@ least-privilege credential:
   removes finished/stale previews, then LRU-evicts oldest-first from a
   rotating window: a fixed stride of shards per pass (wrap), streaming
   take capped per shard and in total (no sorting of listings, no rescan
-  in the loop — a single capped disk_bytes walk gates the pass and
-  over-eviction is bounded by the per-pass limit). Each evicted preview
-  is uploaded to the warm tier first, so a working tier makes eviction
-  lossless for triage speed.
+  in the loop — a single capped disk_bytes walk gates the pass (~50 ms for
+  876 files on prod, early exit when over) and over-eviction is bounded by
+  the per-pass limit). Each evicted preview is uploaded to the warm tier
+  first, so a working tier makes eviction lossless for triage speed, and
+  evicted warm-tier previews are never re-rendered (`next_preview_jobs`
+  skips manifest-listed windows instead of handing out duplicate Mac jobs).
 - `backfill_missing_b2_previews` (DB page of 50 live candidates per pass,
   id cursor with wrap, ≤100 HEADs, ≤20 uploads) uploads local previews
   missing a warm copy; the presence manifest skips already-tiered files

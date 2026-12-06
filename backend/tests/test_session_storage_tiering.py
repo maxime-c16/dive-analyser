@@ -217,6 +217,20 @@ def test_preview_b2_backfill_serve_and_reclaim(clip_env, fake_b2):
     assert live_key in fake_b2.store
 
 
+def test_preview_serve_404_without_warm_copy(clip_env, fake_b2):
+    """No local file and no warm-tier copy: API 404, never a dead B2 redirect."""
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    alice = clip_env["as_user"]("alice")
+    cand = _pending_candidate(db, video_id, 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    served = alice.get(
+        f"/api/v1/clip-triage/candidates/{cand_id}/preview", follow_redirects=False
+    )
+    assert served.status_code == 404
+
+
 def test_evicted_preview_stays_advertised_and_servable(clip_env, fake_b2, monkeypatch):
     """LRU-evicted previews keep their URL (warm tier) instead of vanishing."""
     db = clip_env["db"]
