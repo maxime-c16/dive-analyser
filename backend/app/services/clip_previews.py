@@ -56,6 +56,7 @@ PREVIEW_B2_PREFIX = "session-previews"
 PREVIEW_B2_GRACE_S = 24 * 3600
 PREVIEW_B2_BACKFILL_BATCH = 20
 PREVIEW_B2_BACKFILL_CHECKS = 100
+PREVIEW_B2_BACKFILL_SCAN = 200
 PREVIEW_B2_RECLAIM_BATCH = 100
 PREVIEW_B2_LIST_MAX_KEYS = 500
 PREVIEW_SERVE_TTL_S = 300
@@ -82,6 +83,7 @@ _b2_client_lock = threading.Lock()
 # Rotation cursor for warm-tier reclaim listings: resumes after the last
 # listed key so a capped page never starves later keys; wraps on completion.
 _preview_reclaim_start_after: Optional[str] = None
+_backfill_scan_after: Optional[tuple[int, str]] = None
 
 
 def _root() -> Path:
@@ -738,10 +740,14 @@ def backfill_missing_b2_previews(
 ) -> int:
     """Upload local previews of live candidates missing a warm-tier copy.
 
-    The manifest skips already-tiered files without a HEAD, so every pass
-    sweeps the whole hot cache while provider calls stay bounded; uploads
-    stop at ``limit``. Returns the number of copies uploaded.
+    The manifest skips already-tiered files without a HEAD. The scan itself
+    is bounded (PREVIEW_B2_BACKFILL_SCAN files) and rotates from where the
+    previous pass stopped, wrapping to the head — so provider calls
+    (max_checks HEADs) and candidate lookups stay capped per pass while every
+    file is eventually examined. Uploads stop at ``limit``.
+    Returns the number of copies uploaded.
     """
+    global _backfill_scan_after
     if not b2_tier_enabled():
         return 0
     manifest = _tier_manifest_load()
@@ -749,13 +755,26 @@ def backfill_missing_b2_previews(
     for cid, path, _ in _preview_files():
         key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
         if key not in manifest:
-            pending.append((cid, path))
+            pending.append((cid, path.name, path))
     if not pending:
         return 0
+    ordered = sorted(pending, key=lambda t: (t[0], t[1]))
+    if _backfill_scan_after is not None:
+        resume = next(
+            (i for i, (cid, name, _) in enumerate(ordered) if (cid, name) > _backfill_scan_after),
+            None,
+        )
+        window = ordered[resume : resume + PREVIEW_B2_BACKFILL_SCAN] if resume is not None else ordered[:PREVIEW_B2_BACKFILL_SCAN]
+    else:
+        window = ordered[:PREVIEW_B2_BACKFILL_SCAN]
+    _backfill_scan_after = (window[-1][0], window[-1][1])
+    if len(window) == len(ordered):
+        # Whole sweep fit in one pass: restart from the head next time.
+        _backfill_scan_after = None
     live: dict[int, tuple[float, float]] = {}
-    for offset in range(0, len(pending), 500):
-        chunk = pending[offset : offset + 500]
-        ids = list({cid for cid, _ in chunk})
+    for offset in range(0, len(window), 500):
+        chunk = window[offset : offset + 500]
+        ids = list({cid for cid, _, _ in chunk})
         live.update(
             {
                 cid: (start_s, end_s)
@@ -773,11 +792,11 @@ def backfill_missing_b2_previews(
     db.rollback()
     uploaded = 0
     checked = 0
-    for cid, path in pending:
+    for cid, _, path in window:
         if uploaded >= limit or checked >= max_checks:
             break
-        window = live.get(cid)
-        if window is None or path != preview_path(cid, *window):
+        window_bounds = live.get(cid)
+        if window_bounds is None or path != preview_path(cid, *window_bounds):
             continue
         checked += 1
         key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"

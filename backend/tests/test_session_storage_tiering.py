@@ -82,6 +82,9 @@ def fake_b2(monkeypatch):
     client = FakeB2()
     monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
     monkeypatch.setattr(clip_previews, "_preview_reclaim_start_after", None)
+    monkeypatch.setattr(clip_previews, "_backfill_scan_after", None)
+    monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
+    monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
     return client
 
@@ -297,6 +300,7 @@ def _backed_original(db, tmp_path, video_id, *, age_days=10, status="kept",
         storage_path=str(mp4),
         content_type="video/mp4",
         size_bytes=mp4.stat().st_size,
+        checksum_sha256=sha,
         status="ready",
         pinned=pinned,
         expires_at=datetime.utcnow() + timedelta(days=7),
@@ -346,6 +350,73 @@ def test_reclaim_b2_backed_originals_evicts_only_eligible(clip_env, monkeypatch)
     assert db.get(MediaCacheEntry, fresh_id) is not None
     assert fresh_mp4.exists()
     assert stats["removed_bytes"] == expected_bytes
+
+
+def test_reclaim_keeps_entry_whose_bytes_lack_verified_replica(
+    clip_env, monkeypatch
+):
+    """The atomic gate verifies THESE bytes, not just the clip uuid.
+
+    A newer verified revision for another blob must not evict a local file
+    whose own bytes were never verified in B2.
+    """
+    import hashlib as _hashlib
+
+    db = clip_env["db"]
+    tmp_path = clip_env["tmp_path"]
+    video_id = clip_env["video_id"]
+    monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)
+    monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
+
+    clip_uuid = "clip-uuid-newer-revision-only"
+    asset = PhotosAsset(video_uuid=clip_uuid, original_filename="cut.mp4", media_type="video")
+    db.add(asset)
+    db.flush()
+    cand = SessionClipCandidate(
+        session_video_id=video_id, start_s=10.0, end_s=20.0,
+        triage_status="kept", extraction_status="ready",
+        clip_video_uuid=clip_uuid, photos_asset_id=asset.id,
+    )
+    db.add(cand)
+    db.flush()
+    folder = Path(tmp_path) / "session-clips" / f"cand-{cand.id}-r1-xyz"
+    folder.mkdir(parents=True, exist_ok=True)
+    mp4 = folder / "original.mp4"
+    mp4.write_bytes(b"local-bytes-never-verified")
+    local_sha = _hashlib.sha256(b"local-bytes-never-verified").hexdigest()
+    other_sha = _hashlib.sha256(b"newer-blob").hexdigest()
+    entry = MediaCacheEntry(
+        photos_asset_id=asset.id,
+        media_key=f"clip-{cand.id}-original",
+        rendition="original",
+        storage_backend="local_fs",
+        storage_path=str(mp4),
+        content_type="video/mp4",
+        size_bytes=mp4.stat().st_size,
+        checksum_sha256=local_sha,
+        status="ready",
+        pinned=False,
+        expires_at=datetime.utcnow() + timedelta(days=7),
+    )
+    db.add(entry)
+    db.flush()
+    entry.created_at = datetime.utcnow() - timedelta(days=10)
+    # Only the OTHER blob is verified in B2 — never these local bytes.
+    db.add(MediaRevision(video_uuid=clip_uuid, blob_sha256=other_sha))
+    db.add(
+        MediaBlobLocation(
+            blob_sha256=other_sha, environment="prod", storage_backend="b2",
+            bucket="diveanalyzer-prod-media", object_key=f"media/{other_sha[:2]}/{other_sha}",
+            verified=True,
+        )
+    )
+    db.commit()
+    entry_id = entry.id
+
+    stats = triage_service.reclaim_b2_backed_clip_originals(db)
+    assert stats == {"removed_entries": 0, "removed_bytes": 0}
+    assert db.get(MediaCacheEntry, entry_id) is not None
+    assert mp4.exists()
 
 
 def test_reclaim_b2_backed_originals_disabled_without_remote_playback(
@@ -470,3 +541,50 @@ def test_complete_cut_registers_seven_day_local_ttl(clip_env):
     delta = entry.expires_at - datetime.utcnow()
     assert timedelta(days=6) < delta < timedelta(days=8)
     assert triage_service.CLIP_ORIGINAL_LOCAL_TTL == timedelta(days=7)
+
+
+def test_backfill_rotates_past_scan_cap(clip_env, fake_b2, monkeypatch):
+    """A capped backfill scan must still reach files past the cap."""
+    monkeypatch.setattr(clip_previews, "PREVIEW_B2_BACKFILL_SCAN", 2)
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    cands = [_pending_candidate(db, video_id, s, s + 10.0) for s in (100.0, 200.0, 300.0)]
+    db.commit()
+    for cand in cands:
+        _write_preview(cand)
+    keys = [clip_previews.preview_b2_key(c.id, c.start_s, c.end_s) for c in cands]
+
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 2
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 1
+    assert clip_previews.backfill_missing_b2_previews(db, limit=10) == 0
+    for key in keys:
+        assert key in fake_b2.store
+
+
+def test_orphan_folders_rotate_past_scan_cap(clip_env, monkeypatch):
+    """A capped orphan-folder scan must still reach later folders."""
+    import os
+    import time
+
+    from app.services.session_clip_triage import reclaim_orphan_clip_folders
+
+    monkeypatch.setattr(triage_service, "ORPHAN_FOLDER_SCAN_CAP", 1)
+    monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
+    db = clip_env["db"]
+    root = Path(clip_env["tmp_path"]) / "session-clips"
+    root.mkdir(parents=True, exist_ok=True)
+    strays = []
+    for name in ("cand-100-r1-aa", "cand-200-r1-bb", "cand-300-r1-cc"):
+        folder = root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "original.mp4").write_bytes(b"stale")
+        old = time.time() - 48 * 3600
+        os.utime(folder / "original.mp4", (old, old))
+        os.utime(folder, (old, old))
+        strays.append(folder)
+
+    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
+    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
+    assert reclaim_orphan_clip_folders(db, limit=10)["removed_folders"] == 1
+    for folder in strays:
+        assert not folder.exists()

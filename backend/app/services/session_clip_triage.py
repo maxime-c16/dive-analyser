@@ -366,6 +366,10 @@ MAX_B2_BACKED_RECLAIM_BATCH = 100
 # Staging folders without any referencing cache row (crashed uploads).
 ORPHAN_FOLDER_MIN_AGE = timedelta(hours=24)
 MAX_ORPHAN_FOLDER_RECLAIM_BATCH = 50
+# Cap on directory entries examined per orphan-folder pass; the scan rotates
+# from the last examined name and wraps, so no folder starves the others.
+ORPHAN_FOLDER_SCAN_CAP = 200
+_orphan_folder_after: str = ""
 # Rotation cursor for the verified-replica reclaim scan: resumes after the
 # last examined row so an ineligible head can never starve later rows; wraps
 # on completion. Same pattern as the session reconciler's inbox cursor.
@@ -3931,11 +3935,26 @@ def _b2_backed_delete_conditions(cutoff, backed_uuids: set[str]):
     The local file may go only when NO candidate on the asset is still working
     (extraction finalized, no active lease) AND a finalized candidate carries
     a uuid from ``backed_uuids`` (verified PROD B2 replica of its current
-    revision, resolved selection-side). Evaluated atomically inside the
-    DELETE, so a concurrent re-trim/lease can only make the DELETE match zero
-    rows — never evict an in-flight cut.
+    revision, resolved selection-side) AND the exact bytes of this row have a
+    verified PROD B2 replica (entry checksum — evaluated atomically inside the
+    DELETE, so a concurrent revision change can only match zero rows, never
+    evict an unverified file).
     """
     cand = aliased(SessionClipCandidate)
+    entry_bytes_backed = (
+        select(MediaBlobLocation.id)
+        .select_from(MediaBlobLocation)
+        .join(MediaRevision, MediaRevision.blob_sha256 == MediaBlobLocation.blob_sha256)
+        .where(
+            MediaRevision.video_uuid == cand.clip_video_uuid,
+            MediaBlobLocation.blob_sha256 == MediaCacheEntry.checksum_sha256,
+            MediaCacheEntry.checksum_sha256.is_not(None),
+            MediaBlobLocation.verified.is_(True),
+            MediaBlobLocation.environment == "prod",
+            func.lower(MediaBlobLocation.storage_backend) == "b2",
+        )
+        .exists()
+    )
     finalized = (
         select(cand.id)
         .where(
@@ -3966,6 +3985,7 @@ def _b2_backed_delete_conditions(cutoff, backed_uuids: set[str]):
         MediaCacheEntry.created_at < cutoff,
         finalized,
         ~in_flight,
+        entry_bytes_backed,
     ]
 
 
@@ -4109,9 +4129,13 @@ def reclaim_orphan_clip_folders(
     commit) and superseded revisions otherwise accumulate forever: the folder
     name is not tracked in the database, so only a filesystem sweep finds
     them. Only folders older than ``min_age`` are touched, so an in-flight
-    chunked upload is never disturbed. Bounded per pass. No DB writes.
+    chunked upload is never disturbed. Bounded per pass (at most
+    ORPHAN_FOLDER_SCAN_CAP entries examined, deletions capped at ``limit``);
+    the scan rotates from the last examined name and wraps, so every folder
+    is eventually examined. No DB writes.
     Returns ``{removed_folders, removed_bytes}``.
     """
+    global _orphan_folder_after
     import shutil as _shutil
 
     from app.config import get_settings
@@ -4140,18 +4164,28 @@ def reclaim_orphan_clip_folders(
     db.rollback()
     now = datetime.now(timezone.utc).timestamp()
     try:
-        entries = sorted(root.iterdir(), key=lambda p: p.name)
+        names = sorted(p.name for p in root.iterdir())
     except OSError:
         return stats
-    for folder in entries:
+    if _orphan_folder_after:
+        resume = next((i for i, name in enumerate(names) if name > _orphan_folder_after), None)
+        window = names[resume : resume + ORPHAN_FOLDER_SCAN_CAP] if resume is not None else names[:ORPHAN_FOLDER_SCAN_CAP]
+    else:
+        window = names[:ORPHAN_FOLDER_SCAN_CAP]
+    _orphan_folder_after = window[-1] if window else ""
+    if len(window) == len(names):
+        # Whole directory fit in one pass: restart from the head next time.
+        _orphan_folder_after = ""
+    for name in window:
         if stats["removed_folders"] >= bounded:
             break
+        folder = root / name
         try:
             if (
                 folder.is_symlink()
                 or not folder.is_dir()
-                or not folder.name.startswith("cand-")
-                or folder.name in referenced
+                or not name.startswith("cand-")
+                or name in referenced
                 or now - folder.stat().st_mtime < min_age.total_seconds()
             ):
                 continue

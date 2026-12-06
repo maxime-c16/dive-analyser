@@ -571,3 +571,21 @@ Source [review OpenCode](https://github.com/maxime-c16/dive-analyser/actions/run
 [Deuxième review](https://github.com/maxime-c16/dive-analyser/actions/runs/47296263407), head `cb3353d04b40bae3a1b908d7e1ae2314be53729c`. Confirmé. Sans vue globale, les correspondances locales étaient extrapolées jusqu'au milieu d'un intervalle non reconnu. La recherche borne désormais le début et la fin à des images qui correspondent à la vue. Le scénario à deux sondes visibles de `test_camera_match.py` vérifie que le début et la fin de la vidéo restent sans calibration.
 
 [Troisième review](https://github.com/maxime-c16/dive-analyser/actions/runs/47297164988), head `72a56dd1cbe630a2b5da3c4e23cdedfb889cecaa`. Confirmé. La vue globale oriente la recherche sans calibrer la première image. Les sondes d'ouverture amorcent une vue après confirmation locale et la recherche du bord laisse l'installation hors scan. Le test d'ouverture sur une heure vérifie la transition avant la première sonde du balayage.
+
+## Tiered session-clip storage · PR #256
+
+Source — automated review ([run 47649607968](https://github.com/maxime-c16/dive-analyser/actions/runs/47649607968)), head `47c02616`. Both findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Les deux reclaimers pouvaient affamer les éléments éligibles : la passe originaux sélectionnait toujours les 100 plus anciens avant la vérification B2, et le reclaim previews ne listait que les 1000 premières clés sans continuation. Les scans portent désormais un curseur avec wrap (id pour les originaux, StartAfter S3 pour les clés B2). | `test_reclaim_advances_past_ineligible_head` (head inéligible puis éligible, deux passes à `limit=1`) et `test_preview_b2_reclaim_rotates_past_scan_cap` (page d'une clé). |
+| Confirmé | La clé `B2_UPLOAD_*` de prod est prefix-locked à `blobs/sha256/` (`docs/features/SHARED_SESSIONS.md`) et ne peut pas écrire `session-previews/`. Le tier utilise un credential dédié `PREVIEW_B2_*` (bucket explicite, Compose, `previews-b2.env` sourcé par `ship.sh`) et presigne avec cette même clé. | `test_preview_b2_tier_inactive_without_credential` : sans les settings, le tier reste inactif et les previews locales restent annoncées. |
+
+Second tour — automated review ([run 47655099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47655099974)), head `3c07ccc9`. All four findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé (High) | Le DELETE vérifiait le réplica B2 hors transaction, avant la passe. Le gate est désormais atomique : le DELETE exige un `MediaBlobLocation` vérifié PROD pour le checksum exact de la ligne (corrélé un niveau, sans agrégat — compatible SQLite), plus l'état candidat finalisé et l'absence d'in-flight. | `test_reclaim_keeps_entry_whose_bytes_lack_verified_replica` : un uuid dont seule une *autre* révision est vérifiée garde son fichier local. |
+| Confirmé | `backfill_missing_b2_previews` collectait tous les non-tierés et requêtait tous leurs candidats. Le scan est borné (`PREVIEW_B2_BACKFILL_SCAN` = 200) et rotatif (curseur, wrap). | `test_backfill_rotates_past_scan_cap` (3 fichiers, fenêtre de 2 : 2 + 1 + 0). |
+| Confirmé | `reclaim_orphan_clip_folders` parcourait tout le dossier. Fenêtre bornée (`ORPHAN_FOLDER_SCAN_CAP` = 200) avec curseur et wrap ; la déduplication par `rglob` ne court que sur les dossiers supprimés (≤ 50). | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1 sur 3 passes). |
+| Confirmé | Changement Compose sans note d'exploitation : `docs/session-clip-storage.md` documente que `ship.sh server` recrée le backend (prise en compte des vars, pas de reload nginx — aucun volume/route touché) et l'étape opérateur unique (clé + `previews-b2.env`). | Fast gate verte (contrôle release-notes). |

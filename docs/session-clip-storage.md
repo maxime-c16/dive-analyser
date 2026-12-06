@@ -83,3 +83,15 @@ in-memory cache, atomic replace, advisory only: a stale entry costs one
   −4.7 GiB over days, previews −2.1 GiB to budget).
 - Verify with: `du -sh media/cache/session-clips media/cache/session-clip-previews`
   and `SELECT triage_status, extraction_status, count(*) FROM session_clip_candidates GROUP BY 1,2`.
+
+## Deploy notes
+
+- `docker-compose.yml` only gains `PREVIEW_B2_*` env passthrough (no
+  volumes, ports or routing changes). `ci/ship.sh server` recreates the
+  backend (`docker-compose up -d --no-deps --force-recreate backend`), which
+  picks the new vars up; no nginx reload/recreate is needed for this change
+  (the generic compose-change warning still fires — nothing to do for it).
+- Operator step (one time): create the dedicated key scoped to
+  `session-previews/` and write `~/.config/diveanalyzer/previews-b2.env`
+  (`PREVIEW_B2_KEY_ID/SECRET/REGION/ENDPOINT_URL/BUCKET`) on deb-serv before
+  deploying, otherwise the tier logs inactive and everything stays local.
