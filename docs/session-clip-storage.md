@@ -41,11 +41,12 @@ least-privilege credential:
 ## Budgets and background work
 
 - `PREVIEW_DISK_BUDGET_BYTES` = 1 GiB (was 3 GiB). `cleanup_previews`
-  removes finished/stale previews, then LRU-evicts down to budget from a
-  rotating shard-ordered window (200 examined files max per pass, cursor
-  with wrap, oldest-first within the window) — uploading each evicted
-  preview to the warm tier first, so a working tier makes eviction lossless
-  for triage speed.
+  removes finished/stale previews, then LRU-evicts down to budget in one
+  streaming pass: every preview contributes its size to a running total
+  while a bounded max-heap (256) retains only the oldest files — O(1)
+  retained state plus the heap, never the full listing, no rescan per
+  eviction. The heap drains oldest-first, uploading each evicted preview
+  to the warm tier first, so a working tier makes eviction lossless.
 - `backfill_missing_b2_previews` (DB page of 50 live candidates per pass,
   id cursor with wrap, ≤100 HEADs, ≤20 uploads) uploads local previews
   missing a warm copy; the presence manifest skips already-tiered files

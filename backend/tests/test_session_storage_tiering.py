@@ -83,7 +83,6 @@ def fake_b2(monkeypatch):
     monkeypatch.setattr(clip_previews, "_b2_client", lambda: client)
     monkeypatch.setattr(clip_previews, "_preview_reclaim_start_after", None)
     monkeypatch.setattr(clip_previews, "_backfill_candidate_after", 0)
-    monkeypatch.setattr(clip_previews, "_lru_scan_after", None)
     monkeypatch.setattr(triage_service, "_reclaim_scan_after_id", 0)
     monkeypatch.setattr(triage_service, "_orphan_folder_after", "")
     monkeypatch.setattr(browser_upload, "remote_playback_configured", lambda: True)

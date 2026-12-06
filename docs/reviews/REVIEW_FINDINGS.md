@@ -610,3 +610,12 @@ Source — automated review ([run 47657099974](https://github.com/maxime-c16/div
 | Confirmé | Le LRU collectait et triait tout le cache à chaque éviction. Fenêtre rotative shard-ordonnée (200 fichiers max examinés, curseur avec wrap), triée par mtime, éviction des plus vieux d'abord jusqu'au budget ou à la limite — approximation CLOCK bornée en mémoire, sans tri global ni rescan. | `test_preview_lru_evicts_oldest_pending_down_to_budget` et `test_evicted_preview_stays_advertised_and_servable` inchangés et verts. |
 | Confirmé | Le reclaim orphelins triait et retenait tous les noms avant de trancher. Un seul walk streaming ne retient qu'un heap borné (200) des plus petits noms passés le curseur — jamais le listing complet ; vivacité par un OR fenêtré, `rglob` seulement sur les dossiers supprimés, curseur avec wrap. | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_reclaim_orphan_clip_folders` verts. |
 | Confirmé | La note disait aucun reload/recreate proxy. `docs/REPO_WORKFLOW.md` exige l'action proxy pour tout changement de `docker-compose.yml` : la doc impose désormais `docker-compose up -d --force-recreate nginx` après `ship.sh server` (+ l'étape unique `previews-b2.env`). | Fast gate verte (contrôle release-notes). |
+
+## Tiered session-clip storage, round 5 · PR #256
+
+Source — automated review ([run 47657099974](https://github.com/maxime-c16/dive-analyser/actions/runs/47657099974), head `dc69cb44`). Both findings confirmed and fixed in the PR.
+
+| Décision | Cause et correction | Preuve |
+| --- | --- | --- |
+| Confirmé | Le LRU triait tous les aperçus d'un shard et re-scannait le cache à chaque éviction. Un seul passage streaming : total suivi en continu (plus de `disk_bytes()` ni par éviction ni en gate séparé) et max-heap borné (256) des plus vieux — O(1) d'état retenu plus le heap, jamais le listing complet, pas de rescan. Vidange oldest-first avec tier B2 préalable. | `test_preview_lru_evicts_oldest_pending_down_to_budget` et `test_evicted_preview_stays_advertised_and_servable` inchangés et verts : 3 fichiers → 1 évincé, URL maintenue via le tier. |
+| Confirmé | Le reclaim orphelins triait/retient tous les noms et `rglob` sans borne. Walk streaming avec heap borné (200 plus petits noms passés le curseur, wrap), une requête OR fenêtrée pour la vivacité, `rglob` plafonné à 1000 entrées par dossier supprimé. | `test_orphan_folders_rotate_past_scan_cap` (1 + 1 + 1) et `test_reclaim_orphan_clip_folders` verts. |

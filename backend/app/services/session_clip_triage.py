@@ -369,6 +369,10 @@ MAX_ORPHAN_FOLDER_RECLAIM_BATCH = 50
 # Cap on directory entries examined per orphan-folder pass; the scan rotates
 # from the last examined name and wraps, so no folder starves the others.
 ORPHAN_FOLDER_SCAN_CAP = 200
+# Cap on files walked per deleted folder when accounting reclaimed bytes
+# (crash leftovers hold two files by construction; accounting is best
+# effort, deletion never depends on it).
+ORPHAN_FOLDER_RGLOB_CAP = 1000
 _orphan_folder_after: str = ""
 # Rotation cursor for the verified-replica reclaim scan: resumes after the
 # last examined row so an ineligible head can never starve later rows; wraps
@@ -4222,7 +4226,18 @@ def reclaim_orphan_clip_folders(
                 or now - folder.stat().st_mtime < min_age.total_seconds()
             ):
                 continue
-            total = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+            # Crash leftovers hold two files by construction; cap the walk
+            # so a bloated folder cannot stall the pass (accounting stays
+            # best-effort, deletion does not depend on it).
+            total = 0
+            for i, p in enumerate(folder.rglob("*")):
+                if i >= ORPHAN_FOLDER_RGLOB_CAP:
+                    break
+                try:
+                    if p.is_file():
+                        total += p.stat().st_size
+                except OSError:
+                    continue
             _shutil.rmtree(folder, ignore_errors=True)
             stats["removed_folders"] += 1
             stats["removed_bytes"] += total
