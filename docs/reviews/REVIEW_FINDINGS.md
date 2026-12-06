@@ -652,3 +652,12 @@ journal orphans, atomic byte-level eviction and proxy note all hold.
 | Décision | Cause et correction | Preuve |
 | --- | --- | --- |
 | Confirmé | Double garde `if url is None: raise HTTPException(404)` laissée par l'ajout de la gate manifest/HEAD dans `get_clip_preview` (deuxième branche inatteignable). Supprimée, une seule gate conservée. | `test_preview_serve_404_without_warm_copy` et le test de serve warm-tier restent verts. |
+
+## Tiered session-clip storage, round 7 · PR #256
+
+Source — automated review ([run 47662698232](https://github.com/maxime-c16/dive-analyser/actions/runs/47662698232)), head `84dee338`. Verdict COMMENT (aucun bloquant) : un seul Low confirmé et fixé — garde 404 dupliquée dans `get_clip_preview` (résidu de l'ajout de la gate manifest/HEAD), une seule gate conservée.
+Preuve : `test_preview_serve_404_without_warm_copy` et le test de serve warm-tier verts.
+
+## Approbation finale · PR #256
+
+Source — automated review ([run 47664130059](https://github.com/maxime-c16/dive-analyser/actions/runs/47664130059)), head `84dee338`. Verdict APPROVE : relecture du diff complet et des appelants directs (gate serve, manifeste, bornes LRU/backfill/reclaim, DELETE atomique, journal orphelins, scope du credential preview, note de déploiement, secrets, tests dont le cas 404 sans copie warm) ; tous les invariants High/Medium précédents tiennent, sans nouvelle violation auth, bounded-work, domaine, déploiement ou secret.
