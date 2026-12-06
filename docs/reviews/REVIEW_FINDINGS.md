@@ -9,6 +9,11 @@ Une sévérité de bot n'est pas une adjudication. Un APPROVE ne suffit pas à
 classer une correction comme prouvée. Ne pas stocker de tokens, URL signées,
 corps privés ou exceptions brutes. Les preuves renvoient aux tests versionnés.
 
+## Messagerie officielle · 6 décembre 2026
+
+- [Review OpenCode du head `2c495aca31397e0afcf42df7311943109040f86d`](https://github.com/maxime-c16/dive-analyser/pull/254#issuecomment-7456052373), run `47639581052`, rejeté. `message_payloads` présente tous les messages de l’équipe comme sortants pour l’opérateur courant. `MessageBubble` installe l’observateur de lecture uniquement sur les messages entrants, et `Messages` applique ce même filtre à la livraison.
+- Preuve, `Messages.test.tsx` couvre les deux directions dans le même écran et vérifie que les deux accusés portent uniquement sur la réponse du membre. `test_official_message_round_trip_and_shared_inbox` vérifie le contrat côté API avec un autre administrateur.
+
 ## File des suggestions personnelles · 4 décembre 2026
 
 - [Review du head `a74310f4`](https://github.com/maxime-c16/dive-analyser/pull/251#issuecomment-7422426196), confirmé. L’instantané plafonné à 200 pouvait évincer une suggestion que le Mac avait déjà reçue comme livrée. La table `personal_clip_suggestions` conserve les références acquittées et distingue leurs révisions. La lecture calcule le total en SQL et ne charge que la page demandée. La retenue des résultats non acquittés sur le Mac protège aussi les reprises après indisponibilité du backend.

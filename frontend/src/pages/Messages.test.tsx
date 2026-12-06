@@ -57,6 +57,30 @@ it('uses the team mailbox and inserts a welcome draft without sending it', async
   expect(api.listConversations).toHaveBeenCalledWith(undefined, true)
 })
 
+it('acknowledges member replies only when team messages and replies are visible together', async () => {
+  account.is_admin = true
+  const observers = new Map<Element, typeof visible>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: typeof visible) {}
+    observe(target: Element) { observers.set(target, this.callback) }
+    disconnect() {}
+  })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.mocked(api.getConversation).mockResolvedValue({ id: 3, kind: 'direct', official: true, team_operator: true,
+    members: [{ user_id: 2, display_name: 'Jo', handle: null, bio: '', avatar_url: null }] })
+  vi.mocked(api.getMessages).mockResolvedValue({
+    items: [{ ...message, id: 6, sender_id: account.user_id, body: 'Welcome from the team' }, message],
+    next_before: null,
+  })
+  showWithShell('/messages/3?mailbox=team', () => () => {})
+  const reply = (await screen.findByText(message.body)).closest('article')!
+  expect([...observers.keys()]).toEqual([reply])
+  await act(async () => { for (const show of observers.values()) show([{ intersectionRatio: 1 }]) })
+  expect(api.acknowledgeMessages).toHaveBeenNthCalledWith(1, 3, [7], false)
+  expect(api.acknowledgeMessages).toHaveBeenNthCalledWith(2, 3, [7], true)
+  focus.mockRestore()
+})
+
 it('acknowledges delivery after receiving, and reading only while visible and focused', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   show()
