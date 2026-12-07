@@ -84,6 +84,14 @@ class ReleaseNotesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             notes.check_tree(self.root)
 
+    def test_published_content_is_checked_even_when_head_has_no_common_history(self):
+        self.git('checkout', '-q', '--orphan', 'rewritten')
+        self.write({**self.note, 'title': 'Changed'})
+        self.commit()
+        notes.check_tree(self.root)
+        with self.assertRaisesRegex(ValueError, 'published notes are immutable'):
+            notes.check_tree(self.root, self.first)
+
     def test_version_fallback_resolves_against_frontend_sha_not_head(self):
         # The frontend SHA sits behind a newer tag that HEAD can also reach.
         # resolve_version must follow the frontend ref, not checkout HEAD, so a

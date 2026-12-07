@@ -450,7 +450,7 @@ python scripts/seed_competition_data.py --clean --execute
 
 - **SEED_COMPETITION_DATA.md** - Detailed script documentation
 - **../COMPETITION_DATA_SEEDING.md** - High-level project overview
-- **../CLAUDE.md** - Project-wide guidelines
+- [Project entry points](../../README.md)
 - **../app/models/competition_event.py** - Data model definitions
 
 ---

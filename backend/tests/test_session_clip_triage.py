@@ -3188,7 +3188,8 @@ def test_detection_notifies_owner_once_when_whole_session_settles_with_triage_pu
     session_id = first.session_id
     assert notif.user_id == first.owner_user_id
     assert notif.session_id == first.session_id
-    # Stored as semantic state; every channel renders it (AGENT_ENGINEERING.md).
+    # Stored as semantic state; every channel renders it. The payload channels
+    # read is what parse_detection_payload returns (asserted below).
     assert notification_service.parse_detection_payload(notif) == {
         "outcome": "ready", "count": 3, "date": first.recorded_date.isoformat(),
     }

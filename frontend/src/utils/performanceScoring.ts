@@ -57,20 +57,27 @@ export function isSuccessfulPerformance(performance?: string | null): boolean {
   return performance === 'M' || performance === 'G' || performance === 'P'
 }
 
+const COLORS = {
+  green: { text: 'text-green-400', border: 'border-green-500/50', bar: 'bg-green-500' },
+  amber: { text: 'text-amber-400', border: 'border-amber-500/50', bar: 'bg-amber-500' },
+  red: { text: 'text-red-400', border: 'border-red-500/50', bar: 'bg-red-500' },
+}
+
+function colorsForScore(score: number) {
+  const grade = gradeForScore(score)
+  if (grade === 'P' || grade === 'G') return COLORS.green
+  if (grade === 'M') return COLORS.amber
+  return COLORS.red
+}
+
 export function performanceColor(score: number): string {
-  if (score >= GRADE_FLOORS.G) return 'text-green-400'
-  if (score >= GRADE_FLOORS.M) return 'text-amber-400'
-  return 'text-red-400'
+  return colorsForScore(score).text
 }
 
 export function performanceBorder(score: number): string {
-  if (score >= GRADE_FLOORS.G) return 'border-green-500/50'
-  if (score >= GRADE_FLOORS.M) return 'border-amber-500/50'
-  return 'border-red-500/50'
+  return colorsForScore(score).border
 }
 
 export function performanceBarColor(score: number): string {
-  if (score >= GRADE_FLOORS.G) return 'bg-green-500'
-  if (score >= GRADE_FLOORS.M) return 'bg-amber-500'
-  return 'bg-red-500'
+  return colorsForScore(score).bar
 }

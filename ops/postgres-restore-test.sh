@@ -13,11 +13,11 @@
 #       media backbone tables (media_blobs, media_revisions,
 #         caption_revisions, media_blob_locations, ingest_object_state)
 #       security audit log
-#   - the media ownership chain is preserved: every media_revisions row
-#     joins to a dive and an OWNER user_diver_access row
+#   - the media ownership-chain count and verified PROD location count
+#     match the source database
 #
 # It never writes to the production database and never restores over it.
-# Requires docker; uses a random port bound to loopback only.
+# Requires Docker. The restore port defaults to 55432 on loopback.
 
 set -eu
 
@@ -78,15 +78,14 @@ echo "[restore-test] restore: $((T_RESTORE-T1))s"
 TABLES="app_users user_credentials user_sessions user_diver_access login_attempts media_playback_grants dives divers media_blobs media_revisions caption_revisions media_blob_locations ingest_object_state security_audit_log"
 
 FAIL=0
-declare -A SRC REST
 for t in $TABLES; do
-  SRC[$t]="$(docker exec "$POSTGRES_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM $t")"
-  REST[$t]="$(docker exec "$RESTORE_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM $t" || echo ERR)"
-  if [ "${SRC[$t]}" != "${REST[$t]}" ]; then
-    echo "[restore-test] MISMATCH $t: source=${SRC[$t]} restored=${REST[$t]}"
+  SRC="$(docker exec "$POSTGRES_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM $t")"
+  REST="$(docker exec "$RESTORE_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM $t" || echo ERR)"
+  if [ "$SRC" != "$REST" ]; then
+    echo "[restore-test] MISMATCH $t: source=$SRC restored=$REST"
     FAIL=1
   else
-    echo "[restore-test] OK $t = ${SRC[$t]}"
+    echo "[restore-test] OK $t = $SRC"
   fi
 done
 
@@ -106,9 +105,26 @@ if [ "$CHAIN" != "$CHAIN_SRC" ]; then
   echo "[restore-test] MISMATCH ownership chain: source=$CHAIN_SRC restored=$CHAIN"
   FAIL=1
 fi
-LOCS="$(docker exec "$RESTORE_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
-  "SELECT count(*) FROM media_blob_locations WHERE environment='prod' AND verified;")"
-echo "[restore-test] verified PROD media_blob_locations restored: $LOCS"
+
+# 7. replica counts: a matching table total can conceal changed verification.
+verified_prod_count() {
+  docker exec "$1" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+    "SELECT count(*) FROM media_blob_locations WHERE environment='prod' AND verified;"
+}
+
+if ! LOCS_SRC="$(verified_prod_count "$POSTGRES_CONTAINER")" ||
+   ! LOCS="$(verified_prod_count "$RESTORE_CONTAINER")"; then
+  echo "[restore-test] ERROR counting verified PROD media_blob_locations"
+  FAIL=1
+elif ! [[ "$LOCS_SRC" =~ ^[0-9]+$ && "$LOCS" =~ ^[0-9]+$ ]]; then
+  echo "[restore-test] ERROR invalid verified PROD media_blob_locations count"
+  FAIL=1
+elif [ "$LOCS" != "$LOCS_SRC" ]; then
+  echo "[restore-test] MISMATCH verified PROD media_blob_locations: source=$LOCS_SRC restored=$LOCS"
+  FAIL=1
+else
+  echo "[restore-test] OK verified PROD media_blob_locations = $LOCS"
+fi
 
 T_END=$(date +%s)
 if [ "$FAIL" -eq 0 ]; then

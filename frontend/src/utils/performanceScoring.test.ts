@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { ATHLETE_SCORE_10, GRADE_FLOORS, gradeForScore, performanceColor, phaseScore10 } from './performanceScoring'
+import {
+  ATHLETE_SCORE_10, GRADE_FLOORS, gradeForScore, performanceBarColor,
+  performanceBorder, performanceColor, phaseScore10,
+} from './performanceScoring'
 
 const LETTERS = ['F', 'B', 'M', 'G', 'P'] as const
 
@@ -14,9 +17,16 @@ describe('personal note bands (docs/SCORING.md)', () => {
     expect(gradeForScore(phaseScore10('P', 'G') as number)).toBe('G')
   })
 
-  it('colours a score by the same band as its letter', () => {
-    expect(performanceColor(GRADE_FLOORS.G)).toBe('text-green-400')
-    expect(performanceColor(GRADE_FLOORS.M)).toBe('text-amber-400')
-    expect(performanceColor(GRADE_FLOORS.M - 0.01)).toBe('text-red-400')
+  it.each([
+    [GRADE_FLOORS.M - 2e-9, 'B', 'red'],
+    [GRADE_FLOORS.M - 5e-10, 'M', 'amber'],
+    [GRADE_FLOORS.G - 2e-9, 'M', 'amber'],
+    [GRADE_FLOORS.G - 5e-10, 'G', 'green'],
+    [GRADE_FLOORS.P, 'P', 'green'],
+  ] as const)('colours score %s by its grade', (score, grade, color) => {
+    expect(gradeForScore(score)).toBe(grade)
+    expect(performanceColor(score)).toBe(`text-${color}-400`)
+    expect(performanceBorder(score)).toBe(`border-${color}-500/50`)
+    expect(performanceBarColor(score)).toBe(`bg-${color}-500`)
   })
 })

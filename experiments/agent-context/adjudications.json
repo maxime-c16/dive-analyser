@@ -1,0 +1,1602 @@
+[
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "home server dies (deb-serv)",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The recovery model is dated. Git recovery now starts from GitHub master. The server and Mac mirrors are not the code authority.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "canonical server repo + Mac bare mirror",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Git authority moved to GitHub. Keep the topology only as the recovery model that was assumed in P9.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "Format: `pg_dump -Fc`",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The dump invocation uses PostgreSQL custom format.",
+    "evidence": [
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          50,
+          51
+        ],
+        "needle": " pg_dump -U "
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "Encryption: AES-256-CBC + PBKDF2",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The script applies OpenSSL AES-256-CBC with PBKDF2 and sets key-file mode 0600.",
+    "evidence": [
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          44,
+          44
+        ],
+        "needle": "chmod 600 \"$KEY_FILE\""
+      },
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          60,
+          60
+        ],
+        "needle": "openssl enc -aes-256-cbc -pbkdf2"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "before it is counted as a backup",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The script decrypts and checks pg_restore readability before writing the integrity manifest.",
+    "evidence": [
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          67,
+          82
+        ],
+        "needle": "pg_restore --list >/dev/null"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "Retention: 14 daily + 8 weekly",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "These are overridable defaults. Keep the policy if fixed counts are still an operational requirement.",
+    "evidence": [
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          32,
+          34
+        ],
+        "needle": "KEEP_DAILY="
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "Off-host replication: the ENCRYPTED",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "The script can copy encrypted bytes and a checksum manifest. It requires an off-host destination and does not verify the remote digest itself.",
+    "evidence": [
+      {
+        "path": "ops/postgres-backup.sh",
+        "lines": [
+          117,
+          128
+        ],
+        "needle": "if [ -n \"$OFFHOST_DEST\" ]"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "loopback-only random port 55432",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "The isolated restore container binds a configurable fixed port, default 55432. The script does not allocate a random port.",
+    "evidence": [
+      {
+        "path": "ops/postgres-restore-test.sh",
+        "lines": [
+          35,
+          38
+        ],
+        "needle": "RESTORE_PORT="
+      },
+      {
+        "path": "ops/postgres-restore-test.sh",
+        "lines": [
+          58,
+          62
+        ],
+        "needle": "127.0.0.1:$RESTORE_PORT:5432"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "count of verified PROD media_blob_locations must match",
+    "classification": "mechanically enforceable",
+    "disposition": "retain pending enforcement",
+    "reason": "The restore checks table and ownership-chain counts. It prints restored verified PROD count without comparing it to the source count. A future restore check can enforce that subset explicitly.",
+    "evidence": [
+      {
+        "path": "ops/postgres-restore-test.sh",
+        "lines": [
+          99,
+          120
+        ],
+        "needle": "if [ \"$CHAIN\" != \"$CHAIN_SRC\" ]"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "Never overwrites production",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Inspection: restore input targets the disposable container. The production comparison uses SELECT counts.",
+    "evidence": [
+      {
+        "path": "ops/postgres-restore-test.sh",
+        "lines": [
+          68,
+          84
+        ],
+        "needle": "pg_restore -U"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/BACKUP_AND_RETENTION_V1.md",
+    "anchor": "SECOND INDEPENDENT replica",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Whether a second provider or offline replica is required is a failure-domain decision. The retention policy test checks fixed rules but does not choose an acceptable risk model.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p9_production_readiness.py",
+        "lines": [
+          221,
+          236
+        ],
+        "needle": "def test_retention_policy_invariants"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/EXTERNAL_ACCESS_V1.md",
+    "anchor": "Classification: **LAN_ONLY**",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "This describes the dated 2026-09-10 topology audit. A public HTTPS Funnel is documented and configured later.",
+    "evidence": [
+      {
+        "path": "ops/tailscale/README.md",
+        "lines": [
+          17,
+          31
+        ],
+        "needle": "tailscale funnel --bg --yes"
+      },
+      {
+        "path": "ops/tailscale/nginx.conf",
+        "lines": [
+          4,
+          4
+        ],
+        "needle": "Tailscale Funnel supplies public HTTPS"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/EXTERNAL_ACCESS_V1.md",
+    "anchor": "HttpOnly + Secure + SameSite=Strict (unchanged",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The cookie behavior is covered in the P5 playback/auth suite, subject to the explicit local insecure-cookie setting.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          293,
+          307
+        ],
+        "needle": "HttpOnly"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/EXTERNAL_ACCESS_V1.md",
+    "anchor": "**Tailscale / identity-aware VPN**",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The P9 comparison considered client VPN access. The later public Funnel provides browser ingress without requiring athletes to join the Tailnet.",
+    "evidence": [
+      {
+        "path": "ops/tailscale/README.md",
+        "lines": [
+          17,
+          31
+        ],
+        "needle": "tailscale funnel --bg --yes"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/EXTERNAL_ACCESS_V1.md",
+    "anchor": "Backend | loopback-only",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "Compose publishes the backend on loopback at port 6002.",
+    "evidence": [
+      {
+        "path": "docker-compose.yml",
+        "lines": [
+          66,
+          66
+        ],
+        "needle": "127.0.0.1:6002:8000"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/EXTERNAL_ACCESS_V1.md",
+    "anchor": "Postgres / adminer | loopback-only",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The published database and Adminer host ports are both explicitly loopback-bound.",
+    "evidence": [
+      {
+        "path": "docker-compose.yml",
+        "lines": [
+          22,
+          22
+        ],
+        "needle": "127.0.0.1:5433:5432"
+      },
+      {
+        "path": "docker-compose.yml",
+        "lines": [
+          251,
+          251
+        ],
+        "needle": "127.0.0.1:8080:8080"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/HISTORICAL_MEDIA_MIGRATION_V1.md",
+    "anchor": "One-shot CLI modes",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The three one-shot modes are in a mutually exclusive required argument group. Per-item journal and process deployment are separate claims.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/migration.py",
+        "lines": [
+          1072,
+          1078
+        ],
+        "needle": "--inventory\", action="
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/HISTORICAL_MEDIA_MIGRATION_V1.md",
+    "anchor": "Every new PROD replica",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The migration hashes source and fetched bytes and validates the expected size. The mismatch test asserts per-item quarantine and continuation.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/migration.py",
+        "lines": [
+          664,
+          677
+        ],
+        "needle": "def _verify_bytes"
+      },
+      {
+        "path": "mac-agent/tests/test_p7_migration.py",
+        "lines": [
+          320,
+          350
+        ],
+        "needle": "def test_roundtrip_sha_mismatch_quarantines_and_batch_continues"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/HISTORICAL_MEDIA_MIGRATION_V1.md",
+    "anchor": "CaptionRevision.caption_raw",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Missing provider evidence is a quarantine case. The regression explicitly exercises the no-manufactured-caption path.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_p7_migration.py",
+        "lines": [
+          521,
+          532
+        ],
+        "needle": "def test_missing_caption_authority_never_manufactured"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/HISTORICAL_MEDIA_MIGRATION_V1.md",
+    "anchor": "Proven live at P7: second pass",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Keep the live count as P7 evidence only. The current source test covers short-circuiting and cannot establish the historical fleet result.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_p7_migration.py",
+        "lines": [
+          270,
+          284
+        ],
+        "needle": "SKIPPED_ALREADY_PROD"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/LEGACY_DECOMMISSION_PLAN_V1.md",
+    "anchor": "NO `--delete` argument",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The static dry-run test checks the absence of the destructive CLI and filesystem operations.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p9_production_readiness.py",
+        "lines": [
+          484,
+          495
+        ],
+        "needle": "def test_dry_run_tool_has_no_destructive_cli"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/LEGACY_DECOMMISSION_PLAN_V1.md",
+    "anchor": "B2-derivable candidates (15 verified-PROD",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The dated candidate counts describe one inventory. Current sole-copy protection tests establish policy, not inventory totals.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_media_sole_copy_protection.py",
+        "lines": [
+          157,
+          169
+        ],
+        "needle": "def test_cache_upload_always_pins_poster"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/LEGACY_DECOMMISSION_PLAN_V1.md",
+    "anchor": "human-approved deletion manifest",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Executable protection can require a manifest; whether removal is authorized and recoverable remains an operator decision. The P9 dry run has no execution mode.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p9_production_readiness.py",
+        "lines": [
+          484,
+          495
+        ],
+        "needle": "def test_dry_run_tool_has_no_destructive_cli"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_CURRENT_STATE_V1.md",
+    "anchor": "Canonical repository per `docs/PROJECT_STATE.md`",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "This is a P0 repository observation. The current workflow names GitHub master as source of truth.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_CURRENT_STATE_V1.md",
+    "anchor": "Canonical base HEAD:",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Keep the seed branch and commit as audit provenance. They do not select a development or deployment base today.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_CURRENT_STATE_V1.md",
+    "anchor": "photos_assets.video_uuid` (UNIQUE canonical",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The asset model backs logical IDs with a uniqueness declaration. The rest of the mapping row remains product context.",
+    "evidence": [
+      {
+        "path": "backend/app/models/photos_asset.py",
+        "lines": [
+          20,
+          24
+        ],
+        "needle": "unique=True"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_MIGRATION_PLAN_V1.md",
+    "anchor": "**P5** (future)",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Later P5 source includes the owner redirect test and wrong-owner refusal. The old phase-map status is not a current work queue.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          405,
+          425
+        ],
+        "needle": "def test_authorized_owner_playback_redirect"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_MIGRATION_PLAN_V1.md",
+    "anchor": "**P6** (future)",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "P6 default authenticated playback and legacy fallback are executable in the P6 regression suite.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p6_playback_default.py",
+        "lines": [
+          309,
+          327
+        ],
+        "needle": "def test_owner_b2_default_when_provider_healthy"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_MIGRATION_PLAN_V1.md",
+    "anchor": "**P8** (future)",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The overview row reflects early planning. P8 productionization has a separate completed audit and is not equivalent to physical decommission.",
+    "evidence": [
+      {
+        "path": "docs/audits/MEDIA_BACKBONE_P8_ACCELERATED_PRODUCTIONIZATION_V1.md",
+        "lines": [
+          1,
+          13
+        ],
+        "needle": "# MEDIA_BACKBONE_P8"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_SECURITY_V1.md",
+    "anchor": "DEV-with-PROD-bucket",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The config firewall class contains both direction checks. Runtime provider anonymity are separate deployment facts.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          157,
+          192
+        ],
+        "needle": "class TestB2ConfigFirewall"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_SECURITY_V1.md",
+    "anchor": "blobs/sha256/<2>/<sha>",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "Builder validates the configurable prefix and digest. The no-personal-data rationale is a policy for prefix values, not a byte-level privacy proof.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/content_addr.py",
+        "lines": [
+          33,
+          45
+        ],
+        "needle": "def object_key_for_sha"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_SECURITY_V1.md",
+    "anchor": "No destructive automation",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "The no-delete static test is scoped to the P9 ingest path. Do not extend that result to every storage lifecycle or later cache eviction path.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p9_production_readiness.py",
+        "lines": [
+          239,
+          256
+        ],
+        "needle": "def test_b2_ingest_path_static_no_delete_firewall"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_SECURITY_V1.md",
+    "anchor": "application key** scoped to the single bucket",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Least-privilege intent is retained. The source firewall guards config/bucket pairing, not the actual provider capability grants.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          157,
+          175
+        ],
+        "needle": "class TestB2ConfigFirewall"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_TARGET_V1.md",
+    "anchor": "Identity: `sha256(materialized edited rendition bytes)`",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The coordinator hashes the materialized file and persists that digest as media identity. Rendition selection and its rationale need separate evidence.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/coordinator.py",
+        "lines": [
+          119,
+          140
+        ],
+        "needle": "digest = sha256_file(path)"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_TARGET_V1.md",
+    "anchor": "Object key: `blobs/sha256/<first-2>/<full-sha>`",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "The output shape is executable and the prefix is configurable. Default object naming and privacy rationale are different claims.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/content_addr.py",
+        "lines": [
+          8,
+          8
+        ],
+        "needle": "DEFAULT_PREFIX = \"blobs/sha256\""
+      },
+      {
+        "path": "mac-agent/src/ingest/content_addr.py",
+        "lines": [
+          33,
+          45
+        ],
+        "needle": "def object_key_for_sha"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_TARGET_V1.md",
+    "anchor": "SHA-256 is the only application integrity identity",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The coordinator verifies byte length and digest of fetched bytes. The ingest corruption test observes rejection.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/coordinator.py",
+        "lines": [
+          223,
+          231
+        ],
+        "needle": "remote_sha = sha256_bytes"
+      },
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          126,
+          142
+        ],
+        "needle": "def test_corruption_injection_fails_roundtrip"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_BACKBONE_TARGET_V1.md",
+    "anchor": "Rollback = flip flag off",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "This historical rollback was phase-specific. Operator decisions today must account for gateway, migrations and worker versions.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          143,
+          150
+        ],
+        "needle": "### Rollback"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "DISCOVERED → CAPTION_CAPTURED",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "All nine success-path arrows match NEXT_STATE; the diagram introduces no alternate branch.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/states.py",
+        "lines": [
+          24,
+          34
+        ],
+        "needle": "NEXT_STATE = {"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "Terminal: `CACHE_CLEANED`",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "is_terminal returns true for CACHE_CLEANED and QUARANTINED.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/states.py",
+        "lines": [
+          19,
+          21
+        ],
+        "needle": "return self in (IngestState.CACHE_CLEANED"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "`tmp + os.replace`, same convention",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "The state writer creates a staging file before its atomic replace.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/state_store.py",
+        "lines": [
+          107,
+          120
+        ],
+        "needle": "os.replace(tmp_path, self.path)"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "local journal exists / DB rows absent",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Named reconciliation test asserts the resumed commit outcome for this case.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          864,
+          882
+        ],
+        "needle": "def test_reconciliation_local_journal_exists_db_absent"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "local journal lost / committed DB rows exist",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Named reconciliation test exercises logical convergence after loss of the local state.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          882,
+          900
+        ],
+        "needle": "def test_reconciliation_journal_lost_committed_db_rows_exist"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "remote object exists / journal says pre-upload",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Named reconciliation test exercises re-put of the same content address.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          901,
+          921
+        ],
+        "needle": "def test_reconciliation_remote_exists_journal_says_pre_upload"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "DB committed / journal says pre-commit",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Named reconciliation test verifies retry after commit-before-persist.",
+    "evidence": [
+      {
+        "path": "mac-agent/tests/test_ingest_backbone.py",
+        "lines": [
+          923,
+          948
+        ],
+        "needle": "def test_reconciliation_db_committed_journal_says_pre_commit"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "REMOTE_UPLOADED→REMOTE_VERIFIED",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "GET and digest/size checks precede recording the verified marker. Corruption is handled as quarantine by the loop.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/coordinator.py",
+        "lines": [
+          223,
+          231
+        ],
+        "needle": "remote_sha = sha256_bytes"
+      },
+      {
+        "path": "mac-agent/src/ingest/coordinator.py",
+        "lines": [
+          94,
+          98
+        ],
+        "needle": "self.store.quarantine(\"verification_failed\""
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/MEDIA_INGEST_STATE_MACHINE_V1.md",
+    "anchor": "DB_COMMITTED→CACHE_CLEANED",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The coordinator enters cleanup after persisted commit; the guard checks both durable markers before cleaning.",
+    "evidence": [
+      {
+        "path": "mac-agent/src/ingest/coordinator.py",
+        "lines": [
+          165,
+          182
+        ],
+        "needle": "elif state is IngestState.DB_COMMITTED"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/USER_AUTHORIZATION_V1.md",
+    "anchor": "friend/diver accounts can manage their own dives",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Regression checks own-dive POST succeeds while shared-session POST is forbidden for the same member.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_friend_access.py",
+        "lines": [
+          271,
+          284
+        ],
+        "needle": "def test_member_can_create_own_dive_but_not_shared_session"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/USER_AUTHORIZATION_V1.md",
+    "anchor": "The only provisioning path is the operator CLI",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Operator-only provisioning describes P5. Later invite registration creates and signs in an owner-bound friend.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_friend_access.py",
+        "lines": [
+          173,
+          191
+        ],
+        "needle": "def test_registration_success_creates_friend_and_logs_in"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/USER_AUTHORIZATION_V1.md",
+    "anchor": "**5 failures / identifier / 15-min rolling window",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "The statement describes one P5 limit. Current authentication tests also exercise the independent per-IP behavior; consult the current limiter for thresholds.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p9_production_readiness.py",
+        "lines": [
+          312,
+          324
+        ],
+        "needle": "def test_proxy_trust_first_xff_element_is_used"
+      },
+      {
+        "path": "backend/app/config.py",
+        "lines": [
+          152,
+          159
+        ],
+        "needle": "auth_login_ip_max_failures:"
+      }
+    ]
+  },
+  {
+    "document": "docs/architecture/USER_AUTHORIZATION_V1.md",
+    "anchor": "knowing a revision id / video UUID",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The wrong-owner playback regression exercises denial in the revision route. Do not extrapolate to untested future routes.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          429,
+          448
+        ],
+        "needle": "def test_wrong_owner_playback_denied_idor"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/archive/GO_LIVE_STATUS.md",
+    "anchor": "Integrated sshpass into deployment script",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Archive the original troubleshooting note. Today the runbook requires CI shipping and uses host SSH aliases; the old password automation is not a setup instruction.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      },
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          36,
+          40
+        ],
+        "needle": "The ssh aliases are defined"
+      }
+    ]
+  },
+  {
+    "document": "docs/audits/UI-U8-final-usability-performance-regression-closure-v1.md",
+    "anchor": "MOBILE_PATH — PASS",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The device and viewport PASS is a recorded run outcome. A present-day frontend test result cannot retroactively verify the historical run.",
+    "evidence": [
+      {
+        "path": "docs/audits/UI-U8-final-usability-performance-regression-closure-v1.md",
+        "lines": [
+          203,
+          206
+        ],
+        "needle": "MOBILE_PATH — PASS"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/AUTOMATIC_REVIEWS.md",
+    "anchor": "videos with an active current OWNER account participate",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "This opening eligibility claim conflicts with the later unbound-diver clause and the executable fixture. Attributed, public unbound dives can enter the stack; inactive-only bindings remain excluded.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_matchmaking.py",
+        "lines": [
+          190,
+          207
+        ],
+        "needle": "def test_unbound_diver_votes_survive_binding_but_self_votes_leave_score"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/AUTOMATIC_REVIEWS.md",
+    "anchor": "Selections contain up to three playable dives",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "Three is a legacy default-size description, not a maximum. Daily and on-demand creation test configured sizes 1, 8 and 20, and invalid sizes.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_matchmaking.py",
+        "lines": [
+          495,
+          524
+        ],
+        "needle": "def test_configured_draw_size_and_immutable_retry"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/AUTOMATIC_REVIEWS.md",
+    "anchor": "Public dives attributed to a diver without an OWNER account are eligible",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The fixture deletes owner bindings and expects the attributed public dive in the reviewer stack with a successful vote.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_matchmaking.py",
+        "lines": [
+          190,
+          202
+        ],
+        "needle": "def test_unbound_diver_votes_survive_binding_but_self_votes_leave_score"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/AUTOMATIC_REVIEWS.md",
+    "anchor": "Daily retries do not replace items",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Retries using another size return the original stack and items.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_matchmaking.py",
+        "lines": [
+          513,
+          518
+        ],
+        "needle": "assert retry_sid == sid"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/ACHIEVEMENTS.md",
+    "anchor": "deleting a comment never revokes",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Idempotence and persistence after comment deletion are asserted directly.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_achievements.py",
+        "lines": [
+          42,
+          54
+        ],
+        "needle": "def test_unlock_is_idempotent_and_survives_deletion"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/CLUB_LIBRARY_SHARING.md",
+    "anchor": "For joint ownership, any owner's off setting masks",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Joint-owner regression covers another member losing visibility while the owners retain access.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_member_dive_visibility.py",
+        "lines": [
+          464,
+          472
+        ],
+        "needle": "def test_any_joint_owner_can_hide_a_library_from_other_members"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/CLUB_LIBRARY_SHARING.md",
+    "anchor": "restores clips marked visible individually",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Toggling account privacy leaves per-dive visibility selections intact.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_member_dive_visibility.py",
+        "lines": [
+          406,
+          435
+        ],
+        "needle": "def test_account_sharing_revokes_club_access_and_preserves_dive_choices"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/CLUB_LIBRARY_SHARING.md",
+    "anchor": "The database cannot recover whether an old private flag",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "The backfill can test eligibility and revision. Intent behind a historical private flag requires the reviewed manifest and operator evidence.",
+    "evidence": [
+      {
+        "path": "docs/features/CLUB_LIBRARY_SHARING.md",
+        "lines": [
+          38,
+          46
+        ],
+        "needle": "Keep the header and only the rows cleared"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/TECHNIQUE_ADJUSTMENTS.md",
+    "anchor": "Adding one never ends another",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Overlapping adjustments and replacement of only the named adjustment have PostgreSQL coverage.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_technique_history_postgres.py",
+        "lines": [
+          596,
+          626
+        ],
+        "needle": "def test_independent_adjustments_overlap_replace_one_and_preserve_legacy"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/TECHNIQUE_ADJUSTMENTS.md",
+    "anchor": "A failed save rolls back every boundary and replacement",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The regression injects a later writer failure and checks that all adjustment boundaries roll back.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_technique_history_postgres.py",
+        "lines": [
+          629,
+          653
+        ],
+        "needle": "def test_independent_batch_replacement_and_atomic_rollback"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/TECHNIQUE_ADJUSTMENTS.md",
+    "anchor": "Copy retries are rejected",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The independent-copy fixture checks that a second copy cannot duplicate the source family or close other adjustments.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_technique_history_postgres.py",
+        "lines": [
+          734,
+          776
+        ],
+        "needle": "def test_copying_adjustment_elsewhere_never_closes_others_or_duplicates_source_family"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b1-publisher.md",
+    "anchor": "Stale beats everything except integrity",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The late-source-drift test exercises the precommit read and verifies that the obsolete derivative is never advertised ready.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_derivative_publisher_d3b1.py",
+        "lines": [
+          530,
+          560
+        ],
+        "needle": "def test_precommit_recheck_catches_late_source_change"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b1-publisher.md",
+    "anchor": "Conflict only when current",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Conflicting bytes with current identity and different bytes after source drift are tested separately.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_derivative_publisher_d3b1.py",
+        "lines": [
+          218,
+          238
+        ],
+        "needle": "def test_same_identity_different_bytes_conflict_keeps_ready"
+      },
+      {
+        "path": "backend/tests/test_derivative_publisher_d3b1.py",
+        "lines": [
+          513,
+          529
+        ],
+        "needle": "def test_ready_different_bytes_with_drift_goes_stale_not_conflict"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b1-publisher.md",
+    "anchor": "forged or stale context cannot divert bytes",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Environment validation runs before upload; the negative fixture checks no upload occurs.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_derivative_publisher_d3b1.py",
+        "lines": [
+          432,
+          447
+        ],
+        "needle": "def test_publish_revalidates_environment_before_upload"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/series/IMPLEMENTATION.md",
+    "anchor": "La fiche est privée",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The series access test exercises private, read-only sharing and revocation.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_dive_series.py",
+        "lines": [
+          40,
+          58
+        ],
+        "needle": "def test_private_share_read_only_revoke_and_clip_redaction"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/series/IMPLEMENTATION.md",
+    "anchor": "un verrou de ligne empêchent",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The test establishes the stale-write response and preserved update. PostgreSQL lock behavior remains a separate proof obligation.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_dive_series.py",
+        "lines": [
+          58,
+          68
+        ],
+        "needle": "def test_stale_write_and_fixed_height"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/series/IMPLEMENTATION.md",
+    "anchor": "choix manuels restent épinglés",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "Changing the automatic selection policy retains a pinned manual clip.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_dive_series.py",
+        "lines": [
+          175,
+          195
+        ],
+        "needle": "def test_recent_clip_policy_is_saved_and_manual_choice_remains_pinned"
+      }
+    ]
+  },
+  {
+    "document": "docs/PROJECT_STATE.md",
+    "anchor": "Canonical repo at `~/dive-analyser`",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Contradicts the same document’s canonical section. This is the live checkout; GitHub master owns code authority.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/reviews/media-playback/rollout-2026-10-20.md",
+    "anchor": "in 4.29–5.94 ms",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Both five-sample recorded DNS ranges recompute from the committed JSON. Preserve sampling limits and avoid treating this as a reliability or first-frame benchmark.",
+    "evidence": [
+      {
+        "path": "docs/reviews/media-playback/dns-before-2026-10-20.json",
+        "lines": [
+          5,
+          28
+        ],
+        "needle": "\"samples\": ["
+      },
+      {
+        "path": "docs/reviews/media-playback/dns-after-2026-10-20.json",
+        "lines": [
+          5,
+          28
+        ],
+        "needle": "\"samples\": ["
+      }
+    ]
+  },
+  {
+    "document": "docs/reviews/media-playback/rollout-2026-10-20.md",
+    "anchor": "176 background `resolution_upgrade_720p` jobs completed",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Artifact count and four rounded quantiles match. This is a fixed historical workload with an explicit cutoff.",
+    "evidence": [
+      {
+        "path": "docs/reviews/media-playback/post-rollout-2026-10-20.json",
+        "lines": [
+          60,
+          70
+        ],
+        "needle": "\"completed_created_after_rollout\": ["
+      }
+    ]
+  },
+  {
+    "document": "docs/audits/media-startup-opus/lot2-result.md",
+    "anchor": "1280x800, navigation froide : première couleur",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "The before and after results in the pinned browser fixture are 1293 and 168 ms. Keep viewport and metric distinction.",
+    "evidence": [
+      {
+        "path": "docs/audits/media-startup-opus/lot2-browser-summary.json",
+        "lines": [
+          7,
+          45
+        ],
+        "needle": "\"results\": {"
+      }
+    ]
+  },
+  {
+    "document": "docs/audits/media-startup-opus/lot2-result.md",
+    "anchor": "1280x800, navigation froide : première image chargée",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "The before and after results in the pinned browser fixture are 1293 and 1255.5 ms. Keep viewport and metric distinction.",
+    "evidence": [
+      {
+        "path": "docs/audits/media-startup-opus/lot2-browser-summary.json",
+        "lines": [
+          7,
+          45
+        ],
+        "needle": "\"results\": {"
+      }
+    ]
+  },
+  {
+    "document": "docs/audits/media-startup-opus/lot2-result.md",
+    "anchor": "390x844, navigation froide : première couleur",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "The before and after results in the pinned browser fixture are 1259 and 102 ms. Keep viewport and metric distinction.",
+    "evidence": [
+      {
+        "path": "docs/audits/media-startup-opus/lot2-browser-summary.json",
+        "lines": [
+          7,
+          45
+        ],
+        "needle": "\"results\": {"
+      }
+    ]
+  },
+  {
+    "document": "docs/audits/media-startup-opus/lot2-result.md",
+    "anchor": "390x844, navigation froide : première image chargée",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "The before and after results in the pinned browser fixture are 1259 and 1192 ms. Keep viewport and metric distinction.",
+    "evidence": [
+      {
+        "path": "docs/audits/media-startup-opus/lot2-browser-summary.json",
+        "lines": [
+          7,
+          45
+        ],
+        "needle": "\"results\": {"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/ARCHITECTURE.md",
+    "anchor": "No authentication (internal network)",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "This pre-auth browser design is historical. Browser identity uses a session and receives an authentication error when absent.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          330,
+          339
+        ],
+        "needle": "def test_me_requires_and_accepts_session"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/ARCHITECTURE.md",
+    "anchor": "Optional: JWT tokens for multi-user support",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Current browser sessions use opaque tokens hashed at rest, not the projected JWT architecture.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          313,
+          327
+        ],
+        "needle": "def test_password_hashed_with_argon2id_and_token_hashed_at_rest"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/ARCHITECTURE.md",
+    "anchor": "Frontend can read all endpoints",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "This blanket access claim does not describe current ownership-aware playback and private routes.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_p5_auth_playback.py",
+        "lines": [
+          429,
+          441
+        ],
+        "needle": "def test_wrong_owner_playback_denied_idor"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/ARCHITECTURE.md",
+    "anchor": "Runs locally on development machine, monitors Photos library",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "This earlier split-topology description does not establish where the current worker runs. The production worker has a deploy-only checkout on a dedicated host.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          32,
+          36
+        ],
+        "needle": "mac-media-01"
+      }
+    ]
+  },
+  {
+    "document": "mac-agent/docs/ARCHITECTURE.md",
+    "anchor": "ws://server:6090/api/v1/ws",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "The older protocol endpoint omits the sync route suffix now defined by the websocket router.",
+    "evidence": [
+      {
+        "path": "backend/app/api/v1/ws_sync.py",
+        "lines": [
+          42,
+          44
+        ],
+        "needle": "@socket_router.websocket(\"/sync\")"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/ANALYSIS_LAYER_2_ARCHITECTURE_V1.md",
+    "anchor": "11 metrics defined (10 per-run, 1 comparison)",
+    "classification": "restates code or types",
+    "disposition": "delete duplicated assertion",
+    "reason": "A hand-maintained inventory repeats the versioned registry. Use the registry and preserve the original pilot scope if that count was historical.",
+    "evidence": [
+      {
+        "path": "backend/app/data/metric_registry.yaml",
+        "lines": [
+          21,
+          21
+        ],
+        "needle": "metrics:"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/ANALYSIS_LAYER_2_ARCHITECTURE_V1.md",
+    "anchor": "Off-host backup after commit",
+    "classification": "judgment or context",
+    "disposition": "retain as historical evidence only",
+    "reason": "Phase V evidence names a historical mirror. The current source and deployment directions are documented in the repository workflow.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          8,
+          12
+        ],
+        "needle": "GitHub is the single source of truth"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b2-fenced-slots.md",
+    "anchor": "source change between lease and first slot REJECTS",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The PostgreSQL regression checks that a changed source at the first slot is rejected without retagging the lease.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_postgres_web_package_fenced_slots_d3b2.py",
+        "lines": [
+          582,
+          611
+        ],
+        "needle": "def test_source_changed_first_slot_rejects_not_retags"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b2-fenced-slots.md",
+    "anchor": "cannot flip afterwards, including NONE",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The slot fixture exercises refusal of an unset-to-light alias change after HQ has finalized.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_web_package_fenced_slots_d3b2.py",
+        "lines": [
+          678,
+          702
+        ],
+        "needle": "def test_alias_none_to_light_after_hq_finalized_rejected"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/media-d3b2-fenced-slots.md",
+    "anchor": "Activation is a parent decision",
+    "classification": "judgment or context",
+    "disposition": "retain operator or product decision",
+    "reason": "Keep deployment authority and operator activation reasoning; flag presence alone is not activation approval.",
+    "evidence": [
+      {
+        "path": "docs/REPO_WORKFLOW.md",
+        "lines": [
+          13,
+          17
+        ],
+        "needle": "ci/ship.sh"
+      }
+    ]
+  },
+  {
+    "document": "docs/design/calendar/IMPLEMENTATION_PLAN.md",
+    "anchor": "Do not expose attendee rosters across audiences",
+    "classification": "mechanically enforceable",
+    "disposition": "point to existing check",
+    "reason": "The group scope regression verifies roster API isolation. It establishes this surface, not every future export or notification.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_calendar_domain.py",
+        "lines": [
+          312,
+          321
+        ],
+        "needle": "def test_roster_lists_app_accounts_without_group_leakage"
+      }
+    ]
+  },
+  {
+    "document": "docs/features/AUTOMATIC_REVIEWS.md",
+    "anchor": "an account may independently submit one vote in each channel",
+    "classification": "judgment or context",
+    "disposition": "qualify the documented claim",
+    "reason": "Separate storage tables do not imply two votes. Dedicated regressions reject a second vote from the same account on the same dive in both circuit orders.",
+    "evidence": [
+      {
+        "path": "backend/tests/test_dive_evaluation.py",
+        "lines": [
+          95,
+          112
+        ],
+        "needle": "def test_request_vote_blocks_later_stack_vote"
+      },
+      {
+        "path": "backend/tests/test_dive_evaluation.py",
+        "lines": [
+          113,
+          131
+        ],
+        "needle": "def test_stack_vote_blocks_later_request_vote"
+      }
+    ]
+  }
+]
