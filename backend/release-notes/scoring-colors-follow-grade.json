@@ -1,0 +1,8 @@
+{
+  "id": "scoring-colors-follow-grade",
+  "date": "2026-12-07",
+  "title": "Colors match personal grades",
+  "body": "The grade and its color agree even when a score lands right on a boundary.",
+  "audience": "all",
+  "components": ["frontend"]
+}

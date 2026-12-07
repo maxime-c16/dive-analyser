@@ -338,11 +338,12 @@ characteristics, athlete-vs-self comparison). **Partially underway — Perceptio
 
 ## Current deployment topology
 
-Two machines on a LAN:
+Two machines on a LAN, with public HTTPS through
+[Tailscale Funnel](../ops/tailscale/README.md).
 
 | Machine | Host | Role |
 |---|---|---|
-| Machine A | Debian 12 server `deb-serv` @ `192.168.1.57` (user `mcauchy`) | App host: Postgres 16, FastAPI backend, React frontend (nginx), reverse proxy (6090/6443), adminer. Canonical repo at `~/dive-analyser`. |
+| Machine A | Debian 12 server `deb-serv` @ `192.168.1.57` (user `mcauchy`) | App host: Postgres 16, FastAPI backend, React frontend (nginx), reverse proxy (6090/6443), adminer. Deploy-only checkout at `~/dive-analyser`. |
 | Machine B | Intel MacBook, macOS 15.1.1, `mac-server.home` @ `192.168.1.19` (user `divesensei`) | Ingestion + media edge: watches the Photos library, parses captions, syncs metadata, exports/transcodes/uploads posters & proxies, manages a source vault for originals. |
 
 ## Science layer status (2026-09-09)

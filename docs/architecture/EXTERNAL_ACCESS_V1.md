@@ -1,11 +1,11 @@
 # EXTERNAL_ACCESS_V1 — external ingress architecture and P8/P9 audit
 
-> Status after `MEDIA_BACKBONE_P9_PRODUCTION_READINESS_AND_EXTERNAL_ACCESS_V1`:
-> **EXTERNAL_ACCESS_PROVIDER_GATE** — the app remains LAN_ONLY; every
-> machine-side preparation is DONE and live-tested end-to-end through a
-> temporary Cloudflare quick tunnel; external access now requires exactly
-> ONE consolidated human/provider action (§7). No port-forwarding was
-> performed or approved in P8 or P9.
+> This is the September 2026 P8/P9 record. Public HTTPS now uses
+> [Tailscale Funnel](../../ops/tailscale/README.md).
+
+At the end of P9, the app was LAN-only. The team tested a temporary Cloudflare
+quick tunnel and recorded the remaining provider decision in §7. P8 and P9
+did not include router port-forwarding.
 
 ## 1. Fresh topology audit (2026-09-10)
 

@@ -2,6 +2,10 @@
 
 **Diving Analytics Platform** - Split Architecture Design Document
 
+This document includes early design examples. Use the
+[repository workflow](../../docs/REPO_WORKFLOW.md) for deployment and current
+route and model definitions for API contracts.
+
 ---
 
 ## Table of Contents
@@ -23,7 +27,7 @@
 
 The Diving Analytics Platform uses a **split architecture** that separates data collection from analytics and serving:
 
-- **Mac Agent** - Runs locally on development machine, monitors Photos library, syncs to server
+- **Mac Agent** - Runs on the designated media worker, monitors its local Photos library, and syncs to the server
 - **Server** - Runs in Docker on production server, stores data, performs analytics, serves web UI
 
 This separation is necessary because:
@@ -596,7 +600,9 @@ Response:
 
 ### WebSocket Protocol
 
-**Endpoint:** `ws://server:6090/api/v1/ws`
+The sync WebSocket is `/api/v1/ws/sync`. Use `wss://` on HTTPS deployments.
+When browser authentication is enabled, this workspace connection requires
+an active admin session. See the [sync router](../../backend/app/api/v1/ws_sync.py).
 
 **Message Types:**
 
@@ -642,20 +648,17 @@ Response:
 
 ### Authentication
 
-**Mac Agent → Server:**
-- API key in header: `X-API-Key: your-key`
-- HTTPS only (TLS 1.3)
-- Key stored in `agent_keys` table (bcrypt hashed)
-
-**Frontend → Server:**
-- No authentication (internal network)
-- Optional: JWT tokens for multi-user support (future)
+The Mac agent sends an API key to machine-authenticated endpoints.
+Browsers sign in through `/api/v1/auth/login` and use an opaque session cookie.
+The server stores the session-token hash. See the
+[browser auth routes](../../backend/app/api/v1/auth.py).
 
 ### Authorization
 
-- Mac agent can only write to `/videos/*` endpoints
-- Frontend can read all endpoints
-- Admin endpoints (future) require separate credentials
+Each endpoint applies its own session, machine, or admin boundary. Access to
+private dives and playback depends on ownership and sharing policy. Admin
+capability and ownership of a specific dive are separate permissions. See the
+[access service](../../backend/app/services/dive_access.py).
 
 ---
 

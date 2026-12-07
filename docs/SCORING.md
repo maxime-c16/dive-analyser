@@ -1,62 +1,31 @@
 # Scoring contract
 
-Every number the app calls a "score" or a "note" is listed here. Read this
-before touching any score, average, success rate, colour band or ranking.
-If a change needs a new rule, add it here in the same PR.
-
-## The rule in one line
-
-There are two notes, and they are never mixed (official meet results, §4, are a third thing): the **note perso** (the
-diver's own letters) and the **note du jury** (other members' votes). Each
-screen shows one of them, labelled as such.
+The diver’s personal note, the community jury note and official meet results
+use separate data and meanings. Label the measure shown.
 
 ## 1. Note perso — the diver's letters
 
 Source: Photos captions (`mac-agent/src/metadata.py`) or the clip editor
 (`PUT /api/v1/dives/{id}`). Stored on `dives`.
 
-| Letter | Meaning | 0–10 score | Band (score ≥) | Ordinal (`performance_numeric`) |
-|---|---|---|---|---|
-| P | Parfait | 10 | 8.5 | 4 |
-| G | Bon | 7 | 5.75 | 3 |
-| M | Moyen | 4.5 | 3.25 | 2 |
-| B | Non satisfaisant | 2 | 1 | 1 |
-| F | Manqué | 0 | 0 | 0 |
+The personal note comes from single or two-phase letters. The
+[backend scoring module](../backend/app/services/performance_scoring.py) owns
+the numerical scale, phase weights and bands. The
+[contract tests](../backend/tests/test_scoring_contract.py) check parity with
+TypeScript and the stored-letter backfill.
 
-Names follow the FFN / World Aquatics judging bands (one name per letter,
-`performance.*` and `dives.ratingsScale` in the locales).
-
-- **Single rating**: `performance` holds the letter; the score is its 0–10 value.
-- **Two phases**: `phase1_performance` (hurdle + flight) and
-  `phase2_performance` (opening + entry). Score = `0.45 × phase1 + 0.55 × phase2`.
-  The stored `performance` letter is the **band of that score** (nearest
-  letter), e.g. G + P = 8.65 → P; P + M = 6.975 → G; F + P = 5.5 → M.
 - **Synchronized dives (`is_sync` / `sync_partner_id`)**: the `dives` row is
   the primary diver's attempt, linked to `dive_sync_pairs`. Its `performance`
-  (and its phases, when set) rate **that diver only**, with the solo formula
-  above. Triage asks one letter per diver and requires both before publishing
+  (and its phases, when set) rate **that diver only**, using the same scoring
+  functions as a solo dive. Triage asks one letter per diver and requires both before publishing
   or when replacing the rating: the primary diver's letter goes to
   `performance`, the partner's to `dive_sync_pairs.evidence`
   (`rating_mode: "per_diver"`, `first_diver_performance`,
   `second_diver_performance`). The partner's letter never enters the primary
   diver's score, averages or success rate. Synchro pairs published before
   per-diver ratings keep their single letter; unrelated corrections still save.
-- The score is the authority. The letter, its colour and every success count
-  derive from it, so they cannot disagree.
-- The 0–4 ordinal is legacy (constraints, index); never display it.
 
-Owners — change these together; `backend/tests/test_scoring_contract.py` fails
-if they drift:
-
-- `backend/app/services/performance_scoring.py` — `ATHLETE_SCORE_10`,
-  `PHASE1_WEIGHT`/`PHASE2_WEIGHT`, `GRADE_FLOORS`, `grade_for_score`,
-  `composite_grade`, `dive_score_10`, SQL `recorded_score_10_expression`.
-- `backend/app/services/phase_validator.py` — `infer_legacy_score` (calls
-  `composite_grade`; used by Photos sync and the clip editor).
-- `frontend/src/utils/performanceScoring.ts` — the same constants,
-  `gradeForScore`, colour helpers. `codeStats.scoreBand` is an alias.
-- `backend/migrations/backfill_two_phase_composite_grade.sql` — realigns rows
-  written under the old `min(phase1, phase2)` rule.
+The 0–4 ordinal is reserved for legacy storage.
 
 ### Derived metrics
 
@@ -76,10 +45,6 @@ different labels; never swap one for the other on the same metric.
 
 Straight jumps (codes starting 100/200/300/400) are excluded from analytics
 (`is_analytics_dive`). Lineup dives are excluded from personal stats.
-
-Colours: green = G band or above, amber = M band, red = below M
-(`performanceColor`, `performanceBorder`, `performanceBarColor`). Do not
-hard-code thresholds in components.
 
 ## 2. Note du jury — other members' votes
 
@@ -135,10 +100,5 @@ note du jury as if they were the same scale.
 - Exit states (`disqualified`, `withdrawn`, `knocked_out`) and guests come
   from the suffix DiveRecorder prints after the club.
 
-## Checklist for a scoring change
-
-1. Update the owner function, never a local copy in a component or query.
-2. Update this file and `test_scoring_contract.py`.
-3. If stored letters change, ship an idempotent backfill in
-   `backend/migrations/` and add it to the table in `docs/REPO_WORKFLOW.md`.
-4. Run `ci/gate.sh backend` and `ci/gate.sh frontend`.
+If a change alters the meaning of an existing stored letter, plan an idempotent
+backfill and document the rollout in the [operator runbook](REPO_WORKFLOW.md).

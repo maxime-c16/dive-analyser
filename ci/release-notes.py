@@ -46,14 +46,20 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], env=_git_env(), text=True).strip()
 
 
-def check_tree(root):
-    baseline = 'origin/master'
-    if subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', baseline], env=_git_env(),
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        baseline = 'HEAD'
+def check_tree(root, baseline=None):
+    if baseline is None:
+        baseline = 'origin/master'
+        if subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', baseline], env=_git_env(),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            baseline = 'HEAD'
     for filename in git(root, 'ls-tree', '-r', '--name-only', baseline, '--', NOTE_DIR).splitlines():
-        if filename.endswith('.json') and not (root / filename).is_file():
-            raise ValueError(f'{filename}: published notes cannot be deleted')
+        if filename.endswith('.json'):
+            path = root / filename
+            if not path.is_file():
+                raise ValueError(f'{filename}: published notes cannot be deleted')
+            published = json.loads(git(root, 'show', f'{baseline}:{filename}'))
+            if json.loads(path.read_text()) != published:
+                raise ValueError(f'{filename}: published notes are immutable; create a new note')
     for path in sorted((root / NOTE_DIR).glob('*.json')):
         validate(json.loads(path.read_text()), path.name)
         # Existing notes are immutable: corrections receive a new ID.
@@ -126,12 +132,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['validate', 'build'])
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--base', help='published release-note base for validation')
     parser.add_argument('--frontend')
     parser.add_argument('--backend')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.command == 'validate':
-        check_tree(args.root)
+        check_tree(args.root, args.base)
         return
     if args.frontend is None or args.backend is None:
         parser.error('build requires --frontend and --backend')

@@ -6,7 +6,10 @@ Canonical base HEAD: `4b192dc0a90cc2ffb0ec85f334bb8ffc329a93e2` (branch `uiux-ov
 
 ## Authority / freshness
 
-- Canonical repository per `docs/PROJECT_STATE.md`: `mcauchy@192.168.1.57:~/dive-analyser`
+- For current source authority and deployment, see the
+  [repository workflow](../REPO_WORKFLOW.md). The following observations
+  describe the P0 checkout on 2026-09-09.
+- Repository treated as canonical during P0: `mcauchy@192.168.1.57:~/dive-analyser`
   (Debian 12, `deb-serv`), branch `uiux-overhaul-pro-app`, HEAD verified via SSH on
   2026-09-09: `4b192dc0a90cc2ffb0ec85f334bb8ffc329a93e2`. No remotes on the server.
 - The task packet's `/home/mcauchy/dive-analyser` path corresponds to that server repo.

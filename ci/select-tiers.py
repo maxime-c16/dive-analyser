@@ -50,7 +50,9 @@ def main():
         parser.error('--base and --head must be supplied together')
     if args.base:
         try:
-            paths = subprocess.check_output(['git', 'diff', '--name-only', '-z', args.base, args.head, '--']).decode().split('\0')
+            paths = subprocess.check_output([
+                'git', 'diff', '--no-renames', '--name-only', '-z', args.base, args.head, '--',
+            ]).decode().split('\0')
             tiers = select(p for p in paths if p)
         except (subprocess.CalledProcessError, UnicodeError):
             tiers = list(ALL)

@@ -33,6 +33,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python ci/select-tiers.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output
       - name: Validate static guards before starting expensive jobs
+        env:
+          DIVE_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: ci/gate.sh fast
       - uses: actions/upload-artifact@v4
         if: failure()

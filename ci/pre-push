@@ -42,7 +42,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             continue
         fi
         paths=$(mktemp)
-        if ! printf '%s\n' "$commits" | git diff-tree --stdin --root -m -r --no-commit-id --name-only -z >"$paths"; then
+        if ! printf '%s\n' "$commits" | git diff-tree --stdin --root -m -r --no-renames --no-commit-id --name-only -z >"$paths"; then
             full=1
         else
             while IFS= read -r -d '' path; do changed+=("$path"); done <"$paths"
@@ -50,7 +50,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         unlink "$paths"
     else
         paths=$(mktemp)
-        if ! git diff --name-only -z "$remote_sha" "$local_commit" >"$paths"; then
+        if ! git diff --no-renames --name-only -z "$remote_sha" "$local_commit" >"$paths"; then
             full=1
         else
             while IFS= read -r -d '' path; do changed+=("$path"); done <"$paths"

@@ -74,6 +74,32 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(data['postgres'], 'true')
             self.assertEqual(json.loads(data['matrix']), {'tier': ['backend']})
 
+    def test_cross_surface_rename_checks_both_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+            env.update(GIT_AUTHOR_NAME='CI test', GIT_AUTHOR_EMAIL='ci@example.invalid',
+                       GIT_COMMITTER_NAME='CI test', GIT_COMMITTER_EMAIL='ci@example.invalid')
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, env=env, text=True)
+
+            git('init', '-q')
+            git('config', 'diff.renames', 'true')
+            (root / 'backend').mkdir()
+            (root / 'frontend').mkdir()
+            (root / 'backend/café file.py').write_text('pass\n')
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            git('mv', 'backend/café file.py', 'frontend/café file.py')
+            git('commit', '-qm', 'move source')
+
+            tiers = subprocess.check_output(
+                ['python3', str(CI / 'select-tiers.py'), '--base', 'HEAD^', '--head', 'HEAD'],
+                cwd=root, env=env, text=True,
+            ).split()
+            self.assertEqual(tiers, ['fast', 'frontend', 'backend', 'postgres'])
+
     def test_empty_diff_still_has_a_runnable_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / 'outputs'
