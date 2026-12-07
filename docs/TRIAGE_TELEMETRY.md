@@ -15,7 +15,7 @@ are retried later and dropped after 200 queued events.
 | `user_id` | reviewer |
 | `client_session` | one page load; groups a sitting |
 | `seq` | order within the page load |
-| `event` | `clip_shown`, `decision`, `undo`, `detail_field` |
+| `event` | `clip_shown`, `decision`, `undo`, `detail_field`, `playback_play`, `playback_retry`, `playback_failure` |
 | `candidate_id`, `session_id` | the clip and its training session |
 | `data` | event fields (JSON, at most 2 KB) |
 | `occurred_at` | client time (UTC), clamped to server time when off by more than 2 days |
@@ -39,6 +39,13 @@ the clip appeared).
 - `detail_field`: `field` (`code`, `apparatus`, `rating`, `phase1`, `phase2`)
   and `value`; for codes, `suggested` tells whether the diver's last code was
   accepted.
+
+- `playback_play` and `playback_retry` record manual resume and restart requests
+  with the current attempt number.
+- `playback_failure` records a media error, stalled playback, rejected play
+  request, or blocked autoplay. Recovery events include the source kind
+  (preview/original), attempt, media error code, readiness and seek state.
+  No media URL or error message is stored.
 
 ## Queries
 

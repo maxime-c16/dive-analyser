@@ -47,6 +47,9 @@ MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 # Hot-cache budget on deb-serv disk. The B2 warm tier (below) carries
 # availability, so this caps disk rather than triage coverage.
 PREVIEW_DISK_BUDGET_BYTES = 1 * 1024 * 1024 * 1024
+# Without a warm tier the disk cache provides all review coverage. At roughly
+# 3.5 MiB per window, the 1 GiB hot tier held fewer than 300 of 1,200 open clips.
+LOCAL_PREVIEW_DISK_BUDGET_BYTES = 8 * 1024 * 1024 * 1024
 MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
 # B2 warm tier: same file names under this prefix in the preview bucket.
 # Best effort: when the tier is unavailable the module behaves exactly as
@@ -409,6 +412,16 @@ def _preview_files():
                 yield int(match[1]), Path(entry.path), entry
 
 
+def _disk_budget(tier_on: bool) -> int:
+    return PREVIEW_DISK_BUDGET_BYTES if tier_on else LOCAL_PREVIEW_DISK_BUDGET_BYTES
+
+
+def _render_threshold(budget: int) -> int:
+    # Leave room for a render before claiming work. Cleanup uses the same
+    # threshold so the warm tier starts rotating before publication is blocked.
+    return budget - min(MAX_PREVIEW_BYTES, budget // 16)
+
+
 def disk_bytes(cap: Optional[int] = None) -> int:
     total = 0
     for _, _, entry in _preview_files():
@@ -462,7 +475,9 @@ def next_preview_jobs(
 
     global _scan_offset
     limit = max(1, min(int(limit), MAX_JOBS_PER_POLL))
-    if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) >= PREVIEW_DISK_BUDGET_BYTES:
+    tier_on = b2_tier_enabled()
+    threshold = _render_threshold(_disk_budget(tier_on))
+    if disk_bytes(threshold) >= threshold:
         return []
     query = (
         select(
@@ -497,7 +512,7 @@ def next_preview_jobs(
     )
     now = time.time()
     jobs: list[dict[str, Any]] = []
-    manifest = _tier_manifest_load() if b2_tier_enabled() else {}
+    manifest = _tier_manifest_load() if tier_on else {}
     wrapped = _scan_offset == 0
     for _ in range(JOB_SCAN_PAGES):
         rows = db.execute(query.offset(_scan_offset)).all()
@@ -610,12 +625,13 @@ def publish_preview(
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
         # worker processes, so concurrent uploads cannot both slip under the cap.
+        budget = _disk_budget(b2_tier_enabled())
         with open(_root() / ".publish.lock", "a") as lock:  # never swept by cleanup
             fcntl.flock(lock, fcntl.LOCK_EX)
             replacing = sum(
                 p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
             )
-            if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) - replacing + size > PREVIEW_DISK_BUDGET_BYTES:
+            if disk_bytes(budget) - replacing + size > budget:
                 raise OSError(28, "Preview disk budget exhausted")
             os.replace(staged, target)
             for sibling in target.parent.glob(f"{int(candidate_id)}-*.mp4"):
@@ -634,10 +650,9 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
     (the incomplete tab reviews them too), whose raw window still matches.
 
     When the hot cache is still over budget afterwards, the oldest local
-    files are evicted down to the budget (LRU by mtime). Evicted previews
-    stay available from the B2 warm tier when one was uploaded; otherwise
-    triage falls back to range-seeking the session video, exactly as before
-    previews existed.
+    files are evicted by mtime. A configured warm tier also frees render
+    headroom before reaching the cap and retains a copy of each evicted
+    preview.
     """
     removed = 0
     now = time.time()
@@ -727,21 +742,18 @@ def _drop_finished_b2_copy(candidate_id: int) -> None:
 
 
 def _evict_over_budget_lru(limit: int) -> int:
-    """Evict oldest local previews down to the disk budget. Returns files removed.
+    """Keep room for new renders by evicting a bounded window of old previews.
 
-    Single rotating window per pass (fixed shard stride with wrap, streaming
-    take capped per shard and in total): the window is sorted by mtime and
-    drained oldest-first (warm-tier copy ensured first, so a working B2 tier
-    makes eviction lossless) until ``limit`` is hit. A single capped
-    disk_bytes walk gates the pass; no rescans inside the eviction loop —
-    evicted bytes are tracked in a running total instead. Shard rotation
-    spreads eviction across the cache; over-eviction is bounded by ``limit``
-    and self-corrects.
+    With a warm tier, every eviction requires a confirmed copy. With local
+    storage alone, only evict if the hard cap has already been exceeded.
     """
     global _lru_shard_cursor
-    if disk_bytes(PREVIEW_DISK_BUDGET_BYTES) < PREVIEW_DISK_BUDGET_BYTES:
-        return 0
     tier_on = b2_tier_enabled()
+    budget = _disk_budget(tier_on)
+    threshold = _render_threshold(budget) if tier_on else budget + 1
+    used = disk_bytes(budget + MAX_PREVIEW_BYTES)
+    if used < threshold:
+        return 0
     root = _root()
     if root.is_symlink() or not root.is_dir():
         return 0
@@ -780,16 +792,17 @@ def _evict_over_budget_lru(limit: int) -> int:
     _lru_shard_cursor = (_lru_shard_cursor + PREVIEW_LRU_SHARDS_PER_PASS) % _SHARD_COUNT
     evicted = 0
     evicted_bytes = 0
-    for _, size, path in sorted(window, key=lambda item: item[0]):
-        if evicted >= limit:
+    # Failed copies also count against the pass, so a provider outage cannot
+    # turn one maintenance tick into hundreds of network attempts.
+    attempts = min(limit, PREVIEW_B2_BACKFILL_BATCH) if tier_on else limit
+    for _, size, path in sorted(window, key=lambda item: item[0])[:attempts]:
+        if used - evicted_bytes < threshold:
             break
         match = _NAME_RE.match(path.name)
         if tier_on and match is not None:
             key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"
-            try:
-                ensure_b2_copy(path, key)
-            except Exception:
-                pass
+            if not ensure_b2_copy(path, key):
+                continue
         try:
             path.unlink()
             evicted += 1
@@ -798,7 +811,7 @@ def _evict_over_budget_lru(limit: int) -> int:
             continue
     if evicted:
         logger.info(
-            "clip previews: LRU-evicted %d local preview(s) (%d bytes) over budget",
+            "clip previews: LRU-evicted %d local preview(s) (%d bytes) to free render capacity",
             evicted, evicted_bytes)
     return evicted
 

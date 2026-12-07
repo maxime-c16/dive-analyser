@@ -141,7 +141,7 @@ def test_preview_lru_rotates_across_shards(clip_env, monkeypatch):
     db.commit()
     for cand in cands:
         _write_preview(cand, size=1024)
-    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 100)
+    monkeypatch.setattr(clip_previews, "LOCAL_PREVIEW_DISK_BUDGET_BYTES", 100)
     monkeypatch.setattr(clip_previews, "PREVIEW_LRU_SHARDS_PER_PASS", 1)
     monkeypatch.setattr(clip_previews, "_lru_shard_cursor", 0)
     removed = 0
@@ -154,6 +154,49 @@ def test_preview_lru_rotates_across_shards(clip_env, monkeypatch):
     assert removed == 3
     for cand in cands:
         assert clip_previews.existing_preview(cand) is None
+
+
+def test_warm_preview_frees_headroom_before_full_but_keeps_local_copy_on_failure(clip_env, fake_b2, monkeypatch):
+    db = clip_env["db"]
+    cand = _pending_candidate(db, clip_env["video_id"], 100.0, 110.0)
+    db.commit()
+    path = _write_preview(cand, size=985)
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1000)
+    with monkeypatch.context() as failed:
+        def fail_upload(*args, **kwargs):
+            raise OSError("Temporary B2 failure")
+
+        failed.setattr(fake_b2, "upload_file", fail_upload)
+        assert clip_previews._evict_over_budget_lru(1) == 0
+        assert path.is_file()
+    # The next maintenance pass covers a different shard window.
+    rotation = clip_previews._SHARD_COUNT // clip_previews.PREVIEW_LRU_SHARDS_PER_PASS
+    assert sum(clip_previews._evict_over_budget_lru(1) for _ in range(rotation)) == 1
+    assert not path.exists()
+    assert len(fake_b2.store) == 1
+
+
+def test_local_preview_cache_admits_work_above_the_hot_tier_budget(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    existing = _pending_candidate(db, video_id, 100.0, 110.0)
+    waiting = _pending_candidate(db, video_id, 200.0, 210.0)
+    db.commit()
+    waiting_id = waiting.id
+    _write_preview(existing, size=1100)
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1000)
+    monkeypatch.setattr(clip_previews, "LOCAL_PREVIEW_DISK_BUDGET_BYTES", 4000)
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "_claims", {})
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [waiting_id]
+    assert clip_previews._evict_over_budget_lru(1) == 0
+
+    staged = clip_previews.staging_dir() / "upload.mp4"
+    staged.write_bytes(b"p" * 2500)
+    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: None)
+    published = clip_previews.publish_preview(db, candidate_id=waiting_id, start_s=200, end_s=210, staged=staged)
+    assert published.stat().st_size == 2500
+    assert clip_previews.disk_bytes() == 3600
 
 
 def test_preview_finished_still_removed_before_lru(clip_env, monkeypatch):
