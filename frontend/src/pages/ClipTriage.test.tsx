@@ -733,6 +733,7 @@ describe('ClipTriage fast workflow', () => {
       items: [first, next], has_more: false, next_offset: null, divers: sampleDivers,
     })
     vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(first)
+    vi.spyOn(triageApi, 'getClipTriageCandidate').mockResolvedValue(next)
     const { container } = render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
 
     const video = container.querySelector('video') ?? await waitFor(() => {
@@ -774,10 +775,88 @@ describe('ClipTriage fast workflow', () => {
       // Rapid errors exhaust only this dive's retry budget and can be retried manually.
       for (let i = 0; i < 3; i += 1) fireEvent.error(container.querySelector('video')!)
       expect(screen.getByRole('alert')).toHaveTextContent('Clip playback stalled.')
+      const failedVideo = container.querySelector('video')!
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      expect(container.querySelector('video')!.src).not.toContain('r=')
+      const restarted = container.querySelector('video')!
+      expect(restarted).not.toBe(failedVideo)
+      expect(restarted.src).not.toBe(video.src)
+      expect(restarted.currentTime).toBe(602)
+      expect(play.mock.instances).toContain(restarted)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('restarts playback from the mobile play button when the current request is stuck', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128 })],
+      has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    let finishPreview!: (clip: ClipCandidate) => void
+    vi.spyOn(triageApi, 'getClipTriageCandidate').mockImplementation(
+      () => new Promise<ClipCandidate>((resolve) => { finishPreview = resolve }),
+    )
+    let rejectOldPlay!: (error: Error) => void
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectOldPlay = reject }),
+    )
+    const { container } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(127)
+    const old = container.querySelector('video')!
+    fireEvent.loadedMetadata(old)
+    Object.defineProperty(old, 'seeking', { configurable: true, value: true })
+    fireEvent.waiting(old)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    const restarted = container.querySelector('video')!
+    expect(restarted).not.toBe(old)
+    expect(restarted.src).not.toBe(old.src)
+    expect(restarted.currentTime).toBe(127)
+    expect(play.mock.instances.at(-1)).toBe(restarted)
+
+    await act(async () => rejectOldPlay(new DOMException('Old decoder failed', 'NotSupportedError')))
+    expect(container.querySelector('video')).toBe(restarted)
+    await act(async () => finishPreview(makeCandidate(10, 120, {
+      detection_s: 128,
+      preview_url: '/api/v1/clip-triage/candidates/10/preview',
+      preview_start_s: 120,
+      preview_end_s: 132,
+    })))
+    const preview = container.querySelector('video')!
+    expect(preview.src).toContain('/candidates/10/preview')
+    fireEvent.loadedMetadata(preview)
+    expect(preview.currentTime).toBe(7)
+    fireEvent.playing(preview)
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument()
+  })
+
+  it('recovers an unexpected native pause even when the decoder reports buffered data', async () => {
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128 })],
+      has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const { container, unmount } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(127)
+    const video = container.querySelector('video')!
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 3 })
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    try {
+      fireEvent.loadedMetadata(video)
+      hidden.mockReturnValue(true)
+      fireEvent(document, new Event('visibilitychange'))
+      hidden.mockReturnValue(false)
+      fireEvent(document, new Event('visibilitychange'))
+      fireEvent.pause(video)
+      act(() => vi.advanceTimersByTime(4500))
+      expect(container.querySelector('video')).not.toBe(video)
+    } finally {
+      unmount()
       vi.useRealTimers()
     }
   })
@@ -809,7 +888,12 @@ describe('ClipTriage fast workflow', () => {
       fireEvent.loadedMetadata(video)
 
       vi.useFakeTimers()
+      fireEvent.playing(video)
+      fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
       fireEvent.pause(video)
+      act(() => vi.advanceTimersByTime(5000))
+      expect(container.querySelector('video')).toBe(video)
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }))
       fireEvent.play(video)
       for (let second = 0; second < 6; second += 1) {
         act(() => vi.advanceTimersByTime(1000))
