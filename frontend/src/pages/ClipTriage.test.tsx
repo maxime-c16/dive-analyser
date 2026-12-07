@@ -817,7 +817,7 @@ describe('ClipTriage fast workflow', () => {
     expect(restarted).not.toBe(old)
     expect(restarted.src).not.toBe(old.src)
     expect(restarted.currentTime).toBe(127)
-    expect(play.mock.instances.at(-1)).toBe(restarted)
+    expect(play.mock.instances[play.mock.instances.length - 1]).toBe(restarted)
 
     await act(async () => rejectOldPlay(new DOMException('Old decoder failed', 'NotSupportedError')))
     expect(container.querySelector('video')).toBe(restarted)
