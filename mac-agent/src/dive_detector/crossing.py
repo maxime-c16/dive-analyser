@@ -27,6 +27,7 @@ STABLE_VISUAL_THRESHOLDS = {
     "snmt-nov14": 10.0,
     "snmt-dec05-portrait-wide": 7.0,
     "snmt-dec05-portrait-boards": 8.0,
+    "dec06-raised-railing": 8.0,
     "insep-water-level": 10.0,
 }
 
