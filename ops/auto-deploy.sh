@@ -72,6 +72,16 @@ if [ -n "${DIVE_CD_WINDOW:-}" ]; then
     fi
 fi
 
+# A staging run takes the same deploy.lock while it builds. If one died
+# without releasing it (SIGKILL, power loss), clear it here so a dead staging
+# run can never block releases. `unlock` only removes locks whose recorded
+# staging owner is provably gone; a live staging run or a production deploy
+# keeps its lock and ship.sh below reports it as usual.
+if [ -d "$HOME/.cache/dive-ci/deploy.lock" ] && [ -d "$HOME/.cache/dive-ci/staging.lock" ] \
+    && [ -x "$LIVE/ci/staging.sh" ]; then
+    DIVE_STAGING_GIT_ROOT="$LIVE" "$LIVE/ci/staging.sh" unlock >>"$LOG" 2>&1 || true
+fi
+
 log "deploying ${current:0:7} -> ${target:0:7}"
 # Pin the exact tagged SHA we just verified. Without --ref, ship.sh re-resolves
 # origin/master and could ship a newer, untagged commit if master advances.

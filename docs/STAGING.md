@@ -162,6 +162,18 @@ that already staged green is skipped.
 - `up` takes the shared `deploy.lock`, so a staging run can never overlap a
   production deploy (and production deploys wait for staging to finish —
   auto-deploy retries on its next tick).
+- Staging only ever removes locks it took. The server-side `up` process
+  acquires `staging.lock` and `deploy.lock` itself, drops a run token into
+  both, and releases them from its own exit handler; the client holds
+  nothing, so a closed laptop or dropped ssh session cannot release a lock
+  under a running build. A `deploy.lock` without that token (a production
+  deploy) is never touched.
+- A staging run that died without cleanup (SIGKILL, power loss) is detected
+  from the recorded pid, process start time and boot id. The next `up`,
+  `ci/staging.sh unlock`, or `ops/auto-deploy.sh` before a release clears
+  exactly that run's locks. `ci/staging.sh status` shows who holds what. A
+  lock with no owner record is never guessed stale: check that nothing is
+  running, then `rmdir` it.
 - `up` refuses to start the stack when free RAM is below
   `DIVE_STAGING_MIN_AVAIL_KB` and staging is not already running; `--force`
   overrides.

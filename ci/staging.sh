@@ -7,6 +7,7 @@
 #   ci/staging.sh down    [--purge]           stop it (purge: also drop DB, images, staged code)
 #   ci/staging.sh status
 #   ci/staging.sh logs    [backend|frontend|postgres|nginx]
+#   ci/staging.sh unlock                      clear locks left by a staging run that died
 #
 # `up` reseeds a fresh staging database from production (full copy by default,
 # 121 MB — fast, stays on this box), builds the same SHA-labelled images as
@@ -23,7 +24,11 @@
 # Runs from any checkout that can fetch GitHub (the laptop, or deb-serv itself
 # for the nightly gate via ops/nightly-staging.sh). It serializes against
 # production deploys through the shared deploy.lock, so a staging run never
-# overlaps `ci/ship.sh server` and vice versa.
+# overlaps `ci/ship.sh server` and vice versa. The server-side `up` process
+# takes and releases both locks itself and tags them with a run token: no
+# other process (not even this client) can remove them, and a lock it does
+# not own is never touched. Locks left by a run that died are cleared by the
+# next `up`, by `unlock`, or by ops/auto-deploy.sh before a release.
 #
 # Memory: the stack adds ~0.7-0.8 GB while up. `up` refuses to start it when
 # the host has less than DIVE_STAGING_MIN_AVAIL_KB (default 1200000 kB)
@@ -45,11 +50,12 @@ GITHUB_SLUG="maxime-c16/dive-analyser"
 BACKEND_IMAGE="${DIVE_BACKEND_IMAGE:-dive-analyser-backend}"
 FRONTEND_IMAGE="${DIVE_FRONTEND_IMAGE:-dive-analyser-frontend}"
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-    up|down|smoke|status|logs) ;;
+    up|down|smoke|status|logs|unlock) ;;
+    __server) ;;   # test hook (ci/tests/test_staging_locks.py): run the embedded server script here
     -h|--help|help|"") usage; exit 0 ;;
     *) ci_die "unknown command: $cmd (try: ci/staging.sh --help)" ;;
 esac
@@ -63,6 +69,9 @@ TRUST_CODE=0
 IS_MERGED=0
 LOG_SERVICE=""
 LOG_TAIL="${DIVE_STAGING_LOG_TAIL:-100}"
+
+SERVER_ARGS=()
+if [ "$cmd" = __server ]; then SERVER_ARGS=("$@"); set --; fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -162,13 +171,133 @@ set -uo pipefail
 STAGE_ROOT="${DIVE_STAGING_ROOT:-$HOME/dive-staging}"
 STATE="$HOME/.cache/dive-ci"; mkdir -p "$STATE"
 # ci_run/ci_wait_http/ci_* helpers come from the trusted copy streamed from
-# the invoking checkout (up and smoke need them). Guarded: down/status/logs
-# work without it. NEVER source anything under src/ — that tree may contain
-# unmerged, untrusted code.
-if [ -f "$STAGE_ROOT/ci/lib.sh" ]; then
+# the invoking checkout and installed by up (up and smoke need them; the
+# other subcommands work without it). NEVER source anything under src/ or
+# incoming/*/src — those trees may contain unmerged, untrusted code.
+load_lib() {
+    [ -f "$STAGE_ROOT/ci/lib.sh" ] \
+        || { echo "✗ trusted ci/lib.sh missing at $STAGE_ROOT (run ci/staging.sh up first)"; exit 3; }
     . "$STAGE_ROOT/ci/lib.sh"
     set +e
-fi
+}
+
+# ------------------------------------------------------------------ locks
+# staging.lock serializes staging runs; deploy.lock is shared with
+# ci/ship.sh (a plain mkdir there). Rules that keep production safe:
+#   - Only the process that acquired a lock releases it (EXIT trap of up).
+#     No other session, client included, can release on its behalf.
+#   - Each run drops a token file (run.<pid>.<time>.<rand>) into both lock
+#     directories. Removal goes through that token: delete the token, then
+#     rmdir. A deploy.lock without our token (a production deploy, or one
+#     an operator recreated) is therefore never removed by staging.
+#   - The token in staging.lock records pid, process start time and boot
+#     id. A run that died without cleanup (SIGKILL, power loss) is provably
+#     dead, and the next up / unlock clears exactly its locks. Reapers claim
+#     the token by rename first, so only one of them proceeds.
+# Every crash window fails safe: the worst case is an orphan lock that
+# needs the manual fix in docs/STAGING.md, never a removed foreign lock.
+SLOCK="$STATE/staging.lock"; LOCK="$STATE/deploy.lock"
+TOKEN=""; HELD_STAGING=0; HELD_DEPLOY=0
+proc_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s " " | sed "s/^ //; s/ \$//"; }
+boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null || true; }
+holder_file() {
+    local f
+    for f in "$SLOCK"/run.*; do
+        case "$f" in *.reaping) continue ;; esac
+        [ -f "$f" ] && { printf "%s" "$f"; return 0; }
+    done
+    return 1
+}
+# 0 only when the recorded owner is provably gone. Unreadable records and a
+# host where ps cannot even describe this shell count as alive.
+owner_dead() {
+    local pid start boot now_boot
+    pid="$(sed -n 1p "$1" 2>/dev/null)"
+    start="$(sed -n 2p "$1" 2>/dev/null)"
+    boot="$(sed -n 3p "$1" 2>/dev/null)"
+    case "$pid" in ""|*[!0-9]*) return 1 ;; esac
+    [ -n "$start" ] || return 1
+    now_boot="$(boot_id)"
+    if [ -n "$boot" ] && [ -n "$now_boot" ] && [ "$boot" != "$now_boot" ]; then return 0; fi
+    [ -n "$(proc_start "$$")" ] || return 1
+    [ "$(proc_start "$pid")" != "$start" ]
+}
+describe_holder() {
+    local f
+    if f="$(holder_file)"; then
+        if owner_dead "$f"; then
+            echo "  held by a staging run that is no longer alive (pid $(sed -n 1p "$f"), $(sed -n 4p "$f")) — clear it: ci/staging.sh unlock"
+        else
+            echo "  held by pid $(sed -n 1p "$f") since $(sed -n 2p "$f") ($(sed -n 4p "$f"))"
+        fi
+    else
+        echo "  no owner record (left by an older ci/staging.sh, or a run that died while taking it)."
+        echo "  If no staging run is active: rmdir $SLOCK"
+    fi
+}
+# Drop one token from a lock directory, then the directory if that was ours.
+# A directory without the token belongs to someone else and stays.
+drop_token() {
+    local dir="$1" name="$2"
+    [ -n "$name" ] || return 1
+    if unlink "$dir/$name" 2>/dev/null; then rmdir "$dir" 2>/dev/null; return 0; fi
+    return 1
+}
+# Clear the locks of a dead staging run. Returns 0 when it cleared them.
+reap_stale() {
+    local f name pid what
+    f="$(holder_file)" || return 1
+    owner_dead "$f" || return 1
+    name="${f##*/}"; pid="$(sed -n 1p "$f")"; what="$(sed -n 4p "$f")"
+    mv "$f" "$f.reaping" 2>/dev/null || return 1
+    drop_token "$LOCK" "$name" || true
+    drop_token "$SLOCK" "$name.reaping" || true
+    echo "! cleared stale staging locks left by a dead run (pid $pid, $what)"
+    printf "%s staging locks reaped (dead pid %s, %s) by %s\n" "$(date -u +%FT%TZ)" "$pid" "$what" "${SHIP_FROM:-?}" >>"$STATE/staging.log"
+    return 0
+}
+release_locks() {
+    if [ "$HELD_DEPLOY" = 1 ]; then HELD_DEPLOY=0; drop_token "$LOCK" "$TOKEN" || true; fi
+    if [ "$HELD_STAGING" = 1 ]; then HELD_STAGING=0; drop_token "$SLOCK" "$TOKEN" || true; fi
+    return 0
+}
+acquire_locks() {
+    local what="$1" reaped=0
+    until mkdir "$SLOCK" 2>/dev/null; do
+        if [ "$reaped" = 0 ] && reap_stale; then reaped=1; continue; fi
+        echo "✗ another staging run holds $SLOCK"
+        describe_holder
+        return 1
+    done
+    TOKEN="run.$$.$(date +%s).$RANDOM"
+    # Written in one step: a reader never sees a partial owner record.
+    if printf "%s\n%s\n%s\n%s\n" "$$" "$(proc_start "$$")" "$(boot_id)" "$what" >"$STATE/.staging-owner.$TOKEN" \
+        && mv "$STATE/.staging-owner.$TOKEN" "$SLOCK/$TOKEN"; then
+        HELD_STAGING=1
+    else
+        unlink "$STATE/.staging-owner.$TOKEN" 2>/dev/null
+        rmdir "$SLOCK" 2>/dev/null
+        echo "✗ could not record the staging lock owner in $SLOCK"
+        return 1
+    fi
+    # Serialize with production deploys: never build/serve staging while a
+    # prod deploy swaps containers (and never let a deploy rebuild under us).
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        echo "✗ a production deploy holds $LOCK — retry when it finishes"
+        release_locks
+        return 1
+    fi
+    if ! : >"$LOCK/$TOKEN"; then
+        # Still ours: we just made it and nothing else writes there.
+        rmdir "$LOCK" 2>/dev/null
+        release_locks
+        echo "✗ could not tag $LOCK with the staging run token"
+        return 1
+    fi
+    HELD_DEPLOY=1
+    return 0
+}
+valid_run_id() { case "$1" in ""|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; return 0; }
 COMPOSE="${DIVE_COMPOSE_CMD:-docker-compose}"
 LAN_IP="${DIVE_STAGING_LAN_IP:-192.168.1.57}"
 BUILD_TIMEOUT="${DIVE_CI_TIMEOUT:-900}"
@@ -210,45 +339,68 @@ memory_guard() {
 
 sub="$1"; shift
 case "$sub" in
-    acquire)
-        # Taken by the client BEFORE streaming, so a concurrent up can never
-        # replace the staged tree (or build it under another run) and label
-        # one SHA with commits from another. Released by the up branch EXIT
-        # trap, or by `release` when the client dies in between.
-        SLOCK="$STATE/staging.lock"; LOCK="$STATE/deploy.lock"
-        mkdir "$SLOCK" 2>/dev/null || { echo "✗ another staging run holds $SLOCK (remove it if stale)"; exit 3; }
-        mkdir "$LOCK" 2>/dev/null \
-            || { echo "✗ a production deploy holds $LOCK — retry when it finishes"; rmdir "$SLOCK"; exit 3; }
-        echo "locks held"
+    precheck)
+        # Advisory fail-fast for the client, before it streams anything. It
+        # takes nothing: the up process acquires the locks itself.
+        reap_stale || true
+        if [ -d "$SLOCK" ]; then echo "✗ another staging run holds $SLOCK"; describe_holder; exit 3; fi
+        if [ -d "$LOCK" ]; then echo "✗ a production deploy holds $LOCK — retry when it finishes"; exit 3; fi
         exit 0
         ;;
-    release)
-        rmdir "$STATE/staging.lock" 2>/dev/null
-        rmdir "$STATE/deploy.lock" 2>/dev/null
+    discard)
+        # The client lost a run before up started: drop what it streamed.
+        valid_run_id "${1:-}" || { echo "✗ bad run id"; exit 3; }
+        INCOMING="$STAGE_ROOT/incoming/$1"
+        rm -rf "${INCOMING:?}"
+        exit 0
+        ;;
+    unlock)
+        if reap_stale; then exit 0; fi
+        if [ -d "$SLOCK" ]; then
+            echo "✗ $SLOCK is not provably stale — left in place"
+            describe_holder
+            exit 3
+        fi
+        if [ -d "$LOCK" ]; then
+            echo "✗ $LOCK is held, but not by a staging run — left in place (production deploy; if stale see docs/REPO_WORKFLOW.md)"
+            exit 3
+        fi
+        echo "✓ no staging locks held"
         exit 0
         ;;
     up)
-        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"; door="$7"; locked="$8"
-        LOCK="$STATE/deploy.lock"; SLOCK="$STATE/staging.lock"
-        if [ "$locked" = 1 ]; then
-            # The client acquired both locks before streaming (acquire):
-            # verify they still exist so a cleared lock is caught early.
-            [ -d "$SLOCK" ] && [ -d "$LOCK" ] \
-                || { echo "✗ staging locks vanished mid-run — aborting"; exit 3; }
-        else
-            mkdir "$SLOCK" 2>/dev/null || { echo "✗ another staging run holds $SLOCK (remove it if stale)"; exit 3; }
-            # Serialize with production deploys: never build/serve staging while a
-            # prod deploy swaps containers (and never let a deploy rebuild under us).
-            mkdir "$LOCK" 2>/dev/null \
-                || { echo "✗ a production deploy holds $LOCK — retry when it finishes"; rmdir "$SLOCK"; exit 3; }
-        fi
-        cleanup() { rmdir "$LOCK" 2>/dev/null; rmdir "$SLOCK" 2>/dev/null; }
+        sha="$1"; short="$2"; data_mode="$3"; down_after="$4"; force="$5"; creds="$6"; door="$7"; run="${8:-}"
+        valid_run_id "$run" || { echo "✗ bad run id"; exit 3; }
+        # This run streamed its code and trusted config into its own
+        # directory, so concurrent clients never write to the same tree. The
+        # locks are taken here, by the process that does the work, and its
+        # EXIT trap is the only thing that releases them.
+        INCOMING="$STAGE_ROOT/incoming/$run"
+        cleanup() { release_locks; rm -rf "${INCOMING:?}"; }
         trap cleanup EXIT
 
-        [ -d "$STAGE_ROOT/src/backend" ] || { echo "✗ staged code missing at $STAGE_ROOT/src"; exit 3; }
-        [ -f "$STAGE_ROOT/docker-compose.staging.yml" ] || { echo "✗ trusted docker-compose.staging.yml missing at $STAGE_ROOT (stream it from a checkout that has ci/staging.sh)"; exit 3; }
-        [ -f "$STAGE_ROOT/nginx/staging.conf" ] || { echo "✗ trusted nginx/staging.conf missing at $STAGE_ROOT"; exit 3; }
+        [ -d "$INCOMING/src/backend" ] || { echo "✗ staged code missing at $INCOMING/src"; exit 3; }
+        for f in docker-compose.staging.yml nginx/staging.conf ci/lib.sh; do
+            [ -f "$INCOMING/trusted/$f" ] \
+                || { echo "✗ trusted $f missing at $INCOMING/trusted (stream it from a checkout that has ci/staging.sh)"; exit 3; }
+        done
+        acquire_locks "up $short by ${SHIP_FROM:-?}" || exit 3
         memory_guard "$force"
+
+        # Install under the lock: staged code, then the trusted configuration
+        # and helpers from the invoking checkout.
+        rm -rf "${STAGE_ROOT:?}/src.old"
+        { [ ! -d "$STAGE_ROOT/src" ] || mv "$STAGE_ROOT/src" "$STAGE_ROOT/src.old"; } \
+            && mv "$INCOMING/src" "$STAGE_ROOT/src" \
+            && mkdir -p "$STAGE_ROOT/nginx" "$STAGE_ROOT/ci" \
+            && mv "$INCOMING/trusted/docker-compose.staging.yml" "$STAGE_ROOT/docker-compose.staging.yml" \
+            && mv "$INCOMING/trusted/nginx/staging.conf" "$STAGE_ROOT/nginx/staging.conf" \
+            && mv "$INCOMING/trusted/ci/lib.sh" "$STAGE_ROOT/ci/lib.sh" \
+            || { echo "✗ could not install the staged tree in $STAGE_ROOT"; exit 3; }
+        rm -rf "${STAGE_ROOT:?}/src.old"
+        # Streams abandoned by clients that died before up (older than 2 h).
+        find "$STAGE_ROOT/incoming" -mindepth 1 -maxdepth 1 -type d -mmin +120 -exec rm -rf {} + 2>/dev/null || true
+        load_lib
 
         echo "==> staging: build images $short"
         if ! ci_run staging-build-backend nice -n 10 docker build \
@@ -385,6 +537,11 @@ case "$sub" in
         ;;
     down)
         purge="$1"
+        if f="$(holder_file)" && ! owner_dead "$f"; then
+            echo "✗ a staging run is in progress — wait for it before down"
+            describe_holder
+            exit 3
+        fi
         # Running containers only: a stopped stack consumes no RAM and should
         # not silence the memory guard.
         [ "$(staging_containers)" -gt 0 ] || echo "  staging is not running"
@@ -405,6 +562,7 @@ case "$sub" in
         ;;
     smoke)
         if [ "$(staging_containers)" -eq 0 ]; then echo "✗ staging is not running (ci/staging.sh up)"; exit 3; fi
+        load_lib
         ok=1
         ci_wait_http "http://127.0.0.1:6003/api/v1/health" "backend direct" 60 || ok=0
         ci_wait_http "https://127.0.0.1:6445/health" "front door (https)" 30 || ok=0
@@ -421,6 +579,11 @@ case "$sub" in
             label="$(docker inspect "$c" --format "{{index .Config.Labels \"dive.analyser/sha\"}}" 2>/dev/null)"
             [ -n "$label" ] && echo "  $c sha: ${label:0:7}"
         done
+        if [ -d "$SLOCK" ]; then echo "  staging.lock:"; describe_holder | sed "s/^/  /"; fi
+        if [ -d "$LOCK" ]; then
+            if f="$(holder_file)" && [ -f "$LOCK/${f##*/}" ]; then echo "  deploy.lock: held by the staging run above"
+            else echo "  deploy.lock: held by a production deploy"; fi
+        fi
         tail -n 3 "$STATE/staging.log" 2>/dev/null | sed "s/^/  /"
         exit 0
         ;;
@@ -463,13 +626,19 @@ case "$cmd" in
         # docker-compose.staging.yml, .dockerignore files).
         bash "$SCRIPT_DIR/checkhost.sh" --scope ship --target server --brief \
             || ci_warn "preflight FAIL lines above are advisory"
-        run_on_server "$staging_server_script" acquire \
-            || ci_die "could not acquire the staging locks (see message above)"
-        # Release the server locks if the client dies between acquire and the
-        # up run; the up branch's own EXIT trap releases them afterwards.
-        trap 'run_on_server "$staging_server_script" release >/dev/null 2>&1 || true' EXIT
+        run_on_server "$staging_server_script" precheck \
+            || ci_die "staging cannot start now (see message above)"
+        # Each run streams into its own directory on the server; nothing is
+        # locked from here. The server-side up process takes the locks,
+        # installs this directory under them and releases them itself, so a
+        # client that dies (closed laptop, dropped ssh) cannot drop a lock
+        # under a build that is still running, nor remove one it does not own.
+        RUN_ID="$(date -u +%Y%m%dT%H%M%S)-$$-$RANDOM"
+        remote_dir="DIVE_STAGING_ROOT=$(printf '%q' "${DIVE_STAGING_ROOT:-}"); R=\"\${DIVE_STAGING_ROOT:-\$HOME/dive-staging}/incoming/$RUN_ID\"; set -e"
+        # Until up starts, a failed stream leaves only this directory behind.
+        trap 'run_on_server "$staging_server_script" discard "$RUN_ID" >/dev/null 2>&1 || true' EXIT
         git -C "$ROOT" archive --format=tar "$SHA" \
-            | pipe_to_server 'set -e; R="$HOME/dive-staging"; rm -rf "$R/src.incoming"; mkdir -p "$R/src.incoming" && LC_ALL=C tar -x -C "$R/src.incoming" && rm -rf "$R/src.old" && { [ ! -d "$R/src" ] || mv "$R/src" "$R/src.old"; } && mv "$R/src.incoming" "$R/src" && rm -rf "$R/src.old"' \
+            | pipe_to_server "$remote_dir; mkdir -p \"\$R/src\" && LC_ALL=C tar -x -C \"\$R/src\"" \
             || ci_die "could not stage $SHORT on the server"
         # Trusted configuration and helpers, streamed from the INVOKING
         # checkout (not the staged ref): the compose file, the nginx front
@@ -478,9 +647,10 @@ case "$cmd" in
         # unmerged PR code. Runtime secret mounts (nginx/ssl) live outside
         # the staged tree.
         COPYFILE_DISABLE=1 tar -cf - -C "$ROOT" docker-compose.staging.yml nginx/staging.conf ci/lib.sh \
-            | pipe_to_server 'set -e; mkdir -p "$HOME/dive-staging/nginx" "$HOME/dive-staging/ci" && tar -x -C "$HOME/dive-staging"' \
+            | pipe_to_server "$remote_dir; mkdir -p \"\$R/trusted\" && tar -x -C \"\$R/trusted\"" \
             || ci_die "could not stream the trusted staging configuration"
-        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE" "$DOOR_MODE" 1
+        trap - EXIT   # from here the up process owns the run directory
+        run_on_server "$staging_server_script" up "$SHA" "$SHORT" "$DATA_MODE" "$DOWN_AFTER_SMOKE" "$FORCE" "$CREDS_MODE" "$DOOR_MODE" "$RUN_ID"
         ;;
     down)
         run_on_server "$staging_server_script" down "$([ "$PURGE" = 1 ] && echo 1 || echo 0)"
@@ -493,5 +663,11 @@ case "$cmd" in
         ;;
     logs)
         LOG_TAIL="$LOG_TAIL" run_on_server "$staging_server_script" logs "$LOG_SERVICE"
+        ;;
+    unlock)
+        run_on_server "$staging_server_script" unlock
+        ;;
+    __server)
+        bash -s -- "${SERVER_ARGS[@]}" <<<"$staging_server_script"
         ;;
 esac
