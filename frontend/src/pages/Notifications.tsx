@@ -13,6 +13,14 @@ import { notificationText } from '../utils/notificationText'
 import PageLoading from '../components/PageLoading'
 import { MobileShellActions } from '../navigation/mobileShellActions'
 
+// "Nouvelles vidéos" already says "Nouvelle vidéo": compare words without plural endings.
+function repeatsKind(title: string, kind: string): boolean {
+  const words = (text: string) => text.toLocaleLowerCase().split(/\s+/).filter(Boolean).map((word) => word.replace(/[sx]$/, ''))
+  const titleWords = new Set(words(title))
+  const kindWords = words(kind)
+  return kindWords.length > 0 && kindWords.every((word) => titleWords.has(word))
+}
+
 function typeLabel(t: (key: string, options?: Record<string, unknown>) => string, type: string): string {
   return t(`notifications.types.${type}`, { defaultValue: type })
 }
@@ -143,7 +151,7 @@ function NotificationRow({
   const detectionOpensSession = item.session_id && item.detection && item.detection.outcome !== 'ready'
   // The type label only earns its line when the title does not already say it.
   const kind = typeLabel(t, item.type)
-  const showKind = !title.toLocaleLowerCase().includes(kind.toLocaleLowerCase())
+  const showKind = !repeatsKind(title, kind)
   return (
     <article
       aria-label={title}
