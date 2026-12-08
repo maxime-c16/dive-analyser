@@ -62,6 +62,15 @@ cron on `deb-serv`, fetches `origin/master`, and — once the target commit has 
 release tag — runs `ci/ship.sh server`. It no-ops when the live checkout is
 already at that commit.
 
+Optionally set `DIVE_CD_WINDOW="03:00-05:00"` (server local time) in the
+crontab line to batch the day's merges into a nightly release: outside the
+window the target just waits for the next tick, and inside it the poller
+only ships a commit the nightly staging gate (`ops/nightly-staging.sh`)
+validated green — it records that SHA in
+`~/.cache/dive-ci/nightly-staging.state`, and the poller refuses to deploy
+anything the gate has not cleared. Without `DIVE_CD_WINDOW` the poller
+keeps deploying any time (default, unchanged). See `docs/STAGING.md`.
+
 Install:
 
 ```bash

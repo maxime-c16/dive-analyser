@@ -90,6 +90,12 @@ release workflow tag each merge `vX.Y.Z`, and `ops/auto-deploy.sh` (cron on
 `deploy.lock`. The catalog now carries a `version` shown in "What's new".
 Full setup and rationale: `docs/CD.md`.
 
+**Test before merging**: `ci/staging.sh up --ref pull/<N>/head --data schema`
+runs the PR head on an isolated staging stack (same images pipeline,
+schema-only DB for unmerged refs, ~0.8 GB while up). The nightly gate
+(`ops/nightly-staging.sh`) plus an optional `DIVE_CD_WINDOW` batch merges
+into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
+
 **Server deploy** (`ci/ship.sh server`):
 
 1. Refuses if the live checkout has *any* local change or untracked file,
@@ -173,7 +179,7 @@ working copy. Don't use it.) Never edit
 | Symptom | Fix |
 |---|---|
 | `live dir has local changes` | Someone edited the live checkout. Move the work to a worktree: tracked edits → commit on a branch there; untracked data → somewhere outside the repo or `.gitignore`. Then `git checkout -- . && git clean` *only what you moved*. |
-| `another deploy holds ... deploy.lock` | Check no deploy is running (`ps`), then `rmdir` the lock. |
+| `another deploy holds ... deploy.lock` | `ci/staging.sh status` says whether a staging run holds it; `ci/staging.sh unlock` clears it if that run died. Otherwise check no deploy is running (`ps`), then `rmdir` the lock. |
 | `is not on origin/master` | Merge the PR, or `--allow-unmerged` for a deliberate branch deploy. |
 | `this host cannot reach GitHub` | Server: `gh auth status`. Mac: no credentials, so run `ship.sh` from the laptop. |
 | Gate fails with `npm ci` `EACCES` in `frontend/node_modules` | Files left root-owned by an old dev container: `sudo chown -R mcauchy:mcauchy ~/dive-analyser/frontend/node_modules` (fixed once on 2026-10-04). |
