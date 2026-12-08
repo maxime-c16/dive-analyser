@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -298,3 +299,26 @@ class PersonalClipSuggestion(Base):
     end_s = Column(Float, nullable=False)
     detection_s = Column(Float, nullable=False)
     detector_stamp = Column(Text, nullable=False)
+
+
+class SessionClipDiverCard(Base):
+    """Take-off portrait of the diver in one candidate window, with its ordering descriptor.
+
+    The JPEG lives in the media cache; this row says it exists for which window,
+    and carries the descriptor so a whole session is grouped in one query.
+    """
+
+    __tablename__ = "session_clip_diver_cards"
+    __table_args__ = (
+        CheckConstraint("kind IN ('diver', 'wide', 'none')", name="ck_session_clip_diver_card_kind"),
+        {"info": _MIGRATION_ONLY},
+    )
+
+    candidate_id = Column(
+        Integer, ForeignKey("session_clip_candidates.id", ondelete="CASCADE"), primary_key=True
+    )
+    start_ms = Column(Integer, nullable=False)
+    end_ms = Column(Integer, nullable=False)
+    kind = Column(String(8), nullable=False)
+    descriptor = Column(LargeBinary, nullable=True)  # float32, DESCRIPTOR_SIZE values
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

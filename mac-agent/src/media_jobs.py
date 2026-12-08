@@ -589,6 +589,7 @@ async def run_media_job_loop(
 
     from .clip_cut_jobs import process_clip_cut_once
     from .clip_preview_jobs import process_clip_preview_once
+    from .diver_card_jobs import process_diver_card_once
     from .session_detection_jobs import detector_assets, poll_session_detection
 
     assets = detector_assets()
@@ -639,6 +640,17 @@ async def run_media_job_loop(
                             processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
                         except Exception as exc:
                             logger.warning("Clip preview polling failed: %s", exc)
+                    # Diver cards come last: they only speed up naming, previews make review possible.
+                    if (
+                        cut_poll_ok
+                        and cut_stats["leased"] == 0
+                        and processed == 0
+                        and hasattr(sync_client, "next_clip_card_jobs")
+                    ):
+                        try:
+                            processed += await process_diver_card_once(config, sync_client, processor.agent_id)
+                        except Exception as exc:
+                            logger.warning("Diver card polling failed: %s", exc)
                 if processed > 0:
                     # Yield so shutdown and the metadata loop remain responsive,
                     # but do not add a polling interval to every queued batch.

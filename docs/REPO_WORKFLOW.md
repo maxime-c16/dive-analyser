@@ -538,6 +538,13 @@ Apply `backend/migrations/add_library_sharing.sql` before deploying the
 backend. The historical publication is a separate operator action after
 members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
 
+### DiverID board
+
+Apply `backend/migrations/add_session_clip_diver_cards.sql` before deploying
+the backend. It is additive; previous versions keep running. Deploy backend and
+frontend, then the Mac worker, which fills the cards. See
+[the feature note](features/DIVER_ID_BOARD.md).
+
 ### Automatic personal clip suggestions
 
 Apply `backend/migrations/add_personal_clip_suggestions.sql` before merging the

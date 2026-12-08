@@ -162,7 +162,7 @@ from app.models.judge_room import JudgeRoomResult, JudgeRoomRating, JudgeShadowP
 from app.models.session_video import SessionVideo, SessionVideoShare, SessionVideoGuestAccess, SessionVideoPlaybackIssue
 from app.models.session_clip_triage import (
     SessionClipRun, SessionClipCandidate, SessionClipRunMatch,
-    SessionDetectionJob, ClipTriageEvent, PersonalClipSuggestion,
+    SessionDetectionJob, ClipTriageEvent, PersonalClipSuggestion, SessionClipDiverCard,
 )
 
 from app.models.technique_history import TechniqueTrack, Technique, TechniqueEpisode, TechniqueAssignment, TechniqueRevision, TechniqueSessionState
