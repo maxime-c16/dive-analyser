@@ -18,7 +18,7 @@ import {
 
 const inputCls =
   'w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text focus:outline-none focus:ring-1 focus:ring-app-accent'
-const labelCls = 'mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted'
+const labelCls = 'mb-1 block text-sm font-medium text-app-text'
 
 type StatusFilter = 'all' | 'active' | 'disabled'
 

@@ -1060,7 +1060,7 @@ export default function ClipViewer({
                 }}
               >
                 <span className="clip-description-name">
-                  {diveName || description || t("clipViewer.defaultCaption")}
+                  {diveName || description || attempt.dive_code}
                 </span>
                 <span className="clip-description-facts">
                   <span>{attempt.height}</span>
@@ -1162,10 +1162,7 @@ export default function ClipViewer({
               </>
             ) : (
               <div className="clip-panel-heading">
-                <div>
-                  <span className="clip-eyebrow">{t("clipViewer.theAttempt")}</span>
-                  <h3>{attempt.dive_code}</h3>
-                </div>
+                <h3>{attempt.dive_code}</h3>
                 <button
                   type="button"
                   className="clip-panel-close"

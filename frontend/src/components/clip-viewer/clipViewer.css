@@ -257,7 +257,7 @@
   color: var(--app-accent);
 }
 .clip-panel-heading h3 {
-  margin: 10px 0 0;
+  margin: 0;
   font:
     600 26px ui-monospace,
     monospace;

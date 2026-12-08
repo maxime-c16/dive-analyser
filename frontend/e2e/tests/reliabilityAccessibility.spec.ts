@@ -99,7 +99,7 @@ test.describe('Media status transport failures (desktop)', () => {
       dialog.getByRole('alert').getByText(/Couldn.t check media availability/),
     ).toBeVisible({ timeout: 10_000 });
     await expect(
-      dialog.getByRole('button', { name: 'Retry status check' }),
+      dialog.getByRole('button', { name: 'Try again' }),
     ).toBeVisible();
     await expect(dialog.locator('.ops-running-icon')).toHaveCount(0);
   });
@@ -131,17 +131,17 @@ test.describe('Media status transport failures (desktop)', () => {
     await openClipById(page, target!.id);
     const dialog = viewer(page);
     await expect(
-      dialog.getByRole('status').getByText(/Preparing media: transcoding/),
+      dialog.getByRole('status').getByText(/Video on its way · Converting/),
     ).toBeVisible({ timeout: 10_000 });
     await expect(
-      dialog.getByText(/transcoding — connection interrupted/),
+      dialog.getByText(/Connection interrupted/),
     ).toBeVisible({ timeout: 15_000 });
     // Fresh status success clears the stale indication.
     await expect(
-      dialog.getByText(/Preparing media: transcoding/),
+      dialog.getByText(/Video on its way · Converting/),
     ).toBeVisible({ timeout: 15_000 });
     await expect(
-      dialog.getByText(/connection interrupted/),
+      dialog.getByText(/Connection interrupted/),
     ).toHaveCount(0);
   });
 
@@ -175,10 +175,10 @@ test.describe('Media status transport failures (desktop)', () => {
     await openClipById(page, target!.id);
     const dialog = viewer(page);
     await expect(
-      dialog.getByText(/status checks stopped/),
+      dialog.getByText(/Preparation paused/),
     ).toBeVisible({ timeout: 40_000 });
     await expect(
-      dialog.getByRole('button', { name: 'Check status again' }),
+      dialog.getByRole('button', { name: 'Try again' }),
     ).toBeVisible();
     // The automatic error loop must be stopped — no further status traffic.
     const requestsAtStop = statusRequests;
@@ -186,7 +186,7 @@ test.describe('Media status transport failures (desktop)', () => {
     expect(statusRequests).toBe(requestsAtStop);
   });
 
-  test('F2: Check status again re-checks without creating a preparation job', async ({ page }) => {
+  test('F2: Try again re-checks without creating a preparation job', async ({ page }) => {
     test.setTimeout(120_000);
     const dives = await fetchDives(page);
     const target = dives.find((dive) => dive.video_uuid);
@@ -219,17 +219,17 @@ test.describe('Media status transport failures (desktop)', () => {
     const dialog = viewer(page);
     // Initial check must succeed first; transport failures then hit polling.
     await expect(
-      dialog.getByText(/Preparing media: transcoding/),
+      dialog.getByText(/Video on its way · Converting/),
     ).toBeVisible({ timeout: 10_000 });
     failFromMs = Date.now();
     await expect(
-      dialog.getByRole('button', { name: 'Check status again' }),
+      dialog.getByRole('button', { name: 'Try again' }),
     ).toBeVisible({ timeout: 40_000 });
     failFromMs = Number.POSITIVE_INFINITY; // deterministic recovery
-    await dialog.getByRole('button', { name: 'Check status again' }).click();
+    await dialog.getByRole('button', { name: 'Try again' }).click();
     // Status check recovers (window elapsed) — preparation was never POSTed.
     await expect(
-      dialog.getByText(/Preparing media: transcoding/),
+      dialog.getByText(/Video on its way · Converting/),
     ).toBeVisible({ timeout: 15_000 });
     expect(prepareRequests).toBe(0);
   });
@@ -399,7 +399,7 @@ test.describe('Reduced motion (desktop)', () => {
     await openClipById(page, target!.id);
     const dialog = viewer(page);
     await expect(
-      dialog.getByText(/Preparing media: transcoding/),
+      dialog.getByText(/Video on its way · Converting/),
     ).toBeVisible();
     // The spinner element renders but does not animate under reduced motion.
     const animationName = await page.evaluate(() => {

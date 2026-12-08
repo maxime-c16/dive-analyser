@@ -383,7 +383,7 @@ function Toggle({
 const inputCls =
   'w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text focus:outline-none focus:ring-1 focus:ring-app-accent'
 const labelCls =
-  'mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted'
+  'mb-1 block text-sm font-medium text-app-text'
 
 const sections = [
   { id: 'profile', labelKey: 'account.sections.profile', icon: UserRound },
@@ -718,28 +718,29 @@ export default function Account() {
       </header>
 
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">
-        <nav aria-label={t('account.sectionsAria')} className="h-fit border border-app bg-app-panel p-2 md:sticky md:top-4">
+        {/* Phones: one scrollable row of sections, so the content starts on screen. */}
+        <nav aria-label={t('account.sectionsAria')} className="flex h-fit gap-1 overflow-x-auto md:sticky md:top-4 md:block md:overflow-visible md:border md:border-app md:bg-app-panel md:p-2">
           {sections.map((item: { id: SectionId; labelKey: string; icon: React.ComponentType<{ className?: string }> }) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
               aria-current={section === item.id ? 'true' : undefined}
-              className={`touch-target flex w-full items-center gap-3 px-3 text-sm font-medium ${
+              className={`touch-target flex shrink-0 items-center gap-3 whitespace-nowrap px-3 text-sm font-medium md:w-full ${
                 section === item.id
                   ? 'border border-app bg-app-panel-elevated text-app-text'
                   : 'border border-transparent text-app-muted hover:text-app-text'
               }`}
             >
-              <item.icon className="h-4 w-4" aria-hidden />
+              <item.icon className="hidden h-4 w-4 md:block" aria-hidden />
               {t(item.labelKey)}
             </button>
           ))}
-          <div className="mt-2 border-t border-app pt-2">
+          <div className="shrink-0 md:mt-2 md:border-t md:border-app md:pt-2">
             <button
               type="button"
               onClick={logout}
-              className="touch-target flex w-full items-center gap-3 px-3 text-sm text-app-muted hover:text-app-text"
+              className="touch-target flex w-full items-center gap-3 whitespace-nowrap px-3 text-sm text-app-muted hover:text-app-text"
             >
               <LogOut className="h-4 w-4" aria-hidden />
               {t('account.signOut')}
@@ -792,7 +793,6 @@ export default function Account() {
           {section === 'notifications' && (
             <section aria-label={t('account.notificationsAria')} className="border border-app bg-app-panel p-5">
               <h2 className="font-semibold text-app-text">{t('account.notifications')}</h2>
-              <p className="mt-1 text-sm text-app-muted">{t('account.notificationsStored')}</p>
               <h3 className="mt-4 text-sm font-semibold text-app-text">{t('account.notifInApp')}</h3>
               <p className="mt-1 text-xs text-app-muted">{t('account.notifInAppDesc')}</p>
               {!serverNotifs.loaded && (
@@ -926,9 +926,6 @@ export default function Account() {
                 <li>{t('account.fediverse.step2')}</li>
                 <li>{t('account.fediverse.step3')}</li>
               </ul>
-              <p className="mt-3 text-xs leading-5 text-app-muted">
-                {t('account.fediverse.behaviorNote')}
-              </p>
             </section>
           )}
 

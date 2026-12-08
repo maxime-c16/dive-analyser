@@ -119,7 +119,7 @@ it('offers recovery when the overview request times out and loads a fresh overvi
     .mockRejectedValueOnce(new Error('timeout of 12000ms exceeded'))
     .mockResolvedValueOnce(overview({ daily: { ...stack, remaining: 0 } }))
   renderAt('/evaluations?tab=judge')
-  expect(await screen.findByRole('alert')).toHaveTextContent('The evaluation queue is unavailable.')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Dives to judge could not load.')
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByRole('combobox', { name: 'Dives per draw' })).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()

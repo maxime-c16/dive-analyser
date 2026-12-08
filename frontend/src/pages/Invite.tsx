@@ -146,7 +146,7 @@ export default function Invite() {
               </p>
             )}
 
-            <label htmlFor="invite-email" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-email" className="mb-1 block text-sm font-medium text-app-text">
               {t('login.email')}
             </label>
             <input
@@ -160,7 +160,7 @@ export default function Invite() {
               required
             />
 
-            <label htmlFor="invite-display-name" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-display-name" className="mb-1 block text-sm font-medium text-app-text">
               {t('register.displayName')}{' '}
               <span className="normal-case">({t('common.optional')})</span>
             </label>
@@ -175,7 +175,7 @@ export default function Invite() {
               className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
             />
 
-            <label htmlFor="invite-password" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-password" className="mb-1 block text-sm font-medium text-app-text">
               {t('login.password')}{' '}
               <span className="normal-case">
                 (10+ {t('common.characters')})
@@ -193,7 +193,7 @@ export default function Invite() {
               required
             />
 
-            <label htmlFor="invite-confirm" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-confirm" className="mb-1 block text-sm font-medium text-app-text">
               {t('register.confirmPassword')}
             </label>
             <input

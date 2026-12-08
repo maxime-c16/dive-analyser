@@ -25,10 +25,8 @@
 .cm-story b { overflow: hidden; width: 100%; font-size: 13px; font-weight: 600; text-align: center; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text); }
 .cm-story small { font-size: 11px; color: var(--app-muted); }
 .cm-story-ring { display: grid; place-items: center; width: 70px; height: 70px; border-radius: 999px; background: conic-gradient(from 180deg, var(--app-border), var(--app-border)); padding: 2px; transition: transform .2s; }
-.cm-story-ring.is-hot { background: conic-gradient(from 200deg, var(--app-accent), #34d399, #fcd34d, var(--app-accent)); animation: cm-spin 6s linear infinite; }
 .cm-story-ring > .member-avatar { border-radius: 999px; background: var(--app-bg); }
 .cm-story:active .cm-story-ring { transform: scale(.94); }
-@keyframes cm-spin { to { filter: hue-rotate(40deg); } }
 
 /* Rankings */
 .cm-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
@@ -149,6 +147,6 @@
 /* Activity previews use the same identity/detail rows as the directory. */
 .cm-story { width:132px; grid-template-columns:36px minmax(0,1fr); grid-template-rows:auto auto; justify-items:start; align-items:center; gap:2px 8px; }
 .cm-story-ring { grid-column:1; grid-row:1 / span 2; width:36px; height:36px; padding:0; background:none; }
-.cm-story-ring.is-hot { background:none; animation:none; box-shadow:0 0 0 1px var(--app-accent); }
+.cm-story-ring.is-hot { box-shadow:0 0 0 1px var(--app-accent); }
 .cm-story b { grid-column:2; grid-row:1; text-align:left; }
 .cm-story small { grid-column:2; grid-row:2; }

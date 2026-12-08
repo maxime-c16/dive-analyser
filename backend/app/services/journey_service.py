@@ -720,9 +720,9 @@ async def _notify_milestone_owners(db: Session, dive_ids, new_milestones_count: 
                 type="milestone",
                 title="New milestone",
                 body=(
-                    f"{new_milestones_count} new milestones detected"
+                    f"{new_milestones_count} new milestones"
                     if new_milestones_count > 1
-                    else "A new milestone was detected"
+                    else "1 new milestone"
                 ),
                 dive_id=ids[0] if len(ids) == 1 else None,
                 defer_push=True,

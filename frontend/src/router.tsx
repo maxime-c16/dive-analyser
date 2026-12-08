@@ -303,18 +303,17 @@ function Breadcrumbs() {
   const location = useLocation();
   const { t } = useTranslation();
   const crumbs = breadcrumbTrail(location.pathname, t);
-  if (location.pathname === "/dives") return null;
+  // A trail is only shown when it leads somewhere: on a top-level page the
+  // heading already says where the user is.
+  if (!crumbs.some((crumb) => crumb.href)) return null;
 
   return (
-    <div className="mx-auto mb-4 hidden w-full max-w-[1320px] items-center gap-2 overflow-x-auto text-xs font-medium uppercase tracking-[0.14em] text-app-muted sm:flex">
-      <Link to="/" className="hover:text-app-text">
-        Dive Analyser
-      </Link>
+    <div className="mx-auto mb-4 hidden w-full max-w-[1320px] items-center gap-2 overflow-x-auto text-sm text-app-muted sm:flex">
       {crumbs.map((crumb, index) => {
         const label = crumb.labelKey ? t(crumb.labelKey) : crumb.label;
         return (
           <React.Fragment key={`${crumb.labelKey ?? crumb.label}-${index}`}>
-            <span>/</span>
+            {index > 0 && <span aria-hidden>/</span>}
             {crumb.href ? (
               <Link to={crumb.href} className="hover:text-app-text">
                 {label}

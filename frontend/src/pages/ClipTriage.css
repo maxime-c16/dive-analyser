@@ -414,13 +414,6 @@
   gap: 8px;
   margin-bottom: 7px;
 }
-.triage-eyebrow {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  color: var(--app-accent);
-}
 .triage-field-meta {
   font-size: 0.75rem;
   color: var(--app-muted);

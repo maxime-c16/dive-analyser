@@ -69,7 +69,7 @@ function DDWorkspace({ compact = false }: Props) {
           [t('ddWorkspace.medianDD'), number(summary.median_dd), ''],
           [t('ddWorkspace.highestDD'), number(summary.max_dd), ''],
           [t('ddWorkspace.notDefined'), String(summary.undefined_attempt_count), ''],
-        ].map(([label, value, note]) => <div key={label} className="min-w-0 border-b border-r border-app px-4 py-4 last:border-r-0 sm:border-b-0 sm:px-5"><div className="text-xs font-medium uppercase tracking-[0.1em] text-app-muted">{label}</div><div className="mt-2 whitespace-normal break-words text-xl font-semibold leading-tight text-app-text sm:text-2xl">{value}</div>{note && <div className="mt-1 text-xs leading-5 text-app-muted">{note}</div>}</div>)}
+        ].map(([label, value, note]) => <div key={label} className="min-w-0 border-b border-r border-app px-4 py-4 last:border-r-0 sm:border-b-0 sm:px-5"><div className="text-xs font-medium text-app-muted">{label}</div><div className="mt-2 whitespace-normal break-words text-xl font-semibold leading-tight text-app-text sm:text-2xl">{value}</div>{note && <div className="mt-1 text-xs leading-5 text-app-muted">{note}</div>}</div>)}
       </div>
 
       <div className={compact ? 'p-4' : 'grid gap-6 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(19rem,.8fr)]'}>

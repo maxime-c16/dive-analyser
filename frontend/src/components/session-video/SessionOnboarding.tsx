@@ -9,7 +9,7 @@ import './sessionVideo.css'
 type Step = 'login' | 'account' | 'club' | 'group' | 'email'
 type Group = { id: number; name: string; club_id: number; club: string }
 const fieldClass = 'w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent'
-const labelClass = 'mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted'
+const labelClass = 'mb-1 block text-sm font-medium text-app-text'
 const buttonClass = 'touch-target inline-flex w-full items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text disabled:opacity-60'
 
 /** Same panel, controls and spacing as Login/Invite; one decision per screen. */

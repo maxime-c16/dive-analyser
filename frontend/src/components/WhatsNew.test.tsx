@@ -31,7 +31,7 @@ describe('update hints', () => {
     await screen.findByRole('status')
     expect(screen.getAllByRole('status')).toHaveLength(1)
     expect(screen.getByRole('button', { name: i18n.t('whatsNew.seeWhatsNew') })).toBeInTheDocument()
-    expect(screen.queryByText('2 improvements are ready to explore.')).not.toBeInTheDocument()
+    expect(screen.queryByText('2 changes')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss update notification' }))
     expect(JSON.parse(localStorage.getItem(key)!).seen).toEqual(['first', 'second'])
     view.unmount(); mount()

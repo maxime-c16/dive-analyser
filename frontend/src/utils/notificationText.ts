@@ -21,6 +21,13 @@ export function notificationText(
     if (batch) body = t('notifications.generated.clipsSynced', { count:Number(batch[1]) })
     else if (body?.endsWith(' synced')) body = t('notifications.generated.clipSynced', { label:body.slice(0, -7) })
   }
+  if (item.type === 'milestone' && title === 'New milestone') {
+    title = t('notifications.generated.milestone')
+    // Older rows carry "… detected"; both read as a plain count.
+    const many = body?.match(/^(\d+) new milestones(?: detected)?$/)
+    if (many) body = t('notifications.generated.milestones', { count: Number(many[1]) })
+    else if (body === 'A new milestone was detected' || body === '1 new milestone') body = t('notifications.generated.milestones', { count: 1 })
+  }
   if (item.type === 'direct_message' && title === 'New message') {
     title = t('notifications.generated.message')
     const sender = body?.match(/^(.+) sent you a message\.$/)

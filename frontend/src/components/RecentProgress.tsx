@@ -152,7 +152,7 @@ function RecentProgress({ sessions, onSessionClick }: RecentProgressProps) {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
         {/* Total Dives Card */}
         <div className="border border-app bg-app-panel rounded-xl p-3 sm:p-5 flex flex-col items-center justify-center text-center">
-          <p className="text-app-accent text-xs font-semibold uppercase tracking-wider">{showWeekWarning ? t('progress.mostRecentWeek') : t('progress.last7Days')}</p>
+          <p className="text-app-accent text-xs font-semibold">{showWeekWarning ? t('progress.mostRecentWeek') : t('progress.last7Days')}</p>
           <div className="mt-3 flex flex-col items-center">
             <p className="text-3xl sm:text-4xl font-bold text-app-text">{weekDives}</p>
             {weekDivesTrend && (
@@ -173,7 +173,7 @@ function RecentProgress({ sessions, onSessionClick }: RecentProgressProps) {
 
         {/* Performance Card */}
         <div className="border border-app bg-app-panel rounded-xl p-3 sm:p-5 flex flex-col items-center justify-center text-center">
-          <p className="text-app-accent text-xs font-semibold uppercase tracking-wider">{t('progress.avgPerformance')}</p>
+          <p className="text-app-accent text-xs font-semibold">{t('progress.avgPerformance')}</p>
           <div className="mt-3 flex flex-col items-center">
             <p className={`text-3xl sm:text-4xl font-bold ${performanceColor(weekAvgPerf)}`}>
               {fmtNum(weekAvgPerf, 1)}
@@ -197,7 +197,7 @@ function RecentProgress({ sessions, onSessionClick }: RecentProgressProps) {
 
         {/* Success Card */}
         <div className="border border-green-500/30 bg-app-panel rounded-xl p-3 sm:p-5 flex flex-col items-center justify-center text-center">
-          <p className="text-green-400 text-xs font-semibold uppercase tracking-wider">{t('progress.success')}</p>
+          <p className="text-green-400 text-xs font-semibold">{t('progress.success')}</p>
           {recentSessions.length > 0 && (
             <div className="mt-3 flex flex-col items-center">
               <p className="text-3xl sm:text-4xl font-bold text-app-text">
@@ -222,7 +222,7 @@ function RecentProgress({ sessions, onSessionClick }: RecentProgressProps) {
 
         {/* Sessions Card */}
         <div className="border border-app bg-app-panel rounded-xl p-3 sm:p-5 flex flex-col items-center justify-center text-center">
-          <p className="text-app-accent text-xs font-semibold uppercase tracking-wider">{t('progress.sessions')}</p>
+          <p className="text-app-accent text-xs font-semibold">{t('progress.sessions')}</p>
           <p className="text-3xl sm:text-4xl font-bold text-app-text mt-3">{recentSessions.length}</p>
         </div>
       </div>

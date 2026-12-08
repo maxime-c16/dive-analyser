@@ -22,7 +22,7 @@ export default function SignupClubSelect({ id, value, onChange }: {
   if (!clubs.length) return null
   return (
     <div className="mb-4">
-      <label htmlFor={id} className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+      <label htmlFor={id} className="mb-1 block text-sm font-medium text-app-text">
         {t('register.club')} <span className="normal-case">({t('common.optional')})</span>
       </label>
       <select

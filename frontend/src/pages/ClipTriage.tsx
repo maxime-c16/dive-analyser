@@ -311,10 +311,10 @@ export default function ClipTriage() {
   const scope = user?.is_admin ? 'admin' : user?.divers
     .filter((item) => item.access_kind === 'OWNER').map((item) => item.diver_id).sort().join(',')
   const recentsKey = user ? `clip-triage-recents:${user.user_id}:${scope}` : null
-  return <ClipTriageWorkspace key={recentsKey ?? 'anonymous'} recentsKey={recentsKey} canCreateDiver={Boolean(user?.is_admin)} />
+  return <ClipTriageWorkspace key={recentsKey ?? 'anonymous'} recentsKey={recentsKey} isAdmin={Boolean(user?.is_admin)} />
 }
 
-function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: string | null; canCreateDiver: boolean }) {
+function ClipTriageWorkspace({ recentsKey, isAdmin }: { recentsKey: string | null; isAdmin: boolean }) {
   const { t, i18n } = useTranslation()
   const [search, setSearch] = useSearchParams()
   const rawTab = search.get('tab')
@@ -2143,7 +2143,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           initialQuery={pickerSeed}
           roster={roster}
           sessionId={sessionFilter}
-          canCreate={canCreateDiver}
+          canCreate={isAdmin}
           onPick={handleDiverChipClick}
           onClose={() => setShowDiverSearch(false)}
         />
@@ -3278,7 +3278,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                       </button>
                     )}
 
-                    <button
+                    {isAdmin && <button
                       type="button"
                       className="touch-target inline-flex items-center gap-1 border border-app px-2.5 text-xs text-app-muted hover:text-app-text"
                       title={t('clipTriage.exportGt')}
@@ -3286,7 +3286,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     >
                       <Download size={13} aria-hidden />
                       {t('clipTriage.exportGtShort')}
-                    </button>
+                    </button>}
                   </div>
                 </article>
               ))}

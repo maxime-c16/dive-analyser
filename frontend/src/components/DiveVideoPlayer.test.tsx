@@ -470,8 +470,8 @@ it('a persistent initial status failure exits loading into an actionable retryab
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_STATUS_ATTEMPTS * 2000) })
   const alert = screen.getByRole('alert')
-  expect(alert).toHaveTextContent(/Media status check failed/)
-  expect(screen.getByRole('button', { name: 'Retry status check' })).toBeInTheDocument()
+  expect(alert).toHaveTextContent(/The video could not load/)
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
   expect(getMediaStatus).toHaveBeenCalledTimes(INITIAL_STATUS_ATTEMPTS)
 })
@@ -484,13 +484,13 @@ it('the bounded retry policy is finite and deterministic', async () => {
   expect(getMediaStatus).toHaveBeenCalledTimes(INITIAL_STATUS_ATTEMPTS)
 })
 
-it('Retry status check re-runs the lookup and never posts a prepare request', async () => {
+it('Try again re-runs the lookup and never posts a prepare request', async () => {
   vi.useFakeTimers()
   vi.mocked(getMediaStatus).mockRejectedValue(new Error('network down'))
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
   vi.mocked(getMediaStatus).mockResolvedValue(ready)
-  fireEvent.click(screen.getByRole('button', { name: 'Retry status check' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   await flushInitialCheck()
   expect(requestMedia).not.toHaveBeenCalled()
   expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', '/cached.mp4')
@@ -503,7 +503,7 @@ it('keeps polling while retrieving a source, then plays the prepared clip', asyn
     .mockResolvedValue(ready)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: retrieving source video')
+  expect(screen.getByRole('status')).toHaveTextContent('Video on its way · Fetching')
   expect(screen.queryByRole('button', { name: 'Prepare clip' })).not.toBeInTheDocument()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
   expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', '/cached.mp4')
@@ -533,13 +533,13 @@ it('a single transient poll failure preserves the last known state and recovery 
     .mockResolvedValue(transcoding)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
+  expect(screen.getByRole('status')).toHaveTextContent('Video on its way · Converting')
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
-  expect(screen.getByRole('status')).toHaveTextContent('transcoding — connection interrupted')
+  expect(screen.getByRole('status')).toHaveTextContent('Connection interrupted')
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
-  expect(screen.getByRole('status').textContent).not.toContain('connection interrupted')
+  expect(screen.getByRole('status')).toHaveTextContent('Video on its way · Converting')
+  expect(screen.getByRole('status').textContent).not.toContain('Connection interrupted')
 })
 
 it('repeated poll failures terminalize into an actionable state and stop the automatic loop', async () => {
@@ -551,14 +551,14 @@ it('repeated poll failures terminalize into an actionable state and stop the aut
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * MAX_POLL_FAILURES + 100) })
   const alert = screen.getByRole('alert')
-  expect(alert).toHaveTextContent('transcoding — status checks stopped')
-  expect(screen.getByRole('button', { name: 'Check status again' })).toBeInTheDocument()
+  expect(alert).toHaveTextContent('Preparation paused')
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   const callsAfterStop = vi.mocked(getMediaStatus).mock.calls.length
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * 4) })
   expect(vi.mocked(getMediaStatus).mock.calls.length).toBe(callsAfterStop)
 })
 
-it('Check status again recovers polling after repeated transport failures', async () => {
+it('Try again recovers polling after repeated transport failures', async () => {
   vi.useFakeTimers()
   vi.mocked(getMediaStatus)
     .mockResolvedValueOnce(transcoding)
@@ -567,7 +567,7 @@ it('Check status again recovers polling after repeated transport failures', asyn
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * MAX_POLL_FAILURES + 100) })
   vi.mocked(getMediaStatus).mockResolvedValue(ready)
-  fireEvent.click(screen.getByRole('button', { name: 'Check status again' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   await flushInitialCheck()
   expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', '/cached.mp4')
   expect(requestMedia).not.toHaveBeenCalled()
@@ -578,10 +578,10 @@ it('a legitimate long-running preparation is never marked failed and stays actio
   vi.mocked(getMediaStatus).mockResolvedValue(transcoding)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
+  expect(screen.getByRole('status')).toHaveTextContent('Video on its way · Converting')
   await act(async () => { await vi.advanceTimersByTimeAsync(LONG_PREPARATION_MS + MEDIA_POLL_INTERVAL_MS * 2) })
-  expect(screen.getByRole('status')).toHaveTextContent('Still preparing')
-  expect(screen.getByRole('button', { name: 'Check status now' })).toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('This is taking longer than usual.')
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
   expect(screen.queryByText('No video available')).not.toBeInTheDocument()
 })
 
@@ -621,7 +621,7 @@ it('Retry prepare remains an explicit action and is also duplicate-guarded', asy
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
   expect(requestMedia).toHaveBeenCalledTimes(1)
   expect(requestMedia).toHaveBeenCalledWith('uuid', 'proxy_720p')
-  expect(await screen.findByRole('status')).toHaveTextContent('Preparing media: queued')
+  expect(await screen.findByRole('status')).toHaveTextContent('Video on its way · Fetching')
 })
 
 it('a video decode error exposes an accessible retry that re-checks status without new jobs', async () => {
@@ -670,7 +670,7 @@ it('a status failure never destroys a previously known preparation state present
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * 2) })
   // last known state label is still visible, framed as interrupted — not failed
-  expect(screen.getByRole('status').textContent).toContain('transcoding')
+  expect(screen.getByRole('status').textContent).toContain('Connection interrupted')
   expect(screen.queryByText('No video available')).not.toBeInTheDocument()
 })
 
@@ -722,7 +722,7 @@ it('status never reaching a verdict cannot strand seeded playback into an unreac
   // Transport failure after a seeded playback keeps the actionable retry
   // affordance, but the seeded video remains in place instead of going dark.
   expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', '/seeded.mp4')
-  expect(screen.getByRole('button', { name: 'Retry status check' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
 })
 
 it('a preview known to lack playback never fakes a ready clip', async () => {
@@ -1248,14 +1248,14 @@ it('a status-driven source switch holds the cover until the new source presents'
     const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     expect(video).toHaveAttribute('src', '/a.mp4')
-    expect(screen.getByRole('button', { name: 'Retry status check' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     await fireActive()
     expect(cover()).not.toBeInTheDocument()
 
     // Retry: the authoritative answer switches the source to /b.mp4.
     vi.mocked(getMediaStatus).mockReset()
     vi.mocked(getMediaStatus).mockResolvedValue({ ...missing, status: 'ready', playback_url: '/b.mp4', poster_url: '/poster.jpg' })
-    fireEvent.click(screen.getByRole('button', { name: 'Retry status check' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(video).toHaveAttribute('src', '/b.mp4')
     // Held synchronously with the switch — before any frame of /b.mp4.

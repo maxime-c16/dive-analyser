@@ -84,7 +84,7 @@ describe('Invite page', () => {
     expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument()
   })
 
-  it('sends an optional self-declared club choice when the calendar offers clubs', async () => {
+  it('sends an optional club choice when the calendar offers clubs', async () => {
     const fetch = mockFetch({ clubs: () => Response.json([{ id: 4, name: 'KCPM Montreuil', short_name: 'KCPM' }]) })
     renderInvite()
     await screen.findByText('Lea')
@@ -92,7 +92,7 @@ describe('Invite page', () => {
     fill(/^password/i, 'correct-horse-battery')
     fill(/confirm password/i, 'correct-horse-battery')
     fireEvent.change(await screen.findByLabelText(/^club/i), { target: { value: '4' } })
-    expect(screen.getByText(/self-declared/i)).toBeInTheDocument()
+    expect(screen.getByText(/You join the club right away/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /create my account/i }))
     await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).includes('/register-invite'))).toBe(true))
     const call = fetch.mock.calls.find(([input]) => String(input).includes('/register-invite'))!

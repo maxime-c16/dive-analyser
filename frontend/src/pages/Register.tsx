@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ShieldCheck, UserPlus } from 'lucide-react'
+import { UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -82,7 +82,7 @@ export default function Register() {
         className="w-full max-w-sm border border-app bg-app-panel p-8"
       >
         <div className="mb-2 flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-app-accent" />
+          <img src="/icons/icon.svg" alt="" width={24} height={24} />
           <span className="text-lg font-semibold text-app-text">Dive Analyser</span>
         </div>
         <p className="mb-6 text-sm text-app-muted">
@@ -95,7 +95,7 @@ export default function Register() {
           </p>
         )}
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('login.email')}
         </label>
         <input
@@ -108,7 +108,7 @@ export default function Register() {
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('register.displayName')} <span className="normal-case">({t('common.optional')})</span>
         </label>
         <input
@@ -121,7 +121,7 @@ export default function Register() {
           className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('login.password')} <span className="normal-case">(10+ {t('common.characters')})</span>
         </label>
         <input
@@ -135,7 +135,7 @@ export default function Register() {
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('register.confirmPassword')}
         </label>
         <input
@@ -148,7 +148,7 @@ export default function Register() {
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('register.inviteCode')}
         </label>
         <input
