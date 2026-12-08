@@ -52,6 +52,15 @@ Reference descriptors are built from frames near 1,420 s in the wider view
 and 850 s in the boards view. Keep the updated reference archive private and
 pair it with the unchanged crossing-model archive.
 
+### Raised view behind the railing, December 6
+
+The previous bundle rejected the 30-minute recording. The new reference
+comes from the steady view at 540 seconds. The survey recognizes the view
+from 10.31 seconds to the end of the recording. The first 120 seconds
+include a confirmed dive proposal near 110 seconds. People close to the
+camera still generate false proposals in the opening footage. The updated
+bundle retains all previous reference descriptors and the crossing model.
+
 ## Replay against triage decisions
 
 The private corpus contains 427 accepted and 177 rejected windows across six

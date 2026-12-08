@@ -357,7 +357,7 @@ Before pushing to GitHub:
 
 For detailed information about:
 - **Dive codes:** See `FINAL_TRIAGE_REPORT.md`
-- **Data format:** See `CLAUDE.md`
+- **Data format:** See the [caption parser](../../src/metadata.py) and [its fixtures](../../tests/test_metadata.py).
 - **Batch extraction:** See `BATCH_EXTRACTION_REPORT.md`
 - **Initial setup:** See `README_BATCH_EXTRACTION.md`
 

@@ -349,7 +349,7 @@ def list_canary_revisions(
     Explicit continuation: order is ``id DESC``; pass ``next_after`` as
     ``after`` to fetch the next page. ``next_after`` null means complete.
     Auth + storage run in fixed-size batches per page so no statement grows
-    with the catalog (see docs/AGENT_ENGINEERING.md).
+    with the catalog (``_CANARY_SQL_BATCH``).
     """
     if not _flags_enabled():
         raise HTTPException(404, "Not found")
@@ -360,7 +360,7 @@ def list_canary_revisions(
     revisions = page[:limit]
     next_after = revisions[-1].id if len(page) > limit else None
     # Auth + storage in fixed-size batches so no statement grows with the
-    # catalog (see docs/AGENT_ENGINEERING.md). Each page retains at most
+    # catalog (``_CANARY_SQL_BATCH``). Each page retains at most
     # ``limit`` rows; callers follow ``next_after`` for the complete set.
     # Filesystem existence probes stay per allowed revision (local IO, not SQL).
     video_uuids = list(dict.fromkeys(r.video_uuid for r in revisions if r.video_uuid))

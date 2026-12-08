@@ -1,7 +1,8 @@
 # MEDIA_BACKBONE_MIGRATION_PLAN_V1 — Phased Rollout & Rollback
 
-Task packet: `MEDIA_BACKBONE_P0_P1_V1`. Status: P0/P1 COMPLETE (this branch),
-P2 prepared, gates preserved.
+This plan records the staged media-backbone rollout from P0 through P8.
+Use the [repository workflow](../REPO_WORKFLOW.md) for current deployment
+procedures.
 
 ## Phase map
 
@@ -17,10 +18,10 @@ P2 prepared, gates preserved.
 | **P4.2** | Bounded production dual-write cohort, 5–10 real NEW clips (legacy primary; B2 additive; playback legacy-only) | **COMPLETE 2026-09-09 — `P4_2_COMPLETE` / `PRODUCTION_COHORT_GREEN`** (`MEDIA_BACKBONE_P4_2_PRODUCTION_COHORT_V1.md`: 8-clip explicit allowlist, 8/8 legacy, 8/8 B2 verified + env=prod commits (4 new PROD lineages + 4 P3-DEV-lineage content-dedupes), unchanged-rerun idempotence, bounded backpressure marker, static no-delete/hide firewall, B2 adapter 403-on-missing-HEAD repair, rollback GREEN) |
 | **P4.3** | Overnight storage-authority hardening: content identity vs physical storage replicas | **COMPLETE 2026-09-10 — `P4_3_COMPLETE` / `P5_STORAGE_AUTHORITY_READY`** (`MEDIA_BACKBONE_P4_3_STORAGE_AUTHORITY_HARDENING_V1.md`: additive `media_blob_locations` table + idempotent backfill, environment-scoped ledger uniqueness, commit-service content-vs-location dedupe separation, P4.2 dev-overlap reconciliation via receipt replay (4 PROD locations + 4 PROD ledger rows), daemon singleton guard, connectivity-probe diagnosability repair, bounded configurable materializer timeout) |
 | **STOP** | Mandatory stop-and-review before any P5 playback work | — |
-| **P5** (future) | B2-backed athlete playback via short-TTL presigned GET | NOT STARTED |
-| **P6** (future) | Default serving from B2 (cache becomes fallback) | NOT STARTED |
+| **P5** | B2-backed athlete playback via short-TTL presigned GET | Complete. [P5 audit](../audits/MEDIA_BACKBONE_P5_ACCELERATED_AUTH_PLAYBACK_V1.md) |
+| **P6** | Default serving from B2 with authenticated cache fallback | Complete. [P6 audit](../audits/MEDIA_BACKBONE_P6_ACCELERATED_DEFAULT_PLAYBACK_V1.md) |
 | **P7** | Historical migration of existing media to B2 | **COMPLETE 2026-09-10 — `P7_CONTINUOUS_AND_HISTORY_GREEN`** (`MEDIA_BACKBONE_P7_ACCELERATED_CONTINUOUS_INGEST_MIGRATION_V1.md` + `HISTORICAL_MEDIA_MIGRATION_V1.md`: DB-driven inventory 15 OWNER revisions (9 already-PROD / 6 DEV-only), continuous dual-write armed with the existing production job-event trigger (`new_captioned_ingestion` reason; allowlist now canary/debug-only), 6/6 DEV→PROD migrations roundtrip-verified, second-pass idempotence, automatic B2 playback convergence, copy-only, 0 delete/hide) |
-| **P8** (future) | Legacy local-media decommission | NOT STARTED |
+| **P8** | Productionization and assessment of legacy decommission readiness | Productionization complete. Physical decommission was deferred in P8. [P8 audit](../audits/MEDIA_BACKBONE_P8_ACCELERATED_PRODUCTIONIZATION_V1.md) |
 
 ## P2 runtime preflight (repair R7)
 
@@ -110,7 +111,7 @@ components).
   assets whose bytes are missing locally (selective recall), consistent with
   the existing selective-media-recall doctrine.
 
-## Explicit non-goals until later gates
+## P0–P4 rollout constraints
 
 - The `deleteFiles` key debt was resolved at P4.1 and a bounded 8-clip
   production cohort was executed and accepted at P4.2

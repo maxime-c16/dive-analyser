@@ -93,6 +93,20 @@ class HookTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('backend', run.stdout)
 
+    def test_existing_branch_keeps_source_of_rename(self):
+        self.git('config', 'diff.renames', 'true')
+        (self.root / 'backend').mkdir()
+        (self.root / 'backend/old.py').write_text('pass\n')
+        base = self.commit('add source')
+        self.git('mv', 'backend/old.py', 'README.md')
+        self.commit('rename to docs')
+        self.env['DIVE_CI_LOCAL_FULL'] = '1'
+
+        run = self.run_hook(old=base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('backend', run.stdout)
+
     def test_default_push_is_fast_even_for_backend(self):
         (self.root / 'backend').mkdir()
         (self.root / 'backend/app.py').write_text('')

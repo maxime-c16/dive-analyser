@@ -10,8 +10,8 @@
 
 | Failure | What is lost | Recovery authority |
 |---|---|---|
-| home server dies (deb-serv) | running app + Postgres + legacy cache + /videos cache | Git repo (canonical on server, Mac mirror) + Postgres encrypted backup (server local + off-host copy on the ingest Mac) + B2 PROD media replicas; rebuild = redeploy + restore + agent re-sync |
-| Postgres dies | all business/auth metadata | encrypted pg_dump backups (below); tested restore (§3) |
+| home server dies (deb-serv) | running app + Postgres + legacy cache + /videos cache | GitHub master + Postgres encrypted backup (server local + configured off-host copy) + B2 PROD media replicas. Rebuild by redeploying, restoring and re-syncing the agent. |
+| Postgres dies | all business/auth metadata | Encrypted pg_dump backups and [restore validation](#4-restore-validation). |
 | Mac (ingest) dies | source vault + agent state + off-host DB copies | Photos/iCloud library is the media source authority; B2 holds the canonical application-media replicas; Git holds code/config |
 | B2 account unavailable | cloud media replicas | Photos library + source vault can rebuild media via the existing ingest/migration machinery; B2 outage does NOT touch Postgres backups (server-local + off-host) |
 | simultaneous B2 + Mac loss | cloud replicas + source authority | V1 residual risk: a SECOND independent off-site copy (different cloud or offline) is RECOMMENDED before any legacy deletion is ever executed — decision point for the human (see §5) |
@@ -24,7 +24,7 @@
 | B2 canonical application-media replicas | diveanalyzer-prod-media (EU-Central 003, private) | IS the durable replica (§5); restore = re-commit from Photos/vault or re-GET from B2 |
 | Photos/iCloud source authority | Mac Photos library + iCloud | never touched by Dive Analyzer; not backed up by it |
 | macOS journals/runtime state | Mac /Users/Shared/services/data/... | small JSON state; rebuildable; not backed up in V1 |
-| Git/configuration | canonical server repo + Mac bare mirror | existing multi-host redundancy |
+| Git-tracked code and configuration | GitHub master | Recover from GitHub using the [repository workflow](../REPO_WORKFLOW.md). |
 | legacy cache/vault | server media/cache + media/videos; Mac vault | rebuildable cache (see retention §6) |
 | science data | Mac highres/cache + Git manifests | science authority — OUT OF SCOPE, never touched |
 
@@ -37,36 +37,38 @@
   `~/backups/postgres/.backup_key` 0600 (never in Git, never printed).
 - Readability gate: every backup is decrypted and parsed by
   `pg_restore --list` before it is counted as a backup.
-- Retention: 14 daily + 8 weekly encrypted archives.
-- Off-host replication: the ENCRYPTED archive is rsynced to the ingest Mac
+- Retention defaults to 14 daily and 8 weekly encrypted archives.
+- When an off-host destination is configured, the script sends the encrypted
+  archive and its SHA-256 manifest to the ingest Mac
   (`/Users/Shared/services/data/diveanalyzer-backups/postgres/`) with a
   dedicated SSH key restricted in the Mac's authorized_keys with
-  `restrict,from="192.168.1.57"` (no pty/forwarding). Byte-identity verified
-  via sha256 manifests.
+  `restrict,from="192.168.1.57"` (no pty/forwarding). Verify the received bytes
+  against the manifest on the destination.
 - Live evidence (2026-09-10): backup 2.58 MB in 3 s (dump 1 s, encrypt <1 s,
   verify 1 s); off-host push OK; sha256 equal on both hosts.
 - No plaintext secrets: the DB password exists only inside the Postgres
   container env; the backup uses container-local peer auth.
 
-## 4. Restore procedure + restore test (PERFORMED, live)
+## 4. Restore validation
 
 - Tool: `ops/postgres-restore-test.sh` — NON-DESTRUCTIVE: decrypts the newest
   archive, restores into an ISOLATED throwaway `postgres:16` container
-  (loopback-only random port 55432), then reconciles row counts for 14
-  critical tables against the live production DB:
+  on loopback (`RESTORE_PORT`, default 55432). It then reconciles row counts
+  for 14 critical tables against the live production DB:
   - user/auth tables: app_users, user_credentials, user_sessions,
     user_diver_access, login_attempts, media_playback_grants
   - domain data: dives, divers
   - media backbone: media_blobs, media_revisions, caption_revisions,
     media_blob_locations, ingest_object_state
   - security_audit_log
-  - plus: the media ownership chain (media_revisions → dives →
-    user_diver_access OWNER → active app_users) and the count of verified
-    PROD media_blob_locations must match production exactly.
+  - The media ownership-chain count (media_revisions → dives →
+    user_diver_access OWNER → active app_users) and verified PROD location
+    count must also match. A failed query or invalid replica count fails the
+    restore check.
 - Never overwrites production: production DB is read-only to this script.
-- Live evidence (2026-09-10): decrypt 0 s, restore 45 s, reconcile PASS
-  (all 14 tables equal; ownership chain 15/15; verified PROD locations
-  15/15), total 73 s.
+- Historical evidence (2026-09-10): 73 s total, including 45 s to restore.
+  The 14 table totals and ownership-chain count matched. The report recorded
+  15 verified PROD locations on each side.
 
 ## 5. B2 recovery semantics (failure model, no new provider)
 

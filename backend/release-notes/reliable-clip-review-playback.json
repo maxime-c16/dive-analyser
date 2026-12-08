@@ -1,0 +1,8 @@
+{
+  "id": "reliable-clip-review-playback",
+  "date": "2026-12-07",
+  "title": "More reliable playback while reviewing clips",
+  "body": "Play and Try again can restart a stalled clip without closing the app. A larger local preview cache keeps more clips ready to review.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

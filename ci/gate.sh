@@ -52,7 +52,12 @@ tier_fast() {
     ci_step "fast: static guards"
     local failures=0 warns=0
     ci_run gate-self-tests python3 -m unittest discover -s "$ROOT/ci/tests" -q || failures=$((failures+1))
-    ci_run release-notes python3 "$ROOT/ci/release-notes.py" validate || failures=$((failures+1))
+    set -- validate
+    if [ -n "${DIVE_CI_PR_BASE:-}" ]; then
+        set -- "$@" --base "$DIVE_CI_PR_BASE"
+        ci_run source-inputs python3 "$ROOT/ci/check-source-inputs.py" "$DIVE_CI_PR_BASE" || failures=$((failures+1))
+    fi
+    ci_run release-notes python3 "$ROOT/ci/release-notes.py" "$@" || failures=$((failures+1))
     local note rc
 
     # -- shell syntax of every script the pipeline depends on --------------

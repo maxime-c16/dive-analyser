@@ -122,7 +122,6 @@ Complete structured data (for developers/programmatic use):
 - Previous versions for reference (v1, v2, v3)
 
 **Documentation:**
-- `CLAUDE.md` - For future AI assistant context
 - `guide.md` - Background on Apple Photos caption access
 
 ---

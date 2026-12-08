@@ -12,7 +12,6 @@ media pipeline driven by a Mac worker. Deploys continuously from `master`
 | Git, hosts, deploy authority | `docs/REPO_WORKFLOW.md` |
 | CI matrix, tiers, what must be tested | `ci/README.md` |
 | Auto-deploy, versioning, merge protection | `docs/CD.md` |
-| Engineering checks before changing code | `docs/AGENT_ENGINEERING.md` |
 | Scores, notes, success rates, colour bands | `docs/SCORING.md` |
 | Release-note schema | `docs/RELEASE_NOTES.md` |
 | Concrete environment notes (ssh, secrets, quirks) | `TOOLS.md` |
@@ -30,9 +29,7 @@ ci/gate.sh tiers -- <paths>         # which tiers your changed paths need
 ci/gate.sh                          # fast + frontend + backend + agent (no images)
 ```
 
-- Frontend iteration: `cd frontend && npm run --silent test:ci`. **Never plain
-  `npm test` — vitest watch mode hangs the session.** Build check:
-  `npm run --silent build`.
+- Frontend tests: `cd frontend && npm test`. Watch mode: `npm run test:watch`.
 - Backend iteration (deps installed):
   `cd backend && DATABASE_URL=sqlite:///:memory: AUTO_IMPORT=false DB_TEST=0
   PYTHONPATH="$(pwd):$(pwd)/.." python3 -m pytest tests/ -m "not performance"

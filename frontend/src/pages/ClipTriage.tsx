@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
@@ -284,10 +285,10 @@ function playbackSource(
   return { url: c.video_play_url, offset: 0, key: `video:${c.session_video_id}` }
 }
 
-function withRetryParam(url: string, retry: number): string {
-  if (retry <= 0) return url
+function withRetryParam(url: string, attempt: number, cycle: string): string {
+  if (!cycle) return url
   const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}r=${retry}`
+  return `${url}${sep}r=${attempt}&retry=${cycle}`
 }
 
 type RecentCode = { code: string; diverIds: number[] }
@@ -438,7 +439,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // Looping segment player state (reuses one <video> across clips of the same session video)
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const loadedMedia = useRef<{ element: HTMLVideoElement; url: string }>()
+  const loadedMedia = useRef<{ element: HTMLVideoElement; clip: string }>()
+  const pausedClip = useRef<number | null>(null)
+  const blockedVideo = useRef<HTMLVideoElement | null>(null)
+  const playRequest = useRef(0)
+  const retrySequence = useRef(0)
+  const previewRefresh = useRef<AbortController | null>(null)
   const mobileDockRef = useRef<HTMLDivElement | null>(null)
   const reviewControlsRef = useRef<HTMLDivElement>(null)
   const diverStripRef = useRef<HTMLDivElement | null>(null)
@@ -446,7 +452,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [muted, setMuted] = useState(true)
   const [speedIdx, setSpeedIdx] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
-  const [recovery, setRecovery] = useState<{ clip: string; attempt: number; failed?: boolean }>()
+  const [recovery, setRecovery] = useState<{ clip: string; attempt: number; cycle: string; failed?: boolean }>()
 
   // Serialization & buffered patch refs (per-candidate timers + queue prevent race/loss)
   const autosaveTimersRef = useRef<Map<number, number>>(new Map())
@@ -507,7 +513,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const currentRecovery = recovery?.clip === recoveryKey ? recovery : undefined
   const videoRetry = currentRecovery?.attempt ?? 0
   const unplayable = Boolean(currentRecovery?.failed)
-  const source = active && videoRetry > 0
+  const source = active && videoRetry % 2 === 1
     ? { url: active.video_play_url, offset: 0, key: `video:${active.session_video_id}` }
     : preferredSource
   const sourceKey = source?.key ?? null
@@ -515,7 +521,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const offsetRef = useRef(0)
   offsetRef.current = sourceOffset
 
-  const activeMediaUrl = source ? withRetryParam(source.url, videoRetry) : undefined
+  const activeMediaUrl = source ? withRetryParam(source.url, videoRetry, currentRecovery?.cycle ?? '') : undefined
   const activeMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
   // Prepare the next two queue entries and keep their media keys on promotion.
   const activePosition = active ? items.indexOf(active) : -1
@@ -535,16 +541,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       start: Math.max(0, candidateLoop.start - preview.offset),
     }]
   })
-
-  const initializeVideo = useCallback((element: HTMLVideoElement) => {
-    if (element !== videoRef.current || loopStart == null) return
-    if (loadedMedia.current?.element === element && loadedMedia.current.url === element.src) return
-    loadedMedia.current = { element, url: element.src }
-    const start = Math.max(0, loopStart - sourceOffset)
-    if (Math.abs(element.currentTime - start) > 0.01) element.currentTime = start
-    element.playbackRate = SPEEDS[speedIdx]
-    void element.play().catch(() => {})
-  }, [loopStart, sourceOffset, speedIdx])
 
   const enqueueCandidateOp = useCallback(<T,>(candidateId: number, op: () => Promise<T>): Promise<T> => {
     const prev = candidateChainsRef.current.get(candidateId) ?? Promise.resolve()
@@ -795,25 +791,139 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
   }, [tab, loading, hasMore, items.length, loadMoreItems])
 
-  const recoverVideo = useCallback((element: HTMLVideoElement) => {
-    if (!recoveryKey || element !== videoRef.current) return
+  const telemetryRef = useRef({ active, tab, isMobile, expressMode })
+  telemetryRef.current = { active, tab, isMobile, expressMode }
+  const logTriage = useCallback((event: string, data: Record<string, unknown> = {}) => {
+    const { active: clip, tab: currentTab, isMobile: mobile } = telemetryRef.current
+    const stats = clipStatsRef.current
+    triageTelemetry.track(event, {
+      candidate_id: clip?.id ?? null,
+      session_id: clip?.session_id ?? null,
+      data: {
+        tab: currentTab,
+        mobile,
+        input: lastInputRef.current,
+        ms: stats.id === clip?.id && stats.shownAt ? Math.round(performance.now() - stats.shownAt) : null,
+        ...data,
+      },
+    })
+  }, [])
+  const playbackIdentity = JSON.stringify([recoveryKey, activeMediaKey])
+  const activePlayback = useRef(playbackIdentity)
+  activePlayback.current = playbackIdentity
+
+  const recoverVideo = useCallback((element: HTMLVideoElement, reason: 'media_error' | 'stall' | 'play_rejected') => {
+    if (!recoveryKey || unplayable || element !== videoRef.current || activePlayback.current !== playbackIdentity) return
+    logTriage('playback_failure', {
+      reason, attempt: videoRetry, source: sourceKey?.startsWith('preview:') ? 'preview' : 'original',
+      media_error: element.error?.code ?? null, ready_state: element.readyState, seeking: element.seeking,
+    })
+    setPlaying(false)
+    const cycle = currentRecovery?.cycle ?? `${Date.now()}-${++retrySequence.current}`
     setRecovery((previous) => {
       // An error and the watchdog can report the same attempt.
-      if (previous?.clip === recoveryKey && (previous.attempt !== videoRetry || previous.failed)) return previous
+      if (previous?.clip === recoveryKey && (previous.cycle !== cycle || previous.attempt !== videoRetry || previous.failed)) return previous
       return videoRetry < MAX_VIDEO_RETRIES
-        ? { clip: recoveryKey, attempt: videoRetry + 1 }
-        : { clip: recoveryKey, attempt: videoRetry, failed: true }
+        ? { clip: recoveryKey, attempt: videoRetry + 1, cycle }
+        : { clip: recoveryKey, attempt: videoRetry, cycle, failed: true }
     })
-  }, [recoveryKey, videoRetry])
+  }, [recoveryKey, unplayable, playbackIdentity, videoRetry, sourceKey, currentRecovery?.cycle, logTriage])
+
+  const recoverCurrentVideo = useRef(recoverVideo)
+  recoverCurrentVideo.current = recoverVideo
+
+  const playVideo = useCallback((element: HTMLVideoElement, identity = playbackIdentity) => {
+    if (element !== videoRef.current || activePlayback.current !== identity) return
+    const request = ++playRequest.current
+    blockedVideo.current = null
+    void element.play().catch((error: unknown) => {
+      if (element !== videoRef.current || activePlayback.current !== identity || request !== playRequest.current) return
+      const name = (error as { name?: string })?.name
+      if (name === 'AbortError') return
+      setPlaying(false)
+      if (name === 'NotAllowedError') {
+        blockedVideo.current = element
+        logTriage('playback_failure', { reason: 'autoplay_blocked' })
+      } else {
+        recoverCurrentVideo.current(element, 'play_rejected')
+      }
+    })
+  }, [playbackIdentity, logTriage])
+
+  const activeCandidateId = active?.id ?? null
+  const activePreviewUrl = active?.preview_url
+  const initializeVideo = useCallback((element: HTMLVideoElement) => {
+    if (element !== videoRef.current || loopStart == null || unplayable || activePlayback.current !== playbackIdentity) return
+    if (loadedMedia.current?.element === element && loadedMedia.current.clip === playbackIdentity) return
+    loadedMedia.current = { element, clip: playbackIdentity }
+    const start = Math.max(0, loopStart - sourceOffset)
+    if (Math.abs(element.currentTime - start) > 0.01) element.currentTime = start
+    element.playbackRate = SPEEDS[speedIdx]
+    if (pausedClip.current !== activeCandidateId && element.paused) playVideo(element)
+  }, [loopStart, unplayable, playbackIdentity, sourceOffset, speedIdx, activeCandidateId, playVideo])
 
   useEffect(() => {
     setRecovery((previous) => previous?.clip === recoveryKey ? previous : undefined)
   }, [recoveryKey])
 
-  const retryVideo = () => setRecovery({ clip: recoveryKey, attempt: 0 })
+  useEffect(() => () => previewRefresh.current?.abort(), [activeCandidateId])
+
+  const retryVideo = useCallback(() => {
+    if (!recoveryKey || activeCandidateId == null) return
+    logTriage('playback_retry', { attempt: videoRetry })
+    pausedClip.current = null
+    const cycle = `${Date.now()}-${++retrySequence.current}`
+    // WebKit requires play() on the new element within the user's tap.
+    flushSync(() => {
+      setPlaying(false)
+      setRecovery({ clip: recoveryKey, attempt: 0, cycle })
+    })
+    const element = videoRef.current
+    if (element && loopStart != null) {
+      element.currentTime = Math.max(0, loopStart - (preferredSource?.offset ?? 0))
+      playVideo(element, activePlayback.current)
+    }
+    previewRefresh.current?.abort()
+    if (!activePreviewUrl) {
+      // The worker may have finished the preview since the queue page loaded.
+      const controller = new AbortController()
+      previewRefresh.current = controller
+      void getClipTriageCandidate(activeCandidateId, controller.signal).then((clip) => {
+        if (controller.signal.aborted || activeIdRef.current !== activeCandidateId || !clip.preview_url) return
+        const video = videoRef.current
+        if (video && !video.paused && !video.seeking && video.readyState >= 3) return
+        setItems((previous) => previous.map((item) => item.id === clip.id ? {
+          ...item,
+          preview_url: clip.preview_url,
+          preview_start_s: clip.preview_start_s,
+          preview_end_s: clip.preview_end_s,
+        } : item))
+      }).catch(() => {
+        // The fresh media request is already in flight.
+      })
+    }
+  }, [recoveryKey, activeCandidateId, videoRetry, logTriage, loopStart, preferredSource?.offset, playVideo, activePreviewUrl])
+
+  const togglePlayPause = useCallback(() => {
+    const element = videoRef.current
+    if (!element) return
+    const interrupted = !playing && pausedClip.current !== activeCandidateId && blockedVideo.current !== element
+      && (element.seeking || !element.paused)
+    if (unplayable || element.error || interrupted) {
+      retryVideo()
+    } else if (playing && !element.paused) {
+      pausedClip.current = activeCandidateId
+      ++playRequest.current
+      element.pause()
+      setPlaying(false)
+    } else {
+      pausedClip.current = null
+      logTriage('playback_play', { attempt: videoRetry })
+      playVideo(element)
+    }
+  }, [unplayable, playing, retryVideo, activeCandidateId, playVideo, logTriage, videoRetry])
 
   // Sync draft whenever active clip changes
-  const activeCandidateId = active?.id ?? null
   useEffect(() => {
     setShowDiverSearch(false)
     setDiverEdit(null)
@@ -838,23 +948,19 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       defaultLoopHalf,
     ).start
     setCurrentTime(initial)
-    // Seamless same-video Range seek without destroying <video>
-    const el = videoRef.current
-    if (el && el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.url === el.src) {
-      const start = Math.max(0, initial - offsetRef.current)
-      if (Math.abs(el.currentTime - start) > 0.01) el.currentTime = start
-      void el.play().catch(() => {})
-    }
+    pausedClip.current = null
+    blockedVideo.current = null
   }, [activeCandidateId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Segment loop enforcement + black-frame detection with live recovery
   useEffect(() => {
     const el = videoRef.current
-    if (!el || loopStart == null || loopEnd == null) return
+    if (!el || loopStart == null || loopEnd == null || unplayable) return
     if (el.error) {
-      if (!unplayable) recoverVideo(el)
+      recoverVideo(el, 'media_error')
       return
     }
+    if (loadedMedia.current?.clip !== playbackIdentity || loadedMedia.current.element !== el) setPlaying(false)
     if (el.readyState >= 1) initializeVideo(el)
     const start = loopStart
     const end = loopEnd
@@ -866,22 +972,25 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       window.clearTimeout(stallTimer)
       stallTimer = undefined
     }
+    const isCurrentPlayback = () => el === videoRef.current && activePlayback.current === playbackIdentity
+    const expectsPlayback = () => isCurrentPlayback() && !document.hidden
+      && pausedClip.current !== activeCandidateId && blockedVideo.current !== el
     const watchForStall = () => {
-      if (stallTimer != null || unplayable || document.hidden) return
+      if (stallTimer != null || !expectsPlayback()) return
       stallTimer = window.setTimeout(() => {
         stallTimer = undefined
-        // A paused, decoded video stays paused. A hung seek may report paused.
-        if (!document.hidden && (!el.paused || el.seeking || el.readyState < 2)) recoverVideo(el)
+        // A native pause can be the symptom of a stalled seek or an interrupted player.
+        if (expectsPlayback()) recoverVideo(el, 'stall')
       }, VIDEO_STALL_MS)
     }
     el.playbackRate = SPEEDS[speedIdx]
     const sourceTime = el.currentTime + offsetRef.current
-    if (el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.url === el.src && (sourceTime < start - 0.05 || sourceTime >= end)) {
+    if (el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.clip === playbackIdentity && (sourceTime < start - 0.05 || sourceTime >= end)) {
       el.currentTime = Math.max(0, start - offsetRef.current)
       setCurrentTime(start)
     }
     const onTimeUpdate = () => {
-      if (el.seeking || loadedMedia.current?.element !== el || loadedMedia.current.url !== el.src) return
+      if (!isCurrentPlayback() || el.seeking || loadedMedia.current?.element !== el || loadedMedia.current.clip !== playbackIdentity) return
       const now = el.currentTime + offsetRef.current
       setCurrentTime(now)
       if (now >= end || now < start - 0.5) {
@@ -896,11 +1005,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       lastTime = el.currentTime
     }
     const onVideoFrame: VideoFrameRequestCallback = (_, { mediaTime }) => {
-      if (loadedMedia.current?.element === el && loadedMedia.current.url === el.src && !el.seeking) {
+      if (!isCurrentPlayback()) return
+      if (loadedMedia.current?.element === el && loadedMedia.current.clip === playbackIdentity && !el.seeking) {
         const now = mediaTime + offsetRef.current
         if (now >= start - 0.05 && now < end) {
           clearStall()
-          if (!el.paused) watchForStall()
+          watchForStall()
         }
         if (now >= end) {
           el.currentTime = Math.max(0, start - offsetRef.current)
@@ -910,24 +1020,31 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       frameRequest = el.requestVideoFrameCallback(onVideoFrame)
     }
     const onEnded = () => {
+      if (!isCurrentPlayback()) return
       el.currentTime = Math.max(0, start - offsetRef.current)
-      void el.play().catch(() => {})
+      if (expectsPlayback()) playVideo(el)
       watchForStall()
     }
     const onPause = () => {
-      if (!el.seeking && el.readyState >= 2) clearStall()
+      if (expectsPlayback()) watchForStall()
+      else clearStall()
     }
     const onVisibilityChange = () => {
       if (document.hidden) clearStall()
-      else if (!el.paused || el.seeking || el.readyState < 2) watchForStall()
+      else watchForStall()
     }
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('ended', onEnded)
     el.addEventListener('play', watchForStall)
     el.addEventListener('pause', onPause)
     el.addEventListener('seeking', watchForStall)
-    el.addEventListener('waiting', watchForStall)
-    el.addEventListener('stalled', watchForStall)
+    const onWaiting = () => {
+      if (!isCurrentPlayback()) return
+      setPlaying(false)
+      watchForStall()
+    }
+    el.addEventListener('waiting', onWaiting)
+    el.addEventListener('stalled', onWaiting)
     document.addEventListener('visibilitychange', onVisibilityChange)
     if (usesFrameCallbacks) frameRequest = el.requestVideoFrameCallback(onVideoFrame)
     watchForStall()
@@ -939,11 +1056,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       el.removeEventListener('play', watchForStall)
       el.removeEventListener('pause', onPause)
       el.removeEventListener('seeking', watchForStall)
-      el.removeEventListener('waiting', watchForStall)
-      el.removeEventListener('stalled', watchForStall)
+      el.removeEventListener('waiting', onWaiting)
+      el.removeEventListener('stalled', onWaiting)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [loopStart, loopEnd, speedIdx, videoRetry, activeCandidateId, isMobile, activeMediaUrl, initializeVideo, recoverVideo, unplayable])
+  }, [loopStart, loopEnd, speedIdx, activeCandidateId, isMobile, playbackIdentity, initializeVideo, recoverVideo, playVideo, unplayable])
 
   const triggerFlash = useCallback((tone: 'kept' | 'rejected' | 'skipped', label: string) => {
     if (flashTimer.current) window.clearTimeout(flashTimer.current)
@@ -1032,23 +1149,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     .map((id) => roster.find((diver) => diver.id === id))
     .filter((diver): diver is TriageDiver => diver !== undefined)
   const selectedDiverObj = roster.find((diver) => diver.id === draft?.diver_id)
-  const telemetryRef = useRef({ active, tab, isMobile, expressMode })
-  telemetryRef.current = { active, tab, isMobile, expressMode }
-  const logTriage = useCallback((event: string, data: Record<string, unknown> = {}) => {
-    const { active: clip, tab: currentTab, isMobile: mobile } = telemetryRef.current
-    const stats = clipStatsRef.current
-    triageTelemetry.track(event, {
-      candidate_id: clip?.id ?? null,
-      session_id: clip?.session_id ?? null,
-      data: {
-        tab: currentTab,
-        mobile,
-        input: lastInputRef.current,
-        ms: stats.id === clip?.id && stats.shownAt ? Math.round(performance.now() - stats.shownAt) : null,
-        ...data,
-      },
-    })
-  }, [])
   const logDecision = useCallback((action: string, data: Record<string, unknown> = {}) => {
     const stats = clipStatsRef.current
     const diverId = data.diver_id as number | undefined
@@ -1531,12 +1631,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   // diver name (fuzzy), Enter assigns the highlighted one. Details: keys fill the first empty step.
   useEffect(() => {
     if (loading || !active) return
-    const togglePlayback = () => {
-      const el = videoRef.current
-      if (!el) return
-      if (el.paused) void el.play().catch(() => {})
-      else el.pause()
-    }
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof Element && e.target.closest('.triage-personal-dialog')) return
       if (diverEditTarget) {
@@ -1618,7 +1712,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
       if (e.code === 'Space') {
         e.preventDefault()
-        togglePlayback()
+        togglePlayPause()
         return
       }
 
@@ -1902,12 +1996,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     ),
   )
 
-  const togglePlayPause = () => {
-    const el = videoRef.current
-    if (!el) return
-    if (el.paused) void el.play().catch(() => {})
-    else el.pause()
-  }
   const toggleSound = () => {
     const next = !muted
     const el = videoRef.current
@@ -1915,7 +2003,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       const resume = !next && !el.paused
       // WebKit requires the audible transition to happen in the tap handler.
       el.muted = next
-      if (resume) void el.play().catch(() => {})
+      if (resume) playVideo(el)
     }
     setMuted(next)
   }
@@ -2484,13 +2572,22 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         playsInline
         muted={warmup || muted}
         preload="auto"
-        onLoadStart={warmup ? undefined : () => setPlaying(false)}
-        onPlay={warmup ? undefined : () => {
-          clipStatsRef.current.plays += 1
+        onLoadStart={warmup ? undefined : ({ currentTarget }) => {
+          if (currentTarget === videoRef.current) setPlaying(false)
+        }}
+        onPlay={warmup ? undefined : ({ currentTarget }) => {
+          if (currentTarget === videoRef.current && clipStatsRef.current.id === activeCandidateId) {
+            clipStatsRef.current.plays += 1
+          }
+        }}
+        onPlaying={warmup ? undefined : ({ currentTarget }) => {
+          if (currentTarget !== videoRef.current || activePlayback.current !== playbackIdentity) return
           setPlaying(true)
         }}
-        onPause={warmup ? undefined : () => setPlaying(false)}
-        onError={warmup ? undefined : (event) => recoverVideo(event.currentTarget)}
+        onPause={warmup ? undefined : ({ currentTarget }) => {
+          if (currentTarget === videoRef.current) setPlaying(false)
+        }}
+        onError={warmup ? undefined : (event) => recoverVideo(event.currentTarget, 'media_error')}
         onClick={warmup ? undefined : togglePlayPause}
         onLoadedMetadata={warmup ? ({ currentTarget }) => {
           if (Math.abs(currentTarget.currentTime - start) > 0.01) currentTarget.currentTime = start
@@ -2898,12 +2995,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     <button
                       type="button"
                       className="triage-ctrl-btn"
-                      onClick={() => {
-                        const el = videoRef.current
-                        if (!el) return
-                        if (el.paused) void el.play().catch(() => {})
-                        else el.pause()
-                      }}
+                      onClick={togglePlayPause}
                     >
                       {playing ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
                       <span>{playing ? t('clipTriage.pause') : t('clipTriage.play')}</span>

@@ -1,3 +1,0 @@
-interface:
-  display_name: "SQL et ressources bornées"
-  short_description: "Borner requêtes et mémoire en préservant les résultats"

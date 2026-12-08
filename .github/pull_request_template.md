@@ -1,6 +1,6 @@
 Describe the problem and resulting behavior.
 
-Validation (relevant checks from `docs/AGENT_ENGINEERING.md` and `ci/README.md`):
+Validation (checks from `ci/README.md`):
 
 Release notes: `backend/release-notes/<id>.json` (or `none — <reason>` for internal-only work).
 
