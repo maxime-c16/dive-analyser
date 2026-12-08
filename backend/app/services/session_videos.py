@@ -723,6 +723,13 @@ def _reconcile_tick() -> None:
             logger.warning("Clip local-storage reclaim skipped (%s)", type(exc).__name__)
         finally:
             db.rollback()
+        try:
+            from app.services.diver_cards import cleanup_cards
+            cleanup_cards(db)
+        except Exception as exc:
+            logger.warning("Diver card cleanup skipped (%s)", type(exc).__name__)
+        finally:
+            db.rollback()
             db.close()
 
 

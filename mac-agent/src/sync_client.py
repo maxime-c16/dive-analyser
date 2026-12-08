@@ -1227,6 +1227,43 @@ class SyncClient:
         if status != 200:
             raise SyncHTTPError(f"Personal clip suggestions rejected (HTTP {status})", status_code=status)
 
+    async def next_clip_card_jobs(self, agent_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+        url = f"{self.server_config.url}/api/v1/media/clip-cards/jobs"
+        status, body = await asyncio.to_thread(
+            _curl_post, url, {"agent_id": agent_id, "limit": limit}, self.server_config.api_key or "",
+            self.server_config.timeout_seconds or 30.0, self.server_config.ca_cert_path,
+        )
+        if status == 404:
+            # Older server or shared sessions off -> idle cleanly.
+            return []
+        ok, data, error = _parse_response(status, body)
+        if not ok:
+            raise SyncHTTPError(f"clip card jobs failed: {status} {error}", status_code=status)
+        return list(data.get("jobs") or [])
+
+    async def upload_clip_card(
+        self,
+        *,
+        candidate_id: int,
+        agent_id: str,
+        start_s: float,
+        end_s: float,
+        kind: str,
+        jpeg_b64: Optional[str],
+        descriptor: Optional[List[float]],
+    ) -> None:
+        url = f"{self.server_config.url}/api/v1/media/clip-cards/{int(candidate_id)}"
+        payload = {
+            "agent_id": agent_id, "start_s": round(start_s, 3), "end_s": round(end_s, 3),
+            "kind": kind, "jpeg_b64": jpeg_b64, "descriptor": descriptor,
+        }
+        status, body = await asyncio.to_thread(
+            _curl_post, url, payload, self.server_config.api_key or "",
+            max(float(self.server_config.timeout_seconds or 30.0), 60.0), self.server_config.ca_cert_path,
+        )
+        if status != 204:
+            raise SyncHTTPError(f"Clip card rejected (HTTP {status})", status_code=status)
+
     async def upload_clip_preview(
         self,
         *,

@@ -2511,6 +2511,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   )
   const sessionControls = (
     <>
+          <Link
+            to={sessionFilter != null ? `/triage/board?session=${sessionFilter}` : '/triage/board'}
+            className="triage-express-toggle"
+          >
+            {t('clipTriage.boardOpen')}
+          </Link>
           {sessionsList.length > 0 && (
             <select
               aria-label={t('clipTriage.filterSession')}

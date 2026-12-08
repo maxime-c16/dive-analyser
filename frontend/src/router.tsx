@@ -58,6 +58,7 @@ const loadSessionVideos = () => import("./pages/SessionVideos");
 const SessionVideoPage = lazy(() => loadChunk(loadSessionVideos));
 const loadClipTriage = () => import("./pages/ClipTriage");
 const ClipTriage = lazy(() => loadChunk(loadClipTriage));
+const DiverBoard = lazy(() => loadChunk(() => import("./pages/DiverBoard")));
 const loadClaim = () => loadChunk(() => import("./pages/Claim"));
 const Claim = lazy(loadClaim);
 const loadInvite = () => loadChunk(() => import("./pages/Invite"));
@@ -743,6 +744,7 @@ function Router() {
                   <Route path="/sessions/shared/:sessionId" element={<SessionVideosGate><SessionVideoPage /></SessionVideosGate>} />
                   <Route path="/session-videos/:videoId" element={<SessionVideosGate><SessionVideoPage /></SessionVideosGate>} />
                   <Route path="/triage" element={<SessionVideosGate><ClipTriage /></SessionVideosGate>} />
+                  <Route path="/triage/board" element={<SessionVideosGate><DiverBoard /></SessionVideosGate>} />
                   <Route path="/notifications" element={<Notifications />} />
                   <Route path="/deposits" element={<Deposits />} />
                   <Route path="/deposits/:batchId" element={<Deposits />} />

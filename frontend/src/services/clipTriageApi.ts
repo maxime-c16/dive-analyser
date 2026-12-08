@@ -377,3 +377,72 @@ export async function confirmPersonalClipSuggestion(item: PersonalClipSuggestion
   })
   return data
 }
+
+export type DiverBoardScope = 'pending' | 'skipped'
+export type DiverBoardAction = 'assign' | 'skip' | 'reject' | 'reset'
+
+export type DiverBoardSession = {
+  session_id: number
+  date: string
+  title: string | null
+  pending: number
+  skipped: number
+}
+
+export type DiverBoardItem = {
+  id: number
+  session_video_id: number
+  start_s: number
+  end_s: number
+  /** Session clock, seconds: cards are ordered by it. */
+  t: number
+  /** "diver": take-off crop. "wide": no clear fall found. "none"/null: no picture (yet). */
+  kind: 'diver' | 'wide' | 'none' | null
+  card_url: string | null
+  /** Set only when the three closest named cards of the session agree. */
+  hint_diver_id: number | null
+}
+
+export type DiverBoard = {
+  session_id: number
+  scope: DiverBoardScope
+  counts: Record<DiverBoardScope, number>
+  total: number
+  cards_ready: number
+  hint_divers: { id: number; display_name: string }[]
+  items: DiverBoardItem[]
+}
+
+export const DIVER_BOARD_APPLY_MAX = 60
+
+export async function listDiverBoardSessions(signal?: AbortSignal): Promise<DiverBoardSession[]> {
+  const { data } = await api.get<{ items: DiverBoardSession[] }>('/api/v1/clip-triage/board/sessions', { signal })
+  return data.items
+}
+
+export async function getDiverBoard(
+  sessionId: number, scope: DiverBoardScope, signal?: AbortSignal,
+): Promise<DiverBoard> {
+  const { data } = await api.get<DiverBoard>('/api/v1/clip-triage/board', {
+    params: { session_id: sessionId, scope }, signal,
+  })
+  return data
+}
+
+/** Applies in server-sized batches; returns the ids that were applied and how many were refused. */
+export async function applyDiverBoard(
+  ids: number[], action: DiverBoardAction, diverId?: number,
+): Promise<{ done: number[]; failed: number }> {
+  const done: number[] = []
+  let failed = 0
+  for (let at = 0; at < ids.length; at += DIVER_BOARD_APPLY_MAX) {
+    const { data } = await api.post<{ done: number[]; failed: { id: number; status: number }[] }>(
+      '/api/v1/clip-triage/board/apply',
+      { ids: ids.slice(at, at + DIVER_BOARD_APPLY_MAX), action, ...(diverId != null ? { diver_id: diverId } : {}) },
+    )
+    done.push(...data.done)
+    failed += data.failed.length
+  }
+  clearLibraryCache()
+  return { done, failed }
+}

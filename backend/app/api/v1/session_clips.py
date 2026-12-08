@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import math
@@ -28,7 +30,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews, notification_service, personal_clip_suggestions, session_detection
+from app.services import browser_upload, clip_previews, diver_cards, notification_service, personal_clip_suggestions, session_detection
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -1147,3 +1149,109 @@ def get_clip_preview(
     # no-cache: the browser may keep the bytes but must revalidate, so every
     # play re-runs this authorization (nginx answers 304 when unchanged).
     return _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")
+
+
+# ------------------------------------------------------- DiverID board ---
+
+MAX_CARD_JSON_BYTES = 400 * 1024  # a 200 KiB JPEG in base64 plus its descriptor
+
+
+class ClipCardJobsInput(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=100)
+    limit: int = Field(default=1, ge=1, le=diver_cards.MAX_JOBS_PER_POLL)
+
+
+@router.post("/media/clip-cards/jobs", dependencies=[Depends(require_enabled)])
+def next_clip_card_jobs(
+    payload: ClipCardJobsInput = Depends(_bounded_model_dep(ClipCardJobsInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
+    db.rollback()
+    return {"jobs": diver_cards.next_card_jobs(db, limit=payload.limit)}
+
+
+class ClipCardInput(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=100)
+    start_s: float = Field(..., ge=0.0, allow_inf_nan=False)
+    end_s: float = Field(..., gt=0.0, allow_inf_nan=False)
+    kind: Literal["diver", "wide", "none"]
+    jpeg_b64: Optional[str] = Field(default=None, max_length=MAX_CARD_JSON_BYTES)
+    descriptor: Optional[list[float]] = Field(default=None, max_length=diver_cards.DESCRIPTOR_SIZE)
+
+
+@router.post("/media/clip-cards/{candidate_id}", status_code=204, dependencies=[Depends(require_enabled)])
+def upload_clip_card(
+    candidate_id: int,
+    payload: ClipCardInput = Depends(_bounded_model_dep(ClipCardInput, MAX_CARD_JSON_BYTES)),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    _worker_agent_auth(db, payload.agent_id, api_key, leasing=False)
+    db.rollback()
+    try:
+        jpeg = base64.b64decode(payload.jpeg_b64, validate=True) if payload.jpeg_b64 is not None else None
+        diver_cards.publish_card(
+            db, candidate_id=candidate_id, start_s=payload.start_s, end_s=payload.end_s,
+            kind=payload.kind, jpeg=jpeg, descriptor=payload.descriptor,
+        )
+    except LookupError:
+        raise HTTPException(409, "Candidate window changed; card discarded") from None
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, str(exc)) from None
+    return Response(status_code=204)
+
+
+@router.get("/clip-triage/board", dependencies=[Depends(require_enabled)])
+def get_diver_board(
+    response: Response,
+    session_id: int = Query(..., ge=1),
+    scope: Literal["pending", "skipped"] = Query(default="pending"),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return diver_cards.board(db, user, session_id, scope)
+
+
+@router.get("/clip-triage/board/sessions", dependencies=[Depends(require_enabled)])
+def list_diver_board_sessions(
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return diver_cards.board_sessions(db, user)
+
+
+class BoardApplyInput(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=diver_cards.MAX_APPLY_IDS)
+    action: Literal["assign", "skip", "reject", "reset"]
+    diver_id: Optional[int] = Field(default=None, ge=1)
+
+
+@router.post("/clip-triage/board/apply", dependencies=[Depends(require_enabled), Depends(same_origin)])
+def apply_diver_board(
+    response: Response,
+    payload: BoardApplyInput = Depends(_bounded_model_dep(BoardApplyInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return diver_cards.apply(db, user, ids=payload.ids, action=payload.action, diver_id=payload.diver_id)
+
+
+@router.get("/clip-triage/candidates/{candidate_id}/card", dependencies=[Depends(require_enabled)])
+def get_clip_card(
+    candidate_id: int,
+    request: Request,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.api.v1.media import _serve_media_file
+
+    path = diver_cards.card_file(db, user, candidate_id)
+    # The URL names the window, so a card never changes under its URL; five
+    # minutes of private caching keeps a 600-card board from re-asking for each one.
+    return _serve_media_file(path, "image/jpeg", request, cache_control="private, max-age=300")
