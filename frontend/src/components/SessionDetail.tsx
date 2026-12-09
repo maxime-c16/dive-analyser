@@ -17,8 +17,8 @@ import { isSuccessfulPerformance, performanceScore10 } from '../utils/performanc
 interface Dive {
   id: number
   dive_code: string
-  performance: string
-  performance_numeric: number
+  performance: string | null
+  performance_numeric: number | null
   height: string
   dive_datetime: string
   session_id: number
@@ -63,7 +63,8 @@ const PERFORMANCE_STYLES: { [key: string]: { color: string; bg: string } } = {
   F: { color: 'text-red-400', bg: 'bg-red-500/20' },
 }
 
-const performanceConfig = (performance: string) => {
+const performanceConfig = (performance: string | null) => {
+  if (!performance) return { bg: 'bg-app-panel-elevated', color: 'text-app-muted', label: '—' }
   const style = PERFORMANCE_STYLES[performance] || PERFORMANCE_STYLES.M
   return { ...style, label: i18n.t(`performance.${performance}`, { defaultValue: performance }) }
 }
@@ -129,7 +130,9 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
   }, [] as Array<{ name: string; value: number }>)
 
   // Performance flow over time
-  const performanceFlow = dives.map((dive, index) => ({
+  // A clip its diver saved has no rating until the coach adds one.
+  const rated = dives.filter((dive) => dive.performance)
+  const performanceFlow = rated.map((dive, index) => ({
     index: index + 1,
     performance: performanceScore10(dive.performance, dive.phase1_performance, dive.phase2_performance),
     success: isSuccessfulPerformance(dive.performance) ? 1 : 0,
@@ -219,8 +222,8 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                 <div className="bg-app-panel-elevated rounded-lg p-4">
                   <p className="text-app-muted text-xs uppercase">{i18n.t('sessionDetail.bestDive')}</p>
                   <p className="text-xl font-bold text-app-accent mt-2">
-                    {dives.length > 0
-                      ? `${fmtNum(Math.max(...dives.map(d => performanceScore10(d.performance, d.phase1_performance, d.phase2_performance))), 1)} / 10`
+                    {rated.length > 0
+                      ? `${fmtNum(Math.max(...rated.map(d => performanceScore10(d.performance, d.phase1_performance, d.phase2_performance))), 1)} / 10`
                       : '-'}
                   </p>
                 </div>
@@ -260,7 +263,7 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                           )}
                           <div className={`px-2 py-0.5 rounded text-xs font-semibold ${performanceConfig(dive.performance).bg}`}>
                             <span className={performanceConfig(dive.performance).color}>
-                              {dive.performance}
+                              {dive.performance ?? '—'}
                             </span>
                           </div>
                         </div>

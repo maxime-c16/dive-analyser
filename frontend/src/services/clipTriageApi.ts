@@ -8,6 +8,8 @@ export type ClipTriageSessionCounts = {
   incomplete: number
   rejected: number
   total: number
+  /** Kept, assigned clips not yet sent to their diver. */
+  shareable?: number
   latest_detector: string | null
   latest_version: string | null
 }
@@ -106,6 +108,10 @@ export type ClipCandidate = {
   cut_revision: number
   dive_id: number | null
   can_edit_published_details?: boolean
+  /** Sent to the diver before the coach details it. */
+  shared_with_diver?: boolean
+  /** The diver filled in code and height. */
+  details_from_diver?: boolean
   published_at: string | null
   updated_at: string | null
 }
@@ -376,4 +382,46 @@ export async function confirmPersonalClipSuggestion(item: PersonalClipSuggestion
     token: item.token,
   })
   return data
+}
+
+/** One clip as a file: the dive original once published, else the 720p review preview. */
+export function clipDownloadUrl(candidateId: number): string {
+  return `/api/v1/clip-triage/candidates/${candidateId}/download`
+}
+
+export async function shareSessionWithDivers(sessionId: number): Promise<{ shared: number }> {
+  return (await api.post(`/api/v1/clip-triage/sessions/${sessionId}/share-with-divers`)).data
+}
+
+/** A clip the coach sent before detailing it: the diver adds code and height. */
+export type SharedClip = {
+  id: number
+  session_id: number | null
+  session_date: string | null
+  session_title: string | null
+  diver_id: number | null
+  diver_name: string | null
+  sync_partner_name: string | null
+  dive_code: string | null
+  height: string | null
+  platform_type: ClipApparatus | null
+  duration_s: number
+  preview_url: string | null
+  poster_url: string
+  download_url: string
+  saved: boolean
+  shared_at: string | null
+  /** Set on save: false while the clip is still being cut. */
+  in_library?: boolean
+}
+
+export async function listSharedClips(signal?: AbortSignal): Promise<{ items: SharedClip[]; total: number }> {
+  return (await api.get('/api/v1/clip-triage/shared', { signal })).data
+}
+
+export async function patchSharedClip(
+  id: number,
+  patch: { dive_code?: string | null; height?: string | null; platform_type?: ClipApparatus | null },
+): Promise<SharedClip> {
+  return (await api.patch(`/api/v1/clip-triage/shared/${id}`, patch)).data
 }

@@ -52,6 +52,9 @@ class DiveUpdate(BaseModel):
 
 
 class DiveResponse(DiveBase):
+    # A dive saved by its diver from triage waits for the coach's rating.
+    performance: Optional[str] = None
+    performance_numeric: Optional[int] = None
     """Dive response schema"""
 
     id: int

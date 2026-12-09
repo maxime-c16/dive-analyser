@@ -119,7 +119,7 @@ export default function DiveManagement({ attempt, onUpdate }: {
       <p className="clip-editor-score" aria-live="polite">
         <strong>{preview == null ? '—' : scoreNumber(preview, i18n.language)}</strong> / 10
         {!phased && <span className="clip-editor-grade">{performanceLabel(performance)}</span>}
-        {dirty && preview != null && preview !== attemptScore(attempt) && (
+        {dirty && preview != null && attempt.performance && preview !== attemptScore(attempt) && (
           <span>{t('diveManagement.was', { score: scoreNumber(attemptScore(attempt), i18n.language) })}</span>
         )}
       </p>

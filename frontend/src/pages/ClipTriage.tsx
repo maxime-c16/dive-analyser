@@ -7,6 +7,7 @@ import {
   Check,
   Download,
   ListFilter,
+  MapPin,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -30,11 +31,13 @@ import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavig
 import { framesRendered } from '../components/session-video/playability'
 import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
 import { PersonalClipSuggestions } from '../components/session-video/PersonalClipSuggestions'
+import { TriageScopeChip, formatSessionLabel } from '../components/session-video/TriageScopeChip'
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
 import { useAuth } from '../contexts/AuthContext'
 import {
+  clipDownloadUrl,
   downloadVideoGroundTruth,
   formatClipTime,
   getClipTriageCandidate,
@@ -486,7 +489,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [items, activeId, tab])
 
   activeIdRef.current = active?.id ?? null
-  const editingPublished = editingRecent && active?.dive_id != null
+  // A diver saved code and height, so the clip is already a dive waiting for its rating.
+  const editingPublished = (editingRecent || tab === 'incomplete') && active?.dive_id != null
   const canEditDiver = tab === 'incomplete' && active?.diver_id != null && active.dive_id == null
   const diverEditTarget = canEditDiver && diverEdit?.clipId === active?.id ? diverEdit?.target : undefined
   const closeDiverEdit = () => {
@@ -1084,7 +1088,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const currentActive = active
     if (!currentActive || inFlightRemovedRef.current.has(currentActive.id)) return
     setDraft((prev) => prev?.candidateId === currentActive.id ? { ...prev, value: { ...prev.value, ...partial } } : prev)
-    if (immediatePatch && !editingRecent) {
+    if (immediatePatch && !editingRecent && currentActive.dive_id == null) {
       scheduleAutosave(currentActive.id, immediatePatch)
     }
   }, [active, editingRecent, scheduleAutosave])
@@ -1276,7 +1280,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       codeInputRef.current?.focus()
       return
     }
-    const publishedDiveId = editingRecent ? active.dive_id : null
+    const publishedDiveId = editingRecent || tab === 'incomplete' ? active.dive_id : null
     if (publishedDiveId != null && !isCompleteDraft) return
 
     clearCandidateTimer(active.id)
@@ -1323,7 +1327,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       trimDirtyRef.current.delete(active.id)
     }
     if (publishedDiveId != null && Object.keys(patch).length === 1) {
-      closeRecentEdit()
+      if (editingRecent) closeRecentEdit()
       return
     }
 
@@ -1344,7 +1348,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
       setActiveId(nextActiveId)
     }
-    const undo = !editingRecent && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
+    const undo = !editingRecent && publishedDiveId == null && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
       ? {
         candidate: snapshot,
         label: complete
@@ -1889,8 +1893,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     if (tab === 'recent' || loadedQueueScope !== queueScope || !summary?.can_manage
       || loading || loadingMore || hasMore || items.length || pendingQueueActions || error
       || waitingForPersonal || personalPage?.items.length) return
+    if (tab === 'incomplete' && sessionFilter != null) return
     void setTab(tab === 'pending' ? 'incomplete' : 'recent', undefined, true)
-  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, waitingForPersonal, personalPage?.total, setTab])
+  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, waitingForPersonal, personalPage?.total, setTab, sessionFilter])
 
   const loadMoreSessions = useCallback(async () => {
     if (!sessionsHasMore || sessionsNextOffset == null || loadingMoreSessions) return
@@ -1932,6 +1937,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const activeSessionCounts = sessionFilter != null
     ? sessionsList.find((session) => session.session_id === sessionFilter) ?? null
     : null
+  const scopedPendingCount = (sessionFilter != null ? activeSessionCounts?.pending : summary?.pending_count) ?? 0
+  const scopedIncompleteCount = (sessionFilter != null ? activeSessionCounts?.incomplete : summary?.incomplete_count) ?? 0
   const { done: activeTabDone, total: totalWork } = queueProgress({
     tab,
     triaged: triagedByTab,
@@ -1955,7 +1962,22 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   )
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
+  const sessionDone = sessionFilter != null && tab === 'incomplete' && summary?.can_manage === true
+    && loadedQueueScope === queueScope && !loading && !loadingMore && !hasMore && !items.length
+    && !pendingQueueActions && !error && !waitingForPersonal && !personalPage?.items.length
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
+  const clipDownloadLabel = t(active?.dive_id != null ? 'clipTriage.downloadClip' : 'clipTriage.downloadClipPreview')
+  const clipDownload = active && (
+    <a
+      className="triage-hud-pill triage-hud-download"
+      href={clipDownloadUrl(active.id)}
+      download
+      aria-label={clipDownloadLabel}
+      title={clipDownloadLabel}
+    >
+      <Download size={13} aria-hidden />
+    </a>
+  )
   const mobileViewport = useMobileViewport()
   const keyboardOpen = showMobileFullscreen && mobileViewport.editing && window.innerHeight - mobileViewport.height > 150
 
@@ -1985,7 +2007,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const invalidCode = Boolean(codeClean && !codeValid)
   const keepButtonLabel = editingDetails
-    ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
+    ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent || editingPublished ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
     : t('clipTriage.keepAssignment')
   const isCommitting = active != null && inFlightRemovedRef.current.has(active.id)
   const keepDisabled = !canAssign || isCommitting || Boolean(diverEditTarget) || (editingPublished && !isCompleteDraft && !invalidCode)
@@ -2509,35 +2531,21 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       </button>
     </div>
   )
-  const sessionControls = (
-    <>
-          {sessionsList.length > 0 && (
-            <select
-              aria-label={t('clipTriage.filterSession')}
-              className="app-input min-h-[38px] py-1 text-xs"
-              value={sessionFilter ?? ''}
-              onChange={(e) => setSessionId(e.target.value)}
-            >
-              <option value="">{t('clipTriage.allSessions')}</option>
-              {sessionsList.map((s) => (
-                <option key={s.session_id} value={s.session_id}>
-                  {s.title || s.date} ({s.pending})
-                </option>
-              ))}
-            </select>
-          )}
-          {sessionsList.length > 0 && sessionsHasMore && (
-            <button
-              type="button"
-              className="app-input min-h-[38px] py-1 text-xs"
-              disabled={loadingMoreSessions}
-              aria-label={t('clipTriage.loadMoreSessions')}
-              onClick={() => void loadMoreSessions()}
-            >
-              + {t('clipTriage.loadMore')}
-            </button>
-          )}
-    </>
+  const scopeLabel = formatSessionLabel(
+    activeSessionCounts ?? (active && active.session_id === sessionFilter
+      ? { title: active.session_title, date: active.session_date } : null),
+    i18n.language,
+  ) || t('clipTriage.scopeMenu')
+  const sessionControls = (sessionsList.length > 0 || sessionFilter != null) && (
+    <TriageScopeChip
+      sessionId={sessionFilter}
+      label={scopeLabel}
+      sessions={sessionsList}
+      hasMore={sessionsHasMore}
+      loadingMore={loadingMoreSessions}
+      onLoadMore={() => void loadMoreSessions()}
+      onSelect={(id) => setSessionId(id == null ? '' : String(id))}
+    />
   )
 
   const backButton = (mobile: boolean) => {
@@ -2634,11 +2642,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
                 <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
                   <span>{t('clipTriage.tabPendingShort')}</span>
-                  <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
+                  <span className="tabular-nums text-app-accent">{scopedPendingCount}</span>
                 </button>
                 <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
                   <span>{t('clipTriage.tabIncompleteShort')}</span>
-                  <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
+                  <span className="tabular-nums text-amber-300">{scopedIncompleteCount}</span>
                 </button>
                 <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
                   <span>{t('clipTriage.tabRecent')}</span>
@@ -2671,7 +2679,18 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
             </header>
             {personalSuggestions}
-            {reviewProgress}
+            {sessionFilter != null ? (
+              <div className="triage-mobile-progress-row">
+                <span className="triage-mobile-scope">
+                  <MapPin size={12} aria-hidden />
+                  <span className="truncate">{scopeLabel}</span>
+                  <button type="button" aria-label={t('clipTriage.scopeClear')} onClick={() => setSessionId('')}>
+                    <X size={12} aria-hidden />
+                  </button>
+                </span>
+                {reviewProgress}
+              </div>
+            ) : reviewProgress}
           </div>
 
           <div className="triage-mobile-visual">
@@ -2777,6 +2796,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               <span className="font-mono text-sm font-bold">{SPEEDS[speedIdx]}×</span>
             </button>
 
+            {!expandedPlayer && (
+              <a
+                className="triage-mobile-rail-btn"
+                href={clipDownloadUrl(active.id)}
+                download
+                aria-label={clipDownloadLabel}
+                title={clipDownloadLabel}
+              >
+                <Download size={20} aria-hidden />
+              </a>
+            )}
             {!expandedPlayer && !editingPublished && (
               <button
                 type="button"
@@ -2867,13 +2897,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
             <span className="triage-tab-inner">
               {t('clipTriage.tabPending')}
-              <span className="triage-tab-count text-app-accent">{summary?.pending_count ?? 0}</span>
+              <span className="triage-tab-count text-app-accent">{scopedPendingCount}</span>
             </span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
             <span className="triage-tab-inner">
               {t('clipTriage.tabIncomplete')}
-              <span className="triage-tab-count text-amber-300">{summary?.incomplete_count ?? 0}</span>
+              <span className="triage-tab-count text-amber-300">{scopedIncompleteCount}</span>
             </span>
           </button>
           <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
@@ -2943,11 +2973,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                   <span className="triage-hud-dot" />
                   {active.session_title || active.session_date} · {active.video_filename}
                 </span>
+                {active.details_from_diver && active.diver_name && (
+                  <span className="triage-hud-pill triage-hud-pill-diver">
+                    {t('clipTriage.detailsByDiver', { name: active.diver_name })}
+                  </span>
+                )}
                 {active.confidence != null && (
                   <span className="triage-hud-pill font-mono">
                     {Math.round(active.confidence * 100)}%
                   </span>
                 )}
+                {clipDownload}
               </div>
 
               <div className="triage-desktop-visual">
@@ -3137,6 +3173,32 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             )}
             {editorActions(false)}
           </aside>
+        </div>
+      ) : sessionDone ? (
+        <div className="triage-session-done app-panel" role="status">
+          <Check size={22} aria-hidden className="text-app-accent" />
+          <h2>{t('clipTriage.sessionDoneTitle')}</h2>
+          <p className="text-sm text-app-muted">{scopeLabel}</p>
+          <div className="triage-session-done-actions">
+            <button
+              type="button"
+              className="touch-target rounded-lg bg-app-accent px-4 text-sm font-bold text-black"
+              onClick={() => {
+                setSearch((prev) => {
+                  const next = new URLSearchParams(prev)
+                  next.delete('session')
+                  next.delete('tab')
+                  next.delete('clip')
+                  return next
+                }, { replace: true })
+              }}
+            >
+              {t('clipTriage.continueAllSessions')}
+            </button>
+            <Link to={`/sessions/shared/${sessionFilter}`} className="touch-target inline-flex items-center rounded-lg border border-app px-4 text-sm text-app-text">
+              {t('clipTriage.backToSession')}
+            </Link>
+          </div>
         </div>
       ) : loading || loadingMore || (tab !== 'recent' && !error) ? (
         <PageLoading />

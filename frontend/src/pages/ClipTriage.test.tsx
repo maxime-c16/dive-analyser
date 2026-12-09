@@ -463,6 +463,43 @@ describe('ClipTriage fast workflow', () => {
     expect(patch).toHaveBeenNthCalledWith(3, 11, expect.objectContaining({ confirm_publish: true }))
   })
 
+  it('shows the session scope with its own counts, a one-clip download, and stops when the session is done', async () => {
+    const details = makeCandidate(11, 240, {
+      triage_status: 'kept', diver_id: 1, diver_name: 'Maxime', dive_code: '030C',
+      height: '3m', platform_type: 'platform', performance: 'G', details_from_diver: true,
+    })
+    vi.mocked(triageApi.getClipTriageSummary).mockResolvedValue({
+      ...sampleSummary,
+      pending_count: 40,
+      incomplete_count: 9,
+    })
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockImplementation(async ({ tab }) => ({
+      items: tab === 'incomplete' ? [details] : [], has_more: false, next_offset: null, divers: sampleDivers,
+    }))
+    vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({ ...details, dive_id: 100, extraction_status: 'published' })
+
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage?session=118']}><ClipTriage /></MemoryRouter>)
+    // The scope reads as the session, and the tabs count this session only.
+    expect(await screen.findByRole('button', { name: /Choose session: Entraînement mer\. 18h/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show all sessions' })).toBeInTheDocument()
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs[0]).toHaveTextContent('2')
+    expect(tabs[1]).toHaveTextContent('1')
+
+    expect(await screen.findByRole('button', { name: 'Publish dive' })).toBeInTheDocument()
+    expect(screen.getByText('Code entered by Maxime')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Download clip (720p preview)' }))
+      .toHaveAttribute('href', '/api/v1/clip-triage/candidates/11/download')
+
+    await user.click(screen.getByRole('button', { name: 'Publish dive' }))
+    expect(await screen.findByText('Session done')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to session' })).toHaveAttribute('href', '/sessions/shared/118')
+    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+    await user.click(screen.getByRole('button', { name: 'Continue with all sessions' }))
+    expect(await screen.findByRole('button', { name: 'Choose session: All sessions' })).toBeInTheDocument()
+  })
+
   it('clears Undo toast on tab switch so a pending reject can never open in incomplete', async () => {
     vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(
       makeCandidate(10, 120, { triage_status: 'rejected' }),
@@ -992,6 +1029,7 @@ describe('ClipTriage fast workflow', () => {
       expect(screen.getByRole('option', { name: 'Maxime' })).toBeVisible()
       await user.keyboard('{Escape}')
       await user.click(screen.getByRole('button', { name: 'Clip options' }))
+      await user.click(screen.getByRole('button', { name: /Choose session/i }))
       await user.click(screen.getByRole('button', { name: /Load more sessions/i }))
       await waitFor(() => expect(sessionsSpy).toHaveBeenCalled())
 

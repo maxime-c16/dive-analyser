@@ -42,7 +42,8 @@ class AnalyticsService:
         return value.lower()
 
     def _get_analytics_dives(self, exclude_lineup: bool = True, diver_scope: str = "self", diver_id: int | None = None) -> List[Dive]:
-        query = self.db.query(Dive)
+        # Unrated dives (waiting for the coach) are attempts, not results.
+        query = self.db.query(Dive).filter(Dive.performance.isnot(None))
 
         if exclude_lineup:
             query = query.filter(Dive.is_lineup == False)

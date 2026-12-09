@@ -36,7 +36,8 @@ def _scope_filter(db: Session, diver_scope: str):
 def _apply_live_stats(session: SessionModel, dives: list[Dive]) -> dict[str, Any]:
     """Return scoped, calibrated session stats without mutating legacy DB columns."""
     personal_dives = [d for d in dives if not d.is_lineup]
-    analytics_dives = [d for d in personal_dives if _is_real_dive(d)]
+    # Unrated dives (waiting for the coach) never count as results.
+    analytics_dives = [d for d in personal_dives if _is_real_dive(d) and d.performance]
 
     payload = {column.name: getattr(session, column.name) for column in SessionModel.__table__.columns}
     payload.pop("notes", None)  # Shared session notes are operator metadata.

@@ -281,6 +281,18 @@ def is_metadata_complete(candidate: SessionClipCandidate) -> bool:
     )
 
 
+def saved_by_diver(candidate: SessionClipCandidate) -> bool:
+    """Sent to its diver, who saved code and height: it can become a dive before the rating."""
+    return bool(
+        candidate.shared_with_diver_at is not None
+        and candidate.diver_details_at is not None
+        and candidate.diver_id is not None
+        and candidate.dive_code
+        and candidate.height
+        and candidate.platform_type
+    )
+
+
 def _pending_assignment_clause():
     return and_(
         SessionClipCandidate.triage_status == "pending",
@@ -289,9 +301,16 @@ def _pending_assignment_clause():
 
 
 def _incomplete_clause():
-    """Single canonical SQL predicate for kept unpublished clips still needing metadata or publish confirmation."""
+    """Single canonical SQL predicate for the Details queue: kept clips still needing
+    metadata or publish confirmation, and dives their diver saved that still wait for a rating."""
+    unrated_dive = and_(
+        SessionClipCandidate.dive_id.is_not(None),
+        SessionClipCandidate.diver_details_at.is_not(None),
+        exists().where(Dive.id == SessionClipCandidate.dive_id, Dive.performance.is_(None)),
+    )
     return and_(
         SessionClipCandidate.triage_status == "kept",
+        or_(unrated_dive, and_(
         SessionClipCandidate.dive_id.is_(None),
         or_(
             SessionClipCandidate.diver_id.is_(None),
@@ -306,7 +325,25 @@ def _incomplete_clause():
             SessionClipCandidate.publish_requested_by_user_id.is_(None),
             SessionClipCandidate.extraction_status == "ready",
         ),
+        )),
     )
+
+
+def _shareable_with_diver_clause(user: AppUser):
+    """Kept, assigned, unpublished clips not yet sent to their diver (see diver_clip_sharing)."""
+    clause = and_(
+        SessionClipCandidate.triage_status == "kept",
+        SessionClipCandidate.dive_id.is_(None),
+        SessionClipCandidate.diver_id.is_not(None),
+        SessionClipCandidate.shared_with_diver_at.is_(None),
+    )
+    if not user.is_admin:
+        clause = and_(clause, SessionClipCandidate.diver_id.in_(
+            select(UserDiverAccess.diver_id).where(
+                UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
+            )
+        ))
+    return clause
 
 
 def can_manage_video(user: Optional[AppUser], video: SessionVideo) -> bool:
@@ -845,6 +882,7 @@ def _triage_counts_for_sessions(
                 func.sum(case((_incomplete_clause(), 1), else_=0)),
                 func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
                 func.sum(case((detected, 1), else_=0)),
+                func.sum(case((_shareable_with_diver_clause(user), 1), else_=0)),
             )
             .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
             .filter(*filters)
@@ -857,7 +895,7 @@ def _triage_counts_for_sessions(
         return {}
 
     counts: dict[int, dict[str, Any]] = {}
-    for session_id, pending, kept, incomplete, rejected, total in rows:
+    for session_id, pending, kept, incomplete, rejected, total, shareable in rows:
         if session_id is None:
             continue
         counts[int(session_id)] = {
@@ -866,6 +904,7 @@ def _triage_counts_for_sessions(
             "incomplete": int(incomplete or 0),
             "rejected": int(rejected or 0),
             "total": int(total or 0),
+            "shareable": int(shareable or 0),
             "latest_detector": None,
             "latest_version": None,
         }
@@ -1463,6 +1502,8 @@ def serialize_candidate(
         "extraction_error": cand.extraction_error,
         "cut_revision": cand.cut_revision,
         "dive_id": None if mask_diver else cand.dive_id,
+        "shared_with_diver": False if mask_diver else cand.shared_with_diver_at is not None,
+        "details_from_diver": False if mask_diver else cand.diver_details_at is not None,
         "published_at": None
         if mask_diver
         else (cand.published_at.replace(tzinfo=timezone.utc).isoformat() if cand.published_at else None),
@@ -2003,6 +2044,13 @@ def _published_dive_for_edit(
     dive = query.first()
     if dive is not None and can_manage_dive(db, user, dive):
         return dive
+    if cand.diver_details_at is not None and can_manage_video(user, db.get(SessionVideo, cand.session_video_id)):
+        # A clip its diver saved before the rating: whoever manages the
+        # recording adds the rating once the dive exists.
+        with unscoped_reads(db):
+            unrated = query.filter(Dive.performance.is_(None)).first()
+        if unrated is not None:
+            return unrated
     if not user.is_admin:
         return None
 
@@ -2183,7 +2231,7 @@ def maybe_publish_candidate(
         or cand.extraction_status != "ready"
         or cand.publish_requested_at is None
         or cand.publish_requested_by_user_id is None
-        or not is_metadata_complete(cand)
+        or not (is_metadata_complete(cand) or saved_by_diver(cand))
         or not cand.clip_video_uuid
     ):
         return None
@@ -2205,7 +2253,8 @@ def maybe_publish_candidate(
         if diver is None or len(participants) != len(diver_ids):
             _clear_invalid_confirmation()
             return None
-        parsed = DiveCodeParser.parse(f"{cand.dive_code} {cand.performance} {cand.height}", allow_lineup=True)
+        # An unrated clip parses with a stand-in letter; the dive keeps no rating.
+        parsed = DiveCodeParser.parse(f"{cand.dive_code} {cand.performance or 'M'} {cand.height}", allow_lineup=True)
         if not parsed.is_valid:
             _clear_invalid_confirmation()
             return None
@@ -2246,6 +2295,10 @@ def maybe_publish_candidate(
         )
         official_dd = dd_row.dd_value if dd_row else None
 
+        # The diver saved this clip themselves: it is theirs already, no acceptance step.
+        owner_saved = cand.diver_details_by_user_id is not None and diver.id in set(
+            owned_diver_ids(db, cand.diver_details_by_user_id)
+        )
         dive_notes = cand.notes if is_own else None
         dive_vis = cand.visibility if is_own else "private"
 
@@ -2261,7 +2314,7 @@ def maybe_publish_candidate(
             direction=parsed.direction if parsed.direction in (1, 2, 3, 4, 5) else None,
             is_lineup=parsed.group == 0,
             performance=cand.performance,
-            performance_numeric=ORDINAL_SCORE[cand.performance],
+            performance_numeric=ORDINAL_SCORE[cand.performance] if cand.performance else None,
             phase1_performance=cand.phase1_performance,
             phase1_numeric=ORDINAL_SCORE[cand.phase1_performance] if cand.phase1_performance else None,
             phase2_performance=cand.phase2_performance,
@@ -2313,6 +2366,10 @@ def maybe_publish_candidate(
             depositor=depositor,
             raw_caption=cand.notes,
         )
+        if pending_diver is not None and owner_saved:
+            # Accepted like any deposit: it stays private until the diver shares it.
+            dive.accepted_at = datetime.utcnow()
+            pending_diver = None
         if pending_diver is not None:
             _queue_batch_email_safe(
                 db,

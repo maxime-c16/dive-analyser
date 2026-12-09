@@ -311,6 +311,18 @@ events endpoint drops events with a warning and triage keeps working. No Mac
 service or worker is required. Event schema and queries:
 [triage telemetry](TRIAGE_TELEMETRY.md).
 
+### Clips sent to divers before details
+
+Apply `backend/migrations/add_triage_diver_sharing.sql` **before** deploying
+the backend (idempotent). It adds the sharing columns and lets `dives.performance`
+and `dives.performance_numeric` be NULL: a clip its diver saved becomes a dive
+before the coach rates it. The backend reads the new columns on every triage
+query, so triage fails without it. No Mac service or worker change.
+
+Rollback: once unrated dives exist, older backends assume every dive has a
+rating. Before rolling back, check `SELECT count(*) FROM dives WHERE performance
+IS NULL;` — if it is not 0, rate those dives in triage Details first.
+
 ### Personal dive series
 
 Apply `backend/migrations/add_dive_series.sql` **before** deploying the

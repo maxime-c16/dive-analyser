@@ -10,7 +10,7 @@ import ShareDiveButton from '../clip-viewer/ShareDiveButton'
 import { api } from '../../services/api'
 import { aggregateDetection, formatBytes, formatDuration, formatRecordingDuration, getTrainingDetectionProgress, type SessionDetectionStatus, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
 import ProgressMeter from '../ProgressMeter'
-import { downloadVideoGroundTruth } from '../../services/clipTriageApi'
+import { downloadVideoGroundTruth, shareSessionWithDivers } from '../../services/clipTriageApi'
 import SessionDetectionControl from './SessionDetectionControl'
 import { useSessionDownloads } from './useSessionDownloads'
 import { useSessionHistory } from './useSessionHistory'
@@ -56,6 +56,8 @@ function GalleryWorkspace({
   const [downloadError, setDownloadError] = useState<{ message: string; fromViewer: boolean }>()
   const [viewerError, setViewerError] = useState('')
   const [moveDate, setMoveDate] = useState('')
+  const [sendingToDivers, setSendingToDivers] = useState(false)
+  const [sentToDivers, setSentToDivers] = useState<number | null>(null)
   const [videos, setVideos] = useState(session.videos)
   const [next, setNext] = useState(session.next_video_id)
   const [loadedPages, setLoadedPages] = useState(1)
@@ -334,10 +336,37 @@ function GalleryWorkspace({
               </Link>
             )}
           </div>
-          {session.clip_triage.pending > 0 && (
-            <Link to={`/triage?session=${session.session_id}`} className="session-triage-cta">
-              {t('clipTriage.startTriage', { count: session.clip_triage.pending })}
-            </Link>
+          {(session.clip_triage.pending > 0 || (session.clip_triage.shareable ?? 0) > 0 || sentToDivers != null) && (
+            <div className="session-triage-actions">
+              {session.clip_triage.pending > 0 && (
+                <Link to={`/triage?session=${session.session_id}`} className="session-triage-cta">
+                  {t('clipTriage.startTriage', { count: session.clip_triage.pending })}
+                </Link>
+              )}
+              {sentToDivers != null ? (
+                <span className="session-triage-sent" role="status">{t('clipTriage.sentToDivers', { count: sentToDivers })}</span>
+              ) : (session.clip_triage.shareable ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="session-triage-send"
+                  disabled={sendingToDivers}
+                  onClick={async () => {
+                    setSendingToDivers(true)
+                    try {
+                      const { shared } = await shareSessionWithDivers(session.session_id)
+                      // Keep the confirmation on screen: a reload would remount this card.
+                      setSentToDivers(shared)
+                    } catch {
+                      setError(t('clipTriage.sendError'))
+                    } finally {
+                      setSendingToDivers(false)
+                    }
+                  }}
+                >
+                  {t('clipTriage.sendToDivers', { count: session.clip_triage.shareable ?? 0 })}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
