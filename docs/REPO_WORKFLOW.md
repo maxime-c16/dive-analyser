@@ -295,6 +295,14 @@ calendar keeps working unchanged. No flag beyond `CALENDAR_ENABLED`, no
 worker, no nginx/proxy change, and no Mac service. Keep the additive table on
 app rollback.
 
+### Photos mirror (default off)
+
+Apply `backend/migrations/add_photos_mirror_imports.sql` **before**
+`ci/ship.sh server` (additive, idempotent; keep the table on rollback, because
+it is what stops sync from turning a Photos copy into a second dive). Then
+`ci/ship.sh mac`. The Mac feature stays `off` until `photos_mirror.mode` is
+set in its `config.yaml`; follow [the runbook](PHOTOS_MIRROR.md).
+
 ### Clip triage telemetry
 
 Apply `backend/migrations/add_clip_triage_events.sql` **before** deploying the

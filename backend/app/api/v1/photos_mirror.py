@@ -1,0 +1,76 @@
+"""Media-worker routes that copy app-only clips back into Apple Photos."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.v1.session_videos import require_enabled
+from app.database import get_db
+from app.security import verify_media_worker_key
+from app.services import photos_mirror
+from app.services.media_agents import authenticate_media_agent, require_leasing_agent
+
+router = APIRouter(prefix="/media/photos-mirror", dependencies=[Depends(require_enabled)])
+
+
+class AgentInput(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=100)
+
+
+class LeaseBound(AgentInput):
+    lease_token: str = Field(..., min_length=1, max_length=36)
+
+
+class CompleteInput(LeaseBound):
+    local_uuid: str = Field(..., min_length=36, max_length=36)
+    sha256: str = Field(..., min_length=64, max_length=64)
+    size_bytes: int = Field(..., gt=0)
+    caption_applied: Optional[bool] = None
+
+
+class FailInput(LeaseBound):
+    error: str = Field(..., min_length=1, max_length=240)
+    defer: bool = False
+
+
+def _agent(db: Session, agent_id: str, api_key: dict, *, leasing: bool):
+    try:
+        if leasing:
+            return require_leasing_agent(db, agent_id, api_key["key"])
+        return authenticate_media_agent(db, agent_id, api_key["key"])
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@router.post("/preview")
+def preview(payload: AgentInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
+    _agent(db, payload.agent_id, api_key, leasing=False)
+    return photos_mirror.preview(db)
+
+
+@router.post("/lease")
+def lease(payload: AgentInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
+    agent = _agent(db, payload.agent_id, api_key, leasing=True)
+    return {"job": photos_mirror.lease(db, agent_id=agent.id)}
+
+
+@router.post("/{job_id}/complete")
+def complete(job_id: int, payload: CompleteInput, api_key: dict = Depends(verify_media_worker_key),
+             db: Session = Depends(get_db)):
+    agent = _agent(db, payload.agent_id, api_key, leasing=False)
+    return photos_mirror.complete(
+        db, job_id=job_id, agent_id=agent.id, token=payload.lease_token, local_uuid=payload.local_uuid,
+        sha256=payload.sha256, size_bytes=payload.size_bytes, caption_applied=payload.caption_applied,
+    )
+
+
+@router.post("/{job_id}/fail")
+def fail(job_id: int, payload: FailInput, api_key: dict = Depends(verify_media_worker_key),
+         db: Session = Depends(get_db)):
+    agent = _agent(db, payload.agent_id, api_key, leasing=False)
+    return photos_mirror.fail(db, job_id=job_id, agent_id=agent.id, token=payload.lease_token,
+                              error=payload.error, defer=payload.defer)

@@ -166,3 +166,5 @@ from app.models.session_clip_triage import (
 )
 
 from app.models.technique_history import TechniqueTrack, Technique, TechniqueEpisode, TechniqueAssignment, TechniqueRevision, TechniqueSessionState
+
+from app.models.photos_mirror import PhotosMirrorImport

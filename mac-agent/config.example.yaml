@@ -196,3 +196,14 @@ logging:
 #   max_retries: 3
 # Credentials (NEVER in this file): B2_APPLICATION_KEY_ID / B2_APPLICATION_KEY
 # environment variables. Use a bucket-scoped application key, never the master key.
+
+# Copy the primary diver's app-only session clips back into Apple Photos
+# (docs/PHOTOS_MIRROR.md). off | dry_run | import. dry_run writes
+# ~/.diveanalyzer/photos-mirror/dry_run_report.json and imports nothing.
+# import stops after max_total clips in all; raise it deliberately.
+photos_mirror:
+  mode: off
+  max_total: 5
+  interval_seconds: 300
+  margin_seconds: 1.0
+  album: DiveAnalyser

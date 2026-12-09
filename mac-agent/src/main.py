@@ -191,6 +191,8 @@ async def run_sync_loop(config: Config) -> None:
     cleanup_task = asyncio.create_task(run_source_cleanup_loop(config, stop_event))
     from .photos_cleanup import run_photos_cleanup_loop
     photos_cleanup_task = asyncio.create_task(run_photos_cleanup_loop(config, stop_event))
+    from .photos_mirror import run_photos_mirror_loop
+    photos_mirror_task = asyncio.create_task(run_photos_mirror_loop(config, stop_event))
 
     try:
         if not config.sync.enabled:
@@ -285,6 +287,11 @@ async def run_sync_loop(config: Config) -> None:
         photos_cleanup_task.cancel()
         try:
             await photos_cleanup_task
+        except asyncio.CancelledError:
+            pass
+        photos_mirror_task.cancel()
+        try:
+            await photos_mirror_task
         except asyncio.CancelledError:
             pass
         heartbeat_task.cancel()
