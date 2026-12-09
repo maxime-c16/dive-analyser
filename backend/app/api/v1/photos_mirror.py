@@ -25,6 +25,10 @@ class LeaseBound(AgentInput):
     lease_token: str = Field(..., min_length=1, max_length=36)
 
 
+class PreviewInput(AgentInput):
+    offset: int = Field(0, ge=0)
+
+
 class LeaseInput(AgentInput):
     updates_only: bool = False
 
@@ -55,9 +59,9 @@ def _agent(db: Session, agent_id: str, api_key: dict, *, leasing: bool):
 
 
 @router.post("/preview")
-def preview(payload: AgentInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
+def preview(payload: PreviewInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     _agent(db, payload.agent_id, api_key, leasing=False)
-    return photos_mirror.preview(db)
+    return photos_mirror.preview(db, offset=payload.offset)
 
 
 @router.post("/lease")

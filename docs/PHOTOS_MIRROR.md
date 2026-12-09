@@ -99,7 +99,9 @@ photos_mirror:
 ```
 
 - `dry_run` writes `~/.diveanalyzer/photos-mirror/dry_run_report.json`
-  (dive ids, captions, durations). It leases and imports nothing.
+  (dive ids, captions, durations). It leases and imports nothing. `total`
+  counts every pending clip; the item list holds the first 500
+  (`POST /preview` takes an `offset` for the rest).
 - `import` handles one clip per pass and stops at `max_total`. Raise it
   deliberately after checking a lot on the iPhone.
 

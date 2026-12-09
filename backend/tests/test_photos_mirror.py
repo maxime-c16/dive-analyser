@@ -266,3 +266,38 @@ def test_text_not_applied_at_import_is_retried_as_an_update(mirror_env):
         "size_bytes": 1, "metadata_sha256": None})
     update = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
     assert update["kind"] == "update" and update["metadata"]["sha256"] == job["metadata"]["sha256"]
+
+
+def test_edit_during_update_is_not_hidden_by_the_acknowledgement(mirror_env):
+    db, client, ids, _video, _ = mirror_env
+    job = client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]
+    # The dive is corrected while the worker imports the older text.
+    db.query(Dive).filter_by(id=ids["solo"]).update({Dive.dive_code: "103C"})
+    db.commit()
+    client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete", json={
+        **AGENT, "lease_token": job["lease_token"], "local_uuid": LOCAL_UUID, "sha256": "b" * 64,
+        "size_bytes": 1, "metadata_sha256": job["metadata"]["sha256"]})
+    update = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
+    assert update["kind"] == "update" and update["metadata"]["title"].startswith("103C")
+
+    # Same race on a metadata update: a stale acknowledgement leaves the row pending.
+    db.query(Dive).filter_by(id=ids["solo"]).update({Dive.dive_code: "105B"})
+    db.commit()
+    ack = client.post(f"/api/v1/media/photos-mirror/{update['job_id']}/metadata", json={
+        **AGENT, "lease_token": update["lease_token"], "metadata_sha256": update["metadata"]["sha256"]})
+    assert ack.status_code == 200, ack.text
+    again = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
+    assert again["kind"] == "update" and again["metadata"]["title"].startswith("105B")
+    client.post(f"/api/v1/media/photos-mirror/{again['job_id']}/metadata", json={
+        **AGENT, "lease_token": again["lease_token"], "metadata_sha256": again["metadata"]["sha256"]})
+    assert client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"] is None
+
+
+def test_preview_pages_with_a_full_count(mirror_env, monkeypatch):
+    _db, client, ids, _video, _ = mirror_env
+    monkeypatch.setattr(photos_mirror, "PREVIEW_LIMIT", 1)
+    first = client.post("/api/v1/media/photos-mirror/preview", json=AGENT).json()
+    assert (first["total"], first["count"], first["truncated"], first["next_offset"]) == (2, 1, True, 1)
+    second = client.post("/api/v1/media/photos-mirror/preview", json={**AGENT, "offset": 1}).json()
+    assert [i["dive_id"] for i in first["items"] + second["items"]] == [ids["solo"], ids["partner"]]
+    assert (second["truncated"], second["next_offset"]) == (False, None)

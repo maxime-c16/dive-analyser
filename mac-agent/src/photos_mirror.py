@@ -339,7 +339,8 @@ class PhotosMirror:
             report = self.post("/preview", {})
             report["generated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_json(self.root / "dry_run_report.json", report)
-            logger.info("Photos mirror dry run: %s clips would be imported", report.get("count"))
+            logger.info("Photos mirror dry run: %s clips would be imported",
+                        report.get("total", report.get("count")))
             return "dry_run"
         ledger = Ledger(self.root)
         lot_complete = ledger.imported_count() >= self.options.max_total

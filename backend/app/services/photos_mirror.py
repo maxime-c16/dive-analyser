@@ -18,7 +18,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
@@ -81,11 +81,13 @@ def _metadata(db: Session, dive: Dive, cand: SessionClipCandidate, keeper: int) 
     return mirror_metadata.build(db, dive, keeper=keeper, sync_partner_id=cand.sync_partner_id)
 
 
-def preview(db: Session) -> dict[str, Any]:
+def preview(db: Session, *, offset: int = 0) -> dict[str, Any]:
     keeper = primary_diver_id(db)
     done = exists().where(PhotosMirrorImport.dive_id == Dive.id, PhotosMirrorImport.status == "imported")
+    pending = _eligible(db, keeper).where(~done)
+    total = db.execute(select(func.count()).select_from(pending.subquery())).scalar_one()
     rows = db.execute(
-        _eligible(db, keeper).where(~done).order_by(Dive.dive_datetime.asc(), Dive.id.asc()).limit(PREVIEW_LIMIT)
+        pending.order_by(Dive.dive_datetime.asc(), Dive.id.asc()).offset(offset).limit(PREVIEW_LIMIT)
     ).all()
     items = []
     for dive, cand, _video in rows:
@@ -99,7 +101,9 @@ def preview(db: Session) -> dict[str, Any]:
             "favorite": meta["favorite"],
             "duration_s": round(cand.effective_end_s - cand.effective_start_s, 2),
         })
-    return {"keeper_diver_id": keeper, "count": len(items), "truncated": len(items) == PREVIEW_LIMIT, "items": items}
+    next_offset = offset + len(items) if offset + len(items) < total else None
+    return {"keeper_diver_id": keeper, "total": total, "offset": offset, "count": len(items),
+            "truncated": next_offset is not None, "next_offset": next_offset, "items": items}
 
 
 def _materialize(db: Session, keeper: int) -> None:
@@ -250,6 +254,29 @@ def _release(db: Session, job_id: int, token: str, *, error: str, consume_attemp
     db.commit()
 
 
+def _checked_at(db: Session, row: PhotosMirrorImport, applied_sha256: Optional[str], now: datetime) -> Optional[datetime]:
+    """When the copy's text was last known current, or None to rescan it.
+
+    The dive may have been edited while the worker was applying an older
+    snapshot; acknowledging that snapshot as current would hide the edit.
+    """
+    if applied_sha256 is None:
+        return now
+    found = db.execute(
+        select(Dive, SessionClipCandidate)
+        .join(SessionClipCandidate, SessionClipCandidate.dive_id == Dive.id)
+        .where(Dive.id == row.dive_id)
+    ).first()
+    if found is None:
+        return now
+    try:
+        keeper = primary_diver_id(db)
+    except HTTPException:
+        return now
+    current = _metadata(db, found[0], found[1], keeper)["sha256"]
+    return now if current == applied_sha256 else None
+
+
 def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid: str,
              sha256: str, size_bytes: int, metadata_sha256: Optional[str]) -> dict[str, Any]:
     if (not UUID_RE.fullmatch(local_uuid) or not SHA256_RE.fullmatch(sha256) or size_bytes <= 0
@@ -270,7 +297,7 @@ def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid:
     row.size_bytes = size_bytes
     # Null when Photos did not take the text: an update job will retry it.
     row.metadata_sha256 = metadata_sha256
-    row.metadata_checked_at = now
+    row.metadata_checked_at = _checked_at(db, row, metadata_sha256, now)
     row.imported_at = now
     row.lease_token = None
     row.claimed_until = None
@@ -286,7 +313,7 @@ def metadata_applied(db: Session, *, job_id: int, agent_id: str, token: str, met
     if row.status != "imported":
         raise HTTPException(409, "not_imported")
     row.metadata_sha256 = metadata_sha256
-    row.metadata_checked_at = datetime.utcnow()
+    row.metadata_checked_at = _checked_at(db, row, metadata_sha256, datetime.utcnow())
     row.metadata_retry_at = None
     row.lease_token = None
     row.claimed_until = None
@@ -299,6 +326,21 @@ def fail(db: Session, *, job_id: int, agent_id: str, token: str, error: str, def
     _leased_row(db, job_id, agent_id, token)
     _release(db, job_id, token, error=error, consume_attempt=not defer)
     return {"status": "released"}
+
+
+def mirrored_uuids(db: Session, local_uuids) -> set[str]:
+    """The subset of these Photos UUIDs that are our own copies (one query)."""
+    wanted = {u for u in local_uuids if u}
+    if not wanted:
+        return set()
+    try:
+        with db.begin_nested():
+            return set(db.execute(
+                select(PhotosMirrorImport.local_uuid).where(PhotosMirrorImport.local_uuid.in_(wanted))
+            ).scalars())
+    except (OperationalError, ProgrammingError):
+        logger.warning("photos_mirror_imports table missing; apply add_photos_mirror_imports.sql")
+        return set()
 
 
 def mirrored_dive_id(db: Session, local_uuid: str) -> Optional[int]:

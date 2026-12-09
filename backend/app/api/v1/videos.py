@@ -638,6 +638,7 @@ def sync_batch_videos(
         depositor = deposit_batches.resolve_depositor(db)
         batch_id = deposit_batches.new_batch_id()
         pending_divers: set = set()
+        mirrored = photos_mirror.mirrored_uuids(db, (v.video_uuid for v in request.videos))
 
         # Process each video
         for video in request.videos:
@@ -646,7 +647,7 @@ def sync_batch_videos(
                 # payload wins, matching the single-video upsert endpoint.
                 seen_uuids.add(video.video_uuid)
 
-                if photos_mirror.mirrored_dive_id(db, video.video_uuid) is not None:
+                if video.video_uuid in mirrored:
                     # Our own copy of an app clip in Apple Photos: never a new dive.
                     succeeded += 1
                     continue
