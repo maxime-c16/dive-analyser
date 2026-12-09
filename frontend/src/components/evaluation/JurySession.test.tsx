@@ -262,7 +262,7 @@ it('reuses the SAME batch id when a load response is lost after allocation', asy
   render(<MemoryRouter><JurySession /></MemoryRouter>)
   await userEvent.click(screen.getByRole('button', { name: 'Start judging' }))
   // The first attempt fails (loading-error); RETRY must reuse the same id.
-  await screen.findByText('The evaluation queue is unavailable. Try again.')
+  await screen.findByText('Dives to judge could not load. Try again.')
   expect(getQueue).toHaveBeenCalledTimes(1)
   const lostId = vi.mocked(getQueue).mock.calls[0][1]
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -296,7 +296,7 @@ it('a keyed 409 RATING_ALREADY_SUBMITTED stays on the dive form with its vote hi
   await openFirstDive()
   await choose(11)
   await userEvent.click(screen.getByRole('button', { name: 'Confirm score' }))
-  await screen.findByText('Your judgement is already confirmed and immutable.')
+  await screen.findByText('You already scored this dive.')
   // Still the SAME dive with its dock available again.
   expect(screen.getByText('107B · 3m')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Confirm score' })).toBeInTheDocument()

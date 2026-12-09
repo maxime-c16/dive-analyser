@@ -75,7 +75,7 @@ describe('PushOptInSection', () => {
     stubBrowser()
     mockedApi.getPushConfig.mockResolvedValue({ publicKey: '' })
     render(<PushOptInSection />)
-    expect(await screen.findByText('Push is not set up on the server yet.')).toBeInTheDocument()
+    expect(await screen.findByText('Push notifications are not available yet.')).toBeInTheDocument()
   })
 
   it('opts in on explicit click only (permission requested once, endpoint stored)', async () => {

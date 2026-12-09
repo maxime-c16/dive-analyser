@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LogIn, ShieldCheck } from 'lucide-react'
+import { LogIn } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -66,11 +66,11 @@ export default function Login() {
         className="w-full max-w-sm border border-app bg-app-panel p-8"
       >
         <div className="mb-6 flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-app-accent" />
+          <img src="/icons/icon.svg" alt="" width={24} height={24} />
           <span className="text-lg font-semibold text-app-text">Dive Analyser</span>
         </div>
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('login.email')}
         </label>
         <input
@@ -83,7 +83,7 @@ export default function Login() {
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label className="mb-1 block text-sm font-medium text-app-text">
           {t('login.password')}
         </label>
         <input

@@ -7,7 +7,6 @@ import {
   TrendingUp,
   TrendingDown,
   Minus,
-  Waves,
   Users,
   UserRound,
 } from "lucide-react";
@@ -18,10 +17,7 @@ import { useTranslation } from "react-i18next";
 import PageLoading from "../components/PageLoading";
 import { appLocale } from "../utils/dateLocale";
 import { useAuth } from "../contexts/AuthContext";
-import {
-  performanceBorder,
-  performanceColor,
-} from "../utils/performanceScoring";
+import { performanceColor } from "../utils/performanceScoring";
 import { MobileShellActions } from "../navigation/mobileShellActions";
 
 interface Session {
@@ -106,11 +102,6 @@ function Sessions() {
     if (rate >= 80) return "bg-green-500/20 text-green-400";
     if (rate >= 60) return "bg-amber-500/20 text-amber-400";
     return "bg-red-500/20 text-red-400";
-  };
-
-  const getSessionBorderColor = (perf: number | undefined) => {
-    if (!perf) return "border-app";
-    return performanceBorder(perf);
   };
 
   const calculateTrend = (index: number) => {
@@ -238,7 +229,6 @@ function Sessions() {
           {Object.entries(groupedSessions).map(([month, monthSessions]) => (
             <div key={month}>
               <h2 className="text-lg font-semibold text-app-muted mb-4 flex items-center gap-2">
-                <span className="w-2 h-2 bg-app-accent rounded-full"></span>
                 {month}
                 <span className="text-sm font-normal text-app-muted">
                   {t("sessions.sessionCount", { count: monthSessions.length })}
@@ -254,18 +244,12 @@ function Sessions() {
                     <button
                       key={session.id}
                       onClick={() => setSelectedSession(session)}
-                      className={`touch-target app-panel w-full p-4 text-left transition-colors hover:border-app-accent sm:p-5 ${getSessionBorderColor(session.avg_performance)}`}
+                      className={`touch-target app-panel w-full p-4 text-left transition-colors hover:border-app-accent sm:p-5`}
                     >
                       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                         {/* Date and Location */}
                         <div className="flex-1">
                           <div className="flex items-center gap-3">
-                            <div className="flex h-12 w-12 items-center justify-center bg-app-accent-soft">
-                              <Waves
-                                className="h-6 w-6 text-app-accent"
-                                aria-hidden="true"
-                              />
-                            </div>
                             <div>
                               <h3 className="text-lg font-semibold text-app-text">
                                 {getDateLabel(session.date)}

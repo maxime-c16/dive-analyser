@@ -23,8 +23,8 @@ it('shows a queued scan as waiting even if an older server returns a scan estima
       <SessionDetectionControl videoId={4} sessionId={2} initial={{ status: 'queued', count: null, eta_seconds: 30 }} />
     </MemoryRouter>,
   )
-  expect(screen.getByRole('progressbar', { name: 'Detection queued' })).toHaveAttribute('aria-valuenow', '0')
-  expect(screen.getByText(/Waiting for the scanner/)).toBeInTheDocument()
+  expect(screen.getByRole('progressbar', { name: 'Detecting dives' })).toHaveAttribute('aria-valuenow', '0')
+  expect(screen.getByText(/Starts soon/)).toBeInTheDocument()
   expect(screen.queryByText(/30 sec left/)).not.toBeInTheDocument()
 })
 

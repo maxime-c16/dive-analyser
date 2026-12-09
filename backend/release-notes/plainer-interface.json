@@ -1,0 +1,8 @@
+{
+  "id": "plainer-interface",
+  "date": "2026-12-08",
+  "title": "A plainer interface",
+  "body": "Fewer decorative labels and badges, and messages that describe your dives instead of how the app processes them. Notifications, Messages, Sessions and Profile also fit better on a phone.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

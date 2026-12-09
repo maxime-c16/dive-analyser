@@ -192,11 +192,11 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
               {/* Session Stats Overview */}
               <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                 <div className="bg-app-panel-elevated rounded-lg p-4">
-                  <p className="text-app-muted text-xs uppercase">{i18n.t('dashboard.totalDives')}</p>
+                  <p className="text-app-muted text-xs">{i18n.t('dashboard.totalDives')}</p>
                   <p className="text-2xl font-bold text-app-text mt-2">{session.total_dives}</p>
                 </div>
                 <div className="bg-app-panel-elevated rounded-lg p-4">
-                  <p className="text-app-muted text-xs uppercase">{i18n.t('dashboard.avgPerformance')} /10</p>
+                  <p className="text-app-muted text-xs">{i18n.t('dashboard.avgPerformance')} /10</p>
                   <div className="flex items-center gap-2 mt-2">
                     <p className="text-2xl font-bold text-app-accent">
                       {fmtNum(session.avg_performance, 1) || '-'}
@@ -206,18 +206,18 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                   </div>
                 </div>
                 <div className="bg-app-panel-elevated rounded-lg p-4">
-                  <p className="text-app-muted text-xs uppercase">{i18n.t('dashboard.successRate')}</p>
+                  <p className="text-app-muted text-xs">{i18n.t('dashboard.successRate')}</p>
                   <div className="flex items-center gap-2 mt-2">
                     <p className="text-2xl font-bold text-green-400">{fmtNum(session.success_rate, 0)}%</p>
                     <TrendIndicator trend={successTrend} />
                   </div>
                 </div>
                 <div className="bg-app-panel-elevated rounded-lg p-4">
-                  <p className="text-app-muted text-xs uppercase">{i18n.t('dashboard.personal')}</p>
+                  <p className="text-app-muted text-xs">{i18n.t('dashboard.personal')}</p>
                   <p className="text-2xl font-bold text-app-accent mt-2">{session.total_personal_dives}</p>
                 </div>
                 <div className="bg-app-panel-elevated rounded-lg p-4">
-                  <p className="text-app-muted text-xs uppercase">{i18n.t('sessionDetail.bestDive')}</p>
+                  <p className="text-app-muted text-xs">{i18n.t('sessionDetail.bestDive')}</p>
                   <p className="text-xl font-bold text-app-accent mt-2">
                     {dives.length > 0
                       ? `${fmtNum(Math.max(...dives.map(d => performanceScore10(d.performance, d.phase1_performance, d.phase2_performance))), 1)} / 10`
@@ -342,7 +342,7 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                   <h4 className="text-lg font-semibold text-app-text mb-4">{i18n.t('sessionDetail.comparison')}</h4>
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                     <div>
-                      <p className="text-app-muted text-xs uppercase mb-2">{i18n.t('dashboard.totalDives')}</p>
+                      <p className="text-app-muted text-xs mb-2">{i18n.t('dashboard.totalDives')}</p>
                       <div className="flex items-center gap-2">
                         <span className="text-app-text font-bold">{session.total_dives}</span>
                         <span className="text-app-muted text-sm">vs {previousSession.total_dives}</span>
@@ -351,7 +351,7 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                       </div>
                     </div>
                     <div>
-                      <p className="text-app-muted text-xs uppercase mb-2">{i18n.t('dashboard.avgPerformance')}</p>
+                      <p className="text-app-muted text-xs mb-2">{i18n.t('dashboard.avgPerformance')}</p>
                       <div className="flex items-center gap-2">
                         <span className="text-app-accent font-bold">{fmtNum(session.avg_performance, 1)}</span>
                         <span className="text-app-muted text-sm">vs {fmtNum(previousSession.avg_performance, 1)}</span>
@@ -359,7 +359,7 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
                       </div>
                     </div>
                     <div>
-                      <p className="text-app-muted text-xs uppercase mb-2">{i18n.t('dashboard.successRate')}</p>
+                      <p className="text-app-muted text-xs mb-2">{i18n.t('dashboard.successRate')}</p>
                       <div className="flex items-center gap-2">
                         <span className="text-green-400 font-bold">{fmtNum(session.success_rate, 0)}%</span>
                         <span className="text-app-muted text-sm">vs {fmtNum(previousSession.success_rate, 0)}%</span>

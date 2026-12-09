@@ -13,6 +13,14 @@ import { notificationText } from '../utils/notificationText'
 import PageLoading from '../components/PageLoading'
 import { MobileShellActions } from '../navigation/mobileShellActions'
 
+// "Nouvelles vidéos" already says "Nouvelle vidéo": compare words without plural endings.
+function repeatsKind(title: string, kind: string): boolean {
+  const words = (text: string) => text.toLocaleLowerCase().split(/\s+/).filter(Boolean).map((word) => word.replace(/[sx]$/, ''))
+  const titleWords = new Set(words(title))
+  const kindWords = words(kind)
+  return kindWords.length > 0 && kindWords.every((word) => titleWords.has(word))
+}
+
 function typeLabel(t: (key: string, options?: Record<string, unknown>) => string, type: string): string {
   return t(`notifications.types.${type}`, { defaultValue: type })
 }
@@ -141,15 +149,18 @@ function NotificationRow({
   // "Open dive" action points at that session, not the arrival day.
   const diveDate = sessionDateLabel(item, lang)
   const detectionOpensSession = item.session_id && item.detection && item.detection.outcome !== 'ready'
+  // The type label only earns its line when the title does not already say it.
+  const kind = typeLabel(t, item.type)
+  const showKind = !repeatsKind(title, kind)
   return (
     <article
       aria-label={title}
       className={`rounded-xl border border-app bg-app-panel p-4 ${unread ? 'border-l-2 border-l-[var(--app-accent)]' : ''}`}
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-accent">
-          {typeLabel(t, item.type)}
-          {unread ? <span className="sr-only"> · {t('notifications.unreadBadge')}</span> : null}
+        <p className="text-xs font-medium text-app-accent">
+          {showKind ? kind : null}
+          {unread ? <span className="sr-only">{showKind ? ' · ' : ''}{t('notifications.unreadBadge')}</span> : null}
         </p>
         {item.created_at && (
           <time dateTime={item.created_at} className="shrink-0 text-xs text-app-muted">
@@ -206,7 +217,7 @@ function NotificationRow({
             className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-transparent px-3 py-2 text-sm text-app-muted hover:text-app-text disabled:opacity-60"
           >
             <Check className="h-4 w-4" aria-hidden />
-            {t('notifications.markRead')}
+            <span className="sr-only sm:not-sr-only">{t('notifications.markRead')}</span>
           </button>
         )}
       </div>

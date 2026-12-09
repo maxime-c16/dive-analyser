@@ -123,9 +123,7 @@ export function OwnedRequests() {
                 <strong tabIndex={-1}>{row.dive.dive_code}</strong>
               </Link> : <strong tabIndex={-1}>{row.dive.dive_code}</strong>}
               <span>{row.dive.height} · {platformTypeName(row.dive.platform_type)}</span>
-              <span className={`eval-badge ${row.active ? 'is-active' : 'is-closed'}`}>
-                {row.active ? t('evaluations.ownedActive') : t('evaluations.ownedClosed')}
-              </span>
+              {!row.active && <span className="eval-badge is-closed">{t('evaluations.ownedClosed')}</span>}
             </header>
             {row.dive.dive_datetime && <time className="eval-request-date" dateTime={row.dive.dive_datetime}>{new Date(row.dive.dive_datetime).toLocaleString(i18n.language, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</time>}
             {row.prompt && <p className="eval-owned-prompt">{row.prompt}</p>}

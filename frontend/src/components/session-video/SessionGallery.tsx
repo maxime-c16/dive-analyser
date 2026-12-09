@@ -11,6 +11,7 @@ import { api } from '../../services/api'
 import { aggregateDetection, formatBytes, formatDuration, formatRecordingDuration, getTrainingDetectionProgress, type SessionDetectionStatus, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
 import ProgressMeter from '../ProgressMeter'
 import { downloadVideoGroundTruth } from '../../services/clipTriageApi'
+import { useAuth } from '../../contexts/AuthContext'
 import SessionDetectionControl from './SessionDetectionControl'
 import { useSessionDownloads } from './useSessionDownloads'
 import { useSessionHistory } from './useSessionHistory'
@@ -85,6 +86,8 @@ function GalleryWorkspace({
   const index = videos.findIndex(v => v.id === selectedId)
   const video = videos[index]
   const canManage = !guest && (session.can_manage || videos.some(v => v.can_share))
+  // Detector ground-truth export is an admin training tool, not a coach action.
+  const canExportGt = Boolean(useAuth().user?.is_admin)
   const date = new Intl.DateTimeFormat(i18n.language, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${session.date}T12:00:00`))
   const singleVideo = videoCount === 1 && next == null
   const multipleVideos = videoCount > 0 && !singleVideo
@@ -302,16 +305,10 @@ function GalleryWorkspace({
       {canManage && session.clip_triage && session.clip_triage.total > 0 && (
         <div className="session-triage-card">
           <div className="session-triage-head">
-            <div>
-              <div className="triage-eyebrow">
-                {t('clipTriage.sessionCardEyebrow')}
-                {session.clip_triage.latest_version ? ` · ${session.clip_triage.latest_version}` : ''}
-              </div>
-              <div className="mt-0.5 text-sm font-semibold text-app-text">
-                {t('clipTriage.sessionCardTotal', { count: session.clip_triage.total })}
-              </div>
+            <div className="text-sm font-semibold text-app-text">
+              {t('clipTriage.sessionCardTotal', { count: session.clip_triage.total })}
             </div>
-            {singleVideo && videos[0] && (
+            {canExportGt && singleVideo && videos[0] && (
               <button
                 type="button"
                 className="touch-target border border-app bg-app-panel-elevated px-3 text-xs font-semibold text-app-muted hover:text-app-text"
@@ -399,7 +396,7 @@ function GalleryWorkspace({
                 </div> : <button type="button" disabled={busy || !!download} onClick={() => setDeleteCandidate(item.id)}>{t('sessionVideo.delete')}</button>}
                 <input aria-label={t('sessionVideo.destinationDate')} type="date" value={moveDate} onChange={event => setMoveDate(event.target.value)} />
                 <button type="button" disabled={busy || !!download || !moveDate} onClick={() => edit(item.id, { date: moveDate })}>{t('sessionVideo.move')}</button>
-                {session.clip_triage && session.clip_triage.total > 0 && (
+                {canExportGt && session.clip_triage && session.clip_triage.total > 0 && (
                   <button
                     type="button"
                     disabled={busy}

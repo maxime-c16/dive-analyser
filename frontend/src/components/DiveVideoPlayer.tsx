@@ -122,10 +122,6 @@ function safePlay(video: HTMLVideoElement) {
   }
 }
 
-function preparationLabel(state: string) {
-  return state.replace(/_/g, ' ')
-}
-
 function playbackSeed(videoUuid: string) {
   const seed = videoUuid ? cachedPreview(videoUuid) : undefined
   // A tile's cheap batch does not identify its rendition: either a local
@@ -134,8 +130,8 @@ function playbackSeed(videoUuid: string) {
     ? { ...seed, playbackUrl: null } : seed
 }
 
-const PREPARATION_STATE_KEYS = ACTIVE_PREPARATION_STATES
 // Backend preparation states grouped into the three steps the viewer names.
+const PREPARATION_STEP_KEYS = ['retrieve', 'convert', 'send'] as const
 const PREPARATION_STEPS = [
   ['queued', 'waiting_for_mac', 'claimed', 'materializing'],
   ['exporting', 'transcoding'],
@@ -307,7 +303,6 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   useEffect(() => cancelBackground, [cancelBackground])
   const failuresRef = useRef(0)
   const preparingSinceRef = useRef<number | null>(null)
-  const lastPreparingStateRef = useRef<string | null>(null)
   const requestingRef = useRef(false)
   // Startup-only autoplay guards: the canplay retry must never override an
   // intentional pause (e.g. a later canplay after seeking).
@@ -379,7 +374,6 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const playbackUrl = forPlayer(getPlaybackUrlFromStatus(data, immersive))
     if (data.status === 'ready' && playbackUrl) {
       preparingSinceRef.current = null
-      lastPreparingStateRef.current = null
       const choiceUrls: Record<QualityKey, string | null> = { preview: previewUrl, light: lightUrl, hq: hqUrl, original: originalUrl }
       lightMbpsRef.current = lightMbpsForVersion(data.derivatives?.transform_version ?? 'ffmpeg-h264-web-v2')
       previewMbpsRef.current = data.cache_entries?.some(entry => entry.rendition === 'proxy_720p' && entry.playback_url === previewUrl)
@@ -418,14 +412,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       const longRunning =
         preparingSinceRef.current !== null &&
         Date.now() - preparingSinceRef.current > LONG_PREPARATION_MS
-      lastPreparingStateRef.current = data.status
       setPhase({ kind: 'preparing', state: data.status, longRunning, stopped: false })
       return
     }
 
     if (data.status === 'failed' || data.status === 'unavailable') {
       preparingSinceRef.current = null
-      lastPreparingStateRef.current = null
       setPhase({
         kind: 'prepare-failed',
         message: data.job?.last_error || null,
@@ -435,7 +427,6 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     }
 
     preparingSinceRef.current = null
-    lastPreparingStateRef.current = null
     setPhase({ kind: 'not-cached' })
   }, [immersive, videoUuid])
 
@@ -479,7 +470,6 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     autoStartRef.current = autoStart
     if (autoStart) {
       preparingSinceRef.current = null
-      lastPreparingStateRef.current = null
       setPhase({ kind: 'ready', src: autoStart, originalSrc: seed?.originalPlaybackUrl })
       let release!: () => void
       const promise = new Promise<void>(done => { release = done })
@@ -490,7 +480,6 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       // never creates preparation work and never overrides backend state:
       // the authoritative status lookup below still runs and applies.
       preparingSinceRef.current = null
-      lastPreparingStateRef.current = null
       setPhase({ kind: 'ready', src: seed.playbackUrl, originalSrc: seed.originalPlaybackUrl })
     } else {
       setPhase({ kind: 'checking' })
@@ -1301,20 +1290,20 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       </div>
     : null
 
-  const stateLabel = (state: string) =>
-    PREPARATION_STATE_KEYS.includes(state)
-      ? t(`videoPlayer.states.${state}`)
-      : preparationLabel(state)
-
   const preparing = phase.kind === 'preparing' ? phase : null
+  // Preparation is described in the viewer's terms (three steps), never with
+  // the media pipeline's internal state names.
+  const preparingStep = preparing ? PREPARATION_STEPS.findIndex(states => states.includes(preparing.state)) : -1
   const preparingText = preparing
     ? preparing.stopped
-      ? t('videoPlayer.statusChecksStopped', { state: stateLabel(preparing.state) })
+      ? t('videoPlayer.preparingPaused')
       : stale
-        ? t('videoPlayer.connectionInterrupted', { state: stateLabel(preparing.state) })
+        ? t('videoPlayer.connectionLost')
         : preparing.longRunning
-          ? t('videoPlayer.stillPreparing')
-          : t('videoPlayer.preparingMedia', { state: stateLabel(preparing.state) })
+          ? t('videoPlayer.preparingSlow')
+          : preparingStep >= 0
+            ? `${t('videoPlayer.preparingTitle')} · ${t(`videoPlayer.steps.${PREPARATION_STEP_KEYS[preparingStep]}`)}`
+            : t('videoPlayer.preparingTitle')
     : null
 
   // The incoming-clip cover holds from the first paint — including a poster-
@@ -1451,17 +1440,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         >
           <div className="ops-running-icon h-10 w-10 rounded-full border-4 border-app-accent border-t-transparent"></div>
           <p className="mt-3 text-sm text-app-text">{t('videoPlayer.checking')}</p>
-          {lastPreparingStateRef.current && (
-            <p className="mt-1 text-xs text-app-muted">
-              {t('videoPlayer.lastKnownState', { state: stateLabel(lastPreparingStateRef.current) })}
-            </p>
-          )}
         </div>
       )}
 
       {/* Active preparation, in user terms: three steps and one action. */}
       {immersive && preparing && (() => {
-        const step = PREPARATION_STEPS.findIndex(states => states.includes(preparing.state))
+        const step = preparingStep
         const title = preparing.stopped ? t('videoPlayer.preparingPaused') : stale ? t('videoPlayer.connectionLost') : t('videoPlayer.preparingTitle')
         const hint = preparing.stopped || stale ? t('videoPlayer.tryAgainHint') : preparing.longRunning ? t('videoPlayer.preparingSlow') : t('videoPlayer.preparingHint')
         return <div className="clip-state" role={preparing.stopped ? 'alert' : 'status'}>
@@ -1470,14 +1454,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
             <p className="clip-state-title">{title}</p>
             <p className="clip-state-hint">{hint}</p>
             {!preparing.stopped && !stale && <ol className="clip-state-steps">
-              {(['retrieve', 'convert', 'send'] as const).map((key, index) => <li key={key} className={index < step ? 'is-done' : index === step ? 'is-now' : undefined}>{t(`videoPlayer.steps.${key}`)}</li>)}
+              {PREPARATION_STEP_KEYS.map((key, index) => <li key={key} className={index < step ? 'is-done' : index === step ? 'is-now' : undefined}>{t(`videoPlayer.steps.${key}`)}</li>)}
             </ol>}
             {(preparing.stopped || stale || preparing.longRunning) && <button type="button" className="clip-state-action" onClick={retryStatusCheck}><RefreshCw size={16} aria-hidden="true" />{t('videoPlayer.retry')}</button>}
           </div>
         </div>
       })()}
 
-      {/* Active preparation: named backend states, honest connectivity. */}
+      {/* Active preparation, in user terms, with honest connectivity. */}
       {!immersive && preparing && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/60">
           {!preparing.stopped && (

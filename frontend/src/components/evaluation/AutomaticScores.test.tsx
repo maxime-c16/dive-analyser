@@ -89,7 +89,7 @@ it('keeps the rules accessible without a permanent explanatory row', async () =>
   const info = screen.getByLabelText('How do community scores work?')
   await userEvent.click(info)
   expect(info.closest('details')).toHaveAttribute('open')
-  expect(screen.getByText(/Public dives can be selected automatically/)).toBeVisible()
+  expect(screen.getByText(/Public dives can be picked for daily selections/)).toBeVisible()
 })
 
 it('clears stale counts and paging after unsupported search and offers a working reset', async () => {

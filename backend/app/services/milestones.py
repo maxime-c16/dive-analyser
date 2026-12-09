@@ -233,47 +233,47 @@ class MilestoneDetector:
 
         # P/P: Perfect execution
         if phase1 == "P" and phase2 == "P":
-            return "💎 Perfect execution: Both phases flawless. This is competition-ready."
+            return "Both phases perfect."
 
         # P/G: Strong flight, good entry
         elif phase1 == "P" and phase2 == "G":
-            return "✈️ Excellent flight, solid entry. Minor adjustments to entry could achieve perfect."
+            return "Excellent flight, solid entry. Minor adjustments to entry could achieve perfect."
 
         # P/M: Strong flight, medium entry
         elif phase1 == "P" and phase2 == "M":
-            return "🎯 Flight is perfect; focus on entry control and body awareness on entry."
+            return "Flight is perfect; focus on entry control and body awareness on entry."
 
         # P/B or P/F: Good flight but entry needs work
         elif phase1 == "P" and phase2 in {"B", "F"}:
-            return "🎯 Your takeoff is excellent, but entry control needs development. Practice water entry positioning."
+            return "Your takeoff is excellent, but entry control needs development. Practice water entry positioning."
 
         # G/P: Solid flight, great recovery
         elif phase1 == "G" and phase2 == "P":
-            return "🦾 Resilient execution: Good flight but excellent recovery shows great adaptability."
+            return "Resilient execution: Good flight but excellent recovery shows great adaptability."
 
         # G/G: Consistent, reliable
         elif phase1 == "G" and phase2 == "G":
-            return "📊 Consistent execution: Both phases solid. Continue building refinement."
+            return "Consistent execution: Both phases solid. Continue building refinement."
 
         # G/M or G/B: Good flight, inconsistent entry
         elif phase1 == "G" and phase2 in {"M", "B", "F"}:
-            return "📊 Flight is solid. Entry consistency needs work—focus on timing and body position."
+            return "Flight is solid. Entry consistency needs work—focus on timing and body position."
 
         # M/P: Weak flight, great recovery
         elif phase1 == "M" and phase2 == "P":
-            return "🦾 Remarkable recovery: Despite weak flight, excellent entry shows advanced adaptability."
+            return "Remarkable recovery: Despite weak flight, excellent entry shows advanced adaptability."
 
         # M/M: Both need work
         elif phase1 == "M" and phase2 == "M":
-            return "🔧 Both phases show room for improvement. Target flight mechanics and entry control."
+            return "Both phases show room for improvement. Target flight mechanics and entry control."
 
         # M/G or M/F: Weak flight, decent entry
         elif phase1 == "M" and phase2 in {"B", "G"}:
-            return "🔧 Flight needs development. Your entry timing is good—strengthen the takeoff."
+            return "Flight needs development. Your entry timing is good—strengthen the takeoff."
 
         # F: Failed phase
         elif phase1 == "F" or phase2 == "F":
-            return "💪 One phase challenging. Identify which phase and focus training there."
+            return "One phase challenging. Identify which phase and focus training there."
 
         return None
 
@@ -325,8 +325,7 @@ class MilestoneDetector:
                 date=attempt.date,
                 title=f"First {attempt.dive_code} from {attempt.height}",
                 narrative=f"You attempted {attempt.dive_code} from {attempt.height} for the first time. "
-                         f"Result: {self._performance_name(attempt.performance)}. "
-                         f"Every master was once a beginner.",
+                         f"Result: {self._performance_name(attempt.performance)}.",
                 emoji="🌟",
                 significance=2,
                 dive_uuid=attempt.uuid,
@@ -339,8 +338,7 @@ class MilestoneDetector:
 
             narrative = f"Your first successful {attempt.dive_code} from {attempt.height}!"
             if failures_before > 0:
-                narrative += f" This came after {failures_before} previous attempt{'s' if failures_before > 1 else ''}. "
-                narrative += "Persistence paid off."
+                narrative += f" This came after {failures_before} previous attempt{'s' if failures_before > 1 else ''}."
 
             milestones.append(Milestone(
                 type=MilestoneType.FIRST_SUCCESS,
@@ -371,8 +369,7 @@ class MilestoneDetector:
                 date=attempt.date,
                 title=f"First Perfect {attempt.dive_code}",
                 narrative=f"Perfect execution of {attempt.dive_code} from {attempt.height}. "
-                         f"{'First try perfection!' if attempts_before == 0 else f'After {attempts_before} attempts, mastery.'} "
-                         f"This is what the work was for.",
+                         f"{'Perfect on the first try.' if attempts_before == 0 else f'Perfect after {attempts_before} attempts.'}",
                 # Phase information
                 phase1_performance=attempt.phase1_performance,
                 phase2_performance=attempt.phase2_performance,
@@ -437,8 +434,7 @@ class MilestoneDetector:
                 height=attempt.height,
                 date=attempt.date,
                 title=f"Breakthrough on {attempt.dive_code}",
-                narrative=f"You landed {attempt.dive_code} after {consecutive_failures} consecutive failed attempts. "
-                         f"This is what growth looks like. Not the success — the refusal to stop trying.",
+                narrative=f"You landed {attempt.dive_code} after {consecutive_failures} consecutive failed attempts.",
                 failures_before=consecutive_failures,
                 emoji="🔥",
                 significance=5,  # Maximum significance
@@ -460,8 +456,7 @@ class MilestoneDetector:
                 date=attempt.date,
                 title=f"Redemption: Perfect {attempt.dive_code}",
                 narrative=f"From belly flop to perfection. "
-                         f"{'Same day.' if days_since_smack == 0 else f'{days_since_smack} days later.'} "
-                         f"The water remembers nothing. Neither should you.",
+                         f"{'Same day.' if days_since_smack == 0 else f'{days_since_smack} days later.'}",
                 days_since_last=days_since_smack,
                 emoji="🦅",
                 significance=5,
@@ -624,9 +619,8 @@ class MilestoneDetector:
                     height=height,
                     date=recent[-1].date,
                     title=f"Consistency achieved: {code}",
-                    narrative=f"Your last 10 {code}s from {height} show remarkable consistency. "
-                             f"Average: {self._performance_name_from_value(avg)}. "
-                             f"This dive is competition-ready.",
+                    narrative=f"Your last 10 {code}s from {height} scored consistently. "
+                             f"Average: {self._performance_name_from_value(avg)}.",
                     emoji="🎯",
                     significance=4,
                 ))
@@ -673,8 +667,7 @@ class MilestoneDetector:
                         title="Plateau broken",
                         narrative=f"After 3 months of steady performance around "
                                  f"{self._performance_name_from_value(prev_avg)}, "
-                                 f"you broke through to {self._performance_name_from_value(current)} average. "
-                                 f"Growth isn't linear. Keep going.",
+                                 f"you moved up to a {self._performance_name_from_value(current)} average.",
                         emoji="📈",
                         significance=5,
                     ))
@@ -716,7 +709,7 @@ class JourneyNarrator:
     def generate_journey_summary(self) -> Dict[str, Any]:
         """Generate a narrative summary of the diver's journey."""
         if not self.milestones:
-            return {"narrative": "Your journey is just beginning. Every expert was once a beginner."}
+            return {"narrative": "No milestones yet."}
 
         # Group milestones by significance
         breakthroughs = [m for m in self.milestones if m.significance >= 4]
@@ -791,7 +784,7 @@ class JourneyNarrator:
             return {
                 "dive_code": dive_code,
                 "height": height,
-                "narrative": "No story yet. The first chapter awaits.",
+                "narrative": "No milestones yet.",
                 "milestones": [],
             }
 

@@ -19,6 +19,8 @@
 .msg-alert button { margin-left: 6px; color: var(--app-accent); font-weight: 600; background: none; border: 0; }
 .msg-older { display: block; margin: 4px auto 10px; min-height: 34px; padding: 0 14px; border: 1px solid var(--app-border); border-radius: 999px; background: transparent; color: var(--app-muted); font-size: 13px; }
 .msg-mailbox { display: inline-flex; align-items: center; margin: 0; text-align: center; }
+/* Phones: the title keeps its width; the mailbox switch drops to its own row. */
+@media (max-width: 639px) { .msg-head { flex-wrap: wrap; } .msg-head h1 { flex: 1 0 auto; } .msg-head > .msg-mailbox { order: 10; } }
 .msg-official { display: inline; vertical-align: text-bottom; color: var(--app-accent); }
 
 /* ---- Inbox ---- */

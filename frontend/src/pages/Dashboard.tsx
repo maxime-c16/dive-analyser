@@ -27,16 +27,6 @@ import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
 import { signalLabel } from "../utils/personalValue";
 import {
-  BarChart3,
-  CalendarDays,
-  Flame,
-  Scale,
-  Target,
-  Waves,
-  Zap,
-  type LucideIcon,
-} from "lucide-react";
-import {
   getRecentPersonalDiveValues,
   type PersonalDiveValue,
 } from "../services/personalDiveValueApi";
@@ -217,7 +207,6 @@ function Dashboard() {
           <MobileShellActions />
         </div>
         <div className="flex flex-col items-start md:items-end gap-2 text-xs md:text-sm text-app-muted">
-          <div>{t("dashboard.lastUpdated")} : {format(new Date(), "PPp", { locale: appLocale() })}</div>
           {currentSync && (
             <div className="text-app-accent">
               {t("dashboard.syncProgress")} : {currentSync.progress_percent}%
@@ -239,7 +228,6 @@ function Dashboard() {
           title={t("dashboard.totalDives")}
           value={stats?.total_dives || 0}
           color="accent"
-          icon={Waves}
         />
         <MetricCard
           title={t("dashboard.successRate")}
@@ -249,21 +237,18 @@ function Dashboard() {
           trend={
             stats?.success_rate && stats.success_rate > 75 ? "up" : "neutral"
           }
-          icon={Target}
         />
         <MetricCard
           title={t("dashboard.avgPerformance")}
           value={fmtNum(stats?.avg_performance, 1) || "—"}
           subtitle={t("dashboard.avgPerformanceSubtitle")}
           color="accent"
-          icon={BarChart3}
         />
         {stats?.avg_dd !== undefined && stats.avg_dd > 0 && (
           <MetricCard
             title={t("dashboard.avgDD")}
             value={fmtNum(stats.avg_dd, 1)}
             color="accent"
-            icon={Zap}
           />
         )}
         {stats?.max_dd !== undefined && stats.max_dd > 0 && (
@@ -271,14 +256,12 @@ function Dashboard() {
             title={t("dashboard.maxDD")}
             value={fmtNum(stats.max_dd, 1)}
             color="accent"
-            icon={Flame}
           />
         )}
         <MetricCard
           title={t("dashboard.trainingSessions")}
           value={stats?.total_sessions || 0}
           color="accent"
-          icon={CalendarDays}
         />
       </div>
 
@@ -669,14 +652,12 @@ function MetricCard({
   subtitle,
   color,
   trend,
-  icon,
 }: {
   title: string;
   value: string | number;
   subtitle?: string;
   color: "accent" | "success";
   trend?: "up" | "down" | "neutral";
-  icon: LucideIcon;
 }) {
   const colorClasses = {
     accent: "border-app bg-app-panel",
@@ -689,7 +670,7 @@ function MetricCard({
 
   return (
     <div
-      className={`min-w-0 h-full min-h-[7.75rem] border p-3 transition-colors sm:p-5 ${colorClasses[color]} hover:bg-app-panel-elevated`}
+      className={`min-w-0 h-full min-h-[7.75rem] border p-3 sm:p-5 ${colorClasses[color]}`}
     >
       <div className="flex items-start justify-between">
         <div className="min-w-0">
@@ -707,10 +688,6 @@ function MetricCard({
             </p>
           )}
         </div>
-        {React.createElement(icon, {
-          className: `h-5 w-5 shrink-0 ${valueColors[color]}`,
-          "aria-hidden": true,
-        })}
       </div>
     </div>
   );

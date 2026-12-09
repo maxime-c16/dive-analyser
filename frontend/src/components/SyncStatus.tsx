@@ -7,7 +7,6 @@ import {
   AlertCircle,
   CheckCircle,
   Clock,
-  Wifi,
   WifiOff,
   X,
   Download,
@@ -30,54 +29,31 @@ export const SyncStatus: React.FC<{ compact?: boolean }> = ({ compact = false })
 
   if (compact) {
     // Compact connection indicator
+    if (isConnected) return null
     return (
       <div className="flex items-center gap-2">
-        {isConnected ? (
-          <>
-            <Wifi className="w-4 h-4 text-green-400 animate-pulse" />
-            <span className="text-xs text-app-muted">{t('sync.connected')}</span>
-          </>
-        ) : (
-          <>
-            <WifiOff className="w-4 h-4 text-red-400" />
-            <span className="text-xs text-app-muted">{t('sync.offline')}</span>
-          </>
-        )}
+        <WifiOff className="w-4 h-4 text-red-400" />
+        <span className="text-xs text-app-muted">{t('sync.offline')}</span>
       </div>
     )
   }
 
   return (
     <div className="space-y-4">
-      {/* Connection Status */}
-      <div
-        className={`rounded-lg p-4 border ${
-          isConnected
-            ? 'bg-green-500/5 border-green-500/20'
-            : 'bg-red-500/5 border-red-500/20'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          {isConnected ? (
-            <>
-              <Wifi className="w-5 h-5 text-green-400 animate-pulse" />
-              <div>
-                <div className="font-semibold text-green-400">{t('sync.connected')}</div>
+      {/* Connection state: only worth a line when it is broken. */}
+      {!isConnected && (
+        <div className="rounded-lg p-4 border bg-red-500/5 border-red-500/20">
+          <div className="flex items-center gap-3">
+            <WifiOff className="w-5 h-5 text-red-400" />
+            <div>
+              <div className="font-semibold text-red-400">{t('sync.disconnected')}</div>
+              <div className="text-sm text-app-muted">
+                {connectionError || t('sync.reconnecting')}
               </div>
-            </>
-          ) : (
-            <>
-              <WifiOff className="w-5 h-5 text-red-400" />
-              <div>
-                <div className="font-semibold text-red-400">{t('sync.disconnected')}</div>
-                <div className="text-sm text-app-muted">
-                  {connectionError || t('sync.reconnecting')}
-                </div>
-              </div>
-            </>
-          )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Current Sync Operation */}
       {currentSync && (

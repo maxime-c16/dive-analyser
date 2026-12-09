@@ -204,7 +204,7 @@ function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; comp
     <section ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="updates-title" className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-app-strong bg-app-panel shadow-2xl sm:w-[450px]">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-app px-5 py-3 sm:px-8 sm:py-4">
         <div className="min-w-0">
-          <h2 id="updates-title" className="text-xs font-semibold uppercase tracking-[0.16em] text-app-muted">{t('whatsNew.title')}</h2>
+          <h2 id="updates-title" className="text-base font-semibold text-app-text">{t('whatsNew.title')}</h2>
           {manifest.version && <p className="mt-1 text-[11px] tabular-nums text-app-muted">{t('whatsNew.version', { version: manifest.version })}</p>}
         </div>
         <button aria-label={t('whatsNew.close')} onClick={close} className="flex h-11 w-11 shrink-0 items-center justify-center bg-transparent text-app-muted"><X className="h-5 w-5" /></button>
@@ -216,12 +216,12 @@ function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; comp
           <button className="mt-6 min-h-11 bg-app-accent px-4 font-semibold text-[#0d211c]" onClick={() => window.location.reload()}>{t('whatsNew.reloadApp')}</button>
         </> : latest ? <>
           <article className="border-b border-app pb-6">
-            <p className="mb-3 text-[11px] uppercase tracking-[0.14em] text-app-accent">{latest.date} · {t('whatsNew.latestUpdate')}</p>
+            <p className="mb-3 text-xs text-app-muted">{latest.date} · {t('whatsNew.latestUpdate')}</p>
             <h3 className="mb-3 text-2xl font-semibold">{t(`releaseNotes.${latest.id}.title`, { defaultValue: latest.title })}</h3>
             <p className="whitespace-pre-line text-sm leading-6 text-app-muted">{t(`releaseNotes.${latest.id}.body`, { defaultValue: latest.body })}</p>
           </article>
           {history.length > 0 && <section aria-label={t('whatsNew.previousUpdates')}>
-            <h3 className="pb-1 pt-7 text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">{t('whatsNew.previousUpdates')}</h3>
+            <h3 className="pb-1 pt-7 text-sm font-semibold text-app-text">{t('whatsNew.previousUpdates')}</h3>
             {history.map(note => <HistoryEntry key={note.id} note={note} expanded={expandedId === note.id}
               onToggle={() => setExpandedId(current => current === note.id ? null : note.id)} />)}
           </section>}
@@ -244,7 +244,7 @@ function HistoryEntry({ note, expanded, onToggle }: { note: UpdateNote; expanded
       <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}
         className="flex min-h-11 w-full items-center justify-between gap-3 py-3.5 text-left">
         <span className="min-w-0 flex-1">
-          <span className="block text-[11px] uppercase tracking-[0.14em] text-app-muted">{note.date}</span>
+          <span className="block text-xs text-app-muted">{note.date}</span>
           <span className="mt-1 block text-[15px] font-semibold">{t(`releaseNotes.${note.id}.title`, { defaultValue: note.title })}</span>
         </span>
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-app-muted transition-transform ${expanded ? 'rotate-180' : ''}`} />
