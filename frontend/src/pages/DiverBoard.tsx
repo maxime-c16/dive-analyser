@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Ban, ChevronLeft, ChevronRight, Play } from 'lucide-react'
+import { ArrowLeft, Ban, ChevronLeft, ChevronRight, Play, Users } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
 import {
   applyDiverBoard,
@@ -11,6 +11,7 @@ import {
   listDiverBoardSessions,
   type DiverBoard as Board,
   type DiverBoardAction,
+  type DiverBoardItem,
   type DiverBoardSession,
 } from '../services/clipTriageApi'
 import './DiverBoard.css'
@@ -41,6 +42,8 @@ export default function DiverBoard() {
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const [clip, setClip] = useState<Clip | null>(null)
+  // Several divers in one clip: null while naming one diver per tap.
+  const [several, setSeveral] = useState<Diver[] | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -73,7 +76,7 @@ export default function DiverBoard() {
         for (const diver of page.items) if (!list.some((known) => known.id === diver.id)) list.push(diver)
         setDivers(list.map(({ id, display_name }) => ({ id, display_name })))
         setBoard(next)
-        setQueue(next.items.filter((item) => item.diver_ids.length === 0).map((item) => item.id))
+        setQueue(next.items.filter((item) => item.diver_ids.length === 0 && !item.skipped).map((item) => item.id))
       })
       .catch(() => { if (!controller.signal.aborted) setError(t('clipTriage.loadError')) })
     return () => controller.abort()
@@ -95,10 +98,10 @@ export default function DiverBoard() {
 
   const byId = useMemo(() => new Map((board?.items ?? []).map((item) => [item.id, item])), [board])
   const current = byId.get(queue[at])
-  const left = useMemo(
-    () => (board?.items ?? []).filter((item) => item.diver_ids.length === 0 && !rejected.has(item.id)).map((item) => item.id),
-    [board, rejected],
-  )
+  const open = (item: DiverBoardItem) => item.diver_ids.length === 0 && !rejected.has(item.id)
+  // The pile: unnamed and not set aside. Set-aside clips are counted apart and offered at the end.
+  const left = (board?.items ?? []).filter((item) => open(item) && !item.skipped).map((item) => item.id)
+  const aside = (board?.items ?? []).filter((item) => open(item) && item.skipped).map((item) => item.id)
   const total = (board?.items.length ?? 0) - rejected.size
 
   // A wide picture does not show who dives: play the clip straight away.
@@ -117,43 +120,53 @@ export default function DiverBoard() {
   }, [t])
   useEffect(() => {
     setClip(null)
+    setSeveral(null)
     if (currentId != null && needsClip) void play(currentId)
   }, [currentId, needsClip, play])
 
-  async function save(id: number, action: DiverBoardAction, diver?: Diver) {
-    if (!board) return
-    const before = board.items.find((item) => item.id === id)?.diver_ids ?? []
+  async function save(id: number, action: DiverBoardAction, named: Diver[] = [], synchro = false) {
+    const before = board?.items.find((item) => item.id === id)
+    if (!board || !before) return
     const wasOut = rejected.has(id)
     setError('')
     setQuery('')
-    if (diver && !divers.some((known) => known.id === diver.id)) setDivers([...divers, diver])
-    setRejected((prev) => {
-      const next = new Set(prev)
-      if (action === 'reject') next.add(id); else next.delete(id)
-      return next
-    })
-    setBoard({
-      ...board,
-      items: board.items.map((item) => (item.id === id ? { ...item, diver_ids: diver ? [diver.id] : [] } : item)),
-    })
+    setSeveral(null)
+    const fresh = named.filter((diver) => !divers.some((known) => known.id === diver.id))
+    if (fresh.length) setDivers([...divers, ...fresh])
+    const put = (item: DiverBoardItem, out: boolean) => {
+      setRejected((prev) => {
+        const next = new Set(prev)
+        if (out) next.add(id); else next.delete(id)
+        return next
+      })
+      setBoard((prev) => prev && { ...prev, items: prev.items.map((old) => (old.id === id ? item : old)) })
+    }
+    put({ ...before, diver_ids: named.map((diver) => diver.id), skipped: action === 'skip', synchro }, action === 'reject')
     setAt((value) => value + 1)
+    const others = named.slice(1).map((diver) => diver.id)
     let failed = 1
     try {
-      failed = (await applyDiverBoard([id], action, diver?.id)).failed
+      failed = (await applyDiverBoard([id], action, named[0]?.id, !others.length ? {}
+        : synchro ? { sync_partner_id: others[0] } : { additional_diver_ids: others })).failed
     } catch { /* reported below */ }
     if (failed) {
       // Not saved: put the card back as it was and say so.
       setError(t('clipTriage.boardFailed', { count: failed }))
-      setRejected((prev) => { const next = new Set(prev); if (wasOut) next.add(id); else next.delete(id); return next })
-      setBoard((prev) => prev && {
-        ...prev, items: prev.items.map((item) => (item.id === id ? { ...item, diver_ids: before } : item)),
-      })
+      put(before, wasOut)
     }
   }
 
+  function pick(diver: Diver) {
+    if (!current) return
+    if (!several) return void save(current.id, 'assign', [diver])
+    setQuery('')
+    setSeveral(several.some((one) => one.id === diver.id)
+      ? several.filter((one) => one.id !== diver.id) : [...several, diver])
+  }
+
   const shown = query ? found : divers
-  const keys = useRef({ current, shown, save })
-  keys.current = { current, shown, save }
+  const keys = useRef({ current, shown, save, pick })
+  keys.current = { current, shown, save, pick }
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null
@@ -162,10 +175,10 @@ export default function DiverBoard() {
       const now = keys.current
       if (event.key === 'ArrowLeft' || event.key === 'Backspace') setAt((value) => Math.max(0, value - 1))
       else if (!now.current) return
-      else if (event.key === 'ArrowRight' || event.key === ' ') setAt((value) => value + 1)
+      else if (event.key === 'ArrowRight' || event.key === ' ') void now.save(now.current.id, 'skip')
       else if (event.key === 'x') void now.save(now.current.id, 'reject')
       else if (/^[1-9]$/.test(event.key) && now.shown[Number(event.key) - 1]) {
-        void now.save(now.current.id, 'assign', now.shown[Number(event.key) - 1])
+        now.pick(now.shown[Number(event.key) - 1])
       } else return
       event.preventDefault()
     }
@@ -208,6 +221,7 @@ export default function DiverBoard() {
       )}
 
       {error && <p className="diver-board-error" role="alert">{error}</p>}
+      {board && !board.complete && <p className="diver-board-error" role="alert">{t('clipTriage.boardPartial')}</p>}
       {sessions && sessions.length === 0 && <p className="diver-board-empty">{t('clipTriage.boardEmpty')}</p>}
       {sessionId != null && !board && !error && <PageLoading />}
 
@@ -216,7 +230,12 @@ export default function DiverBoard() {
           <p>{left.length ? t('clipTriage.boardLeft', { count: left.length }) : t('clipTriage.boardDone')}</p>
           {left.length > 0 && (
             <button type="button" className="diver-board-name" onClick={() => { setQueue(left); setAt(0) }}>
-              {t('clipTriage.boardReview', { count: left.length })}
+              {t('clipTriage.boardLeft', { count: left.length })}
+            </button>
+          )}
+          {aside.length > 0 && (
+            <button type="button" className="diver-board-name" onClick={() => { setQueue(aside); setAt(0) }}>
+              {t('clipTriage.boardReview', { count: aside.length })}
             </button>
           )}
         </div>
@@ -254,9 +273,9 @@ export default function DiverBoard() {
                 type="button"
                 className="diver-board-name"
                 style={{ '--diver': COLOURS[index % COLOURS.length] } as React.CSSProperties}
-                aria-pressed={current.diver_ids.includes(diver.id)}
+                aria-pressed={several ? several.some((one) => one.id === diver.id) : current.diver_ids.includes(diver.id)}
                 data-likely={current.diver_ids.length === 0 && current.hint_diver_id === diver.id || undefined}
-                onClick={() => void save(current.id, 'assign', diver)}
+                onClick={() => pick(diver)}
               >
                 {index < 9 && <kbd>{index + 1}</kbd>}
                 {diver.display_name}
@@ -270,7 +289,23 @@ export default function DiverBoard() {
               placeholder={t('clipTriage.boardSearch')}
               aria-label={t('clipTriage.boardSearch')}
             />
+            <button type="button" className="diver-board-name" data-quiet aria-pressed={several != null}
+              onClick={() => setSeveral(several ? null : [])}>
+              <Users size={16} aria-hidden /> {t('clipTriage.boardSeveral')}
+            </button>
           </div>
+          {several && (
+            <div className="diver-board-names">
+              <button type="button" className="diver-board-name" data-go disabled={several.length !== 2}
+                onClick={() => void save(current.id, 'assign', several, true)}>
+                {t('clipTriage.boardSynchro')}
+              </button>
+              <button type="button" className="diver-board-name" data-go disabled={several.length < 2}
+                onClick={() => void save(current.id, 'assign', several)}>
+                {t('clipTriage.boardSeparate')}
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -284,7 +319,7 @@ export default function DiverBoard() {
               <button type="button" aria-pressed={rejected.has(current.id)} onClick={() => void save(current.id, 'reject')}>
                 <Ban size={15} aria-hidden /> {t('clipTriage.boardReject')}
               </button>
-              <button type="button" onClick={() => setAt(at + 1)}>
+              <button type="button" aria-pressed={current.skipped} onClick={() => void save(current.id, 'skip')}>
                 {t('clipTriage.boardPass')} <ChevronRight size={16} aria-hidden />
               </button>
             </>

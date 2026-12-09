@@ -3,9 +3,16 @@
 `/triage/board` shows the unnamed clips of a session one at a time, as a
 picture of the diver at take-off, in recording order. Below the picture, one
 large button per diver: a tap names the clip and brings the next picture.
-"Back" returns to the previous clip to fix its name, "Pass" leaves a clip
-unnamed and offers it again at the end, "Not a dive" rejects it. A wide
-picture, where nobody can be recognised, plays the clip at once.
+"Back" returns to the previous clip to fix its name, "Skip" sets the clip
+aside exactly like the classic queue (saved, out of the pile, offered again
+at the end of the session), "Not a dive" rejects it. "Several divers" names a
+synchro pair or several separate dives in one clip, with the classic queue's
+rules. A wide picture, where nobody can be recognised, plays the clip at once.
+
+The pile is the session's unnamed clips that are not set aside, the same
+clips as the classic "to assign" queue for that session. Nothing leaves it
+without a saved action. Recordings not attached to a session are not on the
+board; they stay in the classic queue.
 
 Two earlier layouts were dropped after real use: a grid of cards with
 select-then-apply (guessed names read as saved ones), then a grid with

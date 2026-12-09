@@ -62,7 +62,6 @@ SOURCE_URL_TTL_S = 900
 # One session is a few recordings of a few hundred clips each.
 MAX_SESSION_VIDEOS = 20
 MAX_SESSION_CLIPS = 3000
-MAX_BOARD_ITEMS = 600
 MAX_BOARD_SESSIONS = 60
 MAX_APPLY_IDS = 60
 NEIGHBOURS = 3
@@ -406,7 +405,7 @@ def board(db: Session, user: AppUser, session_id: int) -> dict[str, Any]:
     rows = db.execute(
         select(
             cand.id, cand.session_video_id, cand.start_s, cand.end_s, cand.detector_meta,
-            cand.triage_status, cand.diver_id, cand.sync_partner_id,
+            cand.triage_status, cand.skipped_at, cand.diver_id, cand.sync_partner_id,
             cand.assignment_parent_id, card.kind, card.start_ms, card.end_ms, card.descriptor,
         )
         .outerjoin(card, card.candidate_id == cand.id)
@@ -452,10 +451,13 @@ def board(db: Session, user: AppUser, session_id: int) -> dict[str, Any]:
             "kind": row.kind if current else None,
             "card_url": _card_url(row.id, row.start_ms, row.end_ms) if current and row.kind != "none" else None,
             "diver_ids": named.get(row.id, []),
+            # Set aside ("Ignorer") in either review screen: out of the pile, still listed.
+            "skipped": unnamed and row.skipped_at is not None,
+            "synchro": row.sync_partner_id is not None,
         }
 
     likely = hints(clips)
-    order = sorted(clips, key=lambda clip: (clip["t"], clip["id"]))[:MAX_BOARD_ITEMS]
+    order = sorted(clips, key=lambda clip: (clip["t"], clip["id"]))
     items = [{**shown[clip["id"]], "hint_diver_id": likely.get(clip["id"])} for clip in order]
     diver_ids = {item["hint_diver_id"] for item in items} - {None}
     for item in items:
@@ -468,6 +470,8 @@ def board(db: Session, user: AppUser, session_id: int) -> dict[str, Any]:
         "session_id": session_id,
         "unnamed": sum(1 for clip in clips if clip["target"]),
         "total": len(shown),
+        # False when the session holds more clips than one board loads: say so rather than hide them.
+        "complete": len(rows) < MAX_SESSION_CLIPS and len(videos) < MAX_SESSION_VIDEOS,
         "cards_ready": cards_ready,
         "divers": [{"id": diver_id, "display_name": name} for diver_id, name in sorted(names.items())],
         "items": items,
@@ -501,30 +505,48 @@ def card_file(db: Session, user: AppUser, candidate_id: int) -> Path:
 
 def apply(
     db: Session, user: AppUser, *, ids: list[int], action: str, diver_id: Optional[int] = None,
+    sync_partner_id: Optional[int] = None, additional_diver_ids: Optional[list[int]] = None,
 ) -> dict[str, Any]:
     """Name, set aside, reject or put back several clips; each goes through the single-clip path.
 
-    Clips that changed meanwhile are reported in `failed` with their status
-    code; the others are applied. Nothing here bypasses `update_candidate`.
+    A name is one diver, a synchro pair (`sync_partner_id`), or several divers
+    each doing their own dive in the same clip (`additional_diver_ids`), with
+    the same rules as the classic queue. Clips that changed meanwhile are
+    reported in `failed` with their status code; the others are applied.
+    Nothing here bypasses `update_candidate`.
     """
     from app.services import session_clip_triage as triage
 
+    reset = {"triage_status": "pending", "diver_id": None, "sync_partner_id": None}
+    steps: list[dict[str, Any]]
     if action == "assign":
-        if diver_id is None:
+        if diver_id is None or (sync_partner_id is not None and additional_diver_ids):
             raise HTTPException(422, "Choose a diver")
-        updates: dict[str, Any] = {"diver_id": diver_id, "triage_status": "kept"}
+        name: dict[str, Any] = {"diver_id": diver_id, "sync_partner_id": sync_partner_id, "triage_status": "kept"}
+        if additional_diver_ids:
+            name["additional_diver_ids"] = list(additional_diver_ids)
+        steps = [name]
     elif action == "skip":
-        updates = {"skip": True}
+        steps = [{"skip": True}]
     elif action == "reject":
-        updates = {"triage_status": "rejected"}
+        steps = [{"triage_status": "rejected"}]
     elif action == "reset":
-        updates = {"triage_status": "pending", "diver_id": None}
+        steps = [reset]
     else:
         raise HTTPException(422, "Invalid action")
     done, failed = [], []
     for candidate_id in dict.fromkeys(ids):
         try:
-            triage.update_candidate(db, user, candidate_id, dict(updates))
+            try:
+                for updates in steps:
+                    triage.update_candidate(db, user, candidate_id, dict(updates))
+            except HTTPException as exc:
+                # Only an unnamed clip can be set aside: take the name off first.
+                if action != "skip" or exc.status_code != 409:
+                    raise
+                db.rollback()
+                triage.update_candidate(db, user, candidate_id, dict(reset))
+                triage.update_candidate(db, user, candidate_id, {"skip": True})
             done.append(candidate_id)
         except HTTPException as exc:
             db.rollback()

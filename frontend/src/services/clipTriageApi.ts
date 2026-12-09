@@ -400,6 +400,10 @@ export type DiverBoardItem = {
   card_url: string | null
   /** Divers the clip is named for; empty while unnamed. */
   diver_ids: number[]
+  /** Unnamed and set aside ("Ignorer"): out of the pile, still listed. */
+  skipped: boolean
+  /** The two divers dive together; otherwise several names mean one dive each. */
+  synchro: boolean
   /** Unnamed clips only: set when the three closest named cards of the session agree. */
   hint_diver_id: number | null
 }
@@ -409,6 +413,8 @@ export type DiverBoard = {
   unnamed: number
   total: number
   cards_ready: number
+  /** False when the session holds more clips than the board loads. */
+  complete: boolean
   /** Names of every diver the items refer to. */
   divers: { id: number; display_name: string }[]
   items: DiverBoardItem[]
@@ -431,13 +437,14 @@ export async function getDiverBoard(sessionId: number, signal?: AbortSignal): Pr
 /** Applies in server-sized batches; returns the ids that were applied and how many were refused. */
 export async function applyDiverBoard(
   ids: number[], action: DiverBoardAction, diverId?: number,
+  more: { sync_partner_id?: number; additional_diver_ids?: number[] } = {},
 ): Promise<{ done: number[]; failed: number }> {
   const done: number[] = []
   let failed = 0
   for (let at = 0; at < ids.length; at += DIVER_BOARD_APPLY_MAX) {
     const { data } = await api.post<{ done: number[]; failed: { id: number; status: number }[] }>(
       '/api/v1/clip-triage/board/apply',
-      { ids: ids.slice(at, at + DIVER_BOARD_APPLY_MAX), action, ...(diverId != null ? { diver_id: diverId } : {}) },
+      { ids: ids.slice(at, at + DIVER_BOARD_APPLY_MAX), action, ...(diverId != null ? { diver_id: diverId, ...more } : {}) },
     )
     done.push(...data.done)
     failed += data.failed.length

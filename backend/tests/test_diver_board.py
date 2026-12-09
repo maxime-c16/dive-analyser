@@ -155,14 +155,29 @@ def test_board_hints_from_named_cards_and_bulk_name_skip_reset(clip_env):
 
     # A clip set aside in the classic queue is still an unnamed card here.
     assert apply(ids=[ids[9], ids[8]], action="skip").json()["done"] == [ids[9], ids[8]]
-    assert board()["unnamed"] == 4
+    assert board()["unnamed"] == 4 and board()["complete"] is True
+    assert [item["skipped"] for item in board()["items"]] == [False] * 8 + [True, True]
+    # Setting aside a named clip takes the name off first; a new name brings it back.
+    assert apply(ids=[ids[1]], action="skip").json()["done"] == [ids[1]]
+    assert (board()["items"][1]["diver_ids"], board()["items"][1]["skipped"]) == ([], True)
+    assert apply(ids=[ids[1]], action="assign", diver_id=alice_diver).json()["done"] == [ids[1]]
+    # Synchro: two divers, one dive. Several dives in one clip: one name each.
+    assert apply(ids=[ids[7]], action="assign", diver_id=alice_diver, sync_partner_id=bob_diver).json()["done"] == [ids[7]]
+    pair = board()["items"][7]
+    assert (pair["diver_ids"], pair["synchro"]) == ([alice_diver, bob_diver], True)
+    assert apply(ids=[ids[7]], action="reset").json()["done"] == [ids[7]]
+    assert apply(ids=[ids[7]], action="assign", diver_id=alice_diver, additional_diver_ids=[bob_diver]).json()["done"] == [ids[7]]
+    both = board()["items"][7]
+    assert (both["diver_ids"], both["synchro"]) == ([alice_diver, bob_diver], False)
+    assert clip_env["db"].query(SessionClipCandidate).filter_by(assignment_parent_id=ids[7]).count() == 1
+    assert board()["unnamed"] == 3 and len(board()["items"]) == 10
     listed = alice.get("/api/v1/clip-triage/board/sessions").json()["items"]
-    assert [(s["session_id"], s["pending"], s["skipped"]) for s in listed] == [(session_id, 2, 2)]
+    assert [(s["session_id"], s["pending"], s["skipped"]) for s in listed] == [(session_id, 1, 2)]
     assert clip_env["as_user"]("bob").get("/api/v1/clip-triage/board/sessions").json() == {"items": []}
     clip_env["as_user"]("alice")
     # Taking a name off returns the clip to unnamed.
     assert apply(ids=[ids[0]], action="reset").json()["done"] == [ids[0]]
-    assert board()["items"][0]["diver_ids"] == [] and board()["unnamed"] == 5
+    assert board()["items"][0]["diver_ids"] == [] and board()["unnamed"] == 4
     # A false detection leaves the board, and putting it back returns it.
     assert apply(ids=[ids[3]], action="reject").json()["done"] == [ids[3]]
     clip_env["db"].expire_all()

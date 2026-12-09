@@ -24,12 +24,12 @@ vi.mock('../services/clipTriageApi', async () => {
 
 const item = (id: number, divers: number[] = [], hint: number | null = null): api.DiverBoardItem => ({
   id, session_video_id: 1, start_s: id * 60, end_s: id * 60 + 6, t: id * 60,
-  kind: 'diver', card_url: `/card/${id}`, diver_ids: divers, hint_diver_id: hint,
+  kind: 'diver', card_url: `/card/${id}`, diver_ids: divers, skipped: false, synchro: false, hint_diver_id: hint,
 })
 
 // Clip 1 is already Léa's; clips 2, 3 (looks like Léa) and 4 wait for a name.
 const board = (): api.DiverBoard => ({
-  session_id: 5, unnamed: 3, total: 4, cards_ready: 4, divers: [{ id: 9, display_name: 'Léa' }],
+  session_id: 5, unnamed: 3, total: 4, cards_ready: 4, complete: true, divers: [{ id: 9, display_name: 'Léa' }],
   items: [item(1, [9]), item(2), item(3, [], 9), item(4)],
 })
 
@@ -63,7 +63,7 @@ describe('DiverBoard', () => {
     expect(screen.getByText('clipTriage.boardLeft:{"count":3}')).toBeInTheDocument()
 
     fireEvent.click(name('Tom'))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 4)
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 4, {})
     expect(picture()).toBe('/card/3')
     expect(screen.getByText('clipTriage.boardLeft:{"count":2}')).toBeInTheDocument()
     // A look-alike is marked on its button, never chosen for the reviewer.
@@ -72,28 +72,48 @@ describe('DiverBoard', () => {
     expect(api.applyDiverBoard).toHaveBeenCalledTimes(1)
   })
 
-  it('goes back to fix a name, passes, rejects and offers the passed clips again', async () => {
+  it('goes back to fix a name, sets a clip aside in writing, rejects, and offers the set-aside clips again', async () => {
     open()
     fireEvent.click(await screen.findByRole('button', { name: /Tom$/ }))
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardPrev' }))
     expect(picture()).toBe('/card/2')
     expect(name('Tom')).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(name('Léa'))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 9)
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 9, {})
 
+    // "Ignorer" is saved like in the classic queue: the clip leaves the pile but stays counted.
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardPass' }))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([3], 'skip', undefined, {})
     expect(picture()).toBe('/card/4')
-    expect(api.applyDiverBoard).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReject' }))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([4], 'reject', undefined)
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([4], 'reject', undefined, {})
 
+    expect(screen.getByText('clipTriage.boardDone')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReview:{"count":1}' }))
     expect(picture()).toBe('/card/3')
   })
 
+  it('names a synchro pair or several separate dives in one clip', async () => {
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: /boardSeveral/ }))
+    fireEvent.click(name('Léa'))
+    expect(api.applyDiverBoard).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'clipTriage.boardSynchro' })).toBeDisabled()
+    fireEvent.click(name('Tom'))
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardSynchro' }))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 9, { sync_partner_id: 4 })
+
+    expect(picture()).toBe('/card/3')
+    fireEvent.click(screen.getByRole('button', { name: /boardSeveral/ }))
+    fireEvent.click(name('Tom'))
+    fireEvent.click(name('Léa'))
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardSeparate' }))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([3], 'assign', 4, { additional_diver_ids: [9] })
+  })
+
   it('puts the card back when the name was not saved, and plays a wide view at once', async () => {
     vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [], failed: 1 })
-    vi.mocked(api.getDiverBoard).mockResolvedValue({ ...board(), items: [item(2), { ...item(3), kind: 'wide' }] })
+    vi.mocked(api.getDiverBoard).mockResolvedValue({ ...board(), items: [item(2), { ...item(3), kind: 'wide' as const }] })
     vi.mocked(api.getClipTriageCandidate).mockResolvedValue({
       preview_url: '/preview/3', preview_start_s: 0, video_play_url: '/play', start_s: 1, end_s: 7,
     } as api.ClipCandidate)

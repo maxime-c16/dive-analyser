@@ -1228,6 +1228,8 @@ class BoardApplyInput(BaseModel):
     ids: list[int] = Field(..., min_length=1, max_length=diver_cards.MAX_APPLY_IDS)
     action: Literal["assign", "skip", "reject", "reset"]
     diver_id: Optional[int] = Field(default=None, ge=1)
+    sync_partner_id: Optional[int] = Field(default=None, ge=1)
+    additional_diver_ids: Optional[list[Annotated[int, Field(ge=1)]]] = Field(default=None, max_length=7)
 
 
 @router.post("/clip-triage/board/apply", dependencies=[Depends(require_enabled), Depends(same_origin)])
@@ -1238,7 +1240,10 @@ def apply_diver_board(
     db: Session = Depends(get_db),
 ):
     secure_headers(response)
-    return diver_cards.apply(db, user, ids=payload.ids, action=payload.action, diver_id=payload.diver_id)
+    return diver_cards.apply(
+        db, user, ids=payload.ids, action=payload.action, diver_id=payload.diver_id,
+        sync_partner_id=payload.sync_partner_id, additional_diver_ids=payload.additional_diver_ids,
+    )
 
 
 @router.get("/clip-triage/candidates/{candidate_id}/card", dependencies=[Depends(require_enabled)])
