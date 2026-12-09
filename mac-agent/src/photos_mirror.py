@@ -13,6 +13,11 @@ What Photos gets, and how:
   is not allowed yet, the import still succeeds and the server hands the
   text out again as an update job.
 Corrections made in the app later arrive as update jobs (text + favorite).
+Caption edits made on the iPhone flow back: every CAPTION_SCAN_SECONDS the
+worker reads its copies' captions and reports those that differ from the last
+caption it wrote or saw; the server applies what changed (see
+`photos_mirror_edits`). An update job never overwrites such an edit before it
+has been reported.
 The GPS position is read from the recording on this Mac and never sent to
 the server.
 
@@ -61,17 +66,28 @@ MAX_CLIP_SECONDS = 120
 MAX_TEXT = 1000
 MAX_KEYWORDS = 12
 SEP = "\x1e"
+CAPTION_SCAN_SECONDS = 600
+EDIT_BATCH = 50
 
 # Photos' scripting dictionary: the only supported way to set title, caption
 # and keywords. Values arrive as argv, never interpolated into the script.
 APPLY_TEXT_SCRIPT = """on run argv
     set theId to item 1 of argv
-    set theTitle to item 2 of argv
-    set theCaption to item 3 of argv
+    set guarded to (item 2 of argv) is "1"
+    set expected to item 3 of argv
+    set theTitle to item 4 of argv
+    set theCaption to item 5 of argv
     set theKeywords to {}
-    if (count of argv) > 3 then set theKeywords to items 4 thru -1 of argv
+    if (count of argv) > 5 then set theKeywords to items 6 thru -1 of argv
     tell application "Photos"
         set m to media item id theId
+        if guarded then
+            set d to description of m
+            if d is missing value then set d to ""
+            considering case
+                if d is not expected then return (character id 31) & "changed"
+            end considering
+        end if
         set name of m to theTitle
         set description of m to theCaption
         set keywords of m to theKeywords
@@ -85,6 +101,22 @@ APPLY_TEXT_SCRIPT = """on run argv
     end tell
 end run
 """
+
+
+READ_CAPTION_SCRIPT = """on run argv
+    tell application "Photos"
+        set d to description of media item id (item 1 of argv)
+        if d is missing value then return ""
+        return d
+    end tell
+end run
+"""
+
+
+def normalize_caption(text: Optional[str]) -> str:
+    """Same rule as the server: line endings and edge spaces do not count as an edit."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(line.strip() for line in lines).strip()
 
 
 class MirrorError(RuntimeError):
@@ -140,6 +172,11 @@ class Ledger:
         return sorted(int(k) for k, item in self.items.items()
                       if item.get("status") == "importing"
                       or (item.get("status") == "imported" and not item.get("reported")))
+
+    def put_many(self, updates: dict[int, dict]) -> None:
+        for dive_id, fields in updates.items():
+            self.items[str(dive_id)] = {**self.items.get(str(dive_id), {}), **fields}
+        atomic_json(self.path, self.items)
 
     def imported_count(self) -> int:
         # An interrupted import may exist in Photos, so it counts too.
@@ -289,7 +326,7 @@ def _run_helper(args: list[str], request: dict) -> dict:
 
 class PhotosMirror:
     def __init__(self, config, *, post=None, importer=None, finder=None, text_writer=None,
-                 favorite_setter=None, root: Optional[Path] = None):
+                 favorite_setter=None, caption_reader=None, caption_probe=None, root: Optional[Path] = None):
         self.config = config
         self.options = config.photos_mirror
         self.root = root or state_root()
@@ -298,6 +335,9 @@ class PhotosMirror:
         self.finder = finder or self._find_by_filename
         self.text_writer = text_writer or apply_text
         self.favorite_setter = favorite_setter or self._favorite_in_helper
+        self.caption_reader = caption_reader or self._read_captions
+        self.caption_probe = caption_probe or read_caption
+        self._last_caption_scan = float("-inf")
 
     # -- transport -------------------------------------------------------
     def _post(self, path: str, payload: dict) -> dict:
@@ -328,6 +368,17 @@ class PhotosMirror:
         return [p.uuid for p in db.photos(movies=True, images=False)
                 if (getattr(p, "original_filename", "") or "").lower() == filename.lower()]
 
+    def _read_captions(self, local_uuids: set[str]) -> dict[str, tuple[str, Optional[str]]]:
+        """uuid -> (caption, last modification in UTC ISO) for the copies still in the library."""
+        from .ingest.canary import get_photos_db
+        db = get_photos_db(self.config.photos.library_path)
+        found = {}
+        for photo in db.photos(uuid=sorted(local_uuids), movies=True, images=False):
+            modified = getattr(photo, "date_modified", None)
+            found[photo.uuid] = (photo.description or "",
+                                 modified.astimezone(timezone.utc).isoformat() if modified else None)
+        return found
+
     def _apply_text(self, local_uuid: str, meta: dict) -> bool:
         try:
             self.text_writer(local_uuid, meta)
@@ -349,6 +400,14 @@ class PhotosMirror:
                         report.get("total", report.get("count")))
             return "dry_run"
         ledger = Ledger(self.root)
+        if time.monotonic() - self._last_caption_scan >= CAPTION_SCAN_SECONDS:
+            self._last_caption_scan = time.monotonic()
+            try:
+                self.scan_captions(ledger)
+            except MirrorError as exc:
+                logger.warning("Photos mirror caption scan: %s", exc.reason)
+            except Exception:  # noqa: BLE001 - never block imports and updates
+                logger.exception("Photos mirror caption scan failed")
         lot_complete = ledger.imported_count() >= self.options.max_total
         recover = ledger.unreported()[:50] if lot_complete else []
         # Corrections to copies already in Photos keep flowing after the lot is done,
@@ -359,7 +418,7 @@ class PhotosMirror:
             return "lot_complete" if lot_complete else "idle"
         try:
             if job.get("kind") == "update":
-                self._update(job)
+                self._update(job, ledger)
                 return "updated"
             if lot_complete and int(job.get("dive_id", 0)) not in recover:
                 raise MirrorError("lot_complete", defer=True)
@@ -379,16 +438,85 @@ class PhotosMirror:
             pass
         return "failed"
 
-    def _update(self, job: dict) -> None:
+    def scan_captions(self, ledger: Ledger) -> int:
+        """Report copies whose caption changed in Photos since the worker last wrote or saw it."""
+        copies = {item["local_uuid"]: int(key) for key, item in ledger.items.items()
+                  if item.get("status") == "imported" and item.get("reported")
+                  and UUID_RE.fullmatch(str(item.get("local_uuid") or ""))}
+        if not copies:
+            return 0
+        edits = []
+        for local_uuid, (caption, edited_at) in self.caption_reader(set(copies)).items():
+            dive_id = copies.get(local_uuid)
+            if dive_id is None:
+                continue
+            seen = ledger.get(dive_id).get("caption_seen")
+            text = normalize_caption(caption)
+            if seen is not None and text == normalize_caption(seen):
+                continue
+            edits.append((dive_id, {"local_uuid": local_uuid, "caption": text[:4000],
+                                    "previous": seen[:4000] if seen is not None else None,
+                                    "edited_at": edited_at}))
+        applied = 0
+        for start in range(0, len(edits), EDIT_BATCH):
+            chunk = edits[start:start + EDIT_BATCH]
+            results = self.post("/caption-edits", {"edits": [edit for _dive, edit in chunk]}).get("results") or []
+            outcomes = {r.get("local_uuid"): r.get("outcome") for r in results}
+            seen_now = {}
+            for dive_id, edit in chunk:
+                outcome = outcomes.get(edit["local_uuid"])
+                if outcome is None or outcome == "pending":
+                    continue  # asked again on the next scan
+                seen_now[dive_id] = {"caption_seen": edit["caption"]}
+                if outcome == "applied":
+                    applied += 1
+                    logger.info("Photos mirror dive %s: caption edited in Photos applied in the app", dive_id)
+                elif outcome != "unchanged":
+                    logger.warning("Photos mirror dive %s: caption edited in Photos not applied (%s)",
+                                   dive_id, outcome)
+            if seen_now:
+                ledger.put_many(seen_now)
+        return applied
+
+    def _update(self, job: dict, ledger: Optional[Ledger] = None) -> None:
         meta = validate_metadata(job.get("metadata"))
         local_uuid = str(job.get("local_uuid"))
         if not UUID_RE.fullmatch(local_uuid):
             raise MirrorError("invalid_local_uuid")
+        dive_id = int(job.get("dive_id", 0))
+        entry = ledger.get(dive_id) if ledger is not None else None
+        if ledger is not None and not (entry and entry.get("status") == "imported" and entry.get("reported")
+                                       and entry.get("local_uuid") == local_uuid):
+            # The server only leases updates for copies it holds as imported: record this one
+            # (ledger lost or behind) so the caption scan can report its Photos edits.
+            stale = bool(entry and entry.get("local_uuid") != local_uuid)
+            ledger.put(dive_id, status="imported", local_uuid=local_uuid, reported=True,
+                       **({"caption_seen": None} if stale else {}))
+            entry = ledger.get(dive_id)
+        seen = (entry or {}).get("caption_seen")
+        expected = None
+        if entry is not None:
+            try:
+                expected = self.caption_probe(local_uuid)
+            except MirrorError as exc:
+                raise MirrorError(exc.reason, defer=True) from None
+            # Without a known caption (first text write failed, or a copy from before the
+            # scan), anything but the text about to be written goes to the server first.
+            baseline = seen if seen is not None else meta["caption"]
+            if normalize_caption(expected) != normalize_caption(baseline):
+                # Edited on the iPhone and not reported yet: report it first, never overwrite it.
+                self._last_caption_scan = float("-inf")
+                raise MirrorError("edited_in_photos", defer=True)
         self.favorite_setter(local_uuid, meta["favorite"])
         try:
-            self.text_writer(local_uuid, meta)
+            # The write re-checks the caption it just read, in the same Photos call.
+            self.text_writer(local_uuid, meta, expected=expected)
         except MirrorError as exc:
+            if exc.reason == "edited_in_photos":
+                self._last_caption_scan = float("-inf")
             raise MirrorError(exc.reason, defer=True) from None
+        if entry is not None:
+            ledger.put(dive_id, caption_seen=meta["caption"])
         self.post(f"/{int(job['job_id'])}/metadata",
                   {"lease_token": job["lease_token"], "metadata_sha256": meta["sha256"]})
         logger.info("Photos mirror dive %s updated", job.get("dive_id"))
@@ -451,7 +579,8 @@ class PhotosMirror:
         finally:
             out.unlink(missing_ok=True)
         text_ok = self._apply_text(local_uuid, meta)
-        ledger.put(dive_id, metadata_sha256=meta["sha256"] if text_ok else None)
+        ledger.put(dive_id, metadata_sha256=meta["sha256"] if text_ok else None,
+                   caption_seen=meta["caption"] if text_ok else None)
         try:
             self._complete(job, ledger.get(dive_id))
             ledger.put(dive_id, reported=True)
@@ -462,9 +591,25 @@ class PhotosMirror:
                     info["transfer"], "ok" if text_ok else "pending", location is not None)
 
 
-def apply_text(local_uuid: str, meta: dict) -> None:
-    """Set title, caption and keywords through Photos' AppleScript, then check them."""
-    args = [f"{local_uuid}/L0/001", meta["title"], meta["caption"], *meta["keywords"]]
+def read_caption(local_uuid: str) -> str:
+    """The copy's caption as Photos holds it right now (one AppleScript call)."""
+    try:
+        result = subprocess.run(["osascript", "-", f"{local_uuid}/L0/001"], input=READ_CAPTION_SCRIPT,
+                                capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise MirrorError("applescript_timeout") from None
+    if result.returncode:
+        raise MirrorError("applescript_not_allowed" if "-1743" in (result.stderr or "") else "applescript_failed")
+    return result.stdout.rstrip("\n")
+
+
+def apply_text(local_uuid: str, meta: dict, expected: Optional[str] = None) -> None:
+    """Set title, caption and keywords through Photos' AppleScript, then check them.
+
+    With `expected`, the same script first checks the caption is still exactly that,
+    so an edit arriving from the iPhone in between is never overwritten."""
+    args = [f"{local_uuid}/L0/001", "0" if expected is None else "1", expected or "",
+            meta["title"], meta["caption"], *meta["keywords"]]
     try:
         result = subprocess.run(["osascript", "-", *args], input=APPLY_TEXT_SCRIPT, capture_output=True,
                                 text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
@@ -474,6 +619,8 @@ def apply_text(local_uuid: str, meta: dict) -> None:
     if result.returncode:
         stderr = result.stderr or ""
         raise MirrorError("applescript_not_allowed" if "-1743" in stderr else "applescript_failed")
+    if result.stdout.rstrip("\n") == "\x1fchanged":
+        raise MirrorError("edited_in_photos")
     parts = result.stdout.rstrip("\n").split(SEP)
     title, caption, keywords = (parts + ["", ""])[0], (parts + ["", ""])[1], parts[2:]
     # Photos returns line breaks as \r; compare text, not line endings.
