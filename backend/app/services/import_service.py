@@ -251,6 +251,7 @@ class ImportService:
             # Personal dives (not lineup)
             personal_dives = [d for d in dives if not d.is_lineup]
             session.total_personal_dives = len(personal_dives)
+            personal_dives = [d for d in personal_dives if d.performance]
 
             # Average performance (personal dives only)
             if personal_dives:

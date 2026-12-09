@@ -42,7 +42,7 @@ class FearAnalyzer:
         """
         # Get all dives (user_id filtering can be added in future)
         dives = self.db.execute(
-            select(Dive).where(Dive.is_lineup == False).order_by(Dive.dive_datetime.asc())
+            select(Dive).where(Dive.is_lineup == False, Dive.performance_numeric.isnot(None)).order_by(Dive.dive_datetime.asc())
         ).scalars().all()
 
         dives = [dive for dive in dives if is_performance_attempt(dive)]
@@ -155,7 +155,8 @@ class FearAnalyzer:
         dives = self.db.execute(
             select(Dive).where(
                 Dive.dive_code == dive_code,
-                Dive.is_lineup == False
+                Dive.is_lineup == False,
+                Dive.performance_numeric.isnot(None),
             )
         ).scalars().all()
 
@@ -262,7 +263,7 @@ class FearAnalyzer:
         """
         # Get all dives
         dives = self.db.execute(
-            select(Dive).where(Dive.is_lineup == False)
+            select(Dive).where(Dive.is_lineup == False, Dive.performance_numeric.isnot(None))
         ).scalars().all()
 
         dives = [dive for dive in dives if is_performance_attempt(dive)]
@@ -369,7 +370,8 @@ class FearAnalyzer:
         recent_dives = self.db.execute(
             select(Dive).where(
                 Dive.dive_datetime >= cutoff,
-                Dive.is_lineup == False
+                Dive.is_lineup == False,
+                Dive.performance_numeric.isnot(None),
             ).order_by(Dive.dive_datetime.asc())
         ).scalars().all()
 

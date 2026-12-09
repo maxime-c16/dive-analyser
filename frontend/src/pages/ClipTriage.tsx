@@ -489,7 +489,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [items, activeId, tab])
 
   activeIdRef.current = active?.id ?? null
-  const editingPublished = editingRecent && active?.dive_id != null
+  // A diver saved code and height, so the clip is already a dive waiting for its rating.
+  const editingPublished = (editingRecent || tab === 'incomplete') && active?.dive_id != null
   const canEditDiver = tab === 'incomplete' && active?.diver_id != null && active.dive_id == null
   const diverEditTarget = canEditDiver && diverEdit?.clipId === active?.id ? diverEdit?.target : undefined
   const closeDiverEdit = () => {
@@ -1087,7 +1088,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const currentActive = active
     if (!currentActive || inFlightRemovedRef.current.has(currentActive.id)) return
     setDraft((prev) => prev?.candidateId === currentActive.id ? { ...prev, value: { ...prev.value, ...partial } } : prev)
-    if (immediatePatch && !editingRecent) {
+    if (immediatePatch && !editingRecent && currentActive.dive_id == null) {
       scheduleAutosave(currentActive.id, immediatePatch)
     }
   }, [active, editingRecent, scheduleAutosave])
@@ -1279,7 +1280,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       codeInputRef.current?.focus()
       return
     }
-    const publishedDiveId = editingRecent ? active.dive_id : null
+    const publishedDiveId = editingRecent || tab === 'incomplete' ? active.dive_id : null
     if (publishedDiveId != null && !isCompleteDraft) return
 
     clearCandidateTimer(active.id)
@@ -1326,7 +1327,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       trimDirtyRef.current.delete(active.id)
     }
     if (publishedDiveId != null && Object.keys(patch).length === 1) {
-      closeRecentEdit()
+      if (editingRecent) closeRecentEdit()
       return
     }
 
@@ -1347,7 +1348,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
       setActiveId(nextActiveId)
     }
-    const undo = !editingRecent && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
+    const undo = !editingRecent && publishedDiveId == null && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
       ? {
         candidate: snapshot,
         label: complete
@@ -2006,7 +2007,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const invalidCode = Boolean(codeClean && !codeValid)
   const keepButtonLabel = editingDetails
-    ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
+    ? t(invalidCode ? 'clipTriage.fixCode' : editingRecent || editingPublished ? 'diveManagement.saveChanges' : isCompleteDraft ? 'clipTriage.publishNow' : 'clipTriage.saveDraft')
     : t('clipTriage.keepAssignment')
   const isCommitting = active != null && inFlightRemovedRef.current.has(active.id)
   const keepDisabled = !canAssign || isCommitting || Boolean(diverEditTarget) || (editingPublished && !isCompleteDraft && !invalidCode)

@@ -1018,7 +1018,7 @@ export default function ClipViewer({
             </div>
             <div className="clip-caption">
               <div className="clip-caption-score">
-                <span className={`clip-score is-${attempt.performance}`}>{scoreNumber(attemptScore(attempt), i18n.language)}</span>
+                <span className={`clip-score is-${attempt.performance ?? "none"}`}>{attempt.performance ? scoreNumber(attemptScore(attempt), i18n.language) : "—"}</span>
                 <span>{performanceLabel(attempt.performance)}</span>
                 {attempt.visibility === "private" && (
                   <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>

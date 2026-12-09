@@ -1,8 +1,8 @@
 """Send kept triage clips to their diver before the coach details them.
 
-A shared clip stays a triage candidate: the diver can watch and download it
-and fill in code and height, while the rating (and publication) stays with
-the coach's Details queue. Nothing becomes a Dive until it is complete.
+A shared clip stays a triage candidate until its diver saves code and height:
+it then becomes their dive (accepted, private) as soon as the clip is cut, and
+the coach adds the rating later from the Details queue.
 """
 from __future__ import annotations
 
@@ -23,16 +23,19 @@ from app.models.user_auth import AppUser
 from app.services import clip_previews
 from app.services import session_clip_triage as triage
 from app.services.dive_access import owned_diver_ids, unscoped_reads
+from app.services.dive_code_parser import DiveCodeParser
 
 MAX_SHARED_LIST = 200
 DIVER_EDITABLE_FIELDS = ("dive_code", "height", "platform_type")
 
 
 def _shared_open_clause():
+    """Sent to the diver and not saved by them yet: once saved, it heads to their library."""
     return and_(
         SessionClipCandidate.triage_status == "kept",
         SessionClipCandidate.dive_id.is_(None),
         SessionClipCandidate.shared_with_diver_at.is_not(None),
+        SessionClipCandidate.diver_details_at.is_(None),
     )
 
 
@@ -116,7 +119,6 @@ def _serialize_shared(
     names: dict[int, str],
 ) -> dict[str, Any]:
     date_iso = day.date.isoformat() if day is not None and day.date else None
-    has_rating = bool(cand.performance)
     return {
         "id": cand.id,
         "session_id": video.session_id,
@@ -132,8 +134,7 @@ def _serialize_shared(
         "preview_url": clip_previews.preview_fields(cand)["preview_url"],
         "poster_url": f"/api/v1/session-videos/{video.id}/images/poster",
         "download_url": f"/api/v1/clip-triage/candidates/{cand.id}/download",
-        "waiting_for": "rating" if cand.dive_code and cand.height and cand.platform_type else "details",
-        "rated": has_rating,
+        "saved": cand.diver_details_at is not None,
         "shared_at": cand.shared_with_diver_at.isoformat() + "Z" if cand.shared_with_diver_at else None,
     }
 
@@ -220,15 +221,25 @@ def update_shared_clip(db: Session, user: AppUser, candidate_id: int, updates: d
     triage._apply_candidate_metadata(cand, ordered)
     if "platform_type" in payload:
         triage._apply_candidate_metadata(cand, {"platform_type": payload["platform_type"]})
-    if (cand.dive_code, cand.height, cand.platform_type) != before:
-        now = datetime.utcnow()
-        cand.diver_details_at = now
-        cand.diver_details_by_user_id = user.id
-        # The coach confirmed a different draft: it needs a fresh look.
-        cand.publish_requested_at = None
-        cand.publish_requested_by_user_id = None
-        cand.updated_at = now
+    if not (cand.dive_code and cand.height and cand.platform_type):
+        raise HTTPException(422, "Code and height are both needed")
+    if not DiveCodeParser.parse(f"{cand.dive_code} M {cand.height}", allow_lineup=True).is_valid:
+        raise HTTPException(422, "This code does not exist at this height")
+    now = datetime.utcnow()
+    cand.diver_details_at = now
+    cand.diver_details_by_user_id = user.id
+    cand.updated_at = now
+    if (cand.dive_code, cand.height, cand.platform_type) != before or cand.publish_requested_at is None:
+        # Saved by the diver: it becomes their dive as soon as the clip is cut,
+        # under the coach who sent it. The rating can follow later.
+        cand.publish_requested_at = now
+        cand.publish_requested_by_user_id = cand.shared_by_user_id
+    retired: list = []
+    with unscoped_reads(db):
+        dive = triage.maybe_publish_candidate(db, cand, video, retired_paths=retired)
     db.commit()
+    if retired:
+        triage._unlink_replaced_paths(retired)
     with unscoped_reads(db):
         db.refresh(cand)
         names = {
@@ -241,6 +252,7 @@ def update_shared_clip(db: Session, user: AppUser, candidate_id: int, updates: d
     day = days.get(video.session_id)
     title = titles.get(day.calendar_occurrence_id) if day is not None and day.calendar_occurrence_id else None
     result = _serialize_shared(cand, video, day, title, names)
+    result["in_library"] = dive is not None
     db.rollback()
     return result
 

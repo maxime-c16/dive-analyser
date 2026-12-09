@@ -11,3 +11,8 @@ ALTER TABLE session_clip_candidates ADD COLUMN IF NOT EXISTS diver_details_by_us
 CREATE INDEX IF NOT EXISTS ix_session_clip_candidates_shared
     ON session_clip_candidates (diver_id, shared_with_diver_at)
     WHERE shared_with_diver_at IS NOT NULL AND dive_id IS NULL;
+
+-- A clip its diver saved becomes a dive before the coach rates it.
+-- The CHECK constraints on these columns already accept NULL.
+ALTER TABLE dives ALTER COLUMN performance DROP NOT NULL;
+ALTER TABLE dives ALTER COLUMN performance_numeric DROP NOT NULL;

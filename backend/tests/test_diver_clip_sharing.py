@@ -1,9 +1,12 @@
 """Kept triage clips sent to their diver before the coach details them."""
 from __future__ import annotations
 
+import uuid
+
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models.dive import Dive
 from app.models.session_clip_triage import SessionClipCandidate
 from app.models.user_auth import AppUser
 from app.services import session_clip_triage as triage_service
@@ -68,7 +71,7 @@ def test_coach_sends_session_clips_and_diver_fills_code_and_height_only(clip_env
 
     shared = clip_env["as_user"]("bob").get("/api/v1/clip-triage/shared").json()["items"]
     assert [item["id"] for item in shared] == [bob_clip]
-    assert shared[0]["waiting_for"] == "details"
+    assert shared[0]["saved"] is False
     assert shared[0]["diver_name"] == "bob"
 
     bob = clip_env["as_user"]("bob")
@@ -81,7 +84,9 @@ def test_coach_sends_session_clips_and_diver_fills_code_and_height_only(clip_env
         json={"dive_code": "105B", "height": "3m", "platform_type": "springboard"},
     )
     assert filled.status_code == 200, filled.text
-    assert filled.json()["waiting_for"] == "rating"
+    # Not cut yet: it heads to the library and leaves the waiting list now.
+    assert filled.json()["in_library"] is False
+    assert bob.get("/api/v1/clip-triage/shared").json()["items"] == []
 
     coach_view = clip_env["as_user"]("alice").get(f"/api/v1/clip-triage/candidates/{bob_clip}").json()
     assert coach_view["dive_code"] == "105B"
@@ -92,33 +97,67 @@ def test_coach_sends_session_clips_and_diver_fills_code_and_height_only(clip_env
 
     # A rejected clip leaves the diver's list.
     clip_env["as_user"]("alice").patch(
-        f"/api/v1/clip-triage/candidates/{bob_clip}",
+        f"/api/v1/clip-triage/candidates/{alice_clip}",
         headers=ORIGIN,
         json={"triage_status": "rejected", "reject_reason": "other"},
     )
-    assert clip_env["as_user"]("bob").get("/api/v1/clip-triage/shared").json()["items"] == []
+    assert clip_env["as_user"]("alice").get("/api/v1/clip-triage/shared").json()["items"] == []
 
 
-def test_diver_edit_clears_the_coachs_publish_confirmation(clip_env):
+def _mark_cut(db, clip_id):
+    row = db.get(SessionClipCandidate, clip_id)
+    db.refresh(row)
+    row.extraction_status = "ready"
+    row.source_etag = "etag-v1"
+    row.clip_video_uuid = row.clip_video_uuid or str(uuid.uuid4())
+    db.commit()
+
+
+def test_saved_clip_becomes_the_divers_unrated_dive_and_the_coach_rates_it_later(clip_env):
     db = clip_env["db"]
     bob_clip, _ = _two_kept_clips(clip_env)
-    confirmed = clip_env["as_user"]("alice").patch(
-        f"/api/v1/clip-triage/candidates/{bob_clip}",
-        headers=ORIGIN,
-        json={"dive_code": "101B", "height": "1m", "platform_type": "springboard", "performance": "G", "confirm_publish": True},
-    )
-    assert confirmed.json()["publish_requested"] is True
+    _mark_cut(db, bob_clip)
     clip_env["as_user"]("alice").post(
         f"/api/v1/clip-triage/sessions/{clip_env['session_id']}/share-with-divers", headers=ORIGIN
     )
-    clip_env["as_user"]("bob").patch(
-        f"/api/v1/clip-triage/shared/{bob_clip}", headers=ORIGIN, json={"dive_code": "103B"}
+    bob = clip_env["as_user"]("bob")
+    assert bob.patch(
+        f"/api/v1/clip-triage/shared/{bob_clip}", headers=ORIGIN, json={"dive_code": "105B"}
+    ).status_code == 422
+    saved = bob.patch(
+        f"/api/v1/clip-triage/shared/{bob_clip}",
+        headers=ORIGIN,
+        json={"dive_code": "105B", "height": "3m", "platform_type": "springboard"},
     )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["in_library"] is True
+    assert bob.get("/api/v1/clip-triage/shared").json()["items"] == []
+
+    db.expire_all()
     row = db.get(SessionClipCandidate, bob_clip)
-    db.refresh(row)
-    assert row.dive_code == "103B"
-    assert row.publish_requested_at is None
-    assert row.performance == "G"
+    dive_id = row.dive_id
+    dive = db.get(Dive, dive_id)
+    assert dive.diver_id == clip_env["bob_diver_id"]
+    assert dive.dive_code == "105B" and dive.height == "3m"
+    assert dive.performance is None and dive.performance_numeric is None
+    # Saved by its owner: no acceptance step, private like any accepted deposit.
+    assert dive.accepted_at is not None
+    assert dive.visibility == "private"
+    assert dive.deposited_by_user_id == clip_env["admin_id"]
+
+    # The coach finds it in Details and adds the rating; it then leaves the queue.
+    alice = clip_env["as_user"]("alice")
+    details = alice.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()["items"]
+    assert bob_clip in [item["id"] for item in details]
+    rated = alice.patch(
+        f"/api/v1/clip-triage/candidates/{bob_clip}", headers=ORIGIN, json={"published_dive_id": dive_id, "performance": "G"},
+    )
+    assert rated.status_code == 200, rated.text
+    db.expire_all()
+    dive = db.get(Dive, dive_id)
+    assert dive.performance == "G" and dive.performance_numeric is not None
+    details = alice.get("/api/v1/clip-triage/candidates", params={"tab": "incomplete"}).json()["items"]
+    assert bob_clip not in [item["id"] for item in details]
 
 
 def test_one_clip_download_serves_the_preview_as_an_attachment(clip_env):

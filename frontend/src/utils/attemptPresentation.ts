@@ -15,8 +15,9 @@ export type Attempt = {
   can_manage?: boolean;
   id: number;
   dive_code: string;
-  performance: string;
-  performance_numeric: number;
+  /** Null until the coach rates a clip its diver saved. */
+  performance: string | null;
+  performance_numeric: number | null;
   height: string;
   dive_datetime: string;
   history_occurred_at?: string | null;
@@ -44,7 +45,8 @@ export const PERFORMANCE = ["P", "G", "M", "B", "F"] as const;
  * P = Perfect/Parfait, G = Good/Bon, M = Medium/Moyen, B = Unsatisfactory/Non satisfaisant,
  * F = Failed/Manqué.
  */
-export function performanceLabel(performance: string): string {
+export function performanceLabel(performance: string | null): string {
+  if (!performance) return "";
   const key: Record<string, string> = { P: "P", G: "G", M: "M", B: "B", F: "F" };
   const suffix = key[performance];
   return suffix ? i18n.t(`performance.${suffix}`) : performance;
@@ -108,7 +110,7 @@ export function attemptDetailRows(attempt: Attempt): Array<[string, string]> {
   // rows carry none, and nothing should ever infer the viewer from absence.
   if (attempt.person_name) rows.push([label("diver"), attempt.person_name]);
   rows.push(
-    [label("score"), `${decimal(score)} / 10 · ${attempt.performance}`],
+    [label("score"), attempt.performance ? `${decimal(score)} / 10 · ${attempt.performance}` : "—"],
     [label("officialDD"), attempt.official_dd != null ? decimal(attempt.official_dd) : i18n.t("attemptDetail.notDefined")],
     [
       label("phases"),

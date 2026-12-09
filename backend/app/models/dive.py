@@ -27,8 +27,10 @@ class Dive(Base):
 
     # Performance
     # Legacy single performance score (for backwards compatibility)
-    performance = Column(String(1), nullable=False)  # F, B, M, G, P
-    performance_numeric = Column(Integer, nullable=False)  # 0-4
+    # NULL while the coach has not rated it yet (a diver saved code and height
+    # on a clip sent from triage). Unrated dives stay out of every score/stat.
+    performance = Column(String(1), nullable=True)  # F, B, M, G, P
+    performance_numeric = Column(Integer, nullable=True)  # 0-4
 
     # New two-phase performance scoring (as of Jan 2026)
     # Phase 1: Hurdle + Flight (takeoff quality)

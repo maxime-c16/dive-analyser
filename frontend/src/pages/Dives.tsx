@@ -66,6 +66,7 @@ const PERIODS: Array<[string, number]> = [
 
 function ScoreBadge({ dive }: { dive: Dive }) {
   const { t, i18n } = useTranslation();
+  if (!dive.performance) return <span className="inline-flex border border-app px-2 py-1 text-xs font-medium text-app-muted">—</span>;
   // The surface chip is the letter; hovering (and the Details tab) give the
   // /10 scale and where the logged score actually sits on it.
   return (
@@ -1051,7 +1052,7 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
-      <SharedClipsShelf />
+      <SharedClipsShelf onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       <section className="library-tools mt-4 space-y-2" aria-label={t("dives.filtersAria")}>
         <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto]">
           <div className={`${filtersOpen ? "flex" : "hidden"} order-last h-11 w-full gap-1 border border-app bg-app-panel p-1 sm:order-none sm:flex sm:w-auto sm:shrink-0`}>

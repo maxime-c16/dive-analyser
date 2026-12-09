@@ -65,7 +65,7 @@ def _slope(values: list[float]) -> float:
 def _eligible_primary(db: Session) -> list[Dive]:
     primary = get_primary_diver(db)
     dives = db.query(Dive).options(selectinload(Dive.modifiers)).filter(
-        Dive.is_lineup.is_(False),
+        Dive.is_lineup.is_(False), Dive.performance.isnot(None),
         or_(Dive.diver_id == primary.id, and_(Dive.diver_id.is_(None), Dive.person_name.is_(None))),
     ).order_by(Dive.dive_datetime, Dive.id).all()
     return [dive for dive in dives if is_analytics_dive(dive.dive_code)]

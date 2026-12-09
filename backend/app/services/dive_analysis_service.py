@@ -273,7 +273,7 @@ class DiveAnalysisService:
             job = jobs.get(dive.photos_asset_id) if dive.photos_asset_id else None
             result.append({
                 "id": dive.id, "dive_code": dive.dive_code, "dive_datetime": dive.dive_datetime,
-                "performance": dive.performance, "performance_numeric": round(dive_score_10(dive), 2),
+                "performance": dive.performance, "performance_numeric": round(dive_score_10(dive), 2) if dive.performance else None,
                 "phase1_performance": dive.phase1_performance, "phase1_numeric": ATHLETE_SCORE_10.get(dive.phase1_performance) if dive.phase1_performance else None,
                 "phase2_performance": dive.phase2_performance, "phase2_numeric": ATHLETE_SCORE_10.get(dive.phase2_performance) if dive.phase2_performance else None,
                 "rolling_median": rolling[dive.id], "height": dive.height, "platform_type": dive.platform_type,

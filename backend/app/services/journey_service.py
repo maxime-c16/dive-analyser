@@ -110,7 +110,8 @@ class JourneyService:
             return 0
 
         # Convert Dive records to DiveAttempt objects for milestone detection
-        dive_attempts = [self._dive_to_attempt(dive) for dive in dives]
+        # Unrated dives (waiting for the coach) are not results yet.
+        dive_attempts = [self._dive_to_attempt(dive) for dive in dives if dive.performance]
 
         # Detect milestones
         detector = MilestoneDetector(dive_attempts)
@@ -200,7 +201,7 @@ class JourneyService:
             all_dives = db.execute(select(Dive)).scalars().all()
 
             # Convert to DiveAttempt objects
-            dive_attempts = [self._dive_to_attempt(dive) for dive in all_dives]
+            dive_attempts = [self._dive_to_attempt(dive) for dive in all_dives if dive.performance]
 
             # Detect milestones
             detector = MilestoneDetector(dive_attempts)

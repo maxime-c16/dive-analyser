@@ -409,9 +409,10 @@ export type SharedClip = {
   preview_url: string | null
   poster_url: string
   download_url: string
-  waiting_for: 'details' | 'rating'
-  rated: boolean
+  saved: boolean
   shared_at: string | null
+  /** Set on save: false while the clip is still being cut. */
+  in_library?: boolean
 }
 
 export async function listSharedClips(signal?: AbortSignal): Promise<{ items: SharedClip[]; total: number }> {
