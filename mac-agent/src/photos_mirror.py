@@ -73,12 +73,21 @@ EDIT_BATCH = 50
 # and keywords. Values arrive as argv, never interpolated into the script.
 APPLY_TEXT_SCRIPT = """on run argv
     set theId to item 1 of argv
-    set theTitle to item 2 of argv
-    set theCaption to item 3 of argv
+    set guarded to (item 2 of argv) is "1"
+    set expected to item 3 of argv
+    set theTitle to item 4 of argv
+    set theCaption to item 5 of argv
     set theKeywords to {}
-    if (count of argv) > 3 then set theKeywords to items 4 thru -1 of argv
+    if (count of argv) > 5 then set theKeywords to items 6 thru -1 of argv
     tell application "Photos"
         set m to media item id theId
+        if guarded then
+            set d to description of m
+            if d is missing value then set d to ""
+            considering case
+                if d is not expected then return (character id 31) & "changed"
+            end considering
+        end if
         set name of m to theTitle
         set description of m to theCaption
         set keywords of m to theKeywords
@@ -485,22 +494,26 @@ class PhotosMirror:
                        **({"caption_seen": None} if stale else {}))
             entry = ledger.get(dive_id)
         seen = (entry or {}).get("caption_seen")
+        expected = None
         if entry is not None:
             try:
-                current = normalize_caption(self.caption_probe(local_uuid))
+                expected = self.caption_probe(local_uuid)
             except MirrorError as exc:
                 raise MirrorError(exc.reason, defer=True) from None
             # Without a known caption (first text write failed, or a copy from before the
             # scan), anything but the text about to be written goes to the server first.
             baseline = seen if seen is not None else meta["caption"]
-            if current != normalize_caption(baseline):
+            if normalize_caption(expected) != normalize_caption(baseline):
                 # Edited on the iPhone and not reported yet: report it first, never overwrite it.
                 self._last_caption_scan = float("-inf")
                 raise MirrorError("edited_in_photos", defer=True)
         self.favorite_setter(local_uuid, meta["favorite"])
         try:
-            self.text_writer(local_uuid, meta)
+            # The write re-checks the caption it just read, in the same Photos call.
+            self.text_writer(local_uuid, meta, expected=expected)
         except MirrorError as exc:
+            if exc.reason == "edited_in_photos":
+                self._last_caption_scan = float("-inf")
             raise MirrorError(exc.reason, defer=True) from None
         if entry is not None:
             ledger.put(dive_id, caption_seen=meta["caption"])
@@ -590,9 +603,13 @@ def read_caption(local_uuid: str) -> str:
     return result.stdout.rstrip("\n")
 
 
-def apply_text(local_uuid: str, meta: dict) -> None:
-    """Set title, caption and keywords through Photos' AppleScript, then check them."""
-    args = [f"{local_uuid}/L0/001", meta["title"], meta["caption"], *meta["keywords"]]
+def apply_text(local_uuid: str, meta: dict, expected: Optional[str] = None) -> None:
+    """Set title, caption and keywords through Photos' AppleScript, then check them.
+
+    With `expected`, the same script first checks the caption is still exactly that,
+    so an edit arriving from the iPhone in between is never overwritten."""
+    args = [f"{local_uuid}/L0/001", "0" if expected is None else "1", expected or "",
+            meta["title"], meta["caption"], *meta["keywords"]]
     try:
         result = subprocess.run(["osascript", "-", *args], input=APPLY_TEXT_SCRIPT, capture_output=True,
                                 text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
@@ -602,6 +619,8 @@ def apply_text(local_uuid: str, meta: dict) -> None:
     if result.returncode:
         stderr = result.stderr or ""
         raise MirrorError("applescript_not_allowed" if "-1743" in stderr else "applescript_failed")
+    if result.stdout.rstrip("\n") == "\x1fchanged":
+        raise MirrorError("edited_in_photos")
     parts = result.stdout.rstrip("\n").split(SEP)
     title, caption, keywords = (parts + ["", ""])[0], (parts + ["", ""])[1], parts[2:]
     # Photos returns line breaks as \r; compare text, not line endings.

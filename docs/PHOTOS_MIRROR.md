@@ -91,7 +91,9 @@ The Mac reads its copies' captions every 10 minutes, after iCloud has
 brought the edit over from the iPhone. It reports those that differ from the
 last caption it wrote or saw (`caption_seen` in the ledger). An update job
 never overwrites an edit that has not been reported yet: it is deferred with
-`edited_in_photos`, and the edit goes to the server first. Without a known
+`edited_in_photos`, and the edit goes to the server first. The write itself
+re-checks the caption in the same Photos call, so an edit arriving between
+the check and the write is not overwritten either. Without a known
 caption (the first text write failed, the copy predates the scan, or the
 ledger lost it, in which case the update job records the copy again), any
 caption other than the text about to be written counts as an edit. The server

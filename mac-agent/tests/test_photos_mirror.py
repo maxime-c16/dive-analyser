@@ -121,8 +121,16 @@ def test_applescript_gets_values_as_arguments_and_checks_readback(monkeypatch):
 
     monkeypatch.setattr(pm.subprocess, "run", run)
     pm.apply_text(LOCAL_UUID, META)
-    assert seen["cmd"][:3] == ["osascript", "-", f"{LOCAL_UUID}/L0/001"]
+    assert seen["cmd"][:5] == ["osascript", "-", f"{LOCAL_UUID}/L0/001", "0", ""]
     assert META["title"] not in seen["script"]
+    pm.apply_text(LOCAL_UUID, META, expected="101B G 3m\rnote")
+    assert seen["cmd"][3:6] == ["1", "101B G 3m\rnote", META["title"]]
+
+    # Edited on the iPhone between the read and the write: the script writes nothing.
+    monkeypatch.setattr(pm.subprocess, "run", lambda cmd, input, **kw: NS(
+        returncode=0, stderr="", stdout="\x1fchanged\n"))
+    with pytest.raises(pm.MirrorError, match="edited_in_photos"):
+        pm.apply_text(LOCAL_UUID, META, expected="101B G 3m")
 
     monkeypatch.setattr(pm.subprocess, "run", lambda cmd, input, **kw: NS(returncode=0, stderr="", stdout="other"))
     with pytest.raises(pm.MirrorError, match="readback"):
@@ -169,7 +177,7 @@ def _worker(tmp_path, server, mode="import", max_total=5, importer=None, finder=
         imported.append((path.name, favorite, location))
         return LOCAL_UUID
 
-    def text_writer(uuid, meta):
+    def text_writer(uuid, meta, expected=None):
         if text_error:
             raise pm.MirrorError(text_error)
         texts.append((uuid, meta["title"]))
@@ -434,3 +442,23 @@ def test_update_without_a_ledger_entry_adopts_the_copy_and_reports_its_edit(tmp_
     worker.run_once()
     assert server.calls[-2] == ("/caption-edits", {"edits": [{
         "local_uuid": LOCAL_UUID, "caption": "101B P 3m", "previous": None, "edited_at": None}]})
+
+
+def test_update_defers_an_edit_arriving_between_the_check_and_the_write(tmp_path):
+    _copy_in_ledger(tmp_path, caption_seen="101B G 3m")
+    server = FakeServer([UPDATE])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B G 3m\r")
+    calls = []
+
+    def guarded_writer(uuid, meta, expected=None):
+        calls.append(expected)
+        raise pm.MirrorError("edited_in_photos")
+
+    worker.text_writer = guarded_writer
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "failed"
+    # The write is guarded by the exact caption just read.
+    assert calls == ["101B G 3m\r"]
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "edited_in_photos", "defer": True})
+    assert worker._last_caption_scan == float("-inf")
+    assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B G 3m"
