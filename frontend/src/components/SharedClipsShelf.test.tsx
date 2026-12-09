@@ -10,7 +10,7 @@ vi.mock('../contexts/AuthContext', () => ({
 
 const clip: triageApi.SharedClip = {
   id: 7, session_id: 118, session_date: '2026-11-25', session_title: null,
-  diver_id: 1, diver_name: 'Maxime', sync_partner_name: null,
+  diver_id: 1, diver_name: 'Alex', sync_partner_name: null,
   dive_code: null, height: null, platform_type: null, duration_s: 12,
   preview_url: '/api/v1/clip-triage/candidates/7/preview', poster_url: '/poster',
   download_url: '/api/v1/clip-triage/candidates/7/download',
