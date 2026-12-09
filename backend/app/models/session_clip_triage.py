@@ -139,6 +139,13 @@ class SessionClipCandidate(Base):
         Index("ix_session_clip_candidates_assignment_parent", "assignment_parent_id"),
         Index("ix_session_clip_candidates_diver_queue", "diver_id", "triage_status", "dive_id"),
         Index("ix_session_clip_candidates_partner_queue", "sync_partner_id", "triage_status", "dive_id"),
+        Index(
+            "ix_session_clip_candidates_shared",
+            "diver_id",
+            "shared_with_diver_at",
+            postgresql_where=text("shared_with_diver_at IS NOT NULL AND dive_id IS NULL"),
+            sqlite_where=text("shared_with_diver_at IS NOT NULL AND dive_id IS NULL"),
+        ),
         CheckConstraint(
             "sync_partner_id IS NULL OR (diver_id IS NOT NULL AND sync_partner_id <> diver_id)",
             name="ck_session_clip_sync_partner",
@@ -210,6 +217,11 @@ class SessionClipCandidate(Base):
     )
     published_at = Column(DateTime, nullable=True)
     source_etag = Column(String(80), nullable=True)
+    # Sent to the diver before the coach details it (add_triage_diver_sharing.sql).
+    shared_with_diver_at = Column(DateTime, nullable=True)
+    shared_by_user_id = Column(Integer, ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    diver_details_at = Column(DateTime, nullable=True)
+    diver_details_by_user_id = Column(Integer, ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
 
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

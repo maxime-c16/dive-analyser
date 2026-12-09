@@ -42,6 +42,7 @@ import { Gift } from "lucide-react";
 import { canAcceptDeposits, listPendingBatches } from "../services/depositsApi";
 import { getClipTriageSummary } from "../services/clipTriageApi";
 import PageLoading from "../components/PageLoading";
+import SharedClipsShelf from "../components/SharedClipsShelf";
 import "./Dives.css";
 
 const ClipViewer = lazy(() => loadChunk(() => import("../components/clip-viewer/ClipViewer")));
@@ -1050,6 +1051,7 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
+      <SharedClipsShelf />
       <section className="library-tools mt-4 space-y-2" aria-label={t("dives.filtersAria")}>
         <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto]">
           <div className={`${filtersOpen ? "flex" : "hidden"} order-last h-11 w-full gap-1 border border-app bg-app-panel p-1 sm:order-none sm:flex sm:w-auto sm:shrink-0`}>

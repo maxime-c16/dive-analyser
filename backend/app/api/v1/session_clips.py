@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews, notification_service, personal_clip_suggestions, session_detection
+from app.services import browser_upload, clip_previews, diver_clip_sharing, notification_service, personal_clip_suggestions, session_detection
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -1116,7 +1116,7 @@ def get_clip_preview(
         or video is None
         or video.status != "ready"
         or video.deleted_at is not None
-        or not triage.can_manage_video(user, video)
+        or not (triage.can_manage_video(user, video) or diver_clip_sharing.can_view_shared(db, user, cand))
     ):
         raise HTTPException(404, "Preview not found")
     path = clip_previews.existing_preview(cand)
@@ -1147,3 +1147,91 @@ def get_clip_preview(
     # no-cache: the browser may keep the bytes but must revalidate, so every
     # play re-runs this authorization (nginx answers 304 when unchanged).
     return _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")
+
+
+# ------------------------------------------- One-clip download and diver sharing ---
+
+
+@router.get("/clip-triage/candidates/{candidate_id}/download", dependencies=[Depends(require_enabled)])
+def download_triage_clip(
+    candidate_id: int,
+    request: Request,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The clip under review, in the best version available now.
+
+    A published clip downloads its dive original; otherwise the 720p review
+    preview, which already exists for almost every clip (no cut on demand).
+    """
+    from fastapi.responses import RedirectResponse
+
+    from app.api.v1.media import _serve_media_file
+
+    plan = diver_clip_sharing.resolve_download(db, user, candidate_id)
+    if plan["dive_id"] is not None:
+        return RedirectResponse(f"/api/v1/dives/{plan['dive_id']}/download", status_code=302)
+    filename = plan["filename"]
+    path = plan["preview_path"]
+    if path is not None:
+        response = _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")
+        response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response.headers["X-Download-Quality"] = "preview"
+        return response
+    key = plan["preview_key"]
+    url = None
+    if key and clip_previews.b2_tier_enabled() and (
+        clip_previews._tier_manifest_has(key) or clip_previews.b2_copy_exists(key) is True
+    ):
+        url = clip_previews.presigned_b2_preview(key, download_name=filename)
+    if url is None:
+        raise HTTPException(404, "Clip download not ready")
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-cache"})
+
+
+@router.post(
+    "/clip-triage/sessions/{session_id}/share-with-divers",
+    dependencies=[Depends(require_enabled), Depends(same_origin)],
+)
+def share_session_with_divers(
+    session_id: int,
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return diver_clip_sharing.share_session_clips(db, user, session_id)
+
+
+@router.get("/clip-triage/shared", dependencies=[Depends(require_enabled)])
+def list_clips_shared_with_me(
+    response: Response,
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return diver_clip_sharing.list_shared_clips(db, user)
+
+
+class SharedClipPatchInput(BaseModel):
+    dive_code: Optional[str] = Field(default=None, max_length=10)
+    height: Optional[str] = Field(default=None, max_length=5)
+    platform_type: Optional[Literal["springboard", "platform"]] = None
+
+
+@router.patch(
+    "/clip-triage/shared/{candidate_id}",
+    dependencies=[Depends(require_enabled), Depends(same_origin)],
+)
+def patch_clip_shared_with_me(
+    candidate_id: int,
+    response: Response,
+    payload: SharedClipPatchInput = Depends(_bounded_model_dep(SharedClipPatchInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(422, "Nothing to update")
+    secure_headers(response)
+    return diver_clip_sharing.update_shared_clip(db, user, candidate_id, data)

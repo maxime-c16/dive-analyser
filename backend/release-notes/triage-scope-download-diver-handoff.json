@@ -1,0 +1,11 @@
+{
+  "id": "triage-scope-download-diver-handoff",
+  "date": "2026-12-09",
+  "title": "Clearer triage scope, one-clip downloads and clips sent to divers",
+  "body": "Triage opened from a session now says so: a session chip replaces the session menu, the tab counts follow it, and a Session done screen lets you continue with all sessions or go back. Download the clip you are reviewing from the video. Coaches can send assigned clips to their divers from the session card; divers see them under Waiting in their library, enter the code and height, and the clip moves into their library at once. The coach adds the rating later from Details; until then the dive shows — and stays out of scores.",
+  "audience": "all",
+  "components": [
+    "backend",
+    "frontend"
+  ]
+}

@@ -309,6 +309,23 @@ def _incomplete_clause():
     )
 
 
+def _shareable_with_diver_clause(user: AppUser):
+    """Kept, assigned, unpublished clips not yet sent to their diver (see diver_clip_sharing)."""
+    clause = and_(
+        SessionClipCandidate.triage_status == "kept",
+        SessionClipCandidate.dive_id.is_(None),
+        SessionClipCandidate.diver_id.is_not(None),
+        SessionClipCandidate.shared_with_diver_at.is_(None),
+    )
+    if not user.is_admin:
+        clause = and_(clause, SessionClipCandidate.diver_id.in_(
+            select(UserDiverAccess.diver_id).where(
+                UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
+            )
+        ))
+    return clause
+
+
 def can_manage_video(user: Optional[AppUser], video: SessionVideo) -> bool:
     return bool(user and user.is_active and (user.is_admin or user.id == video.owner_user_id))
 
@@ -845,6 +862,7 @@ def _triage_counts_for_sessions(
                 func.sum(case((_incomplete_clause(), 1), else_=0)),
                 func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
                 func.sum(case((detected, 1), else_=0)),
+                func.sum(case((_shareable_with_diver_clause(user), 1), else_=0)),
             )
             .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
             .filter(*filters)
@@ -857,7 +875,7 @@ def _triage_counts_for_sessions(
         return {}
 
     counts: dict[int, dict[str, Any]] = {}
-    for session_id, pending, kept, incomplete, rejected, total in rows:
+    for session_id, pending, kept, incomplete, rejected, total, shareable in rows:
         if session_id is None:
             continue
         counts[int(session_id)] = {
@@ -866,6 +884,7 @@ def _triage_counts_for_sessions(
             "incomplete": int(incomplete or 0),
             "rejected": int(rejected or 0),
             "total": int(total or 0),
+            "shareable": int(shareable or 0),
             "latest_detector": None,
             "latest_version": None,
         }
@@ -1463,6 +1482,8 @@ def serialize_candidate(
         "extraction_error": cand.extraction_error,
         "cut_revision": cand.cut_revision,
         "dive_id": None if mask_diver else cand.dive_id,
+        "shared_with_diver": False if mask_diver else cand.shared_with_diver_at is not None,
+        "details_from_diver": False if mask_diver else cand.diver_details_at is not None,
         "published_at": None
         if mask_diver
         else (cand.published_at.replace(tzinfo=timezone.utc).isoformat() if cand.published_at else None),

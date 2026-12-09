@@ -311,6 +311,12 @@ events endpoint drops events with a warning and triage keeps working. No Mac
 service or worker is required. Event schema and queries:
 [triage telemetry](TRIAGE_TELEMETRY.md).
 
+### Clips sent to divers before details
+
+Apply `backend/migrations/add_triage_diver_sharing.sql` **before** deploying
+the backend (additive, idempotent). The backend reads the new columns on every
+triage query, so triage fails without it. No Mac service or worker change.
+
 ### Personal dive series
 
 Apply `backend/migrations/add_dive_series.sql` **before** deploying the

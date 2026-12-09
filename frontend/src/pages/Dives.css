@@ -117,3 +117,90 @@
     font-size: 22px;
   }
 }
+
+/* Clips the coach sent before detailing them. */
+.shared-clips {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgba(84, 190, 171, 0.5);
+  border-radius: 14px;
+  background: var(--app-panel);
+}
+.shared-clips-head h2 { font-size: 0.9375rem; font-weight: 700; color: var(--app-text); }
+.shared-clips-head p { margin-top: 2px; font-size: 0.8125rem; color: var(--app-muted); }
+.shared-clips-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(220px, 260px);
+  gap: 10px;
+  margin-top: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scroll-snap-type: x proximity;
+}
+.shared-clip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-panel-elevated, var(--app-panel));
+  scroll-snap-align: start;
+}
+.shared-clip-media {
+  aspect-ratio: 9 / 16;
+  max-height: 300px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #000;
+}
+.shared-clip-media video { width: 100%; height: 100%; object-fit: contain; }
+.shared-clip-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 12px;
+  color: #c8d0d3;
+  font-size: 0.8125rem;
+  text-align: center;
+}
+.shared-clip-meta { display: flex; flex-direction: column; min-width: 0; }
+.shared-clip-status {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 199, 107, 0.14);
+  color: #f5c76b;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.shared-clip-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 6px;
+}
+.shared-clip-code, .shared-clip-apparatus { min-height: 40px; font-size: 0.875rem; }
+.shared-clip-save {
+  min-height: 40px;
+  border-radius: 8px;
+  background: var(--app-accent);
+  color: #061814;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.shared-clip-save:disabled { opacity: 0.5; }
+.shared-clip-download {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  color: var(--app-muted);
+}
+.shared-clip-download:hover { color: var(--app-text); }

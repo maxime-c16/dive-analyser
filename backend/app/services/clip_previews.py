@@ -339,16 +339,19 @@ def ensure_b2_copy(path: Path, key: str) -> bool:
         return False
 
 
-def presigned_b2_preview(key: str) -> Optional[str]:
+def presigned_b2_preview(key: str, *, download_name: Optional[str] = None) -> Optional[str]:
     """Short-lived GET URL for a warm-tier copy, signed by the tier credential."""
     client = _b2_client()
     if client is None:
         return None
     try:
         bucket = _preview_bucket()
+        params = {"Bucket": bucket, "Key": key}
+        if download_name:
+            params["ResponseContentDisposition"] = f'attachment; filename="{download_name}"'
         url = client.generate_presigned_url(
             "get_object",
-            Params={"Bucket": bucket, "Key": key},
+            Params=params,
             ExpiresIn=min(PREVIEW_SERVE_TTL_S, 300),
         )
         return url or None
