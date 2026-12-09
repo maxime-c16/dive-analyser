@@ -2370,6 +2370,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     sharedWaitingRating: 'Waiting for the rating',
     sharedNoPreview: 'Preview on its way',
     sharedSave: 'Save',
+    sharedCodePlaceholder: 'Code',
+    sharedHeightPlaceholder: 'Height',
     sharedSaved: 'Saved',
     saving: 'Saving…',
     saved: 'Saved',

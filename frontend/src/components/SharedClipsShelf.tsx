@@ -123,7 +123,7 @@ function SharedClipCard({ clip, sessionLabel, onSaved }: {
           maxLength={5}
           inputMode="text"
           autoCapitalize="characters"
-          placeholder="105B"
+          placeholder={t('clipTriage.sharedCodePlaceholder')}
           aria-label={t('clipTriage.codeAndHeight')}
           aria-invalid={!codeValid}
           onChange={(event) => {
@@ -140,7 +140,7 @@ function SharedClipCard({ clip, sessionLabel, onSaved }: {
             setState('idle')
           }}
         >
-          <option value="">—</option>
+          <option value="">{t('clipTriage.sharedHeightPlaceholder')}</option>
           {APPARATUS_OPTIONS.map((option) => (
             <option key={apparatusValue(option)} value={apparatusValue(option)}>
               {option.height} {t(option.platform_type === 'springboard' ? 'clipTriage.springboard' : 'clipTriage.platform')}

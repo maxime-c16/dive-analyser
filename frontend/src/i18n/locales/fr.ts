@@ -2372,6 +2372,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     sharedWaitingRating: 'En attente de la note',
     sharedNoPreview: 'Aperçu en préparation',
     sharedSave: 'Enregistrer',
+    sharedCodePlaceholder: 'Code',
+    sharedHeightPlaceholder: 'Hauteur',
     sharedSaved: 'Enregistré',
     saving: 'Enregistrement…',
     saved: 'Enregistré',

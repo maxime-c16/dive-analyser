@@ -354,8 +354,8 @@ function GalleryWorkspace({
                     setSendingToDivers(true)
                     try {
                       const { shared } = await shareSessionWithDivers(session.session_id)
+                      // Keep the confirmation on screen: a reload would remount this card.
                       setSentToDivers(shared)
-                      reload?.()
                     } catch {
                       setError(t('clipTriage.sendError'))
                     } finally {

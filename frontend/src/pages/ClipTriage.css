@@ -1567,3 +1567,30 @@
   font-size: 0.875rem;
   font-weight: 600;
 }
+
+/* Mobile: the session scope rides on the progress line. */
+.triage-mobile-progress-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.triage-mobile-progress-row > .triage-review-progress { flex: 1 1 auto; min-width: 0; }
+.triage-mobile-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  padding: 2px 2px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(84, 190, 171, 0.6);
+  background: rgba(84, 190, 171, 0.12);
+  color: var(--app-accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.triage-mobile-scope button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--app-muted);
+}

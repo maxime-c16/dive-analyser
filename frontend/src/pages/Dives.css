@@ -151,7 +151,7 @@
 }
 .shared-clip-media {
   aspect-ratio: 9 / 16;
-  max-height: 300px;
+  max-height: 240px;
   overflow: hidden;
   border-radius: 8px;
   background: #000;

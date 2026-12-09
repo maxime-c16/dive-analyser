@@ -7,6 +7,7 @@ import {
   Check,
   Download,
   ListFilter,
+  MapPin,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -2677,7 +2678,18 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
             </header>
             {personalSuggestions}
-            {reviewProgress}
+            {sessionFilter != null ? (
+              <div className="triage-mobile-progress-row">
+                <span className="triage-mobile-scope">
+                  <MapPin size={12} aria-hidden />
+                  <span className="truncate">{scopeLabel}</span>
+                  <button type="button" aria-label={t('clipTriage.scopeClear')} onClick={() => setSessionId('')}>
+                    <X size={12} aria-hidden />
+                  </button>
+                </span>
+                {reviewProgress}
+              </div>
+            ) : reviewProgress}
           </div>
 
           <div className="triage-mobile-visual">
