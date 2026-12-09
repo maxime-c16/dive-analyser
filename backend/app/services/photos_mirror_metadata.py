@@ -111,7 +111,32 @@ def is_first_success(db: Session, dive: Dive, keeper: int) -> bool:
     return earlier is None
 
 
-def build(db: Session, dive: Dive, *, keeper: int, sync_partner_id: Optional[int]) -> dict[str, Any]:
+def first_successes(db: Session, dives, keeper: int) -> set[int]:
+    """Ids among `dives` for which `is_first_success` holds, in one query."""
+    wanted = [d for d in dives if d.diver_id == keeper and d.performance in GOOD and not d.is_lineup]
+    if not wanted:
+        return set()
+    pairs = {(d.dive_code, d.height) for d in wanted}
+    first: dict = {}
+    rows = db.execute(
+        select(Dive.id, Dive.dive_code, Dive.height, Dive.dive_datetime).where(
+            Dive.diver_id == keeper, Dive.performance.in_(GOOD),
+            Dive.dive_code.in_({code for code, _ in pairs}), Dive.dive_datetime.is_not(None),
+        )
+    ).all()
+    for dive_id, code, height, when in rows:
+        if (code, height) in pairs:
+            key = (when, dive_id)
+            if (code, height) not in first or key < first[(code, height)]:
+                first[(code, height)] = key
+    return {
+        d.id for d in wanted
+        if d.dive_datetime is None or first.get((d.dive_code, d.height)) == (d.dive_datetime, d.id)
+    }
+
+
+def build(db: Session, dive: Dive, *, keeper: int, sync_partner_id: Optional[int],
+          first_success: Optional[bool] = None) -> dict[str, Any]:
     code = dive.dive_code or ""
     height = _height(dive.height)
     if dive.is_lineup:
@@ -148,7 +173,9 @@ def build(db: Session, dive: Dive, *, keeper: int, sync_partner_id: Optional[int
         if word and word not in keywords:
             keywords.append(word)
 
-    favorite = dive.performance == "P" or is_first_success(db, dive, keeper)
+    if first_success is None:
+        first_success = is_first_success(db, dive, keeper)
+    favorite = dive.performance == "P" or first_success
     document = {"title": title, "caption": caption, "keywords": keywords, "favorite": favorite}
     document["sha256"] = hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return document

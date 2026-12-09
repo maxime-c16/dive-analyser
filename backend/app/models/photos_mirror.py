@@ -14,6 +14,8 @@ from app.database import Base
 
 class PhotosMirrorImport(Base):
     __tablename__ = "photos_mirror_imports"
+    # Created by add_photos_mirror_imports.sql, never by startup create_all().
+    __table_args__ = {"info": {"sql_migration_only": True}}
 
     id = Column(Integer, primary_key=True)
     dive_id = Column(Integer, ForeignKey("dives.id", ondelete="CASCADE"), nullable=False, unique=True)

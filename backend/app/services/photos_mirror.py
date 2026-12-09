@@ -77,8 +77,10 @@ def creation_date_for(dive: Dive, video: SessionVideo) -> str:
     return dive.dive_datetime.replace(tzinfo=PARIS).isoformat()
 
 
-def _metadata(db: Session, dive: Dive, cand: SessionClipCandidate, keeper: int) -> dict[str, Any]:
-    return mirror_metadata.build(db, dive, keeper=keeper, sync_partner_id=cand.sync_partner_id)
+def _metadata(db: Session, dive: Dive, cand: SessionClipCandidate, keeper: int,
+              first_success: Optional[bool] = None) -> dict[str, Any]:
+    return mirror_metadata.build(db, dive, keeper=keeper, sync_partner_id=cand.sync_partner_id,
+                                 first_success=first_success)
 
 
 def preview(db: Session, *, offset: int = 0) -> dict[str, Any]:
@@ -89,9 +91,10 @@ def preview(db: Session, *, offset: int = 0) -> dict[str, Any]:
     rows = db.execute(
         pending.order_by(Dive.dive_datetime.asc(), Dive.id.asc()).offset(offset).limit(PREVIEW_LIMIT)
     ).all()
+    firsts = mirror_metadata.first_successes(db, [dive for dive, _c, _v in rows], keeper)
     items = []
     for dive, cand, _video in rows:
-        meta = _metadata(db, dive, cand, keeper)
+        meta = _metadata(db, dive, cand, keeper, first_success=dive.id in firsts)
         items.append({
             "dive_id": dive.id,
             "date": dive.dive_datetime.date().isoformat(),

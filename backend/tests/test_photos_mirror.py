@@ -206,10 +206,12 @@ def test_favorite_is_perfect_or_first_success_of_code_and_height(mirror_env):
     solo = db.get(Dive, ids["solo"])
     # The workspace's other alice 101B G 3m dives are dated today, after this clip.
     assert meta.is_first_success(db, solo, alice.id) is True
+    assert meta.first_successes(db, [solo], alice.id) == {solo.id}
     db.query(Dive).filter(Dive.diver_id == alice.id, Dive.id != solo.id, Dive.dive_code == "101B").update(
         {Dive.dive_datetime: datetime(2026, 1, 1)}, synchronize_session=False)
     db.commit()
     assert meta.is_first_success(db, solo, alice.id) is False
+    assert meta.first_successes(db, [solo], alice.id) == set()
     solo.performance = "M"
     solo.phase1_performance = solo.phase2_performance = None
     db.commit()
