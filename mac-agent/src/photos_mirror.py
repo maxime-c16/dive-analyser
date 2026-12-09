@@ -476,9 +476,16 @@ class PhotosMirror:
             raise MirrorError("invalid_local_uuid")
         dive_id = int(job.get("dive_id", 0))
         entry = ledger.get(dive_id) if ledger is not None else None
+        if ledger is not None and not (entry and entry.get("status") == "imported" and entry.get("reported")
+                                       and entry.get("local_uuid") == local_uuid):
+            # The server only leases updates for copies it holds as imported: record this one
+            # (ledger lost or behind) so the caption scan can report its Photos edits.
+            stale = bool(entry and entry.get("local_uuid") != local_uuid)
+            ledger.put(dive_id, status="imported", local_uuid=local_uuid, reported=True,
+                       **({"caption_seen": None} if stale else {}))
+            entry = ledger.get(dive_id)
         seen = (entry or {}).get("caption_seen")
-        scanned = bool(entry and entry.get("status") == "imported" and entry.get("reported"))
-        if seen is not None or scanned:
+        if entry is not None:
             try:
                 current = normalize_caption(self.caption_probe(local_uuid))
             except MirrorError as exc:

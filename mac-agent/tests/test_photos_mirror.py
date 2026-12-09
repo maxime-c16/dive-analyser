@@ -418,3 +418,19 @@ def test_update_without_a_known_caption_reports_a_photos_edit_first(tmp_path):
     worker._last_caption_scan = pm.time.monotonic()
     assert worker.run_once() == "updated"
     assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B G 3m"
+
+
+def test_update_without_a_ledger_entry_adopts_the_copy_and_reports_its_edit(tmp_path):
+    server = FakeServer([UPDATE])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B P 3m",
+                        captions={LOCAL_UUID: ("101B P 3m", None)})
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "failed"
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "edited_in_photos", "defer": True})
+    assert worker.texts == []
+    entry = pm.Ledger(tmp_path / "state").get(42)
+    assert (entry["status"], entry["local_uuid"], entry["reported"]) == ("imported", LOCAL_UUID, True)
+    # The next pass reports it with no known previous caption.
+    worker.run_once()
+    assert server.calls[-2] == ("/caption-edits", {"edits": [{
+        "local_uuid": LOCAL_UUID, "caption": "101B P 3m", "previous": None, "edited_at": None}]})
