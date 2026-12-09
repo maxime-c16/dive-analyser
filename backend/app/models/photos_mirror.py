@@ -7,7 +7,7 @@ creating a second dive.
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String
 
 from app.database import Base
 
@@ -29,7 +29,10 @@ class PhotosMirrorImport(Base):
     source_etag = Column(String(80), nullable=True)
     sha256 = Column(String(64), nullable=True)
     size_bytes = Column(BigInteger, nullable=True)
-    caption_applied = Column(Boolean, nullable=True)
+    # Title/caption/keywords/favorite last applied in Photos (null: not yet).
+    metadata_sha256 = Column(String(64), nullable=True)
+    metadata_checked_at = Column(DateTime, nullable=True)
+    metadata_retry_at = Column(DateTime, nullable=True)
     imported_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

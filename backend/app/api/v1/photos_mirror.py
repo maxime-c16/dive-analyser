@@ -25,11 +25,19 @@ class LeaseBound(AgentInput):
     lease_token: str = Field(..., min_length=1, max_length=36)
 
 
+class LeaseInput(AgentInput):
+    updates_only: bool = False
+
+
 class CompleteInput(LeaseBound):
     local_uuid: str = Field(..., min_length=36, max_length=36)
     sha256: str = Field(..., min_length=64, max_length=64)
     size_bytes: int = Field(..., gt=0)
-    caption_applied: Optional[bool] = None
+    metadata_sha256: Optional[str] = Field(None, min_length=64, max_length=64)
+
+
+class MetadataInput(LeaseBound):
+    metadata_sha256: str = Field(..., min_length=64, max_length=64)
 
 
 class FailInput(LeaseBound):
@@ -53,9 +61,9 @@ def preview(payload: AgentInput, api_key: dict = Depends(verify_media_worker_key
 
 
 @router.post("/lease")
-def lease(payload: AgentInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
+def lease(payload: LeaseInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     agent = _agent(db, payload.agent_id, api_key, leasing=True)
-    return {"job": photos_mirror.lease(db, agent_id=agent.id)}
+    return {"job": photos_mirror.lease(db, agent_id=agent.id, updates_only=payload.updates_only)}
 
 
 @router.post("/{job_id}/complete")
@@ -64,8 +72,16 @@ def complete(job_id: int, payload: CompleteInput, api_key: dict = Depends(verify
     agent = _agent(db, payload.agent_id, api_key, leasing=False)
     return photos_mirror.complete(
         db, job_id=job_id, agent_id=agent.id, token=payload.lease_token, local_uuid=payload.local_uuid,
-        sha256=payload.sha256, size_bytes=payload.size_bytes, caption_applied=payload.caption_applied,
+        sha256=payload.sha256, size_bytes=payload.size_bytes, metadata_sha256=payload.metadata_sha256,
     )
+
+
+@router.post("/{job_id}/metadata")
+def metadata(job_id: int, payload: MetadataInput, api_key: dict = Depends(verify_media_worker_key),
+             db: Session = Depends(get_db)):
+    agent = _agent(db, payload.agent_id, api_key, leasing=False)
+    return photos_mirror.metadata_applied(db, job_id=job_id, agent_id=agent.id, token=payload.lease_token,
+                                          metadata_sha256=payload.metadata_sha256)
 
 
 @router.post("/{job_id}/fail")

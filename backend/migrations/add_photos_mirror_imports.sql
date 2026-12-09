@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS photos_mirror_imports (
     source_etag VARCHAR(80),
     sha256 VARCHAR(64),
     size_bytes BIGINT,
-    caption_applied BOOLEAN,
+    metadata_sha256 VARCHAR(64),
+    metadata_checked_at TIMESTAMP,
+    metadata_retry_at TIMESTAMP,
     imported_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP

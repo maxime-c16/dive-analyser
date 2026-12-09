@@ -79,9 +79,14 @@ def test_preview_lists_only_app_only_clips_of_primary_diver(mirror_env):
     _db, client, ids, _video, _ = mirror_env
     body = client.post("/api/v1/media/photos-mirror/preview", json=AGENT).json()
     assert [i["dive_id"] for i in body["items"]] == [ids["solo"], ids["partner"]]
-    assert body["items"][0]["caption"] == "101B G/M 3m"
-    assert body["items"][1]["caption"] == "101B G/M 3m SYNC"
-    assert body["items"][0]["duration_s"] == 6.0
+    solo, partner = body["items"]
+    assert solo["title"] == "101B · Plongeon avant carpé · 3 m"
+    assert solo["caption"] == "101B G/M 3m\nEnvol G · Entrée M"
+    assert solo["keywords"] == ["DiveAnalyser", "Avant", "Carpé", "3 m", "Note G"]
+    assert solo["duration_s"] == 6.0
+    # Synchro where the primary diver is the partner: names the other diver, no auto-favorite.
+    assert partner["caption"] == "101B G/M 3m SYNC\nEnvol G · Entrée M · Synchro avec bob"
+    assert "Synchro" in partner["keywords"] and partner["favorite"] is False
 
 
 def test_lease_complete_and_sync_ignores_the_photos_copy(mirror_env):
@@ -91,10 +96,12 @@ def test_lease_complete_and_sync_ignores_the_photos_copy(mirror_env):
     assert (job["start_s"], job["end_s"]) == (60.0, 66.0)
     assert job["creation_date"] == "2026-11-25T17:01:00+00:00"
     assert job["filename_stem"] == f"diveanalyser-mirror-{ids['solo']}"
+    assert job["kind"] == "import" and job["metadata"]["title"].startswith("101B")
     assert presigned[-1]["if_match"] == "etag-v1"
 
     receipt = {**AGENT, "lease_token": job["lease_token"], "local_uuid": LOCAL_UUID,
-               "sha256": "b" * 64, "size_bytes": 1234, "caption_applied": True}
+               "sha256": "b" * 64, "size_bytes": 1234,
+               "metadata_sha256": job["metadata"]["sha256"]}
     wrong = client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete",
                         json={**receipt, "lease_token": "nope"})
     assert wrong.status_code == 409
@@ -170,3 +177,92 @@ def test_sync_keeps_working_before_the_migration(workspace):
     assert photos_mirror.mirrored_dive_id(db, LOCAL_UUID) is None
     # The session is still usable afterwards (savepoint rolled back).
     assert db.query(Dive).count() > 0
+
+
+@pytest.mark.parametrize("code,name", [
+    ("101B", "Plongeon avant carpé"),
+    ("100A", "Saut avant droit"),
+    ("201C", "Plongeon arrière groupé"),
+    ("103C", "Avant 1½ salto groupé"),
+    ("105B", "Avant 2½ saltos carpé"),
+    ("112B", "Avant 1 salto volant carpé"),
+    ("403C", "Retourné 1½ salto groupé"),
+    ("301A", "Plongeon renversé droit"),
+    ("5231D", "Arrière 1½ salto ½ vrille libre"),
+    ("5132D", "Avant 1½ salto 1 vrille libre"),
+    ("612B", "Équilibre avant 1 salto carpé"),
+    ("6243D", "Équilibre arrière 2 saltos 1½ vrille libre"),
+    ("L", None), ("901Z", None),
+])
+def test_french_names(code, name):
+    from app.services.photos_mirror_metadata import french_name
+    assert french_name(code) == name
+
+
+def test_favorite_is_perfect_or_first_success_of_code_and_height(mirror_env):
+    db, _client, ids, _video, _ = mirror_env
+    from app.services import photos_mirror_metadata as meta
+    alice = db.query(Diver).filter_by(canonical_name="alice").one()
+    solo = db.get(Dive, ids["solo"])
+    # The workspace's other alice 101B G 3m dives are dated today, after this clip.
+    assert meta.is_first_success(db, solo, alice.id) is True
+    db.query(Dive).filter(Dive.diver_id == alice.id, Dive.id != solo.id, Dive.dive_code == "101B").update(
+        {Dive.dive_datetime: datetime(2026, 1, 1)}, synchronize_session=False)
+    db.commit()
+    assert meta.is_first_success(db, solo, alice.id) is False
+    solo.performance = "M"
+    solo.phase1_performance = solo.phase2_performance = None
+    db.commit()
+    built = meta.build(db, solo, keeper=alice.id, sync_partner_id=None)
+    assert built["favorite"] is False and built["caption"] == "101B M 3m"
+    solo.performance = "P"
+    solo.official_dd = 1.6
+    solo.notes = "  bien   gainé\n"
+    db.commit()
+    built = meta.build(db, solo, keeper=alice.id, sync_partner_id=None)
+    assert built["favorite"] is True
+    assert built["caption"] == "101B P 3m\nDD 1,6 · bien gainé"
+
+
+def test_correction_in_app_becomes_one_metadata_update(mirror_env):
+    db, client, ids, _video, _ = mirror_env
+    job = client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]
+    client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete", json={
+        **AGENT, "lease_token": job["lease_token"], "local_uuid": LOCAL_UUID, "sha256": "b" * 64,
+        "size_bytes": 1, "metadata_sha256": job["metadata"]["sha256"]})
+    assert client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"] is None
+
+    dive = db.get(Dive, ids["solo"])
+    dive.dive_code = "103C"
+    dive.updated_at = datetime.utcnow() + timedelta(seconds=5)
+    db.commit()
+    update = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
+    assert update["kind"] == "update" and update["local_uuid"] == LOCAL_UUID
+    assert update["metadata"]["title"] == "103C · Avant 1½ salto groupé · 3 m"
+    assert update["metadata"]["sha256"] != job["metadata"]["sha256"]
+
+    # A failed update waits before retrying and leaves the import alone.
+    client.post(f"/api/v1/media/photos-mirror/{update['job_id']}/fail",
+                json={**AGENT, "lease_token": update["lease_token"], "error": "applescript_denied", "defer": True})
+    row = db.query(PhotosMirrorImport).filter_by(dive_id=ids["solo"]).one()
+    db.refresh(row)
+    assert row.status == "imported" and row.metadata_retry_at is not None
+    assert client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"] is None
+
+    db.query(PhotosMirrorImport).filter_by(dive_id=ids["solo"]).update({PhotosMirrorImport.metadata_retry_at: None})
+    db.commit()
+    update = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
+    done = client.post(f"/api/v1/media/photos-mirror/{update['job_id']}/metadata", json={
+        **AGENT, "lease_token": update["lease_token"], "metadata_sha256": update["metadata"]["sha256"]})
+    assert done.status_code == 200, done.text
+    assert client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"] is None
+
+
+def test_text_not_applied_at_import_is_retried_as_an_update(mirror_env):
+    _db, client, _ids, _video, _ = mirror_env
+    job = client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]
+    client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete", json={
+        **AGENT, "lease_token": job["lease_token"], "local_uuid": LOCAL_UUID, "sha256": "b" * 64,
+        "size_bytes": 1, "metadata_sha256": None})
+    update = client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "updates_only": True}).json()["job"]
+    assert update["kind"] == "update" and update["metadata"]["sha256"] == job["metadata"]["sha256"]

@@ -26,15 +26,45 @@ The Mac re-cuts the clip from the **original session recording**, not from the
 app's web clip (H.264 SDR, metadata stripped, ≤ 250 MB). It uses a stream copy:
 no re-encode, so HEVC 10-bit HLG and the Dolby Vision profile 8 configuration
 are kept. The output is MP4 because the MOV muxer drops the Dolby Vision record
-(checked with ffmpeg 9 on a real iPhone recording). Input seeking snaps to the
+(checked with ffmpeg 9 and with the media Mac's ffmpeg 8.1 on a real iPhone recording). Input seeking snaps to the
 previous keyframe (about every 0.93 s on iPhone footage), so the window gets
 `margin_seconds` (1 s) on each side.
 
-Source container metadata is dropped, so GPS never survives. The capture date and
-the caption (`101B G/M 3m [SYNC]`) are written as QuickTime keys, and PhotoKit
-also sets the creation date explicitly. The asset goes into the `DiveAnalyser`
-album. The completion report says whether Photos picked up the caption
-(`caption_applied`), because PhotoKit cannot set captions itself.
+Source container metadata is dropped. Only what we choose is written back.
+
+## What Photos shows
+
+Built on the server (`backend/app/services/photos_mirror_metadata.py`):
+
+| Field | Example | Written by |
+|---|---|---|
+| Title | `5231D · Arrière 1½ salto ½ vrille libre · 3 m` | file + AppleScript |
+| Caption | `5231D G/M 3m SYNC` then `Envol G · Entrée M · DD 2,0 · Synchro avec X · notes` | file + AppleScript |
+| Keywords | `DiveAnalyser, Vrille, Libre, 3 m, Note G, Synchro` | file + AppleScript |
+| Favorite ♥ | perfect dive (P), or first G/P of that code at that height | PhotoKit |
+| Date | dive time in the recording | file + PhotoKit |
+| Location | the GPS position of the session recording itself | file + PhotoKit |
+| Album | `DiveAnalyser` | PhotoKit |
+
+The caption's first line keeps the `101B G/M 3m` format of every other dive in
+the library. French names come from the dive code. Unusual codes fall back to
+the FINA English name. The GPS position is read from the recording **on the
+Mac** and never reaches the server or the app, which keep stripping it.
+
+PhotoKit cannot write text, so the title, caption and keywords are written into
+the file (Photos may read them on import) and then set and read back through
+Photos' AppleScript. That needs the **Automation** permission once: the first
+import shows « python wants to control Photos » on the Mac's screen. Click OK
+through Screen Sharing, and unlock the session first if Photos cleanup locked
+it. Until then imports still succeed, `last_error` says
+`applescript_not_allowed`/`applescript_timeout`, and the text is retried
+every hour.
+
+**Corrections.** When a dive changes in the app (grade, code, notes, DD), the
+next pass sees that its metadata fingerprint changed. The Mac then updates the
+copy's title, caption, keywords and favorite. Edits made on the iPhone never
+flow back. Limit: a favorite that depends on *another* dive (an earlier
+success added later) is refreshed only when this dive itself changes.
 
 ## Why it never becomes a second dive
 
@@ -82,15 +112,16 @@ photos_mirror:
 3. Check the Photos side on the media Mac: iCloud Photos on, the same Apple ID
    as the iPhone, and enough iCloud storage for about 2 GB.
 4. Set `mode: dry_run`, restart the agent, read the report.
-5. Set `mode: import` with `max_total: 5`. On the iPhone, check the
-   `DiveAnalyser` album: date, HDR badge, caption, playback. Check that no
-   new dive appeared in the app.
+5. Set `mode: import` with `max_total: 5`. Allow the Automation dialog on the
+   Mac (see above). On the iPhone, check the `DiveAnalyser` album: date,
+   HDR badge, title, caption, keywords, ♥, map position, playback. Check that
+   no new dive appeared in the app.
 6. Raise `max_total` (for example to 200) for the backfill. New clips are
    then mirrored as they get published.
 
 ## Operations
 
-- Server state: `SELECT status, count(*) FROM photos_mirror_imports GROUP BY 1;`
+- Server state: `SELECT status, metadata_sha256 IS NOT NULL AS text_ok, count(*) FROM photos_mirror_imports GROUP BY 1, 2;`
   `failed` rows stop after 3 attempts. `last_error` holds a short reason.
   To retry, set `status='queued', attempts=0`.
 - Mac state: `ledger.json` (above). Do not delete it while imports are in

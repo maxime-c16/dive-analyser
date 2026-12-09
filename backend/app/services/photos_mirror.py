@@ -28,12 +28,15 @@ from app.models.photos_asset import PhotosAssetAgentIdentity
 from app.models.photos_mirror import PhotosMirrorImport
 from app.models.session_clip_triage import SessionClipCandidate
 from app.models.session_video import SessionVideo
+from app.services import photos_mirror_metadata as mirror_metadata
 from app.services import session_videos as sv_service
 
 LEASE_TTL = timedelta(minutes=30)
 SOURCE_URL_TTL_SECONDS = 1800
 MAX_ATTEMPTS = 3
 MATERIALIZE_BATCH = 50
+UPDATE_SCAN = 50
+UPDATE_RETRY = timedelta(hours=1)
 PREVIEW_LIMIT = 500
 UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -67,23 +70,15 @@ def _eligible(db: Session, keeper: int):
     )
 
 
-def caption_for(dive: Dive) -> str:
-    """Caption in the format the Mac agent parses, for the person browsing Photos."""
-    if dive.phase1_performance and dive.phase2_performance:
-        grade = f"{dive.phase1_performance}/{dive.phase2_performance}"
-    else:
-        grade = dive.performance
-    parts = [dive.dive_code, grade, dive.height]
-    if dive.is_sync:
-        parts.append("SYNC")
-    return " ".join(p for p in parts if p)
-
-
 def creation_date_for(dive: Dive, video: SessionVideo) -> str:
     if video.recorded_at is not None:
         # recorded_at is UTC, so dive_datetime is too.
         return dive.dive_datetime.replace(tzinfo=timezone.utc).isoformat()
     return dive.dive_datetime.replace(tzinfo=PARIS).isoformat()
+
+
+def _metadata(db: Session, dive: Dive, cand: SessionClipCandidate, keeper: int) -> dict[str, Any]:
+    return mirror_metadata.build(db, dive, keeper=keeper, sync_partner_id=cand.sync_partner_id)
 
 
 def preview(db: Session) -> dict[str, Any]:
@@ -92,17 +87,18 @@ def preview(db: Session) -> dict[str, Any]:
     rows = db.execute(
         _eligible(db, keeper).where(~done).order_by(Dive.dive_datetime.asc(), Dive.id.asc()).limit(PREVIEW_LIMIT)
     ).all()
-    items = [
-        {
+    items = []
+    for dive, cand, _video in rows:
+        meta = _metadata(db, dive, cand, keeper)
+        items.append({
             "dive_id": dive.id,
             "date": dive.dive_datetime.date().isoformat(),
-            "caption": caption_for(dive),
+            "title": meta["title"],
+            "caption": meta["caption"],
+            "keywords": meta["keywords"],
+            "favorite": meta["favorite"],
             "duration_s": round(cand.effective_end_s - cand.effective_start_s, 2),
-            "is_sync": bool(dive.is_sync),
-            "is_lineup": bool(dive.is_lineup),
-        }
-        for dive, cand, _video in rows
-    ]
+        })
     return {"keeper_diver_id": keeper, "count": len(items), "truncated": len(items) == PREVIEW_LIMIT, "items": items}
 
 
@@ -117,38 +113,48 @@ def _materialize(db: Session, keeper: int) -> None:
         db.flush()
 
 
-def lease(db: Session, *, agent_id: str) -> Optional[dict[str, Any]]:
+def _lock(query, db: Session):
+    return query.with_for_update(skip_locked=True) if db.get_bind().dialect.name == "postgresql" else query
+
+
+def lease(db: Session, *, agent_id: str, updates_only: bool = False) -> Optional[dict[str, Any]]:
+    """Next import job, else next metadata update of an imported copy, else None."""
     keeper = primary_diver_id(db)
+    if not updates_only:
+        job = _lease_import(db, keeper, agent_id)
+        if job is not None:
+            return job
+    return _lease_update(db, keeper, agent_id)
+
+
+def _lease_import(db: Session, keeper: int, agent_id: str) -> Optional[dict[str, Any]]:
     _materialize(db, keeper)
     now = datetime.utcnow()
-    query = (
-        select(PhotosMirrorImport)
-        .where(
-            PhotosMirrorImport.attempts < MAX_ATTEMPTS,
-            or_(
-                PhotosMirrorImport.status == "queued",
-                (PhotosMirrorImport.status == "leased") & (PhotosMirrorImport.claimed_until < now),
-            ),
-        )
-        .order_by(PhotosMirrorImport.id.asc())
-        .limit(1)
-    )
-    if db.get_bind().dialect.name == "postgresql":
-        query = query.with_for_update(skip_locked=True)
-    row = db.execute(query).scalar_one_or_none()
-    if row is None:
-        db.commit()
-        return None
-
-    # Recheck eligibility at lease time: the dive may have been synced from
-    # Photos, unpublished or its recording deleted since the row was queued.
-    found = db.execute(_eligible(db, keeper).where(Dive.id == row.dive_id)).first()
-    if found is None:
+    while True:
+        row = db.execute(_lock(
+            select(PhotosMirrorImport)
+            .where(
+                PhotosMirrorImport.attempts < MAX_ATTEMPTS,
+                or_(
+                    PhotosMirrorImport.status == "queued",
+                    (PhotosMirrorImport.status == "leased") & (PhotosMirrorImport.claimed_until < now),
+                ),
+            )
+            .order_by(PhotosMirrorImport.id.asc())
+            .limit(1), db)).scalar_one_or_none()
+        if row is None:
+            db.commit()
+            return None
+        # Recheck at lease time: the dive may have been synced from Photos,
+        # unpublished or its recording deleted since the row was queued.
+        found = db.execute(_eligible(db, keeper).where(Dive.id == row.dive_id)).first()
+        if found is not None:
+            break
         row.status = "failed"
         row.last_error = "no_longer_eligible"
-        db.commit()
-        return None
+        db.flush()
     dive, cand, video = found
+    meta = _metadata(db, dive, cand, keeper)
 
     token = str(uuid.uuid4())
     row.status = "leased"
@@ -159,6 +165,7 @@ def lease(db: Session, *, agent_id: str) -> Optional[dict[str, Any]]:
     row.source_etag = video.etag
     row.candidate_id = cand.id
     job = {
+        "kind": "import",
         "job_id": row.id,
         "dive_id": dive.id,
         "lease_token": token,
@@ -168,7 +175,7 @@ def lease(db: Session, *, agent_id: str) -> Optional[dict[str, Any]]:
         "color_transfer": video.color_transfer,
         "video_codec": video.video_codec,
         "creation_date": creation_date_for(dive, video),
-        "caption": caption_for(dive),
+        "metadata": meta,
         "filename_stem": f"{FILENAME_PREFIX}{dive.id}",
     }
     bucket, key = video.bucket, video.object_key
@@ -179,6 +186,43 @@ def lease(db: Session, *, agent_id: str) -> Optional[dict[str, Any]]:
         _release(db, row.id, token, error="storage_unavailable", consume_attempt=False)
         return None
     return job
+
+
+def _lease_update(db: Session, keeper: int, agent_id: str) -> Optional[dict[str, Any]]:
+    """Imported copies whose title, caption, keywords or favorite no longer match the app."""
+    now = datetime.utcnow()
+    rows = db.execute(_lock(
+        select(PhotosMirrorImport, Dive, SessionClipCandidate)
+        .join(Dive, Dive.id == PhotosMirrorImport.dive_id)
+        .join(SessionClipCandidate, SessionClipCandidate.dive_id == Dive.id)
+        .where(
+            PhotosMirrorImport.status == "imported",
+            PhotosMirrorImport.local_uuid.is_not(None),
+            or_(PhotosMirrorImport.metadata_retry_at.is_(None), PhotosMirrorImport.metadata_retry_at < now),
+            or_(PhotosMirrorImport.lease_token.is_(None), PhotosMirrorImport.claimed_until < now),
+            or_(
+                PhotosMirrorImport.metadata_sha256.is_(None),
+                PhotosMirrorImport.metadata_checked_at.is_(None),
+                Dive.updated_at > PhotosMirrorImport.metadata_checked_at,
+            ),
+        )
+        .order_by(PhotosMirrorImport.id.asc())
+        .limit(UPDATE_SCAN), db)).all()
+    for row, dive, cand in rows:
+        meta = _metadata(db, dive, cand, keeper)
+        if meta["sha256"] == row.metadata_sha256:
+            row.metadata_checked_at = now
+            continue
+        token = str(uuid.uuid4())
+        row.lease_token = token
+        row.agent_id = agent_id[:100]
+        row.claimed_until = now + LEASE_TTL
+        job = {"kind": "update", "job_id": row.id, "dive_id": dive.id, "lease_token": token,
+               "local_uuid": row.local_uuid, "metadata": meta}
+        db.commit()
+        return job
+    db.commit()
+    return None
 
 
 def _leased_row(db: Session, job_id: int, agent_id: str, token: str) -> PhotosMirrorImport:
@@ -193,18 +237,23 @@ def _release(db: Session, job_id: int, token: str, *, error: str, consume_attemp
     if row is None or row.lease_token != token:
         db.rollback()
         return
-    if not consume_attempt and row.attempts > 0:
-        row.attempts -= 1
-    row.status = "failed" if row.attempts >= MAX_ATTEMPTS else "queued"
     row.lease_token = None
     row.claimed_until = None
     row.last_error = error[:240]
+    if row.status == "imported":
+        # A failed metadata update never touches the import itself.
+        row.metadata_retry_at = datetime.utcnow() + UPDATE_RETRY
+    else:
+        if not consume_attempt and row.attempts > 0:
+            row.attempts -= 1
+        row.status = "failed" if row.attempts >= MAX_ATTEMPTS else "queued"
     db.commit()
 
 
 def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid: str,
-             sha256: str, size_bytes: int, caption_applied: Optional[bool]) -> dict[str, Any]:
-    if not UUID_RE.fullmatch(local_uuid) or not SHA256_RE.fullmatch(sha256) or size_bytes <= 0:
+             sha256: str, size_bytes: int, metadata_sha256: Optional[str]) -> dict[str, Any]:
+    if (not UUID_RE.fullmatch(local_uuid) or not SHA256_RE.fullmatch(sha256) or size_bytes <= 0
+            or (metadata_sha256 is not None and not SHA256_RE.fullmatch(metadata_sha256))):
         raise HTTPException(422, "invalid_import_receipt")
     # The asset already exists in Photos, so a matching token is enough even
     # after the lease time passed: recording it is what prevents a duplicate.
@@ -214,17 +263,36 @@ def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid:
     ).first()
     if clash is not None:
         raise HTTPException(409, "local_uuid_already_mapped")
+    now = datetime.utcnow()
     row.status = "imported"
     row.local_uuid = local_uuid
     row.sha256 = sha256
     row.size_bytes = size_bytes
-    row.caption_applied = caption_applied
-    row.imported_at = datetime.utcnow()
+    # Null when Photos did not take the text: an update job will retry it.
+    row.metadata_sha256 = metadata_sha256
+    row.metadata_checked_at = now
+    row.imported_at = now
     row.lease_token = None
     row.claimed_until = None
     row.last_error = None
     db.commit()
     return {"status": "imported", "dive_id": row.dive_id}
+
+
+def metadata_applied(db: Session, *, job_id: int, agent_id: str, token: str, metadata_sha256: str) -> dict[str, Any]:
+    if not SHA256_RE.fullmatch(metadata_sha256):
+        raise HTTPException(422, "invalid_metadata_receipt")
+    row = _leased_row(db, job_id, agent_id, token)
+    if row.status != "imported":
+        raise HTTPException(409, "not_imported")
+    row.metadata_sha256 = metadata_sha256
+    row.metadata_checked_at = datetime.utcnow()
+    row.metadata_retry_at = None
+    row.lease_token = None
+    row.claimed_until = None
+    row.last_error = None
+    db.commit()
+    return {"status": "updated", "dive_id": row.dive_id}
 
 
 def fail(db: Session, *, job_id: int, agent_id: str, token: str, error: str, defer: bool) -> dict[str, Any]:
