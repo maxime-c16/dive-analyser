@@ -1575,7 +1575,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   max-width: 45%;
   min-width: 0;
   padding: 2px 2px 2px 8px;
