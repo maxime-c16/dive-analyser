@@ -14,7 +14,7 @@ import json
 import re
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
@@ -117,22 +117,16 @@ def first_successes(db: Session, dives, keeper: int) -> set[int]:
     if not wanted:
         return set()
     pairs = {(d.dive_code, d.height) for d in wanted}
-    first: dict = {}
-    rows = db.execute(
-        select(Dive.id, Dive.dive_code, Dive.height, Dive.dive_datetime).where(
-            Dive.diver_id == keeper, Dive.performance.in_(GOOD),
-            Dive.dive_code.in_({code for code, _ in pairs}), Dive.dive_datetime.is_not(None),
-        )
-    ).all()
-    for dive_id, code, height, when in rows:
-        if (code, height) in pairs:
-            key = (when, dive_id)
-            if (code, height) not in first or key < first[(code, height)]:
-                first[(code, height)] = key
-    return {
-        d.id for d in wanted
-        if d.dive_datetime is None or first.get((d.dive_code, d.height)) == (d.dive_datetime, d.id)
-    }
+    rank = func.row_number().over(
+        partition_by=(Dive.dive_code, Dive.height), order_by=(Dive.dive_datetime.asc(), Dive.id.asc()))
+    ranked = select(Dive.id.label("id"), Dive.dive_code.label("code"), Dive.height.label("height"),
+                    rank.label("rank")).where(
+        Dive.diver_id == keeper, Dive.performance.in_(GOOD), Dive.dive_datetime.is_not(None),
+        tuple_(Dive.dive_code, Dive.height).in_(pairs),
+    ).subquery()
+    firsts = set(db.execute(select(ranked.c.id).where(ranked.c.rank == 1)).scalars())
+    # A dive without a date has nothing "earlier" than it (same as is_first_success).
+    return {d.id for d in wanted if d.dive_datetime is None or d.id in firsts}
 
 
 def build(db: Session, dive: Dive, *, keeper: int, sync_partner_id: Optional[int],

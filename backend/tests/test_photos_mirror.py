@@ -212,6 +212,9 @@ def test_favorite_is_perfect_or_first_success_of_code_and_height(mirror_env):
     db.commit()
     assert meta.is_first_success(db, solo, alice.id) is False
     assert meta.first_successes(db, [solo], alice.id) == set()
+    others = db.query(Dive).filter(Dive.diver_id == alice.id, Dive.id != solo.id).all()
+    assert meta.first_successes(db, others + [solo], alice.id) == {
+        d.id for d in others + [solo] if meta.is_first_success(db, d, alice.id)}
     solo.performance = "M"
     solo.phase1_performance = solo.phase2_performance = None
     db.commit()

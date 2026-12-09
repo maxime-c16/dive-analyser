@@ -215,8 +215,9 @@ def _lease_update(db: Session, keeper: int, agent_id: str) -> Optional[dict[str,
         )
         .order_by(PhotosMirrorImport.id.asc())
         .limit(UPDATE_SCAN), db)).all()
+    firsts = mirror_metadata.first_successes(db, [dive for _row, dive, _cand in rows], keeper)
     for row, dive, cand in rows:
-        meta = _metadata(db, dive, cand, keeper)
+        meta = _metadata(db, dive, cand, keeper, first_success=dive.id in firsts)
         if meta["sha256"] == row.metadata_sha256:
             row.metadata_checked_at = now
             continue
