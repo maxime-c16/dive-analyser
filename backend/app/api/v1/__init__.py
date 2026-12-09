@@ -58,6 +58,8 @@ from app.api.v1 import session_videos
 v1_router.include_router(session_videos.router, tags=['session-videos'])
 from app.api.v1 import session_clips
 v1_router.include_router(session_clips.router, tags=['session-clips'])
+from app.api.v1 import photos_mirror
+v1_router.include_router(photos_mirror.router, tags=['photos-mirror'])
 from app.api.v1 import dive_sharing
 v1_router.include_router(dive_sharing.router, tags=['dive-sharing'])
 

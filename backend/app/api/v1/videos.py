@@ -26,6 +26,7 @@ from app.schemas.video_sync import (
     BatchSyncRequest,
     BatchSyncResponse,
 )
+from app.services import photos_mirror
 from app.services.phase_validator import PhaseValidator
 from app.services.audit_log import get_audit_logger, PhaseInsightGenerator
 from app.services.journey_service import JourneyService
@@ -449,6 +450,11 @@ def sync_single_video(
         HTTPException(409): Duplicate video (same UUID)
         HTTPException(500): Database error
     """
+    mirrored = photos_mirror.mirrored_dive_id(db, request.video_uuid)
+    if mirrored is not None:
+        # Our own copy of an app clip in Apple Photos: the dive already exists.
+        return VideoSyncResponse(dive_id=mirrored, message="Photos copy of an app clip; ignored",
+                                 created=False, updated=False)
     try:
         # Validate phase scores if two-phase format
         if request.phase1_performance or request.phase2_performance:
@@ -632,6 +638,7 @@ def sync_batch_videos(
         depositor = deposit_batches.resolve_depositor(db)
         batch_id = deposit_batches.new_batch_id()
         pending_divers: set = set()
+        mirrored = photos_mirror.mirrored_uuids(db, (v.video_uuid for v in request.videos))
 
         # Process each video
         for video in request.videos:
@@ -639,6 +646,11 @@ def sync_batch_videos(
                 # Repeated UUIDs in the same batch are idempotent; the last
                 # payload wins, matching the single-video upsert endpoint.
                 seen_uuids.add(video.video_uuid)
+
+                if video.video_uuid in mirrored:
+                    # Our own copy of an app clip in Apple Photos: never a new dive.
+                    succeeded += 1
+                    continue
 
                 dive, created, updated = _upsert_synced_dive(db, video)
                 pending = deposit_batches.finalize_synced_dive(

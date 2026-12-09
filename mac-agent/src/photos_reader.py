@@ -7,6 +7,8 @@ from pathlib import Path
 import logging
 import asyncio
 
+from .photos_mirror import is_mirror_photo
+
 from .error_recovery import (
     ErrorRecoveryManager,
     PhotosLibraryHealthCheck,
@@ -84,7 +86,7 @@ class PhotosReader:
             try:
                 self._refresh_database()
                 for photo in self.db.photos(images=False, movies=True):
-                    if photo.description:
+                    if photo.description and not is_mirror_photo(photo):
                         videos.append({
                             'uuid': photo.uuid,
                             'caption': photo.description,
@@ -124,7 +126,7 @@ class PhotosReader:
             records = []
             for photo in self.db.photos(images=False, movies=True):
                 caption = (photo.description or "").strip()
-                if not caption:
+                if not caption or is_mirror_photo(photo):
                     continue
                 path = photo.path if not photo.ismissing else None
                 size = None
@@ -167,7 +169,7 @@ class PhotosReader:
             try:
                 self._refresh_database()
                 for photo in self.db.photos(images=False, movies=True, from_date=since):
-                    if photo.description:
+                    if photo.description and not is_mirror_photo(photo):
                         videos.append({
                             'uuid': photo.uuid,
                             'caption': photo.description,
@@ -219,7 +221,7 @@ class PhotosReader:
                     return None
 
                 photo = photo[0]
-                if not photo.description:
+                if not photo.description or is_mirror_photo(photo):
                     return None
 
                 return {

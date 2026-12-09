@@ -244,6 +244,34 @@ class MigrationConfig:
 
 
 @dataclass
+class PhotosMirrorConfig:
+    """Copy app-only clips of the primary diver back into Apple Photos. OFF by default.
+
+    dry_run writes the list the server would hand out, imports nothing.
+    import adds at most `max_total` clips in all (counted from the local
+    ledger), one per pass; raise it deliberately after checking a lot.
+    """
+
+    mode: str = "off"  # off | dry_run | import
+    max_total: int = 5
+    interval_seconds: int = 300
+    margin_seconds: float = 1.0
+    album: str = "DiveAnalyser"
+
+    def __post_init__(self):
+        if self.mode not in ("off", "dry_run", "import"):
+            raise ValueError("photos_mirror.mode must be off, dry_run or import")
+        if type(self.max_total) is not int or self.max_total < 0:
+            raise ValueError("photos_mirror.max_total must be a non-negative integer")
+        if not 0 <= float(self.margin_seconds) <= 5:
+            raise ValueError("photos_mirror.margin_seconds must be between 0 and 5")
+        if not 60 <= int(self.interval_seconds) <= 86400:
+            raise ValueError("photos_mirror.interval_seconds must be between 60 and 86400")
+        if not self.album.strip():
+            raise ValueError("photos_mirror.album is required")
+
+
+@dataclass
 class Config:
     server: ServerConfig
     agent: AgentConfig
@@ -254,6 +282,7 @@ class Config:
     object_store: ObjectStoreConfig = None
     dual_write: DualWriteConfig = None
     migration: MigrationConfig = None
+    photos_mirror: PhotosMirrorConfig = None
 
     def __post_init__(self):
         if self.object_store is None:
@@ -262,6 +291,8 @@ class Config:
             self.dual_write = DualWriteConfig()
         if self.migration is None:
             self.migration = MigrationConfig()
+        if self.photos_mirror is None:
+            self.photos_mirror = PhotosMirrorConfig()
 
     @classmethod
     def from_file(cls, config_path: str) -> "Config":
@@ -463,6 +494,15 @@ class Config:
                 max_attempts=int(migration_data.get('max_attempts', 5)),
             )
 
+            mirror_data = data.get('photos_mirror', {}) or {}
+            photos_mirror = PhotosMirrorConfig(
+                mode=str(mirror_data.get('mode', 'off')),
+                max_total=mirror_data.get('max_total', 5),
+                interval_seconds=int(mirror_data.get('interval_seconds', 300)),
+                margin_seconds=float(mirror_data.get('margin_seconds', 1.0)),
+                album=str(mirror_data.get('album', 'DiveAnalyser')),
+            )
+
             return cls(
                 server=server,
                 agent=agent,
@@ -472,7 +512,8 @@ class Config:
                 logging=logging_cfg,
                 object_store=object_store,
                 dual_write=dual_write,
-                migration=migration
+                migration=migration,
+                photos_mirror=photos_mirror,
             )
 
         except KeyError as e:
