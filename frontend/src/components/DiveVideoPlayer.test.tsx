@@ -503,7 +503,7 @@ it('keeps polling while retrieving a source, then plays the prepared clip', asyn
     .mockResolvedValue(ready)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: retrieving source video')
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: fetching')
   expect(screen.queryByRole('button', { name: 'Prepare clip' })).not.toBeInTheDocument()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
   expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', '/cached.mp4')
@@ -533,12 +533,12 @@ it('a single transient poll failure preserves the last known state and recovery 
     .mockResolvedValue(transcoding)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: converting')
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
-  expect(screen.getByRole('status')).toHaveTextContent('transcoding — connection interrupted')
+  expect(screen.getByRole('status')).toHaveTextContent('converting — connection interrupted')
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS) })
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: converting')
   expect(screen.getByRole('status').textContent).not.toContain('connection interrupted')
 })
 
@@ -551,7 +551,7 @@ it('repeated poll failures terminalize into an actionable state and stop the aut
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * MAX_POLL_FAILURES + 100) })
   const alert = screen.getByRole('alert')
-  expect(alert).toHaveTextContent('transcoding — status checks stopped')
+  expect(alert).toHaveTextContent('converting — status checks stopped')
   expect(screen.getByRole('button', { name: 'Check status again' })).toBeInTheDocument()
   const callsAfterStop = vi.mocked(getMediaStatus).mock.calls.length
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * 4) })
@@ -578,7 +578,7 @@ it('a legitimate long-running preparation is never marked failed and stays actio
   vi.mocked(getMediaStatus).mockResolvedValue(transcoding)
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />)
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: transcoding')
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing media: converting')
   await act(async () => { await vi.advanceTimersByTimeAsync(LONG_PREPARATION_MS + MEDIA_POLL_INTERVAL_MS * 2) })
   expect(screen.getByRole('status')).toHaveTextContent('Still preparing')
   expect(screen.getByRole('button', { name: 'Check status now' })).toBeInTheDocument()
@@ -621,7 +621,7 @@ it('Retry prepare remains an explicit action and is also duplicate-guarded', asy
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
   expect(requestMedia).toHaveBeenCalledTimes(1)
   expect(requestMedia).toHaveBeenCalledWith('uuid', 'proxy_720p')
-  expect(await screen.findByRole('status')).toHaveTextContent('Preparing media: queued')
+  expect(await screen.findByRole('status')).toHaveTextContent('Preparing media: starting')
 })
 
 it('a video decode error exposes an accessible retry that re-checks status without new jobs', async () => {
@@ -670,7 +670,7 @@ it('a status failure never destroys a previously known preparation state present
   await flushInitialCheck()
   await act(async () => { await vi.advanceTimersByTimeAsync(MEDIA_POLL_INTERVAL_MS * 2) })
   // last known state label is still visible, framed as interrupted — not failed
-  expect(screen.getByRole('status').textContent).toContain('transcoding')
+  expect(screen.getByRole('status').textContent).toContain('converting')
   expect(screen.queryByText('No video available')).not.toBeInTheDocument()
 })
 
@@ -710,7 +710,7 @@ it('an authoritative not-cached answer still overrides a seeded playback', async
   const video = screen.getByLabelText('103B 1m dive video')
   expect(video).toHaveAttribute('src', '/seeded.mp4')
   await flushInitialCheck()
-  expect(screen.getByRole('status')).toHaveTextContent('Clip not cached')
+  expect(screen.getByRole('status')).toHaveTextContent('Video not ready yet')
 })
 
 it('status never reaching a verdict cannot strand seeded playback into an unreachable overlay', async () => {

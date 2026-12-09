@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Gift } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { batchReviewPath, claimTokenFromHash, peekClaim, redeemClaim } from '../services/depositsApi'
 import PageLoading from '../components/PageLoading'
@@ -83,15 +82,18 @@ export default function Claim() {
   }, [download, state])
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-app px-4">
-      <div className="app-panel w-full max-w-md p-8 text-center">
-        <Gift className="mx-auto h-10 w-10 text-app-accent" aria-hidden />
-        <h1 className="mt-4 text-2xl font-semibold text-app-text">{t('claim.title')}</h1>
+    <div className="flex min-h-screen items-center justify-center bg-app px-4 py-10">
+      <div className="w-full max-w-[24rem] rounded-2xl border border-app bg-app-panel p-7 sm:p-8">
+        <div className="mb-6 flex items-center gap-2.5">
+          <img src="/icons/icon.svg" alt="" width={26} height={26} />
+          <span className="text-base font-semibold tracking-tight text-app-text">Dive Analyser</span>
+        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-app-text">{t('claim.title')}</h1>
         {state === 'loading' && <PageLoading message={t('common.loading')} />}
         {state === 'invalid' && (
           <>
             <p className="mt-2 text-sm leading-6 text-app-muted">{t('claim.invalid')}</p>
-            <Link to="/login" className="touch-target mt-6 inline-flex border border-app bg-app-panel-elevated px-4 py-2 text-sm text-app-text">
+            <Link to="/login" className="app-btn-secondary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">
               {t('claim.backToLogin')}
             </Link>
           </>
@@ -101,16 +103,16 @@ export default function Claim() {
             <p className="mt-2 text-sm leading-6 text-app-muted">
               {t(download ? 'downloads.claimReady' : 'claim.ready', { count: pending })}
             </p>
-            {diverName && <p className="mt-1 text-sm font-medium text-app-text">{diverName}</p>}
+            {diverName && <p className="mt-2 text-base font-semibold text-app-text">{diverName}</p>}
             <button
               type="button"
               onClick={redeem}
               disabled={busy}
-              className="touch-target mt-6 inline-flex w-full items-center justify-center bg-app-accent px-4 py-3 text-base font-semibold text-white disabled:opacity-60"
+              className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm disabled:opacity-60"
             >
               {busy ? t('claim.signingIn') : t(download ? 'downloads.saveDownload' : 'claim.cta')}
             </button>
-            {error && <p className="mt-3 text-sm text-red-500">{t('claim.error')}</p>}
+            {error && <p role="alert" className="mt-3 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">{t('claim.error')}</p>}
           </>
         )}
       </div>

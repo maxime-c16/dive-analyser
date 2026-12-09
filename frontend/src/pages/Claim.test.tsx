@@ -25,7 +25,7 @@ function renderClaim(download = false) {
 }
 it('keeps review links read-only until the user clicks', async () => {
   renderClaim()
-  expect(await screen.findByRole('button', { name: 'Pick up my dives' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Claim my dives' })).toBeInTheDocument()
   expect(redeemClaim).not.toHaveBeenCalled()
 })
 it('redeems the download action once even in StrictMode', async () => {

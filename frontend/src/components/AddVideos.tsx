@@ -79,12 +79,12 @@ export default function AddVideos({ onAdded }: { onAdded: () => void }) {
         await new Promise(resolve => setTimeout(resolve, 2000))
         job = (await api.get(`/api/v1/dives/uploads/${clip.id}`)).data
       }
-      if (job.status !== 'ready') throw new Error(job.error || t('addVideos.errorAdd'))
+      if (job.status !== 'ready') throw new Error('upload_failed')
       setSaved(current => current + 1)
       if (index + 1 === clips.length) finish(saved + 1)
       else setIndex(current => current + 1)
-    } catch (error: any) {
-      setError(typeof error.response?.data?.detail === 'string' ? error.response.data.detail : error.message || t('addVideos.errorAdd'))
+    } catch {
+      setError(t('addVideos.errorAdd'))
     } finally { setBusy(false) }
   }
   return <>
@@ -96,13 +96,19 @@ export default function AddVideos({ onAdded }: { onAdded: () => void }) {
       setClips(selected.map(file => ({ file, id: newUploadId(), date: localDate(new Date(file.lastModified || Date.now())), code: '', height: '3m', rating: 'M', notes: '', public: user?.library_sharing_enabled !== undefined, evaluation: false, evaluationPrompt: '' })))
       setIndex(0); setSaved(0); setDiver(String(owners[0].diver_id)); setNotice(''); setError('')
     }} />
-    <button ref={trigger} type="button" aria-label={t('addVideos.add')} className="add-videos-trigger touch-target inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full border border-app-accent bg-app-accent px-4 text-sm font-semibold text-black hover:bg-app-accent/90 sm:rounded-xl" onClick={() => input.current?.click()}><Plus size={18} aria-hidden /><span>{t('addVideos.add')}</span></button>
+    <button ref={trigger} type="button" aria-label={t('addVideos.add')} className="add-videos-trigger app-btn-primary touch-target inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full px-4 text-sm sm:rounded-xl" onClick={() => input.current?.click()}><Plus size={18} aria-hidden /><span>{t('addVideos.add')}</span></button>
     {notice && <p role="status" className="text-sm text-app-muted">{notice}</p>}
     {clip && <div ref={overlayRef} className="fixed inset-0 z-50 overflow-y-auto bg-black/80 p-3 sm:p-8" role="dialog" aria-modal="true" aria-labelledby="add-video-title">
-      <form ref={form} tabIndex={-1} onSubmit={save} className="mx-auto max-w-xl space-y-4 border border-app bg-app-panel p-4 sm:p-6">
-        <div className="flex items-center justify-between gap-3"><h2 id="add-video-title" className="text-lg font-semibold">{t("addVideos.videoN", { index: index + 1, total: clips.length })}</h2><button type="button" disabled={busy} onClick={stop}>{t("common.close")}</button></div>
+      <form ref={form} tabIndex={-1} onSubmit={save} className="mx-auto max-w-xl space-y-4 rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 id="add-video-title" className="text-lg font-semibold text-app-text">{t("addVideos.add")}</h2>
+            <p className="mt-0.5 text-xs tabular-nums text-app-muted">{t("addVideos.videoN", { index: index + 1, total: clips.length })}</p>
+          </div>
+          <button type="button" disabled={busy} onClick={stop} className="app-btn-secondary min-h-10 shrink-0 px-3 text-sm">{t("common.close")}</button>
+        </div>
         <p className="break-all text-sm text-app-muted">{clip.file.name}</p>
-        <video key={preview} src={preview} controls playsInline preload="metadata" className="max-h-64 w-full bg-black" />
+        <video key={preview} src={preview} controls playsInline preload="metadata" className="max-h-64 w-full rounded-xl bg-black" />
         <p className="text-xs text-app-muted">{t("addVideos.addedAs", { name: user?.display_name })}</p>
         <p className="text-xs text-app-muted">{t("addVideos.qualityHint")}</p>
         {owners.length > 1 && <label className="block">{t("addVideos.diver")}<select className="app-input w-full" value={diver} onChange={event => setDiver(event.target.value)} disabled={busy}>{owners.map(owner => <option key={owner.diver_id} value={owner.diver_id}>{t("addVideos.myDiverN", { id: owner.diver_id })}</option>)}</select></label>}
@@ -120,7 +126,7 @@ export default function AddVideos({ onAdded }: { onAdded: () => void }) {
         </fieldset>
         {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
         {busy && <p role="status">{progress < 100 ? t('addVideos.uploading', { progress }) : t('addVideos.preparing')}</p>}
-        <div className="flex justify-between gap-3"><button type="button" disabled={busy} onClick={() => index + 1 === clips.length ? finish() : setIndex(current => current + 1)}>{t("addVideos.skip")}</button><button disabled={busy} className="touch-target border border-app-accent px-4 text-app-accent">{busy ? t('addVideos.adding') : index + 1 === clips.length ? t('addVideos.saveAndFinish') : t('addVideos.saveAndNext')}</button></div>
+        <div className="flex justify-between gap-3 pt-1"><button type="button" disabled={busy} onClick={() => index + 1 === clips.length ? finish() : setIndex(current => current + 1)} className="app-btn-secondary min-h-11 px-4 text-sm">{t("addVideos.skip")}</button><button disabled={busy} className="app-btn-primary touch-target px-5 text-sm disabled:opacity-60">{busy ? t('addVideos.adding') : index + 1 === clips.length ? t('addVideos.saveAndFinish') : t('addVideos.saveAndNext')}</button></div>
       </form>
     </div>}
   </>

@@ -27,17 +27,21 @@
 /* The sidebar takes real space away from the toolbar at the desktop breakpoint. */
 @container (min-width: 42rem) {
   .library-filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .library-type-filter {
     grid-column: auto;
   }
+
+  .library-modifiers {
+    grid-column: auto;
+  }
 }
 
-@container (min-width: 56rem) {
+@container (min-width: 64rem) {
   .library-filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) repeat(3, minmax(0, 1fr)) auto;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) auto;
   }
 
   .library-modifiers {
@@ -79,7 +83,7 @@
 
   .library-heading h1 {
     grid-area: 1 / 1;
-    font-size: 26px;
+    font-size: 30px;
   }
 
   .library-heading > .mobile-shell-actions {

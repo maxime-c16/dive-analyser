@@ -79,10 +79,13 @@ function calendarLines(t: Translate, view: Extract<CalendarNotificationView, { r
   else if (view.status === 'cancelled') lines.push(t('notifications.calendar.sessionCancelled', { when }))
   for (const change of view.changes) {
     if (change.kinds.includes('time_changed') && change.old_start && change.new_start) {
-      lines.push(t('notifications.calendar.moved', {
-        from: eventWhen(change.old_start, view.timezone, lang, change.old_all_day === true),
-        to: eventWhen(change.new_start, view.timezone, lang, change.new_all_day === true),
-      }))
+      const fromText = eventWhen(change.old_start, view.timezone, lang, change.old_all_day === true)
+      const sameDay = !change.old_all_day && !change.new_all_day &&
+        eventWhen(change.old_start, view.timezone, lang, true) === eventWhen(change.new_start, view.timezone, lang, true)
+      const toText = sameDay
+        ? new Date(change.new_start).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit', timeZone: view.timezone })
+        : eventWhen(change.new_start, view.timezone, lang, change.new_all_day === true)
+      lines.push(t('notifications.calendar.moved', { from: fromText, to: toText }))
     }
     if (change.kinds.includes('venue_changed')) {
       // Each session carries its own new venue; the delivery session's venue
@@ -100,8 +103,9 @@ function calendarLines(t: Translate, view: Extract<CalendarNotificationView, { r
   } else if (view.total > view.changes.length) {
     lines.push(t('notifications.calendar.more', { count: view.total - view.changes.length }))
   }
+  const hasTimeChange = view.changes.some(change => change.kinds.includes('time_changed') && change.old_start && change.new_start)
   if (context) lines.push(context)
-  if (when) lines.push(when)
+  if (when && !hasTimeChange) lines.push(when)
   return Array.from(new Set(lines))
 }
 
@@ -126,11 +130,14 @@ function NotificationRow({
         ? 'change' : calendarView.kind)
     : null
   const generated = notificationText(item, t, i18n.language)
-  const title = calendar
+  const category = typeLabel(t, item.type)
+  const rawTitle = calendar
     ? calendarView
       ? `${t(`notifications.calendar.${displayKind}`)} · ${calendarView.event_title}`
-      : typeLabel(t, item.type)
+      : category
     : generated.title
+  const title = rawTitle || category
+  const showCategory = Boolean(rawTitle && rawTitle !== category)
   const body = calendar
     ? calendarView
       ? calendarLines(t, calendarView, lang).join(' · ')
@@ -143,38 +150,71 @@ function NotificationRow({
   const detectionOpensSession = item.session_id && item.detection && item.detection.outcome !== 'ready'
   return (
     <article
-      aria-label={title}
-      className={`rounded-xl border border-app bg-app-panel p-4 ${unread ? 'border-l-2 border-l-[var(--app-accent)]' : ''}`}
+      aria-label={unread ? `${title} · ${t('notifications.unreadBadge')}` : title}
+      className={`px-4 py-4 transition-colors sm:px-5 ${unread ? 'bg-[var(--app-hover)]' : ''}`}
     >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-app-accent">
-          {typeLabel(t, item.type)}
-          {unread ? <span className="sr-only"> · {t('notifications.unreadBadge')}</span> : null}
-        </p>
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start gap-2">
+            {unread && (
+              <span
+                className="mt-2 h-2 w-2 shrink-0 rounded-full bg-app-accent"
+                aria-hidden="true"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <h2 className="text-[15px] font-semibold leading-snug text-app-text">
+                  {title}
+                </h2>
+                {showCategory && (
+                  <span className="hidden shrink-0 text-xs text-app-muted sm:inline">· {category}</span>
+                )}
+              </div>
+              {(showCategory || item.created_at) && (
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-app-muted sm:hidden">
+                  {showCategory && <span>{category}</span>}
+                  {showCategory && item.created_at && <span aria-hidden="true">·</span>}
+                  {item.created_at && (
+                    <time dateTime={item.created_at} className="tabular-nums">
+                      {formatWhen(item.created_at, i18n.language)}
+                    </time>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+          {body && <p className="mt-1.5 text-sm leading-6 text-app-muted">{body}</p>}
+          {diveDate && <p className="mt-1 text-xs text-app-muted">{t('notifications.diveDate', { date: diveDate })}</p>}
+        </div>
         {item.created_at && (
-          <time dateTime={item.created_at} className="shrink-0 text-xs text-app-muted">
+          <time dateTime={item.created_at} className="hidden shrink-0 pt-0.5 text-xs tabular-nums text-app-muted sm:inline">
             {formatWhen(item.created_at, i18n.language)}
           </time>
         )}
       </div>
-      <h2 className="mt-1 text-base font-semibold text-app-text">{title}</h2>
-      {body && <p className="mt-1 text-sm leading-6 text-app-muted">{body}</p>}
-      {diveDate && <p className="mt-1 text-xs text-app-muted">{t('notifications.diveDate', { date: diveDate })}</p>}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
         {calendarView && calendarView.url.startsWith('/calendar') && (
           <Link
             to={calendarView.url}
-            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <CalendarDays className="h-4 w-4" aria-hidden />
             {t('notifications.calendar.openEvent')}
           </Link>
         )}
-        {item.conversation_id != null && <Link to={`/messages/${item.conversation_id}`} className="touch-target inline-flex items-center rounded-lg border border-app px-3 py-2 text-sm text-app-text">{t('messages.open')}</Link>}
+        {item.conversation_id != null && (
+          <Link
+            to={`/messages/${item.conversation_id}`}
+            className="inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:min-h-9"
+          >
+            {t('messages.open')}
+          </Link>
+        )}
         {item.type === 'session_video' && (
           <Link
             to={item.session_id ? `/sessions/shared/${item.session_id}` : "/dives"}
-            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <Film className="h-4 w-4" aria-hidden />
             {t('nav.dives')}
@@ -183,7 +223,7 @@ function NotificationRow({
         {item.type === 'session_detection' && (
           <Link
             to={detectionOpensSession ? `/sessions/shared/${item.session_id}` : item.session_id ? `/triage?session=${item.session_id}` : '/triage'}
-            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <Film className="h-4 w-4" aria-hidden />
             {t(detectionOpensSession ? 'notifications.openSession' : 'notifications.openTriage')}
@@ -192,7 +232,7 @@ function NotificationRow({
         {item.dive_id != null && (
           <Link
             to={`/dives?clip=${item.dive_id}`}
-            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-sm font-medium text-app-text"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <Film className="h-4 w-4" aria-hidden />
             {t('notifications.openDive')}
@@ -203,7 +243,7 @@ function NotificationRow({
             type="button"
             onClick={onMarkRead}
             disabled={busy}
-            className="touch-target inline-flex items-center gap-2 rounded-lg border border-app bg-transparent px-3 py-2 text-sm text-app-muted hover:text-app-text disabled:opacity-60"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm text-app-muted transition-colors hover:text-app-text disabled:opacity-60 sm:min-h-9"
           >
             <Check className="h-4 w-4" aria-hidden />
             {t('notifications.markRead')}
@@ -413,11 +453,10 @@ function AccountNotificationsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="max-w-[1440px] pb-10">
       <header className="mb-5 border-b border-app pb-4">
         <div className="flex items-center gap-2">
-          <h1 className="flex min-w-0 flex-1 items-center gap-2 text-3xl font-semibold tracking-tight text-app-text">
-            <Bell className="h-6 w-6 text-app-accent max-lg:hidden" aria-hidden />
+          <h1 className="min-w-0 flex-1 text-[30px] font-semibold leading-tight tracking-tight text-app-text sm:text-[32px]">
             {t('notifications.heading')}
           </h1>
           <MobileShellActions />
@@ -430,9 +469,9 @@ function AccountNotificationsPage() {
             type="button"
             aria-pressed={!unreadOnly}
             onClick={() => setUnreadOnly(false)}
-            className={`min-h-9 rounded-full px-3 text-sm font-medium ${
+            className={`min-h-11 rounded-full px-3.5 text-sm font-medium transition-colors sm:min-h-9 ${
               !unreadOnly
-                ? 'bg-app-panel-elevated text-app-text shadow-[inset_0_0_0_1px_var(--app-border-strong)]'
+                ? 'bg-app-panel-elevated text-app-text'
                 : 'text-app-muted hover:text-app-text'
             }`}
           >
@@ -442,9 +481,9 @@ function AccountNotificationsPage() {
             type="button"
             aria-pressed={unreadOnly}
             onClick={() => setUnreadOnly(true)}
-            className={`min-h-9 rounded-full px-3 text-sm font-medium ${
+            className={`min-h-11 rounded-full px-3.5 text-sm font-medium transition-colors sm:min-h-9 ${
               unreadOnly
-                ? 'bg-app-panel-elevated text-app-text shadow-[inset_0_0_0_1px_var(--app-border-strong)]'
+                ? 'bg-app-panel-elevated text-app-text'
                 : 'text-app-muted hover:text-app-text'
             }`}
           >
@@ -457,7 +496,7 @@ function AccountNotificationsPage() {
           type="button"
           onClick={handleMarkAll}
           disabled={busyAll || unreadCount === 0}
-          className="touch-target ml-auto inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-2 text-sm font-medium text-app-accent disabled:text-app-muted disabled:opacity-60"
+          className="touch-target ml-auto inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-medium text-app-accent transition-colors hover:bg-[var(--app-hover)] disabled:text-app-muted disabled:opacity-50"
         >
           <CheckCheck className="h-4 w-4" aria-hidden />
           {busyAll ? t('notifications.saving') : t('notifications.markAllRead')}
@@ -465,7 +504,7 @@ function AccountNotificationsPage() {
       </div>
 
       {(actionError || error === 'update') && (
-        <p role="alert" className="mb-4 border border-app bg-app-panel p-3 text-sm text-red-400">
+        <p role="alert" className="mb-4 rounded-xl border border-red-400/25 bg-red-500/10 p-3 text-sm text-red-300">
           {t('notifications.errorAction')}
         </p>
       )}
@@ -473,20 +512,20 @@ function AccountNotificationsPage() {
       {loading && items.length === 0 ? (
         <PageLoading message={t('notifications.loading')} />
       ) : error === 'load' && items.length === 0 ? (
-        <div className="border border-app bg-app-panel p-8 text-center" role="alert">
+        <div className="rounded-2xl border border-app bg-app-panel p-8 text-center" role="alert">
           <p className="text-sm text-app-muted">{t('notifications.errorLoad')}</p>
           <button
             type="button"
             onClick={refresh}
-            className="touch-target mt-4 inline-flex items-center gap-2 border border-app bg-app-panel-elevated px-4 py-2.5 text-sm font-medium text-app-text"
+            className="app-btn-secondary touch-target mt-4 inline-flex items-center gap-2 px-4 py-2.5 text-sm"
           >
             <RefreshCw className="h-4 w-4" aria-hidden />
             {t('common.retry')}
           </button>
         </div>
       ) : visible.length === 0 ? (
-        <div className="border border-app bg-app-panel p-8 text-center" role="status">
-          <Bell className="mx-auto h-8 w-8 text-app-muted" aria-hidden />
+        <div className="rounded-2xl border border-app bg-app-panel p-10 text-center" role="status">
+          <Bell className="mx-auto h-7 w-7 text-app-muted/70" aria-hidden />
           <p className="mt-3 font-medium text-app-text">
             {unreadOnly ? t('notifications.emptyUnread') : t('notifications.emptyAll')}
           </p>
@@ -494,7 +533,7 @@ function AccountNotificationsPage() {
         </div>
       ) : (
         <>
-        <div className="grid gap-3" role="list" aria-label={t('notifications.listAria')}>
+        <div className="divide-y divide-[var(--app-border)] overflow-hidden rounded-2xl border border-app bg-app-panel" role="list" aria-label={t('notifications.listAria')}>
           {visible.map(item => (
             <div key={item.id} role="listitem">
               <NotificationRow item={item} onMarkRead={() => void handleMarkRead(item.id)} busy={busyId === item.id} />
@@ -506,7 +545,7 @@ function AccountNotificationsPage() {
             type="button"
             onClick={() => void handleLoadMore()}
             disabled={loadingMore}
-            className="touch-target mt-4 inline-flex items-center gap-2 border border-app bg-app-panel-elevated px-4 py-2.5 text-sm font-medium text-app-text disabled:opacity-60"
+            className="app-btn-secondary touch-target mt-4 inline-flex items-center gap-2 px-4 py-2.5 text-sm disabled:opacity-60"
           >
             {loadingMore ? t('common.loading') : t('notifications.loadMore')}
           </button>

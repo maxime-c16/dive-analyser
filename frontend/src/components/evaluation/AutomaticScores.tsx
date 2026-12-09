@@ -81,7 +81,7 @@ export default function AutomaticScores() {
       <span className="eval-library-count" role="status">{!loading && !error && t('evaluations.browser.count', { count:total })}</span>
     </header>
     <form className="eval-library-filters" data-open={filtersOpen} onSubmit={event => { event.preventDefault(); filter({ search:search.trim() }) }}>
-      <label className="eval-library-search"><span className="sr-only">{t('evaluations.browser.search')}</span><Search size={16} aria-hidden="true" />
+      <label className="eval-library-search"><span className="sr-only">{t('evaluations.browser.search')}</span>
         <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={t('evaluations.browser.searchPlaceholder')} />
         <button type="submit" aria-label={t('evaluations.browser.submit')}><Search size={18} aria-hidden="true" /></button>
       </label>

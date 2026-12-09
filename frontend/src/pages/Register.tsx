@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ShieldCheck, UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -76,109 +75,118 @@ export default function Register() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-app px-4">
+    <div className="flex min-h-screen items-center justify-center bg-app px-4 py-10">
       <form
         onSubmit={submit}
-        className="w-full max-w-sm border border-app bg-app-panel p-8"
+        className="w-full max-w-[24rem] rounded-2xl border border-app bg-app-panel p-7 sm:p-8"
       >
-        <div className="mb-2 flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-app-accent" />
-          <span className="text-lg font-semibold text-app-text">Dive Analyser</span>
+        <div className="mb-5 flex items-center gap-2.5">
+          <img src="/icons/icon.svg" alt="" width={26} height={26} />
+          <span className="text-base font-semibold tracking-tight text-app-text">Dive Analyser</span>
         </div>
-        <p className="mb-6 text-sm text-app-muted">
+        <h1 className="text-2xl font-semibold tracking-tight text-app-text">
+          {t('register.submit')}
+        </h1>
+        <p className="mb-6 mt-1 text-sm text-app-muted">
           {t('register.subtitle')}
         </p>
 
         {open === false && (
-          <p className="mb-4 border border-amber-700/60 bg-amber-950/20 p-3 text-sm text-amber-100">
+          <p className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
             {t('register.closed')}
           </p>
         )}
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label htmlFor="register-email" className="mb-1.5 block text-sm font-medium text-app-text">
           {t('login.email')}
         </label>
         <input
+          id="register-email"
           type="email"
           value={email}
           onChange={e => setEmail(e.target.value)}
-          placeholder="you@example.com"
+          placeholder={t('login.emailPlaceholder')}
           autoComplete="username"
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
-          {t('register.displayName')} <span className="normal-case">({t('common.optional')})</span>
+        <label htmlFor="register-name" className="mb-1.5 block text-sm font-medium text-app-text">
+          {t('register.displayName')} <span className="font-normal text-app-muted">({t('common.optional')})</span>
         </label>
         <input
+          id="register-name"
           type="text"
           value={displayName}
           onChange={e => setDisplayName(e.target.value)}
           placeholder="Alex"
           autoComplete="nickname"
           maxLength={120}
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
-          {t('login.password')} <span className="normal-case">(10+ {t('common.characters')})</span>
+        <label htmlFor="register-password" className="mb-1.5 block text-sm font-medium text-app-text">
+          {t('login.password')} <span className="font-normal text-app-muted">(10+ {t('common.characters')})</span>
         </label>
         <input
+          id="register-password"
           type="password"
           value={password}
           onChange={e => setPassword(e.target.value)}
           placeholder="••••••••••"
           autoComplete="new-password"
           minLength={10}
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label htmlFor="register-confirm" className="mb-1.5 block text-sm font-medium text-app-text">
           {t('register.confirmPassword')}
         </label>
         <input
+          id="register-confirm"
           type="password"
           value={confirm}
           onChange={e => setConfirm(e.target.value)}
           placeholder="••••••••••"
           autoComplete="new-password"
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label htmlFor="register-invite" className="mb-1.5 block text-sm font-medium text-app-text">
           {t('register.inviteCode')}
         </label>
         <input
+          id="register-invite"
           type="text"
           value={inviteCode}
           onChange={e => setInviteCode(e.target.value)}
           placeholder={t('register.invitePlaceholder')}
           autoComplete="off"
-          className="mb-5 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full bg-app-panel-elevated text-sm placeholder:text-app-muted/70"
           required
         />
 
         <SignupClubSelect id="register-club" value={clubId} onChange={setClubId} />
 
         {error && (
-          <p className="mb-4 text-sm text-red-400">{error}</p>
+          <p role="alert" className="mb-4 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+            {error}
+          </p>
         )}
 
         <button
           type="submit"
           disabled={busy || open === false}
-          className="touch-target inline-flex w-full items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text disabled:opacity-60"
+          className="app-btn-primary touch-target mt-1 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm disabled:opacity-60"
         >
-          <UserPlus className="h-4 w-4" />
           {busy ? t('register.creating') : t('register.submit')}
         </button>
 
-        <p className="mt-5 text-center text-sm text-app-muted">
+        <p className="mt-6 border-t border-app pt-4 text-center text-sm text-app-muted">
           {t('register.alreadyHaveAccount')}{' '}
-          <Link to="/login" className="text-app-accent hover:underline">
+          <Link to="/login" className="inline-flex min-h-11 items-center px-1 font-medium text-app-accent hover:underline">
             {t('login.submit')}
           </Link>
         </p>

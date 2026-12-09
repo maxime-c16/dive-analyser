@@ -281,7 +281,7 @@ export default function CodeAnalysis() {
   // Same title row as the other pages: back pill, then the shell's notifications + account on mobile.
   const diverChip = diverId ? <div className="ca-diver-chip">{diver && <MemberAvatar member={diver.account ?? { display_name: diverName(diver) }} size={32} />}<b>{diver ? diverName(diver) : '…'}</b></div> : null
   const topbar = <>
-    <div className="ca-topbar"><button type="button" className="ca-back" onClick={back}><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span>{diverId ? ((location.state as { fromProfile?: boolean } | null)?.fromProfile ? t('common.back') : t('codeAnalysis.community.backToMine')) : fromClip ? t('analysis.backToClip') : t('notFound.backToLibrary')}</span></button>
+    <div className={`ca-topbar${!diverId && !fromClip ? ' sm:hidden' : ''}`}><button type="button" className="ca-back" onClick={back}><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span>{diverId ? ((location.state as { fromProfile?: boolean } | null)?.fromProfile ? t('common.back') : t('codeAnalysis.community.backToMine')) : fromClip ? t('analysis.backToClip') : t('notFound.backToLibrary')}</span></button>
       {diverChip}<span className="ca-topbar-fill" /><MobileShellActions /></div>
     {diverChip && <div className="ca-topbar-chip">{diverChip}</div>}
   </>

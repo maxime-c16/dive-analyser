@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LogIn, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -60,69 +59,76 @@ export default function Login() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-app px-4">
+    <div className="flex min-h-screen items-center justify-center bg-app px-4 py-10">
       <form
         onSubmit={submit}
-        className="w-full max-w-sm border border-app bg-app-panel p-8"
+        className="w-full max-w-[23rem] rounded-2xl border border-app bg-app-panel p-7 sm:p-8"
       >
-        <div className="mb-6 flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-app-accent" />
-          <span className="text-lg font-semibold text-app-text">Dive Analyser</span>
+        <div className="mb-6 flex items-center gap-2.5">
+          <img src="/icons/icon.svg" alt="" width={26} height={26} />
+          <span className="text-base font-semibold tracking-tight text-app-text">Dive Analyser</span>
         </div>
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <h1 className="mb-6 text-2xl font-semibold tracking-tight text-app-text">
+          {t('login.title')}
+        </h1>
+
+        <label htmlFor="login-email" className="mb-1.5 block text-sm font-medium text-app-text">
           {t('login.email')}
         </label>
         <input
+          id="login-email"
           type="email"
           value={email}
           onChange={e => setEmail(e.target.value)}
-          placeholder="you@example.com"
+          placeholder={t('login.emailPlaceholder')}
           autoComplete="username"
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
           required
         />
 
-        <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+        <label htmlFor="login-password" className="mb-1.5 block text-sm font-medium text-app-text">
           {t('login.password')}
         </label>
         <input
+          id="login-password"
           type="password"
           value={password}
           onChange={e => setPassword(e.target.value)}
           placeholder="••••••••"
           autoComplete="current-password"
-          className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+          className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
           required
         />
 
-        <label className="mb-5 flex cursor-pointer items-center gap-2.5 select-none">
+        <label className="mb-6 flex cursor-pointer items-center gap-2.5 select-none">
           <input
             type="checkbox"
             checked={rememberMe}
             onChange={e => setRememberMe(e.target.checked)}
-            className="h-4 w-4 rounded-sm border border-app-strong bg-app-panel-elevated accent-app-accent"
+            className="h-4 w-4 rounded border border-app-strong bg-app-panel-elevated"
           />
           <span className="text-sm text-app-muted">{t('login.staySignedIn')}</span>
         </label>
 
         {error && (
-          <p className="mb-4 text-sm text-red-400">{error}</p>
+          <p role="alert" className="mb-4 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+            {error}
+          </p>
         )}
 
         <button
           type="submit"
           disabled={busy}
-          className="touch-target inline-flex w-full items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text disabled:opacity-60"
+          className="app-btn-primary touch-target inline-flex w-full items-center justify-center px-4 py-2.5 text-sm disabled:opacity-60"
         >
-          <LogIn className="h-4 w-4" />
           {busy ? t('login.signingIn') : t('login.submit')}
         </button>
 
         {registrationOpen && (
-          <p className="mt-5 text-center text-sm text-app-muted">
+          <p className="mt-6 border-t border-app pt-4 text-center text-sm text-app-muted">
             {t('login.newHere')}{' '}
-            <Link to="/register" className="text-app-accent hover:underline">
+            <Link to="/register" className="inline-flex min-h-11 items-center px-1 font-medium text-app-accent hover:underline">
               {t('login.createDiverAccount')}
             </Link>
           </p>

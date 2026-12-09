@@ -16,14 +16,17 @@ function MemberSyncBoundary({ children }: { children: React.ReactNode }) {
 }
 
 // The toaster links to the profile, so it must render inside the router.
-const appRouter = createBrowserRouter([{ path: '*', element: <><Router /><AchievementToaster /><XrayOverlay /></> }])
+const appRouter = createBrowserRouter(
+  [{ path: '*', element: <><Router /><AchievementToaster /><XrayOverlay /></> }],
+  { future: { v7_relativeSplatPath: true } },
+)
 
 function App() {
   return (
     <I18nProvider>
       <AuthProvider>
         <MemberSyncBoundary>
-          <RouterProvider router={appRouter} />
+          <RouterProvider router={appRouter} future={{ v7_startTransition: true }} />
           <SyncNotifications />
           <MilestoneNotifier />
           <SyncErrorHandler />

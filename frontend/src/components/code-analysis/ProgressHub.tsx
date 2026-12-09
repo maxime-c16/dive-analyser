@@ -82,14 +82,18 @@ export default function ProgressHub({ data }: { data: CodeSummaries }) {
         </tr>)}</tbody>
       </table></div></section>}
     <section className="ca-panel"><div className="ca-panel-h"><h2>{t('codeAnalysis.volume')}</h2>
-      <span>{selectedWeek ? t('codeAnalysis.weekOf', { date: format(parseISO(selectedWeek.start), 'd MMM', { locale: appLocale() }), count: selectedWeek.attempt_count }) : t('codeAnalysis.weeks', { count: weeks.length })}</span></div>
-      <div className="ca-vol">{weeks.map((item, index) => <button key={item.start} type="button" aria-pressed={week === index}
-        aria-label={t('codeAnalysis.weekOf', { date: format(parseISO(item.start), 'd MMM', { locale: appLocale() }), count: item.attempt_count })}
-        style={{ height: `${Math.max(2, item.attempt_count / maxWeek * 100)}%`, animationDelay: `${index * 15}ms` }} onClick={() => setWeek(week === index ? null : index)} />)}</div>
-      {selectedWeek && <div className="ca-scroll" style={{ marginTop: 10 }}>
-        {Object.entries(selectedWeek.codes).map(([code, count]) => <button key={code} type="button" className="ca-pill" onClick={() => open(code)}><span style={{ fontFamily: 'ui-monospace, monospace' }}>{code}</span> {count}</button>)}
-        {!selectedWeek.attempt_count && <span className="ca-flat">{t('codeAnalysis.emptyWeek')}</span>}
-      </div>}
+      {weeks.length > 0 && <span>{selectedWeek ? t('codeAnalysis.weekOf', { date: format(parseISO(selectedWeek.start), 'd MMM', { locale: appLocale() }), count: selectedWeek.attempt_count }) : t('codeAnalysis.weeks', { count: weeks.length })}</span>}</div>
+      {weeks.length === 0 ? <p className="ca-flat" style={{ margin: 0 }}>{t('codeAnalysis.noWeeklyData')}</p> : <>
+        <div className="ca-vol">{weeks.map((item, index) => <button key={item.start} type="button" aria-pressed={week === index}
+          aria-label={t('codeAnalysis.weekOf', { date: format(parseISO(item.start), 'd MMM', { locale: appLocale() }), count: item.attempt_count })}
+          onClick={() => setWeek(week === index ? null : index)}>
+          <span className="ca-vol-bar" style={{ height: `${Math.max(8, item.attempt_count / maxWeek * 100)}%`, animationDelay: `${Math.min(index, 8) * 15}ms` }} />
+        </button>)}</div>
+        {selectedWeek && <div className="ca-scroll" style={{ marginTop: 10 }}>
+          {Object.entries(selectedWeek.codes).map(([code, count]) => <button key={code} type="button" className="ca-pill" onClick={() => open(code)}><span style={{ fontFamily: 'ui-monospace, monospace' }}>{code}</span> {count}</button>)}
+          {!selectedWeek.attempt_count && <span className="ca-flat">{t('codeAnalysis.emptyWeek')}</span>}
+        </div>}
+      </>}
     </section>
   </div>
 }

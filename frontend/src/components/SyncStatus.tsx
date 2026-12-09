@@ -7,10 +7,10 @@ import {
   AlertCircle,
   CheckCircle,
   Clock,
+  Loader2,
   Wifi,
   WifiOff,
   X,
-  Download,
 } from 'lucide-react'
 
 /**
@@ -34,7 +34,7 @@ export const SyncStatus: React.FC<{ compact?: boolean }> = ({ compact = false })
       <div className="flex items-center gap-2">
         {isConnected ? (
           <>
-            <Wifi className="w-4 h-4 text-green-400 animate-pulse" />
+            <Wifi className="w-4 h-4 text-green-400" />
             <span className="text-xs text-app-muted">{t('sync.connected')}</span>
           </>
         ) : (
@@ -60,7 +60,7 @@ export const SyncStatus: React.FC<{ compact?: boolean }> = ({ compact = false })
         <div className="flex items-center gap-3">
           {isConnected ? (
             <>
-              <Wifi className="w-5 h-5 text-green-400 animate-pulse" />
+              <Wifi className="w-5 h-5 text-green-400" />
               <div>
                 <div className="font-semibold text-green-400">{t('sync.connected')}</div>
               </div>
@@ -84,7 +84,7 @@ export const SyncStatus: React.FC<{ compact?: boolean }> = ({ compact = false })
         <div className="rounded-lg p-4 border border-app-accent bg-app-accent-soft space-y-3">
           <div className="flex items-center gap-3">
             {currentSync.status === 'in_progress' ? (
-              <Download className="w-5 h-5 text-app-accent animate-spin" />
+              <Loader2 className="w-5 h-5 text-app-accent motion-safe:animate-spin" />
             ) : currentSync.status === 'complete' ? (
               <CheckCircle className="w-5 h-5 text-green-400" />
             ) : currentSync.status === 'error' ? (
@@ -97,9 +97,6 @@ export const SyncStatus: React.FC<{ compact?: boolean }> = ({ compact = false })
                 {currentSync.status === 'in_progress'
                   ? t('sync.inProgress')
                   : t('sync.statusProgress', { status: currentSync.status })}
-              </div>
-              <div className="text-sm text-app-muted">
-                {t('sync.idLabel')} {currentSync.sync_id.substring(0, 8)}...
               </div>
             </div>
           </div>

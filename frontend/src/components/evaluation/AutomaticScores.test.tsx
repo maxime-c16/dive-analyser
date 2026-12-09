@@ -34,7 +34,7 @@ it('shows identifiable videos immediately, with date and a secondary selection c
   expect(link.querySelector('time')).toHaveAttribute('datetime','2026-11-04T10:20:00')
   expect(link.querySelector('img')).toBeVisible()
   expect(screen.queryByText(/Attempt #/)).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name:'Show the jury panel' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name:'Show panel' })).not.toBeInTheDocument()
   expect(screen.getByRole('switch', { name:'Exclude from automatic selections' })).toBeChecked()
 })
 it('searches and filters the entire collection through the server and resets pagination', async () => {

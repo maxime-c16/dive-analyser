@@ -69,9 +69,16 @@ export default function Evaluations() {
 
   return (
     <div className="evaluations-page" data-judging={judging ? 'true' : undefined}>
-      <div className="evaluations-heading"><h1 className="evaluations-title">{t('evaluations.title')}</h1><MobileShellActions /></div>
-      <div className="evaluations-navigation"><Tabs tab={tab} onTab={setTab} /><Link className="eval-room-link" to="/room" aria-label={t("room.title")}><span className="eval-room-full">{t("room.title")}</span><span className="eval-room-short" aria-hidden>{t("evaluations.roomShort")}</span></Link></div>
-      <div key={tab} className="evaluations-body" role="tabpanel" id={`evaluations-panel-${tab}`} aria-labelledby={`evaluations-tab-${tab}`}>
+      <div className="evaluations-heading">
+        <h1 className="evaluations-title">{t('evaluations.title')}</h1>
+        <Link className="eval-room-link" to="/room" aria-label={t("room.title")}>
+          <span className="eval-room-full">{t("room.title")}</span>
+          <span className="eval-room-short" aria-hidden>{t("evaluations.roomShort")}</span>
+        </Link>
+        <MobileShellActions />
+      </div>
+      <div className="evaluations-navigation"><Tabs tab={tab} onTab={setTab} /></div>
+      <div key={tab} className="evaluations-body" role="tabpanel" id="evaluations-panel" aria-labelledby={`evaluations-tab-${tab}`}>
         {tab === 'judge' && <JudgeHub key={user?.user_id ?? 'guest'} paused={paused} onPause={() => setPaused(true)} onStageChange={setJudging} onHistory={() => setTab('history')} />}
         {tab === 'dives' && (
           <div className="eval-mine-layout">
@@ -106,16 +113,31 @@ function Tabs({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
     window.addEventListener('resize', place)
     return () => { observer?.disconnect(); window.removeEventListener('resize', place) }
   }, [tab, t])
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = TABS.findIndex(item => item.key === tab)
+    if (idx < 0) return
+    let nextIdx = -1
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length
+    else if (event.key === 'Home') nextIdx = 0
+    else if (event.key === 'End') nextIdx = TABS.length - 1
+    if (nextIdx < 0) return
+    event.preventDefault()
+    const nextKey = TABS[nextIdx].key
+    onTab(nextKey)
+    listRef.current?.querySelector<HTMLButtonElement>(`#evaluations-tab-${nextKey}`)?.focus()
+  }
   return (
-    <div className="evaluations-tabs" role="tablist" aria-label={t('evaluations.tabsAria')} ref={listRef}>
+    <div className="evaluations-tabs" role="tablist" aria-label={t('evaluations.tabsAria')} ref={listRef} onKeyDown={onKeyDown}>
       {TABS.map(({ key, label }) => (
         <button
           key={key}
           type="button"
           role="tab"
           id={`evaluations-tab-${key}`}
+          tabIndex={tab === key ? 0 : -1}
           aria-selected={tab === key}
-          aria-controls={`evaluations-panel-${key}`}
+          aria-controls="evaluations-panel"
           onClick={() => onTab(key)}
         >
           {t(label)}

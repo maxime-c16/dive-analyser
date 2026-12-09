@@ -80,10 +80,10 @@ describe("Account (final V2)", () => {
     expect(screen.getByLabelText(/current password/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    expect(screen.getByRole("switch", { name: "Email notifications" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "New video alerts" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
-    expect(screen.getByText(/managed by your administrator/i)).toBeInTheDocument();
+    expect(screen.getByText(/update your display name, handle, and bio on your profile/i)).toBeInTheDocument();
   });
 
   /**
@@ -168,16 +168,11 @@ describe("Account (final V2)", () => {
     );
   });
 
-  it("persists notification prefs on this device", () => {
+  it("omits unbacked local-only email and digest switches", () => {
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const weekly = screen.getByRole("switch", { name: "Weekly digest" });
-    expect(weekly).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(weekly);
-    expect(weekly).toHaveAttribute("aria-checked", "true");
-    expect(JSON.parse(localStorage.getItem("dive-analyser.prefs.v1") ?? "{}")).toMatchObject({
-      weeklyDigest: true,
-    });
+    expect(screen.queryByRole("switch", { name: "Email notifications" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Weekly digest" })).toBeNull();
   });
 
   it("loads server alert toggles and persists them via PUT", async () => {
@@ -271,9 +266,6 @@ describe("Account (final V2)", () => {
     expect(guest).toBeDisabled();
     expect(newVideo).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
-    // Local-only toggles have no GET: they stay interactive.
-    expect(screen.getByRole("switch", { name: "Email notifications" })).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "Weekly digest" })).toBeEnabled();
     expect(puts).toHaveLength(0);
     resolveGet(
       new Response(
@@ -461,8 +453,7 @@ describe("Account (final V2)", () => {
       await screen.findByText(/turning this on does not publish anything yet/i),
     ).toBeInTheDocument();
     expect(screen.getByText(/poster \+ caption only/i)).toBeInTheDocument();
-    expect(screen.getByText(/never paste a share link/i)).toBeInTheDocument();
-    expect(screen.getByText(/works the same on phones, tablets, and desktop/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/never paste a share link/i).length).toBeGreaterThan(0);
     const toggle = screen.getByRole("switch", { name: "Fediverse sharing" });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(

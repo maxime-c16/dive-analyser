@@ -1,6 +1,7 @@
 import { scoreNumber } from './scoreFormatting'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { ArrowUpRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useModalOverlay } from '../../utils/overlays'
 import { getResults, type JuryResults } from '../../services/evaluationApi'
@@ -58,7 +59,7 @@ export default function ResultsBoard({ results, score, automatic }: {
       <div className="eval-results-peers" key={page}>{peers.slice(page * 4, page * 4 + 4).map((row, i) => card(row, i, true))}</div>
       <div className="eval-jury-pagination">
         {peers.length > 4 || remaining ? <button type="button" disabled={page === 0 || busy} aria-label={t('evaluations.previous')} onClick={() => setPage(value => value - 1)}>‹</button> : null}
-        <button type="button" ref={opener} onClick={() => setAll(true)}>{t('evaluations.allNotes', { count: results.rating_count })} ↗</button>
+        <button type="button" ref={opener} onClick={() => setAll(true)} className="inline-flex items-center gap-1">{t('evaluations.allNotes', { count: results.rating_count })}<ArrowUpRight size={14} aria-hidden="true" /></button>
         {peers.length > 4 || remaining ? <button type="button" disabled={busy || (!remaining && (page + 1) * 4 >= peers.length)} aria-label={t('evaluations.nextPage')} onClick={nextPage}>›</button> : null}
       </div>
       {error && <p className="eval-error" role="alert">{t('evaluations.panelError')} <button type="button" onClick={() => void more(false)}>{t('evaluations.retry')}</button></p>}

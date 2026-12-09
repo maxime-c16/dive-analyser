@@ -92,7 +92,7 @@ describe('Invite page', () => {
     fill(/^password/i, 'correct-horse-battery')
     fill(/confirm password/i, 'correct-horse-battery')
     fireEvent.change(await screen.findByLabelText(/^club/i), { target: { value: '4' } })
-    expect(screen.getByText(/self-declared/i)).toBeInTheDocument()
+    expect(screen.getByText(/links your profile immediately/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /create my account/i }))
     await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).includes('/register-invite'))).toBe(true))
     const call = fetch.mock.calls.find(([input]) => String(input).includes('/register-invite'))!

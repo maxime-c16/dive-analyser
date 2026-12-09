@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
 import { ArrowLeft, Heart, Layers, MessageCircle, Pencil } from 'lucide-react'
@@ -82,7 +82,6 @@ export default function MemberProfile() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const location = useLocation()
   const tab: ProfileTab = PROFILE_TABS.find(value => value === searchParams.get('tab')) ?? 'dives'
   const setTab = (next: ProfileTab) => setSearchParams(next === 'dives' ? {} : { tab: next }, { replace: true, preventScrollReset: true })
   // Tabs only change the URL query: panels stay mounted once opened, so switching back is instant.
@@ -153,8 +152,8 @@ export default function MemberProfile() {
   const last = totals?.last_attempt_at ? shortAgo(totals.last_attempt_at, t) : null
 
   return <div className="ca cm-profile ca-arrive">
-    <div className="cm-head">
-      <button type="button" className="ca-back" onClick={() => location.key !== 'default' ? navigate(-1) : navigate('/community')}><ArrowLeft className="h-4 w-4" aria-hidden="true" />{t('community.back')}</button>
+    <div className="cm-head lg:hidden">
+      <Link to="/community" className="ca-back sm:hidden"><ArrowLeft className="h-4 w-4" aria-hidden="true" />{t('community.back')}</Link>
       <span className="cm-head-fill" />
       <MobileShellActions />
     </div>
@@ -184,20 +183,20 @@ export default function MemberProfile() {
     </header>
     {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
 
-    {totals && totals.attempt_count > 0 && <section className="ca-panel" aria-label={t('profile.stats')}>
+    {totals && totals.attempt_count > 0 && <section className="ca-panel cm-stats-panel" aria-label={t('profile.stats')}>
       <dl className="ca-kpis" style={{ margin: 0 }}>
         <div className="ca-kpi"><dt>{t('profile.kpi.dives')}</dt><dd><CountUp value={totals.attempt_count} digits={0} /></dd></div>
         <div className="ca-kpi"><dt>{t('profile.kpi.codes')}</dt><dd><CountUp value={codes!.codes.length} digits={0} /></dd></div>
         <div className="ca-kpi"><dt>{t('profile.kpi.sessions')}</dt><dd><CountUp value={totals.session_count} digits={0} /></dd></div>
-        <div className="ca-kpi"><dt>{t('profile.kpi.last')}</dt><dd>{last ? <><CountUp value={last.count} digits={0} /><small className="ca-kpi-unit">{last.unit}</small></> : '—'}</dd></div>
+        <div className="ca-kpi"><dt>{t('profile.kpi.last')}</dt><dd>{last ? t('profile.agoFormat', { count: last.count, unit: last.unit }) : '—'}</dd></div>
       </dl>
-      {weeks.length > 0 && <>
+      {weeks.length > 0 && <div className="cm-stats-weeks">
         <div className="cm-weeks" aria-label={t('profile.weeksAria', { count: weeks.length })}>
           {weeks.map((week, index) => <i key={week.start} className={week.attempt_count ? '' : 'is-empty'} title={`${week.start} · ${week.attempt_count}`}
             style={{ height: `${Math.max(4, (week.attempt_count / weekMax) * 100)}%`, '--i': index } as CSSProperties} />)}
         </div>
         <div className="cm-weeks-legend"><span>{format(parseISO(weeks[0].start), 'MMM yy', { locale: appLocale() })}</span><span>{t('profile.thisWeek')}</span></div>
-      </>}
+      </div>}
     </section>}
 
     <Segmented label={t('community.profileSections')} value={tab} onChange={setTab}
@@ -218,7 +217,7 @@ export default function MemberProfile() {
               {cursor && <button type="button" className="ca-pill cm-more" onClick={loadOlder} disabled={loadingMore}>{loadingMore ? t('account.activity.loading') : t('account.activity.loadOlder')}</button>}
             </>}
       </section>}
-      {key === 'achievements' && <section className="ca-panel"><AchievementsPanel key={profile.user_id} userId={profile.user_id} isSelf={profile.is_self} /></section>}
+      {key === 'achievements' && <AchievementsPanel key={profile.user_id} userId={profile.user_id} isSelf={profile.is_self} />}
     </div>)}
   </div>
 }
