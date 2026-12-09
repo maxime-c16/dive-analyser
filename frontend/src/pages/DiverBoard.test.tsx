@@ -24,22 +24,19 @@ vi.mock('../services/clipTriageApi', async () => {
 
 const item = (id: number, divers: number[] = [], hint: number | null = null): api.DiverBoardItem => ({
   id, session_video_id: 1, start_s: id * 60, end_s: id * 60 + 6, t: id * 60,
-  kind: 'diver', card_url: `/api/v1/clip-triage/candidates/${id}/card?w=1`, diver_ids: divers, hint_diver_id: hint,
+  kind: 'diver', card_url: `/card/${id}`, diver_ids: divers, hint_diver_id: hint,
 })
 
-// Clip 1 is already Léa's, clip 3 looks like her, clips 2 and 4 are open.
-function board(): api.DiverBoard {
-  return {
-    session_id: 5, unnamed: 3, total: 4, cards_ready: 4, divers: [{ id: 9, display_name: 'Léa' }],
-    items: [item(1, [9]), item(2), item(3, [], 9), item(4)],
-  }
-}
+// Clip 1 is already Léa's; clips 2, 3 (looks like Léa) and 4 wait for a name.
+const board = (): api.DiverBoard => ({
+  session_id: 5, unnamed: 3, total: 4, cards_ready: 4, divers: [{ id: 9, display_name: 'Léa' }],
+  items: [item(1, [9]), item(2), item(3, [], 9), item(4)],
+})
 
-function open(path = '/triage/board') {
-  return render(<MemoryRouter initialEntries={[path]}><DiverBoard /></MemoryRouter>)
-}
-
-const card = (n: number) => screen.getByRole('button', { name: new RegExp(`^clipTriage.boardCard:\\{"n":${n}\\}`) })
+const open = (path = '/triage/board?session=5') =>
+  render(<MemoryRouter initialEntries={[path]}><DiverBoard /></MemoryRouter>)
+const picture = () => document.querySelector('.diver-board-stage img')?.getAttribute('src')
+const name = (who: string) => screen.getByRole('button', { name: new RegExp(`${who}$`) })
 
 describe('DiverBoard', () => {
   beforeEach(() => {
@@ -58,63 +55,53 @@ describe('DiverBoard', () => {
     vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [], failed: 0 })
   })
 
-  it('shows every clip with its name and saves nothing until a diver is in hand', async () => {
-    open()
-    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
-    expect(api.getDiverBoard).toHaveBeenCalledWith(5)
-    expect(card(1)).toHaveTextContent('Léa')
-    expect(card(3)).not.toHaveTextContent('Léa') // a look-alike is not a name
-    expect(screen.getByText('clipTriage.boardPickDiver')).toBeInTheDocument()
+  it('shows one unnamed picture at a time and names it with one tap', async () => {
+    open('/triage/board')
+    await screen.findByRole('button', { name: /Tom$/ })
+    expect(api.getDiverBoard).toHaveBeenCalledWith(5, expect.anything())
+    expect(picture()).toBe('/card/2') // the named clip 1 is not in the way
+    expect(screen.getByText('clipTriage.boardLeft:{"count":3}')).toBeInTheDocument()
 
-    fireEvent.click(card(2))
-    expect(api.applyDiverBoard).not.toHaveBeenCalled()
-  })
-
-  it('names each tapped clip at once, shows it on the card and takes it back on a second tap', async () => {
-    open('/triage/board?session=5')
-    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
-    fireEvent.click(await screen.findByRole('button', { name: /Tom/ }))
-    expect(screen.getByText('clipTriage.boardTap:{"name":"Tom"}')).toBeInTheDocument()
-
-    fireEvent.click(card(2))
+    fireEvent.click(name('Tom'))
     expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 4)
-    expect(card(2)).toHaveTextContent('Tom')
-    expect(card(2)).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: /^\d* ?Tom/ })).toHaveTextContent('1')
-
-    // Someone else's clip is renamed by the same tap; a second tap takes the name off.
-    fireEvent.click(card(1))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'assign', 4)
-    fireEvent.click(card(1))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reset', undefined)
-    expect(card(1)).not.toHaveTextContent('Tom')
-
-    // The look-alike mark only shows for the diver in hand.
-    fireEvent.click(screen.getByRole('button', { name: /^\d* ?Léa/ }))
-    expect(card(3)).toHaveTextContent('clipTriage.boardMaybe:{"name":"Léa"}')
-    expect(api.applyDiverBoard).toHaveBeenCalledTimes(3)
+    expect(picture()).toBe('/card/3')
+    expect(screen.getByText('clipTriage.boardLeft:{"count":2}')).toBeInTheDocument()
+    // A look-alike is marked on its button, never chosen for the reviewer.
+    expect(name('Léa')).toHaveAttribute('data-likely')
+    expect(name('Léa')).toHaveAttribute('aria-pressed', 'false')
+    expect(api.applyDiverBoard).toHaveBeenCalledTimes(1)
   })
 
-  it('names a range, marks false detections and reports refused clips', async () => {
-    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [2, 3], failed: 1 })
-    open('/triage/board?session=5')
-    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
-    fireEvent.click(await screen.findByRole('button', { name: /Tom/ }))
-    fireEvent.click(card(2))
-    fireEvent.click(card(4), { shiftKey: true })
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2, 3, 4], 'assign', 4)
-    expect(await screen.findByRole('alert')).toHaveTextContent('boardFailed')
+  it('goes back to fix a name, passes, rejects and offers the passed clips again', async () => {
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: /Tom$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardPrev' }))
+    expect(picture()).toBe('/card/2')
+    expect(name('Tom')).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(name('Léa'))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 9)
 
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardPass' }))
+    expect(picture()).toBe('/card/4')
+    expect(api.applyDiverBoard).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReject' }))
-    fireEvent.click(card(1))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reject', undefined)
-    expect(card(1)).toHaveTextContent('clipTriage.boardReject')
-    fireEvent.click(card(1))
-    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reset', undefined)
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([4], 'reject', undefined)
 
-    // "To name" hides clips that already carry a name.
-    await waitFor(() => expect(card(1)).toHaveTextContent('Léa'), { timeout: 3000 })
-    fireEvent.click(screen.getByRole('button', { name: /boardPending/ }))
-    expect(screen.getAllByRole('button', { name: /^clipTriage.boardCard/ })).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReview:{"count":1}' }))
+    expect(picture()).toBe('/card/3')
+  })
+
+  it('puts the card back when the name was not saved, and plays a wide view at once', async () => {
+    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [], failed: 1 })
+    vi.mocked(api.getDiverBoard).mockResolvedValue({ ...board(), items: [item(2), { ...item(3), kind: 'wide' }] })
+    vi.mocked(api.getClipTriageCandidate).mockResolvedValue({
+      preview_url: '/preview/3', preview_start_s: 0, video_play_url: '/play', start_s: 1, end_s: 7,
+    } as api.ClipCandidate)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: /Tom$/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('boardFailed')
+    expect(screen.getByText('clipTriage.boardLeft:{"count":2}')).toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('.diver-board-stage video')?.getAttribute('src')).toBe('/preview/3'))
+    expect(api.getClipTriageCandidate).toHaveBeenCalledWith(3)
   })
 })

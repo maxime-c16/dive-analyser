@@ -1,15 +1,15 @@
 # DiverID board
 
-`/triage/board` shows every clip of a session as one picture of the diver at
-take-off, in recording order. The reviewer picks a diver, then taps that
-diver's cards: each tap names the clip at once and the card keeps showing the
-name. A second tap takes the name off, a tap with another diver renames. There
-is no selection and no confirmation step. The clip is played only when a
-picture is not enough.
+`/triage/board` shows the unnamed clips of a session one at a time, as a
+picture of the diver at take-off, in recording order. Below the picture, one
+large button per diver: a tap names the clip and brings the next picture.
+"Back" returns to the previous clip to fix its name, "Pass" leaves a clip
+unnamed and offers it again at the end, "Not a dive" rejects it. A wide
+picture, where nobody can be recognised, plays the clip at once.
 
-A first version selected cards and applied a name afterwards, and printed the
-look-alike guess on every card. In real use the guesses read as saved names
-and the two-step selection was unclear, so both were removed.
+Two earlier layouts were dropped after real use: a grid of cards with
+select-then-apply (guessed names read as saved ones), then a grid with
+tap-to-name (too much on screen at once). One picture, one decision.
 
 ## Why a board and not automatic naming
 
@@ -30,9 +30,8 @@ enough to write a name without a human:
 
 Same club swimsuits, bystanders in frame and divers who skip a turn explain
 the ceiling. The board therefore keeps the human decision and makes it cheap.
-The only automatic help is a dashed "name ?" mark, shown for the diver in hand
-when the three nearest named cards of the same session agree; the reviewer
-still taps the card.
+The only automatic help is a dashed outline on a diver's button when the
+three nearest named cards of the same session agree; the reviewer still taps.
 
 ## Card
 

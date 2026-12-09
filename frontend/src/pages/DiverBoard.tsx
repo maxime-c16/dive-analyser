@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Ban, Check, Play } from 'lucide-react'
+import { ArrowLeft, Ban, ChevronLeft, ChevronRight, Play } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
 import {
   applyDiverBoard,
@@ -15,19 +15,16 @@ import {
 } from '../services/clipTriageApi'
 import './DiverBoard.css'
 
-type Brush = { id: number; display_name: string }
+type Diver = { id: number; display_name: string }
 type Clip = { id: number; url: string; start: number; end: number }
-type Filter = 'todo' | 'all'
 
-const BRUSH_LIMIT = 12
-const REJECT = -1
+const DIVER_LIMIT = 12
 const COLOURS = ['#54beab', '#f2a65a', '#8fb4ff', '#e58fb5', '#c9d65c', '#b69cff', '#ff8f7a', '#6fd3e8']
-const REFRESH_MS = 1200
 
 /**
- * DiverID board: every clip of a session as one take-off picture, in recording
- * order. One diver is "in hand"; each card tapped takes that name at once and
- * keeps showing it. Nothing is selected, nothing waits for a confirmation.
+ * DiverID: one take-off picture at a time, one tap on a name, next picture.
+ * Recognising someone on a still is much faster than playing the clip, and a
+ * single picture on screen keeps the attention on one decision.
  */
 export default function DiverBoard() {
   const { t } = useTranslation()
@@ -36,21 +33,14 @@ export default function DiverBoard() {
 
   const [sessions, setSessions] = useState<DiverBoardSession[] | null>(null)
   const [board, setBoard] = useState<Board | null>(null)
-  const [brushes, setBrushes] = useState<Brush[]>([])
-  const [query, setQuery] = useState('')
-  const [brush, setBrush] = useState<number | null>(null)
-  const [filter, setFilter] = useState<Filter>('all')
+  const [queue, setQueue] = useState<number[]>([])
+  const [at, setAt] = useState(0)
   const [rejected, setRejected] = useState<Set<number>>(new Set())
-  const [touched, setTouched] = useState<Set<number>>(new Set())
-  const [nudge, setNudge] = useState(false)
+  const [divers, setDivers] = useState<Diver[]>([])
+  const [found, setFound] = useState<Diver[]>([])
+  const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const [clip, setClip] = useState<Clip | null>(null)
-  const anchor = useRef<number | null>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
-  const reload = useRef(0)
-  const saving = useRef(0)
-  const refresh = useRef<number | undefined>(undefined)
-  const colours = useRef(new Map<number, string>())
 
   useEffect(() => {
     const controller = new AbortController()
@@ -64,166 +54,119 @@ export default function DiverBoard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const loadBoard = useCallback(async () => {
-    if (sessionId == null) return
-    const ticket = ++reload.current
-    try {
-      const next = await getDiverBoard(sessionId)
-      // A save started meanwhile: what is on screen is newer than this answer.
-      if (ticket !== reload.current || saving.current) return
-      setBoard((prev) => {
-        // Clips just marked "not a dive" left the server's board; keep them so they can be put back.
-        const known = new Set(next.items.map((item) => item.id))
-        const kept = (prev?.session_id === next.session_id ? prev.items : []).filter((item) => !known.has(item.id))
-        return kept.length ? { ...next, items: [...next.items, ...kept].sort((a, b) => a.t - b.t || a.id - b.id) } : next
-      })
-    } catch {
-      if (ticket === reload.current) setError(t('clipTriage.loadError'))
-    }
-  }, [sessionId, t])
-
-  useEffect(() => {
-    setBoard(null)
-    setRejected(new Set())
-    setTouched(new Set())
-    anchor.current = null
-    void loadBoard()
-    return () => window.clearTimeout(refresh.current)
-  }, [loadBoard])
-
   useEffect(() => {
     if (sessionId == null) return
     const controller = new AbortController()
+    setBoard(null)
+    setRejected(new Set())
+    setAt(0)
+    Promise.all([
+      getDiverBoard(sessionId, controller.signal),
+      listClipTriageDivers({ session_id: sessionId, limit: DIVER_LIMIT }, controller.signal).catch(() => ({ items: [] as Diver[] })),
+    ])
+      .then(([next, page]) => {
+        // Name buttons keep their place for the whole visit: divers already named here first.
+        const count = new Map<number, number>()
+        for (const item of next.items) for (const id of item.diver_ids) count.set(id, (count.get(id) ?? 0) + 1)
+        const list = next.divers.filter((diver) => count.has(diver.id))
+          .sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0))
+        for (const diver of page.items) if (!list.some((known) => known.id === diver.id)) list.push(diver)
+        setDivers(list.map(({ id, display_name }) => ({ id, display_name })))
+        setBoard(next)
+        setQueue(next.items.filter((item) => item.diver_ids.length === 0).map((item) => item.id))
+      })
+      .catch(() => { if (!controller.signal.aborted) setError(t('clipTriage.loadError')) })
+    return () => controller.abort()
+  }, [sessionId, t])
+
+  useEffect(() => {
+    if (!query || sessionId == null) return setFound([])
+    const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      listClipTriageDivers({ q: query, session_id: sessionId, limit: BRUSH_LIMIT }, controller.signal)
-        .then((page) => setBrushes(page.items))
+      listClipTriageDivers({ q: query, session_id: sessionId, limit: DIVER_LIMIT }, controller.signal)
+        .then((page) => setFound(page.items))
         .catch(() => undefined)
-    }, query ? 200 : 0)
+    }, 200)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
   }, [sessionId, query])
 
-  const names = useMemo(() => {
-    const map = new Map<number, string>()
-    for (const diver of board?.divers ?? []) map.set(diver.id, diver.display_name)
-    for (const diver of brushes) map.set(diver.id, diver.display_name)
-    return map
-  }, [board, brushes])
+  const byId = useMemo(() => new Map((board?.items ?? []).map((item) => [item.id, item])), [board])
+  const current = byId.get(queue[at])
+  const left = useMemo(
+    () => (board?.items ?? []).filter((item) => item.diver_ids.length === 0 && !rejected.has(item.id)).map((item) => item.id),
+    [board, rejected],
+  )
+  const total = (board?.items.length ?? 0) - rejected.size
 
-  const tally = useMemo(() => {
-    const map = new Map<number, number>()
-    let unnamed = 0
-    for (const item of board?.items ?? []) {
-      if (rejected.has(item.id)) continue
-      if (item.diver_ids.length === 0) unnamed += 1
-      for (const id of item.diver_ids) map.set(id, (map.get(id) ?? 0) + 1)
-    }
-    return { map, unnamed }
-  }, [board, rejected])
-
-  // Divers already named in this session come first, then the suggested ones.
-  const chips = useMemo(() => {
-    const list: Brush[] = []
-    const seen = new Set<number>()
-    const add = (diver: Brush) => {
-      if (!seen.has(diver.id)) { seen.add(diver.id); list.push(diver) }
-    }
-    if (!query) for (const diver of board?.divers ?? []) if (tally.map.has(diver.id)) add(diver)
-    for (const diver of brushes) add(diver)
-    if (brush != null && brush !== REJECT && !seen.has(brush) && names.has(brush)) {
-      list.unshift({ id: brush, display_name: names.get(brush) as string })
-    }
-    return list
-  }, [brushes, board, brush, query, tally, names])
-
-  function colour(id: number) {
-    if (!colours.current.has(id)) colours.current.set(id, COLOURS[colours.current.size % COLOURS.length])
-    return colours.current.get(id) as string
-  }
-
-  async function save(ids: number[], action: DiverBoardAction, diverId?: number) {
-    if (!board || ids.length === 0) return
-    const before = board.items
-    const set = new Set(ids)
-    setError('')
-    setTouched((prev) => new Set([...prev, ...ids]))
-    setRejected((prev) => {
-      const next = new Set(prev)
-      for (const id of ids) if (action === 'reject') next.add(id); else next.delete(id)
-      return next
-    })
-    setBoard({
-      ...board,
-      items: before.map((item) => (set.has(item.id)
-        ? { ...item, diver_ids: action === 'assign' ? [diverId as number] : [], hint_diver_id: action === 'assign' ? null : item.hint_diver_id }
-        : item)),
-    })
-    window.clearTimeout(refresh.current)
-    saving.current += 1
-    let failed = 0
-    try {
-      failed = (await applyDiverBoard(ids, action, diverId)).failed
-    } catch {
-      failed = ids.length
-    }
-    saving.current -= 1
-    if (failed) setError(t('clipTriage.boardFailed', { count: failed }))
-    // The server's board is the truth: refreshed at once after a refusal, quietly otherwise.
-    if (!saving.current) refresh.current = window.setTimeout(() => void loadBoard(), failed ? 0 : REFRESH_MS)
-  }
-
-  function tap(id: number, range: boolean) {
-    if (!board) return
-    if (brush == null) {
-      setNudge(true)
-      window.setTimeout(() => setNudge(false), 700)
-      return
-    }
-    const item = board.items.find((entry) => entry.id === id)
-    if (!item) return
-    const from = anchor.current
-    anchor.current = id
-    const mine = brush === REJECT ? rejected.has(id) : item.diver_ids.length === 1 && item.diver_ids[0] === brush
-    if (range && from != null && from !== id) {
-      const ids = shown.map((entry) => entry.id)
-      const [a, b] = [ids.indexOf(from), ids.indexOf(id)].sort((x, y) => x - y)
-      if (a >= 0) return void save(ids.slice(a, b + 1), brush === REJECT ? 'reject' : 'assign', brush === REJECT ? undefined : brush)
-    }
-    if (mine) void save([id], 'reset')
-    else if (brush === REJECT) void save([id], 'reject')
-    else void save([id], 'assign', brush)
-  }
-
-  async function play(id: number) {
+  // A wide picture does not show who dives: play the clip straight away.
+  const currentId = current?.id
+  const needsClip = current != null && current.kind !== 'diver'
+  const play = useCallback(async (id: number) => {
     try {
       const candidate = await getClipTriageCandidate(id)
       const inPreview = candidate.preview_url && candidate.preview_start_s != null
       setClip(inPreview
         ? { id, url: candidate.preview_url as string, start: 0, end: 0 }
         : { id, url: candidate.video_play_url, start: candidate.start_s, end: candidate.end_s })
-      dialog.current?.showModal()
     } catch {
       setError(t('clipTriage.loadError'))
     }
+  }, [t])
+  useEffect(() => {
+    setClip(null)
+    if (currentId != null && needsClip) void play(currentId)
+  }, [currentId, needsClip, play])
+
+  async function save(id: number, action: DiverBoardAction, diver?: Diver) {
+    if (!board) return
+    const before = board.items.find((item) => item.id === id)?.diver_ids ?? []
+    const wasOut = rejected.has(id)
+    setError('')
+    setQuery('')
+    if (diver && !divers.some((known) => known.id === diver.id)) setDivers([...divers, diver])
+    setRejected((prev) => {
+      const next = new Set(prev)
+      if (action === 'reject') next.add(id); else next.delete(id)
+      return next
+    })
+    setBoard({
+      ...board,
+      items: board.items.map((item) => (item.id === id ? { ...item, diver_ids: diver ? [diver.id] : [] } : item)),
+    })
+    setAt((value) => value + 1)
+    let failed = 1
+    try {
+      failed = (await applyDiverBoard([id], action, diver?.id)).failed
+    } catch { /* reported below */ }
+    if (failed) {
+      // Not saved: put the card back as it was and say so.
+      setError(t('clipTriage.boardFailed', { count: failed }))
+      setRejected((prev) => { const next = new Set(prev); if (wasOut) next.add(id); else next.delete(id); return next })
+      setBoard((prev) => prev && {
+        ...prev, items: prev.items.map((item) => (item.id === id ? { ...item, diver_ids: before } : item)),
+      })
+    }
   }
 
-  const shown = useMemo(
-    () => (board?.items ?? []).filter((item) => filter === 'all' || touched.has(item.id) || item.diver_ids.length === 0),
-    [board, filter, touched],
-  )
-
-  const keys = useRef(chips)
-  keys.current = chips
+  const shown = query ? found : divers
+  const keys = useRef({ current, shown, save })
+  keys.current = { current, shown, save }
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return
-      if (event.metaKey || event.ctrlKey || event.altKey || dialog.current?.open) return
-      if (event.key === 'Escape') setBrush(null)
-      else if (/^[1-9]$/.test(event.key) && keys.current[Number(event.key) - 1]) setBrush(keys.current[Number(event.key) - 1].id)
-      else return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const now = keys.current
+      if (event.key === 'ArrowLeft' || event.key === 'Backspace') setAt((value) => Math.max(0, value - 1))
+      else if (!now.current) return
+      else if (event.key === 'ArrowRight' || event.key === ' ') setAt((value) => value + 1)
+      else if (event.key === 'x') void now.save(now.current.id, 'reject')
+      else if (/^[1-9]$/.test(event.key) && now.shown[Number(event.key) - 1]) {
+        void now.save(now.current.id, 'assign', now.shown[Number(event.key) - 1])
+      } else return
       event.preventDefault()
     }
     window.addEventListener('keydown', onKey)
@@ -232,10 +175,8 @@ export default function DiverBoard() {
 
   if (sessions == null && !error) return <PageLoading />
 
-  const brushName = brush != null && brush !== REJECT ? names.get(brush) : undefined
-  const step = brush == null
-    ? t('clipTriage.boardPickDiver')
-    : brush === REJECT ? t('clipTriage.boardTapReject') : t('clipTriage.boardTap', { name: brushName })
+  const done = total - left.length
+  const upcoming = [queue[at + 1], queue[at + 2]].map((id) => byId.get(id)?.card_url).filter(Boolean) as string[]
   return (
     <div className="diver-board">
       <header className="diver-board-header">
@@ -257,142 +198,101 @@ export default function DiverBoard() {
             ))}
           </select>
         )}
-        {board && (
-          <div className="diver-board-scope" role="group" aria-label={t('clipTriage.boardScope')}>
-            <button type="button" aria-pressed={filter === 'todo'} onClick={() => { setFilter('todo'); setTouched(new Set()) }}>
-              {t('clipTriage.boardPending')} <span className="tabular-nums">{tally.unnamed}</span>
-            </button>
-            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-              {t('clipTriage.boardAll')} <span className="tabular-nums">{board.items.length - rejected.size}</span>
-            </button>
-          </div>
-        )}
       </header>
 
-      {sessionId != null && (
-        <div className="diver-board-hand" data-nudge={nudge || undefined}>
-          <p className="diver-board-step" aria-live="polite">{step}</p>
-          <div className="diver-board-brushes">
-            {chips.map((diver, index) => (
+      {board && total > 0 && (
+        <div className="diver-board-progress">
+          <progress value={done} max={total} aria-label={t('clipTriage.boardLeft', { count: left.length })} />
+          <span className="tabular-nums">{t('clipTriage.boardLeft', { count: left.length })}</span>
+        </div>
+      )}
+
+      {error && <p className="diver-board-error" role="alert">{error}</p>}
+      {sessions && sessions.length === 0 && <p className="diver-board-empty">{t('clipTriage.boardEmpty')}</p>}
+      {sessionId != null && !board && !error && <PageLoading />}
+
+      {board && !current && (
+        <div className="diver-board-empty">
+          <p>{left.length ? t('clipTriage.boardLeft', { count: left.length }) : t('clipTriage.boardDone')}</p>
+          {left.length > 0 && (
+            <button type="button" className="diver-board-name" onClick={() => { setQueue(left); setAt(0) }}>
+              {t('clipTriage.boardReview', { count: left.length })}
+            </button>
+          )}
+        </div>
+      )}
+
+      {board && current && (
+        <>
+          <div className="diver-board-stage" data-kind={current.kind ?? 'none'}>
+            {clip && clip.id === current.id ? (
+              <video
+                key={clip.url}
+                src={clip.end ? `${clip.url}#t=${clip.start.toFixed(2)},${clip.end.toFixed(2)}` : clip.url}
+                poster={current.card_url ?? undefined}
+                autoPlay
+                muted
+                playsInline
+                loop={!clip.end}
+                onTimeUpdate={(event) => {
+                  const video = event.currentTarget
+                  if (clip.end && video.currentTime >= clip.end) video.currentTime = clip.start
+                }}
+              />
+            ) : (
+              <button type="button" aria-label={t('clipTriage.boardPlay')} onClick={() => void play(current.id)}>
+                {current.card_url && <img src={current.card_url} alt="" draggable={false} />}
+                <span className="diver-board-play" aria-hidden><Play size={16} /></span>
+              </button>
+            )}
+          </div>
+
+          <div className="diver-board-names">
+            {shown.map((diver, index) => (
               <button
                 key={diver.id}
                 type="button"
-                className="diver-board-brush"
-                style={{ '--diver': colour(diver.id) } as React.CSSProperties}
-                aria-pressed={brush === diver.id}
-                onClick={() => { setBrush(brush === diver.id ? null : diver.id); anchor.current = null }}
+                className="diver-board-name"
+                style={{ '--diver': COLOURS[index % COLOURS.length] } as React.CSSProperties}
+                aria-pressed={current.diver_ids.includes(diver.id)}
+                data-likely={current.diver_ids.length === 0 && current.hint_diver_id === diver.id || undefined}
+                onClick={() => void save(current.id, 'assign', diver)}
               >
                 {index < 9 && <kbd>{index + 1}</kbd>}
                 {diver.display_name}
-                {tally.map.has(diver.id) && <span className="tabular-nums">{tally.map.get(diver.id)}</span>}
               </button>
             ))}
             <input
               type="search"
-              className="app-input min-h-[38px] py-1 text-xs"
+              className="app-input"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t('clipTriage.boardSearch')}
               aria-label={t('clipTriage.boardSearch')}
             />
-            <button
-              type="button"
-              className="diver-board-brush"
-              data-reject
-              aria-pressed={brush === REJECT}
-              onClick={() => { setBrush(brush === REJECT ? null : REJECT); anchor.current = null }}
-            >
-              <Ban size={14} aria-hidden /> {t('clipTriage.boardReject')}
-            </button>
           </div>
+        </>
+      )}
+
+      {board && (current || at > 0) && (
+        <div className="diver-board-foot">
+          <button type="button" disabled={at === 0} onClick={() => setAt(at - 1)}>
+            <ChevronLeft size={16} aria-hidden /> {t('clipTriage.boardPrev')}
+          </button>
+          {current && (
+            <>
+              <button type="button" aria-pressed={rejected.has(current.id)} onClick={() => void save(current.id, 'reject')}>
+                <Ban size={15} aria-hidden /> {t('clipTriage.boardReject')}
+              </button>
+              <button type="button" onClick={() => setAt(at + 1)}>
+                {t('clipTriage.boardPass')} <ChevronRight size={16} aria-hidden />
+              </button>
+            </>
+          )}
         </div>
       )}
 
-      {error && <p className="diver-board-error" role="alert">{error}</p>}
-
-      {sessions && sessions.length === 0 && <p className="diver-board-empty">{t('clipTriage.boardEmpty')}</p>}
-      {board && shown.length === 0 && <p className="diver-board-empty">{t('clipTriage.boardEmpty')}</p>}
-      {sessionId != null && !board && !error && <PageLoading />}
-
-      {board && shown.length > 0 && (
-        <ol className="diver-board-grid" data-hand={brush != null || undefined}>
-          {shown.map((item, index) => {
-            const out = rejected.has(item.id)
-            const mine = brush === REJECT ? out : brush != null && item.diver_ids.includes(brush)
-            const maybe = !out && brush != null && item.diver_ids.length === 0 && item.hint_diver_id === brush
-            const label = out
-              ? t('clipTriage.boardReject')
-              : item.diver_ids.map((id) => names.get(id) ?? '…').join(' + ')
-            return (
-              <li
-                key={item.id}
-                className="diver-board-card"
-                data-kind={item.kind ?? 'none'}
-                data-state={out ? 'out' : item.diver_ids.length ? 'named' : 'open'}
-                data-mine={mine || undefined}
-                data-maybe={maybe || undefined}
-                style={item.diver_ids.length && !out ? { '--diver': colour(item.diver_ids[0]) } as React.CSSProperties : undefined}
-              >
-                <button
-                  type="button"
-                  className="diver-board-pick"
-                  aria-pressed={mine}
-                  aria-label={[t('clipTriage.boardCard', { n: index + 1 }), label].filter(Boolean).join(' · ')}
-                  onClick={(event) => tap(item.id, event.shiftKey)}
-                >
-                  {item.card_url
-                    ? <img src={item.card_url} alt="" loading="lazy" decoding="async" draggable={false} />
-                    : <span className="diver-board-blank" aria-hidden>{index + 1}</span>}
-                  {label && <span className="diver-board-name">{label}</span>}
-                  {maybe && <span className="diver-board-maybe">{t('clipTriage.boardMaybe', { name: brushName })}</span>}
-                </button>
-                <button
-                  type="button"
-                  className="diver-board-play"
-                  aria-label={t('clipTriage.boardPlay', { n: index + 1 })}
-                  onClick={() => void play(item.id)}
-                >
-                  <Play size={12} aria-hidden />
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      )}
-
-      <dialog ref={dialog} className="diver-board-dialog" onClose={() => setClip(null)}
-        onClick={(event) => { if (event.target === dialog.current) dialog.current?.close() }}>
-        {clip && (
-          <>
-            <video
-              key={clip.url}
-              src={clip.end ? `${clip.url}#t=${clip.start.toFixed(2)},${clip.end.toFixed(2)}` : clip.url}
-              autoPlay
-              muted
-              playsInline
-              controls
-              loop={!clip.end}
-              onTimeUpdate={(event) => {
-                const video = event.currentTarget
-                if (clip.end && video.currentTime >= clip.end) video.currentTime = clip.start
-              }}
-            />
-            {brush != null && (
-              <button
-                type="button"
-                className="diver-board-primary"
-                onClick={() => {
-                  void save([clip.id], brush === REJECT ? 'reject' : 'assign', brush === REJECT ? undefined : brush)
-                  dialog.current?.close()
-                }}
-              >
-                {brush === REJECT ? <Ban size={15} aria-hidden /> : <Check size={15} aria-hidden />}
-                {brush === REJECT ? t('clipTriage.boardReject') : brushName}
-              </button>
-            )}
-          </>
-        )}
-      </dialog>
+      {upcoming.map((url) => <link key={url} rel="preload" as="image" href={url} />)}
     </div>
   )
 }
