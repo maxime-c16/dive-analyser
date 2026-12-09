@@ -400,3 +400,21 @@ def test_update_records_the_caption_it_wrote(tmp_path):
     worker._last_caption_scan = pm.time.monotonic()
     assert worker.run_once() == "updated"
     assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B P 3m"
+
+
+def test_update_without_a_known_caption_reports_a_photos_edit_first(tmp_path):
+    # First text write failed (or the copy predates the scan): no caption_seen yet.
+    _copy_in_ledger(tmp_path)
+    server = FakeServer([UPDATE])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B P 3m\nmodifié sur l'iPhone")
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "failed"
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "edited_in_photos", "defer": True})
+    assert worker.texts == [] and worker._last_caption_scan == float("-inf")
+
+    # Photos already shows the app's text: nothing to report, the update goes ahead.
+    server = FakeServer([UPDATE])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B G 3m")
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "updated"
+    assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B G 3m"

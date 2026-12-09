@@ -131,9 +131,6 @@ def _apply_one(db: Session, keeper: int, edit: dict[str, Any]) -> str:
     if found is None:
         return "unknown"
     row, dive, cand, video = found
-    if row.metadata_sha256 is None:
-        # The app's text is not confirmed in Photos yet: nothing to compare with.
-        return "pending"
     meta = photos_mirror._metadata(db, dive, cand, keeper)
     caption, previous = normalize(edit["caption"]), edit.get("previous")
     if caption == normalize(meta["caption"]) or (previous is not None and caption == normalize(previous)):
@@ -148,7 +145,8 @@ def _apply_one(db: Session, keeper: int, edit: dict[str, Any]) -> str:
         # Only generated parts (phases line, DD, partner) were touched.
         return _rewrite(db, row, "restored")
 
-    app_changed = meta["sha256"] != row.metadata_sha256
+    # Text never confirmed in Photos counts as an app change: the most recent side wins.
+    app_changed = row.metadata_sha256 is None or meta["sha256"] != row.metadata_sha256
     edited_at = _utc(edit.get("edited_at"))
     if app_changed and (edited_at is None or dive.updated_at is None or dive.updated_at > edited_at):
         # The pending update job writes the app's newer text over the Photos edit.

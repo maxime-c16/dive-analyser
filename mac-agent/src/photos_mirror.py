@@ -477,12 +477,16 @@ class PhotosMirror:
         dive_id = int(job.get("dive_id", 0))
         entry = ledger.get(dive_id) if ledger is not None else None
         seen = (entry or {}).get("caption_seen")
-        if seen is not None:
+        scanned = bool(entry and entry.get("status") == "imported" and entry.get("reported"))
+        if seen is not None or scanned:
             try:
-                current = self.caption_probe(local_uuid)
+                current = normalize_caption(self.caption_probe(local_uuid))
             except MirrorError as exc:
                 raise MirrorError(exc.reason, defer=True) from None
-            if normalize_caption(current) != normalize_caption(seen):
+            # Without a known caption (first text write failed, or a copy from before the
+            # scan), anything but the text about to be written goes to the server first.
+            baseline = seen if seen is not None else meta["caption"]
+            if current != normalize_caption(baseline):
                 # Edited on the iPhone and not reported yet: report it first, never overwrite it.
                 self._last_caption_scan = float("-inf")
                 raise MirrorError("edited_in_photos", defer=True)

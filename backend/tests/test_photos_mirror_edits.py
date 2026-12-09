@@ -159,8 +159,15 @@ def test_copy_without_confirmed_text_or_unknown_uuid(mirror_env):
     db, client, ids, _video, _ = mirror_env
     _import(db, client, ids["solo"])
     db.query(PhotosMirrorImport).update({PhotosMirrorImport.metadata_sha256: None})
+    db.query(Dive).filter_by(id=ids["solo"]).update({Dive.updated_at: datetime.utcnow()})
     db.commit()
-    assert _edit(client, "101B P 3m") == "pending"
+    # The app's text never reached Photos: an iPhone edit is still decided, most recent wins.
+    old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    assert _edit(client, "101B P 3m", previous=None, edited_at=old) == "app_newer"
+    assert _edit(client, "101B P 3m", previous=None) == "applied"
+    dive = db.get(Dive, ids["solo"])
+    db.refresh(dive)
+    assert dive.performance == "P"
     assert _edit(client, "101B P 3m", local_uuid="00000000-0000-0000-0000-000000000000") == "unknown"
 
 
