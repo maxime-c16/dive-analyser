@@ -135,6 +135,12 @@ class Ledger:
         self.items[str(dive_id)] = {**self.items.get(str(dive_id), {}), **fields}
         atomic_json(self.path, self.items)
 
+    def unreported(self) -> list[int]:
+        """Dives possibly in Photos whose import the server has not recorded yet."""
+        return sorted(int(k) for k, item in self.items.items()
+                      if item.get("status") == "importing"
+                      or (item.get("status") == "imported" and not item.get("reported")))
+
     def imported_count(self) -> int:
         # An interrupted import may exist in Photos, so it counts too.
         return sum(1 for item in self.items.values() if item.get("status") in ("imported", "importing"))
@@ -344,15 +350,18 @@ class PhotosMirror:
             return "dry_run"
         ledger = Ledger(self.root)
         lot_complete = ledger.imported_count() >= self.options.max_total
-        # Corrections to copies already in Photos keep flowing after the lot is done.
-        job = self.post("/lease", {"updates_only": lot_complete}).get("job")
+        recover = ledger.unreported()[:50] if lot_complete else []
+        # Corrections to copies already in Photos keep flowing after the lot is done,
+        # and so do interrupted imports of this lot; nothing new starts.
+        request = {"updates_only": False, "dive_ids": recover} if recover else {"updates_only": lot_complete}
+        job = self.post("/lease", request).get("job")
         if not job:
             return "lot_complete" if lot_complete else "idle"
         try:
             if job.get("kind") == "update":
                 self._update(job)
                 return "updated"
-            if lot_complete:
+            if lot_complete and int(job.get("dive_id", 0)) not in recover:
                 raise MirrorError("lot_complete", defer=True)
             self._process(job, ledger)
             return "imported"

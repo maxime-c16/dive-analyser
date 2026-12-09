@@ -131,6 +131,15 @@ def test_lease_complete_and_sync_ignores_the_photos_copy(mirror_env):
     assert client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]["dive_id"] == ids["partner"]
 
 
+def test_lease_can_be_restricted_to_given_dives(mirror_env):
+    _db, client, ids, _video, _ = mirror_env
+    job = client.post("/api/v1/media/photos-mirror/lease",
+                      json={**AGENT, "dive_ids": [ids["partner"]]}).json()["job"]
+    assert job["dive_id"] == ids["partner"]
+    assert client.post("/api/v1/media/photos-mirror/lease",
+                       json={**AGENT, "dive_ids": [ids["bob"]]}).json()["job"] is None
+
+
 def test_fail_requeues_then_gives_up_and_defer_keeps_attempts(mirror_env):
     db, client, ids, _video, _ = mirror_env
     for attempt in range(photos_mirror.MAX_ATTEMPTS):

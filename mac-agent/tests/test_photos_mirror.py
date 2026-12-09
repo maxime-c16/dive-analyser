@@ -133,6 +133,8 @@ class FakeServer:
             return {"count": 2, "items": [{"dive_id": 1}, {"dive_id": 2}]}
         if path == "/lease":
             usable = [j for j in self.jobs if not payload.get("updates_only") or j.get("kind") == "update"]
+            if payload.get("dive_ids") is not None:
+                usable = [j for j in usable if j.get("kind") == "update" or j["dive_id"] in payload["dive_ids"]]
             if not usable:
                 return {"job": None}
             self.jobs.remove(usable[0])
@@ -196,6 +198,17 @@ def test_import_sets_everything_and_respects_the_lot_cap(tmp_path, fake_media):
     assert worker.texts == [(LOCAL_UUID, META["title"])]
     assert not list((tmp_path / "tmp" / "photos-mirror").iterdir())
     # Lot done: only metadata updates are asked for.
+    assert worker.run_once() == "lot_complete"
+    assert server.calls[-1] == ("/lease", {"updates_only": True})
+
+
+def test_interrupted_import_is_still_finished_at_the_lot_cap(tmp_path, fake_media):
+    pm.Ledger(tmp_path / "state").put(42, status="importing", sha256="c" * 64, size_bytes=4)
+    server = FakeServer([{**JOB, "job_id": 8, "dive_id": 43, "filename_stem": "diveanalyser-mirror-43"}, JOB])
+    worker, imported = _worker(tmp_path, server, max_total=1, finder=lambda name: [LOCAL_UUID])
+    assert worker.run_once() == "imported"
+    assert server.calls[0] == ("/lease", {"updates_only": False, "dive_ids": [42]})
+    assert server.calls[-1][0] == "/7/complete" and imported == []
     assert worker.run_once() == "lot_complete"
     assert server.calls[-1] == ("/lease", {"updates_only": True})
 

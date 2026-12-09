@@ -31,6 +31,8 @@ class PreviewInput(AgentInput):
 
 class LeaseInput(AgentInput):
     updates_only: bool = False
+    # Only these dives' imports: the worker recovering interrupted imports at its lot cap.
+    dive_ids: Optional[list[int]] = Field(None, max_length=50)
 
 
 class CompleteInput(LeaseBound):
@@ -67,7 +69,8 @@ def preview(payload: PreviewInput, api_key: dict = Depends(verify_media_worker_k
 @router.post("/lease")
 def lease(payload: LeaseInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     agent = _agent(db, payload.agent_id, api_key, leasing=True)
-    return {"job": photos_mirror.lease(db, agent_id=agent.id, updates_only=payload.updates_only)}
+    return {"job": photos_mirror.lease(db, agent_id=agent.id, updates_only=payload.updates_only,
+                                       dive_ids=payload.dive_ids)}
 
 
 @router.post("/{job_id}/complete")

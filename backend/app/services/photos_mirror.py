@@ -124,23 +124,31 @@ def _lock(query, db: Session):
     return query.with_for_update(skip_locked=True) if db.get_bind().dialect.name == "postgresql" else query
 
 
-def lease(db: Session, *, agent_id: str, updates_only: bool = False) -> Optional[dict[str, Any]]:
-    """Next import job, else next metadata update of an imported copy, else None."""
+def lease(db: Session, *, agent_id: str, updates_only: bool = False,
+          dive_ids: Optional[list[int]] = None) -> Optional[dict[str, Any]]:
+    """Next import job, else next metadata update of an imported copy, else None.
+
+    `dive_ids` restricts imports to those dives (the worker finishing
+    interrupted imports after reaching its lot cap).
+    """
     keeper = primary_diver_id(db)
     if not updates_only:
-        job = _lease_import(db, keeper, agent_id)
+        job = _lease_import(db, keeper, agent_id, dive_ids)
         if job is not None:
             return job
     return _lease_update(db, keeper, agent_id)
 
 
-def _lease_import(db: Session, keeper: int, agent_id: str) -> Optional[dict[str, Any]]:
+def _lease_import(db: Session, keeper: int, agent_id: str,
+                  dive_ids: Optional[list[int]] = None) -> Optional[dict[str, Any]]:
     _materialize(db, keeper)
     now = datetime.utcnow()
+    only = PhotosMirrorImport.dive_id.in_(dive_ids) if dive_ids is not None else True
     while True:
         row = db.execute(_lock(
             select(PhotosMirrorImport)
             .where(
+                only,
                 PhotosMirrorImport.attempts < MAX_ATTEMPTS,
                 or_(
                     PhotosMirrorImport.status == "queued",
