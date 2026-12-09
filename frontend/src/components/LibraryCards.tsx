@@ -14,10 +14,10 @@ import { diveCodeName } from "../i18n/diveNames";
 import { attemptScore, modifiersFor, type Attempt } from "../utils/attemptPresentation";
 
 /** Height, context and modifiers; the springboard/platform word is implied by the height. */
-function attemptFacts(attempt: Attempt, language: string) {
+function attemptFacts(attempt: Attempt, language: string, syncLabel: string) {
   return [
     attempt.height,
-    attempt.is_sync ? "SYNC" : null,
+    attempt.is_sync ? syncLabel : null,
     ...modifiersFor(attempt),
     attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, language)}` : null,
   ]
@@ -35,19 +35,19 @@ const RATING_BADGE: Record<string, string> = {
 };
 
 function groupByDay(attempts: Attempt[]) {
-  const groups: Array<{ key: string; label: string; items: Attempt[] }> = [];
+  const byDay = new Map<string, { key: string; label: string; items: Attempt[] }>();
   for (const attempt of attempts) {
     const key = attempt.dive_datetime.slice(0, 10);
-    const last = groups[groups.length - 1];
-    if (last?.key === key) last.items.push(attempt);
+    const existing = byDay.get(key);
+    if (existing) existing.items.push(attempt);
     else
-      groups.push({
+      byDay.set(key, {
         key,
         label: format(parseISO(attempt.dive_datetime), "EEEE d MMMM yyyy", { locale: appLocale() }),
         items: [attempt],
       });
   }
-  return groups;
+  return Array.from(byDay.values());
 }
 
 function LibraryCard({
@@ -93,7 +93,7 @@ function LibraryCard({
         </p>
       )}
       {name && <p className="mt-0.5 px-0.5 text-sm leading-snug text-app-muted">{name}</p>}
-      <p className="mt-auto px-0.5 pt-1 text-xs leading-relaxed text-app-muted">{attemptFacts(attempt, i18n.language)}</p>
+      <p className="mt-auto px-0.5 pt-1 text-xs leading-relaxed text-app-muted">{attemptFacts(attempt, i18n.language, t("dives.syncBadge"))}</p>
     </button>
   );
 }

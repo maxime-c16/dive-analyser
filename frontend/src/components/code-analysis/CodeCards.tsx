@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { format, parseISO } from 'date-fns'
 import { ChevronRight } from 'lucide-react'
 import DiveThumbnail from '../DiveThumbnail'
@@ -34,12 +34,11 @@ export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: 
 }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language?.startsWith('fr') ? 'fr' : 'en'
-  const navigate = useNavigate()
   const location = useLocation()
   const ordered = useMemo(() => sortCodes(codes, sort), [codes, sort])
-  const open = (code: string) => diverId
-    ? navigate(`/dives/analysis/${encodeURIComponent(code)}?diver=${diverId}`, { state: { codeDiverOpened: true, fromProfile: true } })
-    : navigate(`/dives/analysis/${encodeURIComponent(code)}`, { state: { returnTo: `${location.pathname}${location.search}` } })
+  const codeTarget = (code: string) => diverId
+    ? { to: `/dives/analysis/${encodeURIComponent(code)}?diver=${diverId}`, state: { codeDiverOpened: true, fromProfile: true } }
+    : { to: `/dives/analysis/${encodeURIComponent(code)}`, state: { returnTo: `${location.pathname}${location.search}` } }
   const date = (value: string, pattern: string) => format(parseISO(value), pattern, { locale: appLocale() })
   return <div className="ca">
     <div className="ca-scroll" role="group" aria-label={t('codeAnalysis.sortAria')} style={{ marginBottom: 12 }}>
@@ -48,18 +47,18 @@ export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: 
     <div className="ca-code-grid">
       {ordered.map((code, index) => {
         const name = diveCodeName(code.dive_code, lang)
-        return <div key={code.dive_code} role="link" tabIndex={0} className="ca-code-card ca-pop" style={{ '--i': Math.min(index, 12) } as React.CSSProperties}
-          aria-label={t('codeAnalysis.openCode', { code: code.dive_code })}
-          onClick={() => open(code.dive_code)}
-          onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open(code.dive_code) } }}>
+        const target = codeTarget(code.dive_code)
+        return <article key={code.dive_code} className="ca-code-card ca-pop" style={{ '--i': Math.min(index, 6) } as React.CSSProperties}>
           <div className="ca-code-top">
             <button type="button" className="ca-thumb" aria-label={t('dives.openLatestAttempt', { code: code.dive_code })}
-              onClick={event => { event.stopPropagation(); onOpenClip(code.latest.id) }}>
+              onClick={() => onOpenClip(code.latest.id)}>
               <DiveThumbnail dive={code.latest as Attempt} compact />
             </button>
             <div style={{ minWidth: 0 }}>
-              <div className="ca-code-code">{code.dive_code}</div>
-              {name !== code.dive_code && <div className="ca-code-name">{name}</div>}
+              <Link to={target.to} state={target.state} className="ca-code-link" aria-label={t('codeAnalysis.openCode', { code: code.dive_code })}>
+                <div className="ca-code-code">{code.dive_code}</div>
+                {name !== code.dive_code && <div className="ca-code-name">{name}</div>}
+              </Link>
               {code.analytics && <div className="ca-code-stats">
                 <span>{t('dives.avg')} <b>{fmtScore(code.average)}</b></span>
                 <span>{t('codeAnalysis.median')} <b>{fmtScore(code.median)}</b></span>
@@ -78,8 +77,8 @@ export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: 
               label={t('dives.openAttemptFrom', { code: code.dive_code, date: date(item.dive_datetime, 'd MMM HH:mm') })} />)}
             {code.attempt_count > code.recent.length && <span className="ca-flat" style={{ alignSelf: 'center', paddingLeft: 4, fontSize: 12 }}>+{code.attempt_count - code.recent.length}</span>}
           </div>
-          <ChevronRight className="ca-code-go h-4 w-4" aria-hidden="true" />
-        </div>
+          <span className="ca-code-go" aria-hidden="true"><ChevronRight className="h-4 w-4" /></span>
+        </article>
       })}
     </div>
   </div>

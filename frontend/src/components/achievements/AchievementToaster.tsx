@@ -95,7 +95,7 @@ function AccountToaster({ userId }: { userId: number }) {
           ? <span aria-hidden className="ach-toast-art"><img src={achievementArt(current[0])!} alt="" decoding="async" width={64} height={80} /></span>
           : <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center bg-app-accent-soft text-app-accent"><Icon className="h-5 w-5" /></span>}
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-app-accent">
+          <p className="text-xs font-semibold text-app-accent">
             {single ? t('achievements.unlocked') : t('achievements.unlockedMany', { count: current.length })}
           </p>
           {single ? (

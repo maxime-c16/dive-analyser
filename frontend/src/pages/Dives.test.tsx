@@ -47,7 +47,7 @@ it('defaults to primary diver and exposes other divers only intentionally', asyn
   renderPage()
   expect((await screen.findAllByText('103C')).length).toBeGreaterThan(0)
   const ownCodeCount = screen.getAllByText('103B').length
-  await userEvent.click(screen.getByRole('button', { name: 'Community' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Shared' }))
   expect((await screen.findAllByText('103B')).length).toBeGreaterThan(ownCodeCount)
 })
 
@@ -116,7 +116,7 @@ it('Library loading, empty and error states are distinguishable and announced', 
 
 it('code cards summarise the whole library, open the analysis, and chips open the viewer', async () => {
   renderPage()
-  await userEvent.click(await screen.findByRole('button', { name: 'Community' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Shared' }))
   await userEvent.click(screen.getByRole('button', { name: 'Code view' }))
   // Counts come from the server aggregate, not from the loaded page.
   expect(await screen.findByText(/140 attempts · 1 sessions/)).toBeInTheDocument()
@@ -146,7 +146,7 @@ it('clearing filters preserves the chosen library and view', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Reset filters' }))
   expect(screen.getByRole('textbox', { name: 'Search dives' })).toHaveValue('')
   expect(screen.getByRole('combobox', { name: 'Height' })).toHaveValue('')
-  expect(screen.getByRole('button', { name: 'Community' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Shared' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true')
   await waitFor(() => expect(screen.getAllByRole('button', { name: /Open 103B attempt/ })).toHaveLength(2))
 })
@@ -160,7 +160,7 @@ it('only offers clear filters in an empty community library when a filter is act
   await userEvent.type(screen.getByRole('textbox', { name: 'Search dives' }), '103B')
   await userEvent.click(await screen.findByRole('button', { name: 'Clear filters' }))
   expect(screen.getByRole('textbox', { name: 'Search dives' })).toHaveValue('')
-  expect(screen.getByRole('button', { name: 'Community' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Shared' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 it('keeps clear filters clickable while an empty-library search is still loading', async () => {
@@ -178,5 +178,5 @@ it('keeps clear filters clickable while an empty-library search is still loading
   expect(screen.getByRole('textbox', { name: 'Search dives' })).toHaveValue('')
   finish({ data: [] })
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument())
-  expect(screen.getByRole('button', { name: 'Community' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Shared' })).toHaveAttribute('aria-pressed', 'true')
 })

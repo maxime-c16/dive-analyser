@@ -22,20 +22,20 @@ export default function SignupClubSelect({ id, value, onChange }: {
   if (!clubs.length) return null
   return (
     <div className="mb-4">
-      <label htmlFor={id} className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
-        {t('register.club')} <span className="normal-case">({t('common.optional')})</span>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-app-text">
+        {t('register.club')} <span className="font-normal text-app-muted">({t('common.optional')})</span>
       </label>
       <select
         id={id}
         value={value ?? ''}
         onChange={e => onChange(e.target.value ? Number(e.target.value) : null)}
         aria-describedby={`${id}-help`}
-        className="w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text focus:outline-none focus:ring-1 focus:ring-app-accent"
+        className="app-input w-full text-sm"
       >
         <option value="">{t('register.clubNone')}</option>
         {clubs.map(club => <option key={club.id} value={club.id}>{club.name}</option>)}
       </select>
-      <p id={`${id}-help`} className="mt-1 text-xs text-app-muted">{t('register.clubHelp')}</p>
+      <p id={`${id}-help`} className="mt-1.5 text-xs leading-5 text-app-muted">{t('register.clubHelp')}</p>
     </div>
   )
 }

@@ -262,7 +262,7 @@ it('reuses the SAME batch id when a load response is lost after allocation', asy
   render(<MemoryRouter><JurySession /></MemoryRouter>)
   await userEvent.click(screen.getByRole('button', { name: 'Start judging' }))
   // The first attempt fails (loading-error); RETRY must reuse the same id.
-  await screen.findByText('The evaluation queue is unavailable. Try again.')
+  await screen.findByText('Evaluations are unavailable right now. Try again.')
   expect(getQueue).toHaveBeenCalledTimes(1)
   const lostId = vi.mocked(getQueue).mock.calls[0][1]
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))

@@ -10,12 +10,12 @@ it('persists a HUD choice and keeps the old selection on failure', async () => {
   const onChange = vi.fn()
   vi.mocked(saveAvatarStyle).mockResolvedValueOnce({ ...member, avatar_hud: 'depth' }).mockRejectedValueOnce(new Error('offline'))
   render(<AvatarManager member={member} onChange={onChange} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Depth' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Square' }))
   await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ avatar_hud: 'depth' })))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Depth' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Square' })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: 'Orbit' }))
   expect(await screen.findByRole('alert')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Depth' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Square' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 it('removes a photo while retaining profile fields and rejects an oversized file before upload', async () => {

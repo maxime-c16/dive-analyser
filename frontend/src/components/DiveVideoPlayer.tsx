@@ -208,6 +208,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const [posterFailed, setPosterFailed] = useState(false)
   const [canRequest, setCanRequest] = useState(false)
   const [decodeError, setDecodeError] = useState(false)
+  useEffect(() => {
+    if (immersive && (phase.kind !== 'ready' || decodeError)) {
+      onHudPauseChange?.(true)
+    }
+  }, [immersive, phase.kind, decodeError, onHudPauseChange])
   const [previewSrc, setPreviewSrc] = useState<string | null>(() => initialSeed?.previewPlaybackUrl ?? null)
   const [lightSrc, setLightSrc] = useState<string | null>(null)
   const [hqSrc, setHqSrc] = useState<string | null>(null)
@@ -1328,7 +1333,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     (phase.kind === 'checking' || phase.kind === 'preparing' || phase.kind === 'ready')
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-black">
+    <div className="relative isolate h-full w-full overflow-hidden bg-black">
       {/* Unauthenticated: session expired or never set — prompt to sign in. */}
       {!authChecking && !user && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/80 px-6">
@@ -1625,10 +1630,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       {/* Media exists but cannot be requested right now — say so honestly. */}
       {phase.kind === 'not-cached' && !canRequest && (
         <div
-          className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/80 px-6"
+          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/80 pl-5 pr-20 sm:px-6"
           role="status"
         >
-          <p className="max-w-sm text-center text-sm text-app-muted">
+          <p className="max-w-xs text-center text-sm text-app-muted sm:max-w-sm">
             {t('videoPlayer.noPlayable')}
           </p>
         </div>

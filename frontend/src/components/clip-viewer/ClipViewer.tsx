@@ -260,6 +260,7 @@ export default function ClipViewer({
     clearHudTimer();
     hudTimerRef.current = setTimeout(() => {
       hudTimerRef.current = null;
+      if (hudPausedRef.current) return;
       setHudShown(false);
     }, HUD_HIDE_DELAY_MS);
   }, []);
@@ -1162,10 +1163,7 @@ export default function ClipViewer({
               </>
             ) : (
               <div className="clip-panel-heading">
-                <div>
-                  <span className="clip-eyebrow">{t("clipViewer.theAttempt")}</span>
-                  <h3>{attempt.dive_code}</h3>
-                </div>
+                <h3>{attempt.dive_code}</h3>
                 <button
                   type="button"
                   className="clip-panel-close"
@@ -1176,13 +1174,32 @@ export default function ClipViewer({
                 </button>
               </div>
             )}
-            <div className="clip-panel-tabs" role="tablist" aria-label={t("clipViewer.diveDetails")}>
+            <div
+              className="clip-panel-tabs"
+              role="tablist"
+              aria-label={t("clipViewer.diveDetails")}
+              onKeyDown={(event) => {
+                const idx = tabs.findIndex(([key]) => key === panelTab);
+                if (idx < 0) return;
+                let nextIdx = -1;
+                if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+                else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                else if (event.key === "Home") nextIdx = 0;
+                else if (event.key === "End") nextIdx = tabs.length - 1;
+                if (nextIdx < 0) return;
+                event.preventDefault();
+                const nextKey = tabs[nextIdx][0];
+                setTab(nextKey);
+                document.getElementById(`clip-tab-${nextKey}`)?.focus();
+              }}
+            >
               {tabs.map(([key, label, pending]) => (
                 <button
                   key={key}
                   type="button"
                   role="tab"
                   id={`clip-tab-${key}`}
+                  tabIndex={panelTab === key ? 0 : -1}
                   aria-selected={panelTab === key}
                   aria-controls="clip-panel-body"
                   className={pending && panelTab !== key ? "has-pending" : undefined}

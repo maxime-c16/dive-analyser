@@ -251,15 +251,17 @@
   border-bottom: 1px solid var(--app-border);
 }
 .clip-eyebrow {
-  text-transform: uppercase;
-  font-size: 10px;
-  letter-spacing: 0.16em;
-  color: var(--app-accent);
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-muted);
 }
 .clip-panel-heading h3 {
-  margin: 10px 0 0;
+  margin: 0;
   font:
-    600 26px ui-monospace,
+    600 24px ui-monospace,
+    SFMono-Regular,
+    Menlo,
     monospace;
 }
 .clip-panel-close {
@@ -765,11 +767,13 @@
     background: linear-gradient(transparent, #0008);
   }
   .clip-navigation > div > button {
+    min-width: 44px;
+    min-height: 44px;
     background: transparent;
     border: 0;
-    padding: 0 6px;
+    padding: 0 8px;
     gap: 4px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .clip-navigation p {
     display: none;

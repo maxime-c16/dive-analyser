@@ -3,7 +3,7 @@ import { hasOpenOverlay, useModalOverlay } from '../utils/overlays'
 import { useTranslation } from 'react-i18next'
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, Sparkles, X } from 'lucide-react'
+import { ChevronDown, History, X } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { takeBootstrapSeed } from '../services/bootstrap'
 
@@ -12,7 +12,7 @@ type Manifest = { schema: number; version: string; frontend_sha: string; notes: 
 type ReadState = { seen: string[]; lastShown: number }
 const DAY = 24 * 60 * 60 * 1000
 const buildSha = import.meta.env.VITE_APP_SHA || 'dev'
-const Context = createContext({ open: () => {}, unread: false })
+const Context = createContext<{ open: () => void; unread: boolean; notice: React.ReactNode }>({ open: () => {}, unread: false, notice: null })
 
 export function parseManifest(value: unknown): Manifest | null {
   if (!value || typeof value !== 'object') return null
@@ -166,29 +166,44 @@ function AccountUpdates({ accountId, children }: { accountId: number; children: 
   }
   const closePanel = useCallback(() => setPanel(null), [])
 
-  return <Context.Provider value={{ open, unread: unread || !compatible }}>
-    {children}
-    {toast && compatible && showNotice && <div ref={noticeElement} role="status" className="mobile-bottom-notice fixed bottom-[calc(1.25rem+var(--mobile-nav-offset,0px))] left-4 right-4 z-40 border border-app-strong border-l-2 border-l-[var(--app-accent)] bg-app-panel p-3 shadow-lg rounded-xl sm:left-auto sm:right-6 sm:w-[410px]">
-      <div className="flex items-center justify-between gap-3">
-        <button onClick={openToast} className="min-h-11 text-left text-sm font-semibold text-app-accent">{t('whatsNew.seeWhatsNew')}</button>
-        <button aria-label={t('whatsNew.dismissHint')} onClick={dismiss} className="-mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center bg-transparent text-app-muted"><X className="h-5 w-5" /></button>
+  const notice = toast && compatible && showNotice ? (
+    <div ref={noticeElement} role="status" className="rounded-lg border border-app-accent/35 bg-app-accent-soft px-2.5 py-2">
+      <div className="flex items-center justify-between gap-1">
+        <button data-testid="whats-new-button" onClick={openToast} className="inline-flex min-h-9 min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-medium text-app-accent hover:text-[var(--app-accent-hover)]">
+          <History className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t('whatsNew.seeWhatsNew')}</span>
+        </button>
+        <button aria-label={t('whatsNew.dismissHint')} onClick={dismiss} className="-mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-transparent text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text"><X className="h-3.5 w-3.5" /></button>
       </div>
-      {toast.length === 1 && <p className="mt-1 text-sm text-app-muted">{t(`releaseNotes.${toast[0].id}.title`, { defaultValue: toast[0].title })}</p>}
-    </div>}
+      {toast.length === 1 && <p className="mt-1 pl-6 text-xs leading-4 text-app-muted">{t(`releaseNotes.${toast[0].id}.title`, { defaultValue: toast[0].title })}</p>}
+    </div>
+  ) : null
+
+  return <Context.Provider value={{ open, unread: unread || !compatible, notice }}>
+    {children}
     {panel && <UpdatePanel manifest={panel} compatible={buildSha === 'dev' || !panel.frontend_sha || panel.frontend_sha === buildSha} close={closePanel} />}
   </Context.Provider>
 }
 
 export function WhatsNewButton({ compact = false }: { compact?: boolean }) {
-  const { open, unread } = useContext(Context)
+  const { open, unread, notice } = useContext(Context)
   const { t } = useTranslation()
-  return <button data-testid="whats-new-button" aria-label={t('whatsNew.buttonAria')} onClick={open} className={`flex min-h-11 items-center gap-2 rounded-xl border border-app px-3 text-sm text-app-accent ${compact ? '' : 'w-full text-left hover:bg-app-panel'}`}>
-    <Sparkles className="h-4 w-4 shrink-0" /><span className={compact ? 'hidden sm:inline' : ''}>{t('whatsNew.title')}</span>{unread && <span aria-label={t('whatsNew.unread')} className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-app-accent" />}
-  </button>
+  if (!compact && notice) return notice
+  return (
+    <button data-testid="whats-new-button" aria-label={t('whatsNew.buttonAria')} onClick={open} className={`flex min-h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium text-app-muted transition-colors hover:bg-[var(--app-hover)] hover:text-app-text ${compact ? '' : 'w-full text-left'}`}>
+      <History className="h-4 w-4 shrink-0" aria-hidden /><span className={compact ? 'hidden sm:inline' : ''}>{t('whatsNew.title')}</span>{unread && <span aria-label={t('whatsNew.unread')} className="ml-auto h-2 w-2 shrink-0 rounded-full bg-app-accent" />}
+    </button>
+  )
+}
+
+function formatNoteDate(date: string, locale: string): string {
+  const parsed = new Date(`${date}T12:00:00Z`)
+  if (Number.isNaN(parsed.getTime())) return date
+  return parsed.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
 function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; compatible: boolean; close: () => void }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const ref = useRef<HTMLElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -201,34 +216,34 @@ function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; comp
   // catalog between them scrolls, so both exits stay reachable on small screens.
   return createPortal(<div ref={overlayRef} className="fixed inset-0 z-[70]">
     <div className="absolute inset-0 bg-black/60" onClick={close} aria-hidden="true" />
-    <section ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="updates-title" className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-app-strong bg-app-panel shadow-2xl sm:w-[450px]">
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-app px-5 py-3 sm:px-8 sm:py-4">
+    <section ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="updates-title" className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-app-strong bg-app-panel shadow-2xl sm:w-[440px]">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-app px-5 py-3.5 sm:px-7">
         <div className="min-w-0">
-          <h2 id="updates-title" className="text-xs font-semibold uppercase tracking-[0.16em] text-app-muted">{t('whatsNew.title')}</h2>
-          {manifest.version && <p className="mt-1 text-[11px] tabular-nums text-app-muted">{t('whatsNew.version', { version: manifest.version })}</p>}
+          <h2 id="updates-title" className="text-base font-semibold text-app-text">{t('whatsNew.title')}</h2>
+          {manifest.version && <p className="mt-0.5 text-xs tabular-nums text-app-muted">{t('whatsNew.version', { version: manifest.version })}</p>}
         </div>
-        <button aria-label={t('whatsNew.close')} onClick={close} className="flex h-11 w-11 shrink-0 items-center justify-center bg-transparent text-app-muted"><X className="h-5 w-5" /></button>
+        <button aria-label={t('whatsNew.close')} onClick={close} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-transparent text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text"><X className="h-5 w-5" /></button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-7">
         {!compatible ? <>
-          <h3 className="mb-3 text-2xl font-semibold">{t('whatsNew.newerVersion')}</h3>
-          <p className="text-sm text-app-muted">{t('whatsNew.reloadHint')}</p>
-          <button className="mt-6 min-h-11 bg-app-accent px-4 font-semibold text-[#0d211c]" onClick={() => window.location.reload()}>{t('whatsNew.reloadApp')}</button>
+          <h3 className="mb-2 text-xl font-semibold text-app-text">{t('whatsNew.newerVersion')}</h3>
+          <p className="text-sm leading-6 text-app-muted">{t('whatsNew.reloadHint')}</p>
+          <button className="app-btn-primary mt-5 min-h-11 px-4 text-sm" onClick={() => window.location.reload()}>{t('whatsNew.reloadApp')}</button>
         </> : latest ? <>
           <article className="border-b border-app pb-6">
-            <p className="mb-3 text-[11px] uppercase tracking-[0.14em] text-app-accent">{latest.date} · {t('whatsNew.latestUpdate')}</p>
-            <h3 className="mb-3 text-2xl font-semibold">{t(`releaseNotes.${latest.id}.title`, { defaultValue: latest.title })}</h3>
+            <p className="mb-2 text-xs font-medium tabular-nums text-app-accent">{formatNoteDate(latest.date, i18n.language)} · {t('whatsNew.latestUpdate')}</p>
+            <h3 className="mb-2.5 text-xl font-semibold tracking-tight text-app-text">{t(`releaseNotes.${latest.id}.title`, { defaultValue: latest.title })}</h3>
             <p className="whitespace-pre-line text-sm leading-6 text-app-muted">{t(`releaseNotes.${latest.id}.body`, { defaultValue: latest.body })}</p>
           </article>
           {history.length > 0 && <section aria-label={t('whatsNew.previousUpdates')}>
-            <h3 className="pb-1 pt-7 text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted">{t('whatsNew.previousUpdates')}</h3>
+            <h3 className="pb-1 pt-6 text-xs font-medium text-app-muted">{t('whatsNew.previousUpdates')}</h3>
             {history.map(note => <HistoryEntry key={note.id} note={note} expanded={expandedId === note.id}
               onToggle={() => setExpandedId(current => current === note.id ? null : note.id)} />)}
           </section>}
         </> : <p className="text-sm text-app-muted">{t('whatsNew.noNotes')}</p>}
       </div>
-      <footer className="shrink-0 border-t border-app px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:py-4">
-        <button onClick={close} className="min-h-11 w-full bg-app-accent px-4 text-sm font-semibold text-[#0d211c]">{t('whatsNew.gotIt')}</button>
+      <footer className="shrink-0 border-t border-app px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-7 sm:py-4">
+        <button onClick={close} className="app-btn-primary min-h-11 w-full px-4 text-sm">{t('whatsNew.gotIt')}</button>
       </footer>
     </section>
   </div>, document.body)
@@ -237,15 +252,15 @@ function UpdatePanel({ manifest, compatible, close }: { manifest: Manifest; comp
 // Older notes collapse into scannable rows (date + title); the body expands on
 // demand inside an accordion so the history never becomes a wall of paragraphs.
 function HistoryEntry({ note, expanded, onToggle }: { note: UpdateNote; expanded: boolean; onToggle: () => void }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const bodyId = `update-note-${note.id}`
   return <article className="border-b border-app">
     <h3>
       <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}
         className="flex min-h-11 w-full items-center justify-between gap-3 py-3.5 text-left">
         <span className="min-w-0 flex-1">
-          <span className="block text-[11px] uppercase tracking-[0.14em] text-app-muted">{note.date}</span>
-          <span className="mt-1 block text-[15px] font-semibold">{t(`releaseNotes.${note.id}.title`, { defaultValue: note.title })}</span>
+          <span className="block text-xs tabular-nums text-app-muted">{formatNoteDate(note.date, i18n.language)}</span>
+          <span className="mt-0.5 block text-[15px] font-medium text-app-text">{t(`releaseNotes.${note.id}.title`, { defaultValue: note.title })}</span>
         </span>
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-app-muted transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>

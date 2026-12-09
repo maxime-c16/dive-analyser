@@ -7,7 +7,7 @@ import {
 } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Crown, Link2, Play, Timer, Volume2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, Crown, Eye, Flame, Link2, Moon, Play, Target, Timer, UserRound, Volume2 } from "lucide-react";
 import MemberAvatar from "../components/MemberAvatar";
 import { ScoreCard } from "../components/evaluation/ScoreCards";
 import EvaluationPlayer from "../components/evaluation/EvaluationPlayer";
@@ -32,9 +32,10 @@ function Seat({ player, size = 44 }: { player: Player; size?: number }) {
   ) : (
     <span
       className="gm-ghost"
-      style={{ width: size, height: size, fontSize: size * 0.5 }}
+      aria-hidden="true"
+      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.36)) }}
     >
-      {player.emoji ?? player.name.slice(0, 1)}
+      <UserRound size={Math.max(14, Math.round(size * 0.44))} aria-hidden="true" />
     </span>
   );
 }
@@ -221,27 +222,24 @@ export default function JudgeRoom() {
   if (!code)
     return (
       <div className="ca gm-page gm-home">
+        <div className="sm:hidden">
+          <Link to="/evaluations" className="ca-back">
+            <ArrowLeft size={16} aria-hidden="true" />
+            {t("nav.evaluations")}
+          </Link>
+        </div>
         <header className="cm-head">
           <h1>{t("room.title")}</h1>
           <MobileShellActions />
         </header>
         <section className="ca-panel gm-hero ca-arrive">
-          <ul className="gm-hero-seats" aria-hidden="true">
-            {user && (
-              <li className="is-me">
-                <MemberAvatar member={user} size={64} />
-              </li>
-            )}
-            {["🥰", "🧊", "👻", "🏅"].map((emoji, i) => (
-              <li key={emoji} className="ca-pop" style={{ "--i": i } as CSSProperties}>
-                <span className="gm-ghost">{emoji}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="gm-hero-modes">
-            <span className="ca-fact">{t("room.classic")}</span>
-            <span className="ca-fact">{t("room.mole")}</span>
-            <span className="ca-fact">{t("room.guessCode")}</span>
+          <div className="gm-hero-copy">
+            <p className="gm-hero-lead">{t("room.homeLead")}</p>
+            <div className="gm-hero-modes">
+              <span className="ca-fact" title={t("room.classicHelp")}>{t("room.classic")}</span>
+              <span className="ca-fact" title={t("room.moleHelp")}>{t("room.mole")}</span>
+              <span className="ca-fact" title={t("room.guessCodeHelp")}>{t("room.guessCode")}</span>
+            </div>
           </div>
           <button
             className="gm-cta"
@@ -258,7 +256,6 @@ export default function JudgeRoom() {
               }
             }}
           >
-            <Play size={18} />
             {t("room.create")}
           </button>
         </section>
@@ -270,24 +267,27 @@ export default function JudgeRoom() {
             if (value) navigate("/room/" + value);
           }}
         >
-          <label className="cm-search">
-            <Link2 size={18} aria-hidden="true" />
-            <input
-              aria-label={t("room.joinCode")}
-              placeholder={t("room.joinCode")}
-              value={joinCode}
-              maxLength={8}
-              autoCapitalize="characters"
-              onChange={(e) => setJoinCode(e.target.value)}
-            />
-          </label>
-          <button className="ca-btn" disabled={!joinCode.trim()}>
-            {t("room.joinGo")}
-          </button>
+          <label htmlFor="gm-join-code-input" className="gm-join-label">{t("room.joinLabel")}</label>
+          <div className="gm-join-row">
+            <span className="cm-search">
+              <Link2 size={18} aria-hidden="true" />
+              <input
+                id="gm-join-code-input"
+                placeholder={t("room.joinCode")}
+                value={joinCode}
+                maxLength={8}
+                autoCapitalize="characters"
+                onChange={(e) => setJoinCode(e.target.value)}
+              />
+            </span>
+            <button className="ca-btn" disabled={!joinCode.trim()}>
+              {t("room.joinGo")}
+            </button>
+          </div>
         </form>
         {user?.user_id === 1 && (
           <label className="ca-panel gm-switch-row">
-            <span className="gm-ghost">🌑</span>
+            <span className="gm-ghost"><Moon size={18} aria-hidden="true" /></span>
             <b>{t("room.shadowOptIn")}</b>
             <input
               type="checkbox"
@@ -807,7 +807,7 @@ export default function JudgeRoom() {
           </header>
           {room.mode === "mole" && (
             <section className="gm-mole-out">
-              <span>🕵️</span>
+              <Eye size={24} aria-hidden="true" className="text-amber-300 shrink-0" />
               <b>
                 {t("room.moleWas", {
                   name:
@@ -849,7 +849,7 @@ export default function JudgeRoom() {
           </ol>
           <section className="gm-awards">
             <div className="ca-panel">
-              <span>🎯</span>
+              <Target size={20} aria-hidden="true" className="text-app-accent" />
               <b>{t("room.sharp")}</b>
               <small>
                 {
@@ -861,7 +861,7 @@ export default function JudgeRoom() {
               </small>
             </div>
             <div className="ca-panel">
-              <span>🔥</span>
+              <Flame size={20} aria-hidden="true" className="text-amber-400" />
               <b>{t("room.harsh")}</b>
               <small>
                 {

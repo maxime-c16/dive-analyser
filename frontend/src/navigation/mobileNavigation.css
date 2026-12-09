@@ -40,9 +40,12 @@
 .mobile-shell-actions .mobile-account-trigger { border: 0; background: transparent; }
 .mobile-tab-active { color: var(--app-accent); background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel)); box-shadow: none; }
 .mobile-tab-bar { border-radius: 20px; box-shadow: 0 4px 16px rgb(0 0 0 / .2); }
-.mobile-tab { border-radius: 14px; }
+.mobile-tab { border-radius: 14px; padding: 5px 4px; }
 @media (max-width: 639px) {
   .mobile-tab { font-size:11px; }
+}
+@media (max-width: 420px) {
+  .mobile-tab { font-size:10.5px; padding: 5px 2px; }
 }
 
 @media (max-width: 340px) { .mobile-tab-bar { left:4px; right:4px; } .mobile-tab { letter-spacing:-.02em; } }

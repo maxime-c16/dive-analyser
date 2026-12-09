@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Gift, UserPlus } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { replaceDocument } from '../utils/documentNavigation'
 import SignupClubSelect from '../components/SignupClubSelect'
@@ -26,7 +25,7 @@ import {
  * minting collision-proof `member-<id>-<hex>` placeholders instead.
  */
 export default function Invite() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const location = useLocation()
   const token = inviteTokenFromHash(location.hash)
   const { refresh } = useAuth()
@@ -108,24 +107,25 @@ export default function Invite() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-app px-4">
-      <div className="w-full max-w-sm border border-app bg-app-panel p-8">
-        <div className="mb-2 flex items-center gap-2">
-          <Gift className="h-5 w-5 text-app-accent" />
-          <span className="text-lg font-semibold text-app-text">Dive Analyser</span>
+    <div className="flex min-h-screen items-center justify-center bg-app px-4 py-10">
+      <div className="w-full max-w-[24rem] rounded-2xl border border-app bg-app-panel p-7 sm:p-8">
+        <div className="mb-5 flex items-center gap-2.5">
+          <img src="/icons/icon.svg" alt="" width={26} height={26} />
+          <span className="text-base font-semibold tracking-tight text-app-text">Dive Analyser</span>
         </div>
 
         {state === 'loading' && <PageLoading />}
 
         {state === 'invalid' && (
           <>
-            <p className="mb-6 text-sm text-app-muted">{t('invite.invalid')}</p>
-            <p className="mb-6 border border-amber-700/60 bg-amber-950/20 p-3 text-sm text-amber-100">
+            <h1 className="text-2xl font-semibold tracking-tight text-app-text">{t('invite.title')}</h1>
+            <p className="mt-2 text-sm leading-6 text-app-muted">{t('invite.invalid')}</p>
+            <p className="mb-6 mt-2 text-sm leading-6 text-app-muted">
               {t('invite.invalidHint')}
             </p>
             <Link
               to="/login"
-              className="touch-target inline-flex w-full items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text"
+              className="app-btn-secondary touch-target inline-flex w-full items-center justify-center px-4 py-2.5 text-sm"
             >
               {t('invite.backToLogin')}
             </Link>
@@ -134,19 +134,22 @@ export default function Invite() {
 
         {state === 'ready' && (
           <form onSubmit={submit}>
-            <p className="mb-1 text-sm text-app-muted">{t('invite.subtitle')}</p>
-            <p className="mb-6 text-lg font-semibold text-app-text">
-              {diverName || t('invite.unknownDiver')}
+            <h1 className="text-2xl font-semibold tracking-tight text-app-text">
+              {t('invite.title')}
+            </h1>
+            <p className="mt-2 text-sm leading-6 text-app-muted">
+              {t('invite.subtitle')}{' '}
+              <strong className="font-medium text-app-text">{diverName || t('invite.unknownDiver')}</strong>.
             </p>
             {expiresAt && (
-              <p className="mb-6 text-xs text-app-muted">
+              <p className="mt-1 text-xs tabular-nums text-app-muted">
                 {t('invite.expiresOn', {
-                  date: new Date(expiresAt).toLocaleDateString(),
+                  date: new Date(expiresAt).toLocaleDateString(i18n.language, { dateStyle: 'long' }),
                 })}
               </p>
             )}
 
-            <label htmlFor="invite-email" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-email" className="mb-1.5 mt-6 block text-sm font-medium text-app-text">
               {t('login.email')}
             </label>
             <input
@@ -154,15 +157,15 @@ export default function Invite() {
               id="invite-email"
               value={email}
               onChange={e => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder={t('login.emailPlaceholder')}
               autoComplete="username"
-              className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+              className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
               required
             />
 
-            <label htmlFor="invite-display-name" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-display-name" className="mb-1.5 block text-sm font-medium text-app-text">
               {t('register.displayName')}{' '}
-              <span className="normal-case">({t('common.optional')})</span>
+              <span className="font-normal text-app-muted">({t('common.optional')})</span>
             </label>
             <input
               type="text"
@@ -172,12 +175,12 @@ export default function Invite() {
               placeholder="Alex"
               autoComplete="nickname"
               maxLength={120}
-              className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+              className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
             />
 
-            <label htmlFor="invite-password" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-password" className="mb-1.5 block text-sm font-medium text-app-text">
               {t('login.password')}{' '}
-              <span className="normal-case">
+              <span className="font-normal text-app-muted">
                 (10+ {t('common.characters')})
               </span>
             </label>
@@ -189,11 +192,11 @@ export default function Invite() {
               placeholder="••••••••••"
               autoComplete="new-password"
               minLength={10}
-              className="mb-4 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+              className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
               required
             />
 
-            <label htmlFor="invite-confirm" className="mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted">
+            <label htmlFor="invite-confirm" className="mb-1.5 block text-sm font-medium text-app-text">
               {t('register.confirmPassword')}
             </label>
             <input
@@ -203,26 +206,25 @@ export default function Invite() {
               onChange={e => setConfirm(e.target.value)}
               placeholder="••••••••••"
               autoComplete="new-password"
-              className="mb-5 w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent"
+              className="app-input mb-4 w-full text-sm placeholder:text-app-muted/70"
               required
             />
 
             <SignupClubSelect id="invite-club" value={clubId} onChange={setClubId} />
 
-            {error && <p className="mb-4 text-sm text-red-400">{error}</p>}
+            {error && <p role="alert" className="mb-4 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
 
             <button
               type="submit"
               disabled={busy}
-              className="touch-target inline-flex w-full items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text disabled:opacity-60"
+              className="app-btn-primary touch-target mt-1 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm disabled:opacity-60"
             >
-              <UserPlus className="h-4 w-4" />
               {busy ? t('invite.creating') : t('invite.submit')}
             </button>
 
-            <p className="mt-5 text-center text-sm text-app-muted">
+            <p className="mt-6 border-t border-app pt-4 text-center text-sm text-app-muted">
               {t('register.alreadyHaveAccount')}{' '}
-              <Link to="/login" className="text-app-accent hover:underline">
+              <Link to="/login" className="inline-flex min-h-11 items-center px-1 font-medium text-app-accent hover:underline">
                 {t('login.submit')}
               </Link>
             </p>

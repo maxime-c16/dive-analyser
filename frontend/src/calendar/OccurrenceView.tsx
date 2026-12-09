@@ -119,10 +119,31 @@ export default function OccurrenceView({ ctx, occurrenceId }: { ctx: CalendarCon
       )}
 
       {occ.can_report_absence && event.status !== "draft" && (
-        <div className="cal-rsvp is-big">
-          <button type="button" className="is-declined" aria-pressed={occ.my_absence_reported} disabled={busy || !open}
-            onClick={() => act(() => calendarApi.setAbsence(occ.id, !occ.my_absence_reported), { my_absence_reported: !occ.my_absence_reported })}>
-            {occ.my_absence_reported ? t.cancelAbsence : t.reportAbsence}
+        <div className="cal-rsvp is-big" role="group" aria-label={t.going}>
+          <button
+            type="button"
+            className="is-interested"
+            aria-pressed={!occ.my_absence_reported}
+            disabled={busy || !open}
+            onClick={() => {
+              if (!occ.my_absence_reported) return;
+              act(() => calendarApi.setAbsence(occ.id, false), { my_absence_reported: false });
+            }}
+          >
+            {!occ.my_absence_reported && <Check size={16} aria-hidden="true" />}
+            {t.going}
+          </button>
+          <button
+            type="button"
+            className="is-declined"
+            aria-pressed={occ.my_absence_reported}
+            disabled={busy || !open}
+            onClick={() => {
+              if (occ.my_absence_reported) return;
+              act(() => calendarApi.setAbsence(occ.id, true), { my_absence_reported: true });
+            }}
+          >
+            {t.reportAbsence}
           </button>
         </div>
       )}

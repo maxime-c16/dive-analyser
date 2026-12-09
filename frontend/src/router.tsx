@@ -183,9 +183,11 @@ function AppNavLink({
   const primary = emphasis ? primaryTabFor(to) : null;
   const selected = primary ? primaryTabFor(location.pathname) === primary : undefined;
   const navClasses = (isActive: boolean) => [
-    "flex items-center gap-3 border border-transparent px-3 py-2.5 transition-colors",
-    emphasis ? "text-base font-semibold" : "text-sm font-medium",
-    isActive ? "border-app bg-app-panel text-app-text" : "text-app-muted hover:border-app hover:bg-app-panel/70 hover:text-app-text",
+    "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
+    emphasis ? "text-[15px] font-medium" : "text-sm font-medium",
+    isActive
+      ? "bg-app-panel-elevated text-app-text font-semibold"
+      : "text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text",
   ].join(" ");
   return (
     <IntentNavLink
@@ -195,7 +197,7 @@ function AppNavLink({
       primaryActive={selected}
       className={selected === undefined ? ({ isActive }) => navClasses(isActive) : navClasses(selected)}
     >
-      <Icon className={emphasis ? "h-5 w-5" : "h-4 w-4"} />
+      <Icon className={emphasis ? "h-[18px] w-[18px] shrink-0" : "h-4 w-4 shrink-0"} />
       <span>{t(label)}</span>
       {to === "/messages" && <MessagesUnreadBadge className="ml-auto" />}
     </IntentNavLink>
@@ -250,8 +252,12 @@ export function breadcrumbTrail(
   pathname: string,
   translate: (key: string) => string = (key) => key,
 ): Crumb[] {
-  if (/^\/room(?:\/|$)/.test(pathname)) return [{ labelKey: "room.title", href: pathname === "/room" ? undefined : "/room" }];
-  if (/^\/calendar(?:\/|$)/.test(pathname)) return [{ labelKey: "nav.calendar", href: pathname === "/calendar" ? undefined : "/calendar" }];
+  if (/^\/room(?:\/|$)/.test(pathname)) return [{ labelKey: "nav.evaluations", href: "/evaluations" }, { labelKey: "room.title", href: pathname === "/room" ? undefined : "/room" }];
+  if (/^\/calendar(?:\/|$)/.test(pathname)) {
+    return pathname === "/calendar"
+      ? [{ labelKey: "nav.calendar" }]
+      : [{ labelKey: "nav.calendar", href: "/calendar" }, { labelKey: "breadcrumbs.session" }];
+  }
   if (pathname === "/messages" || /^\/messages\/\d+\/?$/.test(pathname)) return [{ labelKey: "nav.messages" }];
   if (/^\/series(?:\/|$)/.test(pathname)) return [{ labelKey: "series.mySeries", href: pathname === "/series" ? undefined : "/series" }];
   const analysisMatch = pathname.match(/^\/dives\/analysis\/([^/]+)(?:\/details)?\/?$/);
@@ -303,29 +309,32 @@ function Breadcrumbs() {
   const location = useLocation();
   const { t } = useTranslation();
   const crumbs = breadcrumbTrail(location.pathname, t);
-  if (location.pathname === "/dives") return null;
+  // Top-level destinations already announce themselves in the sidebar and page H1.
+  // Only nested pages (2+ levels deep) need a quiet trail back to their parent.
+  if (crumbs.length <= 1) return null;
 
   return (
-    <div className="mx-auto mb-4 hidden w-full max-w-[1320px] items-center gap-2 overflow-x-auto text-xs font-medium uppercase tracking-[0.14em] text-app-muted sm:flex">
-      <Link to="/" className="hover:text-app-text">
-        Dive Analyser
-      </Link>
+    <nav
+      aria-label={t("nav.breadcrumbAria")}
+      className="mb-3 hidden w-full max-w-[1440px] items-center gap-1.5 overflow-x-auto text-xs font-medium text-app-muted sm:flex"
+    >
       {crumbs.map((crumb, index) => {
         const label = crumb.labelKey ? t(crumb.labelKey) : crumb.label;
+        const isLast = index === crumbs.length - 1;
         return (
           <React.Fragment key={`${crumb.labelKey ?? crumb.label}-${index}`}>
-            <span>/</span>
+            {index > 0 && <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden />}
             {crumb.href ? (
-              <Link to={crumb.href} className="hover:text-app-text">
+              <Link to={crumb.href} className="text-app-muted transition-colors hover:text-app-text">
                 {label}
               </Link>
             ) : (
-              <span className="text-app-text">{label}</span>
+              <span aria-current={isLast ? "page" : undefined} className="text-app-text">{label}</span>
             )}
           </React.Fragment>
         );
       })}
-    </div>
+    </nav>
   );
 }
 
@@ -491,19 +500,19 @@ function Layout({ children }: { children: React.ReactNode }) {
         {t("nav.skipToContent")}
       </a>
       <div className="flex min-h-screen w-full">
-        <aside className="hidden w-64 shrink-0 border-r border-app lg:block" aria-label={t("nav.workspaceSidebarAria")}>
-          <div className="workspace-top sticky top-0 flex h-dvh flex-col overflow-y-auto px-5 pb-6">
+        <aside className="hidden w-60 shrink-0 border-r border-app bg-app-panel/40 lg:block" aria-label={t("nav.workspaceSidebarAria")}>
+          <div className="workspace-top sticky top-0 flex h-dvh flex-col overflow-y-auto px-4 pb-5">
             <div className="workspace-heading flex shrink-0 items-center border-b border-app">
               <IntentNavLink
                 to="/dives"
-                className="flex min-h-11 w-full items-center gap-2 rounded-xl text-left transition-colors hover:bg-app-panel/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-app-accent"
+                className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left text-app-text transition-colors hover:bg-white/[0.04] hover:text-app-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-app-accent"
               >
-                <img src="/icons/icon.svg" alt="" width={28} height={28} />
-                <span className="text-lg font-semibold tracking-tight">Dive Analyser</span>
+                <img src="/icons/icon.svg" alt="" width={26} height={26} />
+                <span className="text-[16px] font-semibold tracking-tight text-app-text">Dive Analyser</span>
               </IntentNavLink>
             </div>
 
-            <nav className="mt-4 space-y-1" aria-label={t("nav.primaryNavigationAria")}>
+            <nav className="mt-4 space-y-0.5" aria-label={t("nav.primaryNavigationAria")}>
               {primaryNavItems.map((item) => (
                 <AppNavLink key={item.to} {...item} emphasis />
               ))}
@@ -516,16 +525,31 @@ function Layout({ children }: { children: React.ReactNode }) {
               </div>
             )}
 
-            <div className="mt-auto shrink-0 pt-5">
-              <div className="mb-2 grid gap-2 border-t border-app pt-4"><WhatsNewButton /><NotificationsButton /></div>
-              <IntentNavLink to="/account" aria-label={t("nav.account")} className={({ isActive }) => `flex min-h-11 w-full items-center gap-3 border px-3 py-2 text-sm hover:bg-app-panel-elevated ${isActive ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-app bg-app-panel text-app-text"}`}>
-                {user && <MemberAvatar member={user} size={24} />}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{user?.display_name ?? user?.email}</span>
-                  <span className="block text-xs text-app-muted">{t("nav.account")}</span>
-                </span>
-                <ChevronRight className="h-4 w-4 shrink-0" />
-              </IntentNavLink>
+            <div className="mt-auto shrink-0 pt-4">
+              <div className="space-y-0.5 border-t border-app pt-3">
+                <WhatsNewButton />
+                <NotificationsButton />
+              </div>
+              <div className="mt-2 border-t border-app pt-2">
+                <IntentNavLink
+                  to="/account"
+                  aria-label={t("nav.account")}
+                  className={({ isActive }) =>
+                    `flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors ${
+                      isActive
+                        ? "bg-app-panel-elevated text-app-text"
+                        : "text-app-text hover:bg-[var(--app-hover)]"
+                    }`
+                  }
+                >
+                  {user && <MemberAvatar member={user} size={28} />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-app-text">{user?.display_name ?? user?.email}</span>
+                    <span className="block text-xs text-app-muted">{t("nav.account")}</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-app-muted" />
+                </IntentNavLink>
+              </div>
             </div>
 
           </div>

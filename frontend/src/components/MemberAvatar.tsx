@@ -10,7 +10,7 @@ export default function MemberAvatar({ member, large = false, size, hud }: {
   member: AvatarIdentity; large?: boolean; size?: number; hud?: AvatarHud
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const style = hud ?? member.avatar_hud ?? 'reticle'
+  const style = hud ?? member.avatar_hud ?? 'orbit'
   const words = (member.display_name ?? '').trim().split(/\s+/).filter(Boolean)
   const initials = (words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0]?.slice(0, 2))?.toUpperCase() || '?'
   return <span aria-hidden="true" className="member-avatar" data-hud={style} style={{ '--avatar-size': `${size ?? (large ? 96 : 48)}px` } as CSSProperties}>

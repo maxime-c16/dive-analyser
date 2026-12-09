@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react'
-import { Link } from 'react-router-dom'
+import { NavLink } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Bell } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
@@ -211,11 +211,17 @@ export function NotificationsButton({ compact = false }: { compact?: boolean }) 
       : t('notifications.openAria')
   const display = unreadCount > 99 ? '99+' : String(unreadCount)
   return (
-    <Link
+    <NavLink
       data-testid="notifications-button"
       to="/notifications"
       aria-label={label}
-      className={`flex min-h-11 items-center gap-2 rounded-xl border border-app px-3 text-sm text-app-accent ${compact ? '' : 'w-full text-left hover:bg-app-panel'}`}
+      className={({ isActive }) =>
+        `flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium transition-colors lg:min-h-10 ${
+          isActive
+            ? 'bg-app-panel-elevated font-semibold text-app-text'
+            : 'text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text'
+        } ${compact ? '' : 'w-full text-left'}`
+      }
     >
       <Bell className="h-4 w-4 shrink-0" aria-hidden />
       <span className={compact ? 'hidden sm:inline' : ''}>{t('notifications.title')}</span>
@@ -223,11 +229,11 @@ export function NotificationsButton({ compact = false }: { compact?: boolean }) 
         <span
           data-testid="notifications-badge"
           aria-hidden="true"
-          className="ml-auto inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-app-accent px-1.5 text-xs font-bold text-[#0d211c]"
+          className="ml-auto inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-app-accent px-1.5 text-xs font-bold tabular-nums text-[#041d18]"
         >
           {display}
         </span>
       )}
-    </Link>
+    </NavLink>
   )
 }

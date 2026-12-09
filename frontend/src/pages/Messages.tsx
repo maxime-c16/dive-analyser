@@ -198,7 +198,7 @@ function Thread({ id, onLeave, inboxHref }: { id: number; onLeave: (id: number) 
         ? <div className="msg-menu msg-group-head">
             <button type="button" className="msg-peer" aria-expanded={menu} aria-haspopup="dialog" onClick={() => setMenu(v => !v)}>
               <ConversationAvatar peers={peers} size={phone ? 36 : 40} />
-              <span className="msg-peer-name"><b>{nameOf(conversation, peers)}</b><small>{t('messages.members', { count: peers.length + 1 })}</small></span>
+              <span className="msg-peer-name">{phone ? <h1 className="msg-peer-h1">{nameOf(conversation, peers)}</h1> : <b>{nameOf(conversation, peers)}</b>}<small>{t('messages.members', { count: peers.length + 1 })}</small></span>
             </button>
             {menu && <div className="msg-menu-pop msg-group-pop" role="dialog" aria-label={t('messages.groupOptions')}>
               <form className="msg-title-edit" onSubmit={async e => {
@@ -225,10 +225,10 @@ function Thread({ id, onLeave, inboxHref }: { id: number; onLeave: (id: number) 
           </div>
         : peers.map(m => m.user_id < 0 ? <span key={m.user_id} className="msg-peer">
             <MemberAvatar member={m} size={phone ? 36 : 40} />
-            <span className="msg-peer-name"><b>{m.display_name}</b><small><BadgeCheck className="msg-official" size={14} aria-hidden /> {t('messages.official')}</small></span>
+            <span className="msg-peer-name">{phone ? <h1 className="msg-peer-h1">{m.display_name}</h1> : <b>{m.display_name}</b>}<small><BadgeCheck className="msg-official" size={14} aria-hidden /> {t('messages.official')}</small></span>
           </span> : <Link key={m.user_id} to={`/users/${m.user_id}`} className="msg-peer">
             <MemberAvatar member={m} size={phone ? 36 : 40} />
-            <span className="msg-peer-name"><b>{m.display_name}</b>{conversation?.team_operator
+            <span className="msg-peer-name">{phone ? <h1 className="msg-peer-h1">{m.display_name}</h1> : <b>{m.display_name}</b>}{conversation?.team_operator
               ? <small>{t('messages.sendingAsTeam')}</small>
               : m.handle && <small>@{m.handle}</small>}</span>
           </Link>)}
@@ -347,7 +347,33 @@ function Mailbox({ official }: { official: boolean }) {
     try { const c = await api.startGroup(picked.map(m => m.user_id), groupTitle.trim()); closeSheet(); navigate(`/messages/${c.id}`); setRetry(n => n + 1) }
     catch { setError(true) } finally { setStarting(false) }
   }
-  const closeSheet = () => { setChoose(false); setGroupMode(false); setPicked([]); setGroupTitle('') }
+  const newBtnRef = useRef<HTMLButtonElement>(null)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const closeSheet = (restoreFocus = true) => {
+    setChoose(false); setGroupMode(false); setPicked([]); setGroupTitle('')
+    if (restoreFocus) requestAnimationFrame(() => newBtnRef.current?.focus())
+  }
+  const onSheetKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      closeSheet(true)
+      return
+    }
+    if (e.key !== 'Tab' || !sheetRef.current) return
+    const focusables = Array.from(sheetRef.current.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter(el => el.offsetParent !== null)
+    if (!focusables.length) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    if (e.shiftKey && (document.activeElement === first || !sheetRef.current.contains(document.activeElement))) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
   const toggle = (member: MemberIdentity) => setPicked(rows => rows.some(m => m.user_id === member.user_id) ? rows.filter(m => m.user_id !== member.user_id) : rows.length >= GROUP_MAX_OTHERS ? rows : [...rows, member])
   // Leaving a group removes it from the API inbox, so drop it from local state too:
   // the refresh only merges returned rows and would otherwise keep the dead row clickable.
@@ -358,18 +384,18 @@ function Mailbox({ official }: { official: boolean }) {
       {user?.is_admin && <Link to={official ? '/messages' : '/messages?mailbox=team'} className="msg-older msg-mailbox">
         {t(official ? 'messages.personalInbox' : 'messages.teamInbox')}
       </Link>}
-      <button type="button" className="msg-new-btn" onClick={() => choose ? closeSheet() : setChoose(true)} aria-expanded={choose} aria-label={t('messages.new')}><Plus size={18} /><span>{t('messages.newShort')}</span></button>
+      <button ref={newBtnRef} type="button" className="msg-new-btn" onClick={() => choose ? closeSheet(true) : setChoose(true)} aria-expanded={choose} aria-label={t('messages.new')}><Plus size={18} /><span>{t('messages.newShort')}</span></button>
       {(!(id > 0) || !phone) && <MobileShellActions />}
       {choose && <>
-        <div className="msg-sheet-backdrop" onClick={closeSheet} aria-hidden="true" />
-        <div className="msg-sheet" role="dialog" style={phone ? { bottom: `${Math.max(0, window.innerHeight - visible.top - visible.height)}px`, maxHeight: `${Math.max(240, visible.height - 24)}px` } : undefined} aria-label={t(groupMode ? 'messages.newGroup' : 'messages.new')} onKeyDown={e => { if (e.key === 'Escape') closeSheet() }}>
+        <div className="msg-sheet-backdrop" onClick={() => closeSheet(true)} aria-hidden="true" />
+        <div ref={sheetRef} className="msg-sheet" role="dialog" aria-modal="true" style={phone ? { bottom: `${Math.max(0, window.innerHeight - visible.top - visible.height)}px`, maxHeight: `${Math.max(240, visible.height - 24)}px` } : undefined} aria-label={t(groupMode ? 'messages.newGroup' : 'messages.new')} onKeyDown={onSheetKeyDown}>
           <div className="msg-sheet-head">
             {groupMode && <button type="button" className="msg-icon-btn" aria-label={t('common.back')} onClick={() => { setGroupMode(false); setPicked([]) }}><ArrowLeft size={18} /></button>}
             <b>{t(official ? 'messages.writeAsTeam' : groupMode ? 'messages.newGroup' : 'messages.new')}</b>
             {groupMode
               ? <button type="button" className="msg-new-btn msg-create" disabled={picked.length < 2 || picked.length > GROUP_MAX_OTHERS || starting} onClick={() => void createGroup()}
                   aria-label={picked.length < 2 ? t('messages.pickTwo') : t('messages.createGroup', { count: picked.length + 1 })}>{t('messages.create')}{picked.length >= 2 && <span className="msg-create-count">{picked.length + 1}</span>}</button>
-              : <button type="button" className="msg-icon-btn" aria-label={t('common.close')} onClick={closeSheet}><X size={18} /></button>}
+              : <button type="button" className="msg-icon-btn" aria-label={t('common.close')} onClick={() => closeSheet(true)}><X size={18} /></button>}
           </div>
           {!official && !groupMode && <button type="button" className="msg-mode" onClick={() => setGroupMode(true)}><span className="msg-mode-icon"><Users size={20} /></span><b>{t('messages.newGroup')}</b></button>}
           {groupMode && <label className="msg-search msg-name-field"><span className="sr-only">{t('messages.groupName')}</span>

@@ -65,25 +65,8 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
   </div>
 }
 
-/** Counts a number up once on first paint; static under reduced motion. */
+/** Renders a localized numeric stat value immediately without delay. */
 export function CountUp({ value, digits = 1, suffix = '' }: { value: number | null; digits?: number; suffix?: string }) {
   const { i18n } = useTranslation()
-  const [shown, setShown] = useState(value)
-  const played = useRef(false)
-  useLayoutEffect(() => {
-    if (value == null) { setShown(null); return }
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (played.current || reduce) { setShown(value); return }
-    played.current = true
-    let frame = 0, start: number | null = null
-    const step = (time: number) => {
-      start ??= time
-      const progress = Math.min(1, (time - start) / 650)
-      setShown(value * (1 - Math.pow(1 - progress, 3)))
-      if (progress < 1) frame = requestAnimationFrame(step)
-    }
-    frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
-  }, [value])
-  return <>{shown == null ? '—' : `${digits === 1 ? fmtScore(shown) : shown.toLocaleString(i18n.language, { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`}</>
+  return <>{value == null ? '—' : `${digits === 1 ? fmtScore(value) : value.toLocaleString(i18n.language, { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`}</>
 }

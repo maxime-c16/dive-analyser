@@ -17,7 +17,7 @@
 .eval-hub-card h2 { margin: 0; font-size: 17px; }
 .eval-hub-card p { margin: 0; color: var(--app-muted); }
 .eval-hub-card .eval-pass { min-height: 48px; padding: 10px 20px; }
-.eval-hub-link { justify-self: start; min-height: 44px; padding: 0; border: 0; background: none; color: var(--app-accent); }
+.eval-hub-link { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--app-accent); font-size: 14px; font-weight: 500; }
 .eval-section { display: grid; gap: 10px; }
 .eval-section h2 { margin: 8px 0 0; font-size: 17px; }
 
@@ -34,20 +34,21 @@
 
 /* ---- Judges' table ----------------------------------------------------- */
 .eval-table { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.eval-table-head h2 { margin: 0; font-size: 26px; letter-spacing: -.01em; animation: eval-splash 700ms cubic-bezier(.2,1.4,.4,1) both; }
+.eval-table-head h2 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -.015em; }
 .eval-table-head p { margin: 4px 0 0; color: var(--app-muted); }
-@keyframes eval-splash { from { opacity: 0; transform: translateY(-24px) scale(.9); } 60% { opacity: 1; transform: translateY(3px) scale(1.02); } }
 .eval-paused { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; border: 1px dashed var(--app-accent); border-radius: 14px; background: color-mix(in srgb, var(--app-accent) 8%, var(--app-panel)); }
 .eval-paused p { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; }
 .eval-paused svg { color: var(--app-accent); }
 .eval-paused .eval-start { min-height: 44px; padding: 8px 18px; font-weight: 600; }
-.eval-streak { justify-self: start; margin: 0; padding: 4px 12px; border-radius: 999px; background: color-mix(in srgb, #ff8a3d 18%, var(--app-panel)); color: #ffb37a; font-weight: 600; font-size: 14px; }
-.eval-streak span { display: inline-block; animation: eval-flicker 1.4s ease-in-out infinite; transform-origin: bottom; }
-@keyframes eval-flicker { 0%, 100% { transform: scale(1) rotate(0); } 30% { transform: scale(1.12, .94) rotate(-4deg); } 60% { transform: scale(.95, 1.08) rotate(3deg); } }
+.eval-streak { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 4px 12px; border: 1px solid color-mix(in srgb, #f59e0b 30%, var(--app-border)); border-radius: 999px; background: color-mix(in srgb, #f59e0b 10%, var(--app-panel)); color: #fbbf24; font-weight: 600; font-size: 13px; }
 
-.eval-table-cards { display: flex; gap: 14px; margin: 0; padding: 18px 16px 14px; list-style: none; overflow-x: auto; scroll-snap-type: x proximity; border-radius: 16px;
-  background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--app-accent) 14%, transparent), transparent 70%), var(--app-panel); border: 1px solid var(--app-border); }
+.eval-table-cards { display: flex; gap: 14px; width: fit-content; max-width: 100%; margin: 0; padding: 18px 16px 14px; list-style: none; overflow-x: auto; scroll-snap-type: x proximity; border-radius: 16px;
+  background: var(--app-panel); border: 1px solid var(--app-border); }
 .eval-table-card { position: relative; display: grid; justify-items: center; gap: 4px; min-width: 88px; scroll-snap-align: start; text-align: center; font-size: 12px; color: var(--app-muted); }
+@media (max-width: 420px) {
+  .eval-table-cards { width: 100%; justify-content: space-between; gap: 8px; padding: 16px 10px 12px; }
+  .eval-table-card { min-width: 0; flex: 1 1 0; }
+}
 .eval-table-card .eval-card { --eval-card-w: 46px; transform: rotate(calc((var(--i) - 1) * 3deg)); }
 .eval-table-card strong { color: var(--app-text); font-size: 13px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eval-panel-chip { padding: 1px 8px; border-radius: 999px; background: var(--app-border); color: var(--app-text); font-size: 12px; white-space: nowrap; }
@@ -59,33 +60,24 @@
 
 /* Judge meter: a needle that swings in from the centre. */
 .eval-meter { display: grid; gap: 8px; padding: 16px 18px; border: 1px solid var(--app-border); border-radius: 16px; background: var(--app-panel); }
-.eval-meter h2 { margin: 0; font-size: 18px; }
+.eval-meter h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--app-text); }
 .eval-meter .eval-note { margin: 0; }
-.eval-meter-track { position: relative; height: 14px; border-radius: 999px; background: linear-gradient(90deg, #7cc4ff, var(--app-border) 38%, var(--app-border) 62%, #ffb37a); }
-.eval-meter-zone { position: absolute; inset: 0 41.6%; border-radius: 999px; background: color-mix(in srgb, var(--app-accent) 55%, transparent); }
-.eval-meter-needle { position: absolute; top: 50%; left: var(--pos); width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #f7f6f1; color: #111; box-shadow: 0 2px 8px #0008; display: grid; place-items: center; font-weight: 900; font-size: 13px; animation: eval-needle 1100ms cubic-bezier(.3,1.6,.5,1) 200ms both; }
-.eval-meter-needle:not([data-known]) { animation: eval-wobble 1.6s ease-in-out infinite; }
+.eval-meter-track { position: relative; height: 12px; border-radius: 999px; background: var(--app-panel-elevated); border: 1px solid var(--app-border); }
+.eval-meter-zone { position: absolute; inset: 0 41.6%; border-radius: 999px; background: var(--app-accent-soft); border-inline: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent); }
+.eval-meter-needle { position: absolute; top: 50%; left: var(--pos); width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: var(--app-text); color: var(--app-bg); box-shadow: 0 2px 8px #0008; display: grid; place-items: center; font-weight: 700; font-size: 12px; animation: eval-needle 280ms ease-out both; }
+.eval-meter-needle:not([data-known]) { background: var(--app-panel-elevated); color: var(--app-muted); border: 1px solid var(--app-border-strong); animation: none; }
 @keyframes eval-needle { from { left: 50%; } }
-@keyframes eval-wobble { 0%, 100% { transform: translateX(-10px); } 50% { transform: translateX(10px); } }
 .eval-meter-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--app-muted); }
 
-/* Pool pace clock + deal button. */
+/* Next draw time + deal button. */
 .eval-table-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .eval-pace { display: flex; align-items: center; gap: 10px; }
+.eval-pace-icon { flex: none; color: var(--app-muted); }
 .eval-pace small { display: block; color: var(--app-muted); font-size: 12px; }
-.eval-pace-digits { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
-.eval-pace-face { position: relative; width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--app-text);
-  background: repeating-conic-gradient(from -1deg, var(--app-text) 0 2deg, transparent 2deg 30deg) content-box; padding: 3px; box-sizing: border-box; }
-.eval-pace-face::after { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--app-bg); }
-.eval-pace-hand { position: absolute; z-index: 1; left: calc(50% - 1px); top: 4px; width: 2px; height: calc(50% - 4px); background: #ff5d5d; transform-origin: bottom; animation: eval-sweep 60s linear infinite; }
-@keyframes eval-sweep { to { transform: rotate(360deg); } }
-.eval-deal { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 16px 8px 10px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-panel); color: var(--app-text); font-weight: 600; }
-.eval-deal-backs { position: relative; width: 34px; height: 30px; }
-.eval-deal-backs i { position: absolute; left: 6px; top: 2px; width: 14px; height: 26px; transition: transform 240ms cubic-bezier(.3,1.5,.5,1); }
-.eval-deal-backs i:nth-child(1) { transform: rotate(-14deg) translateX(-5px); }
-.eval-deal-backs i:nth-child(3) { transform: rotate(14deg) translateX(5px); }
-.eval-deal:hover .eval-deal-backs i:nth-child(1), .eval-deal:focus-visible .eval-deal-backs i:nth-child(1) { transform: rotate(-26deg) translateX(-9px); }
-.eval-deal:hover .eval-deal-backs i:nth-child(3), .eval-deal:focus-visible .eval-deal-backs i:nth-child(3) { transform: rotate(26deg) translateX(9px); }
+.eval-pace-digits { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--app-text); }
+.eval-pace-remaining { font-weight: 400; color: var(--app-muted); }
+.eval-deal { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-panel); color: var(--app-text); font-weight: 600; transition: border-color 150ms, background-color 150ms; }
+.eval-deal:hover { border-color: var(--app-border-strong); background: var(--app-panel-elevated); }
 
 /* ---- My dives: scoreboard --------------------------------------------- */
 .eval-board { display: grid; gap: 10px; }
@@ -120,7 +112,7 @@
 .eval-switch input:checked + span::after { transform: translateX(18px); }
 .eval-switch input:focus-visible + span { outline: 2px solid var(--app-accent); outline-offset: 2px; }
 .eval-switch input:disabled + span { opacity: .5; }
-.eval-switch small { font-size: 11px; color: var(--app-muted); max-width: 72px; text-align: center; line-height: 1.2; }
+.eval-switch small { font-size: 12px; color: var(--app-muted); max-width: 72px; text-align: center; line-height: 1.2; }
 
 /* ---- History ---------------------------------------------------------- */
 .eval-history { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
@@ -146,26 +138,29 @@
 
 @media (prefers-reduced-motion: reduce) {
   .evaluations-body, .eval-table-head h2, .eval-board-row, .eval-history-row, .eval-history-jury li,
-  .eval-warmup-cards i, .eval-warmup-board, .eval-streak span, .eval-pace-hand, .eval-meter-needle { animation: none; }
+  .eval-warmup-cards i, .eval-warmup-board, .eval-streak span, .eval-meter-needle { animation: none; }
   .evaluations-tab-indicator, .eval-switch > span::after, .eval-deal-backs i, .eval-history-summary .eval-card { transition: none; }
 }
 
-.eval-draw-settings { padding: 1rem 0; }
-.eval-draw-settings label { font-weight: 600; margin-right: .75rem; }
+.eval-draw-settings { display: grid; gap: 6px; padding: 16px 18px; border: 1px solid var(--app-border); border-radius: 16px; background: var(--app-panel); }
+.eval-draw-settings label { font-size: 14px; font-weight: 600; margin-right: .75rem; color: var(--app-text); }
 .eval-draw-settings select {
-  color: inherit;
-  background: var(--app-panel);
-  border: 1px solid currentColor;
-  border-radius: .5rem;
-  min-height: 44px;
-  padding: .4rem .75rem;
+  justify-self: start;
+  color: var(--app-text);
+  background: var(--app-panel-elevated);
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  min-height: 40px;
+  padding: 0 2rem 0 0.75rem;
 }
+.eval-draw-settings .eval-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--app-muted); }
 
 /* The hub is a workspace: navigation first, results second, quiet row actions. */
 .evaluations-page { display:grid; gap:20px; min-width:0; }
 .evaluations-navigation { display:flex; align-items:center; gap:16px; min-width:0; border-bottom:1px solid var(--app-border); }
 .evaluations-navigation .evaluations-tabs { flex:1; min-width:0; border:0; }
-.eval-room-link { flex:none; display:inline-flex; align-items:center; min-height:44px; padding:0 12px; color:var(--app-text); border-left:1px solid var(--app-border); font-size:14px; }
+.eval-room-link { flex:none; display:inline-flex; align-items:center; min-height:44px; padding:0 16px; border:1px solid var(--app-border); border-radius:999px; background:var(--app-panel); color:var(--app-text); font-size:14px; font-weight:500; text-decoration:none; transition:border-color 150ms, background-color 150ms; }
+.eval-room-link:hover { border-color:var(--app-border-strong); background:var(--app-panel-elevated); color:var(--app-text); }
 .eval-room-short { display:none; }
 .eval-board { gap:16px; }
 .eval-board-head { gap:12px; }
@@ -231,12 +226,12 @@
 .eval-board .eval-rules summary { font-size:12px; min-height:24px; color:var(--app-muted); }
 .eval-awaiting .eval-judge-actions { margin:0; padding:12px 0; justify-content:flex-start; }
 @media(max-width:599px) {
-  .evaluations-navigation { flex-wrap:wrap; gap:0; }
-  .evaluations-navigation .evaluations-tabs { flex:1 1 100%; }
+  .evaluations-navigation { border-bottom:1px solid var(--app-border); }
+  .evaluations-navigation .evaluations-tabs { flex:1 1 100%; border-bottom:0; }
   .evaluations-page .evaluations-tabs button { overflow:visible; text-overflow:clip; font-size:14px; padding:10px 6px; }
-  .eval-room-link { margin:8px 0 8px auto; min-height:36px; padding:0 14px; border:1px solid var(--app-border-strong); border-radius:999px; color:var(--app-accent); font-weight:500; }
-  .eval-room-short { display:none; }
-  .eval-room-full { display:inline; }
+  .eval-room-link { min-height:44px; padding:0 12px; font-size:13px; }
+  .eval-room-short { display:inline; }
+  .eval-room-full { display:none; }
   .evaluations-page { padding-bottom:24px; }
 }
 
@@ -256,7 +251,7 @@
 .evaluations-page .eval-owned-item footer .eval-owned-panel > button { justify-self:start; min-width:130px; text-align:left; }
 
 .evaluations-page .evaluations-title { font-size:30px; font-weight:600; line-height:36px; letter-spacing:-.025em; }
-@media(min-width:640px) { .evaluations-page .evaluations-title { font-size:36px; line-height:40px; } }
+@media(min-width:640px) { .evaluations-page .evaluations-title { font-size:32px; line-height:38px; } }
 
 .evaluations-page .eval-pager { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .evaluations-page .eval-page-position { flex-basis:100%; text-align:center; color:var(--app-muted); font-size:12px; font-variant-numeric:tabular-nums; }
@@ -318,13 +313,13 @@
 .eval-library-thumb [data-preview-state=missing] > div { flex-direction:row; gap:6px; padding:4px; }
 .eval-library-thumb [data-preview-state=missing] svg { width:16px; height:16px; }
 .eval-library-thumb [data-preview-state=missing] span { font-size:11px; }
-.eval-library-filters select, .eval-library-date { min-height:40px; min-width:0; border:1px solid var(--app-border); border-radius:8px; padding:6px 8px; background:var(--app-panel); color:var(--app-text); font-size:12px; }
-.eval-library-search { display:flex; flex:1 1 240px; align-items:center; gap:8px; min-width:0; min-height:44px; padding-left:12px; border:1px solid var(--app-border); border-radius:8px; background:var(--app-panel); color:var(--app-muted); }
+.eval-library-filters select, .eval-library-date { min-height:44px; min-width:0; border:1px solid var(--app-input-border); border-radius:8px; padding:6px 8px; background:var(--app-input-bg); color:var(--app-text); font-size:13px; }
+.eval-library-search { display:flex; flex:1 1 240px; align-items:center; gap:8px; min-width:0; min-height:44px; padding-left:12px; border:1px solid var(--app-input-border); border-radius:8px; background:var(--app-input-bg); color:var(--app-muted); transition:border-color 150ms, box-shadow 150ms; }
 .eval-library-search input { flex:1; width:0; border:0; outline:none; background:none; color:var(--app-text); font-size:14px; }
-.eval-library-search:focus-within { border-color:var(--app-accent); }
+.eval-library-search:focus-within { border-color:var(--app-accent); box-shadow:0 0 0 2px var(--app-accent-ring); }
 .eval-library-search button { display:grid; place-items:center; width:44px; height:44px; border:0; border-radius:0 8px 8px 0; color:var(--app-accent); background:none; }
 .eval-library-date { display:flex; align-items:center; gap:8px; color:var(--app-muted); }
-.eval-library-date input { width:112px; background:none; border:0; color:var(--app-text); font-size:12px; }
+.eval-library-date input { width:112px; background:none; border:0; color:var(--app-text); font-size:13px; }
 .eval-library-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:16px 12px; margin:8px 0 0; padding:0; list-style:none; }
 .eval-library-card { min-width:0; overflow:hidden; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); }
 .eval-library-dive { display:block; color:var(--app-text); }
@@ -335,16 +330,16 @@
 .eval-library-identity time, .eval-library-identity small { font-size:12px; line-height:1.5; color:var(--app-muted); }
 .eval-library-result { display:grid; gap:4px; padding:4px 10px 8px; font-size:13px; }
 .eval-library-result > strong { font-size:18px; }
-.eval-library-result small { font-size:11px; font-weight:400; color:var(--app-muted); }
+.eval-library-result small { font-size:12px; font-weight:400; color:var(--app-muted); }
 .eval-library-result .eval-score-empty { font-size:12px; color:var(--app-muted); }
 .eval-library-result .eval-owned-panel { display:contents; }
-.eval-library-result .eval-owned-panel > button { justify-self:start; padding:0; min-height:36px; border:0; background:none; color:var(--app-accent); font-size:12px; }
+.eval-library-result .eval-owned-panel > button { justify-self:start; padding:0; min-height:44px; border:0; background:none; color:var(--app-accent); font-size:13px; }
 .eval-library-card .eval-library-selection { display:flex; justify-content:space-between; align-items:center; gap:6px; min-height:44px; margin:0 10px; border-top:1px solid var(--app-border); }
-.eval-library-selection small { max-width:none; text-align:left; font-size:11px; }
-.eval-library-selection > span { flex:none; width:32px; height:20px; }
-.eval-library-selection > span::after { width:14px; height:14px; }
-.eval-library-selection input:checked + span::after { transform:translateX(12px); }
-.eval-library-selection input { right:0; width:32px; height:32px; }
+.eval-library-selection small { max-width:none; text-align:left; font-size:12px; }
+.eval-library-selection > span { flex:none; width:36px; height:22px; }
+.eval-library-selection > span::after { width:16px; height:16px; }
+.eval-library-selection input:checked + span::after { transform:translateX(14px); }
+.eval-library-selection input { right:0; width:44px; height:44px; }
 .eval-library-pager { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-top:16px; }
 .eval-library-pager > span { font-size:12px; color:var(--app-muted); }
 .eval-library-pager button { font-size:12px; }

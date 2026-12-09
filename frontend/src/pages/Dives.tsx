@@ -1006,11 +1006,11 @@ function DiveLibrary() {
   return (
     <div className="mx-auto max-w-[1440px] pb-10">
       <header className="library-heading workspace-heading items-center gap-x-2 gap-y-3 border-b border-app pb-3 sm:pb-4">
-        <h1 className="min-w-0 text-3xl font-semibold leading-tight tracking-tight text-app-text">
+        <h1 className="min-w-0 text-[30px] font-semibold leading-tight tracking-tight text-app-text sm:text-[32px]">
           {t("nav.dives")}
         </h1>
         <MobileShellActions />
-        <div className="library-mobile-views flex h-11 gap-1 border border-app bg-app-panel p-0.5 sm:hidden">
+        <div className="library-mobile-views flex gap-1 rounded-xl border border-app bg-app-panel p-1 sm:hidden">
           {(
             [
               ["grid", t("dives.viewClips")],
@@ -1029,7 +1029,7 @@ function DiveLibrary() {
                   update({ view: value === "grid" ? null : value });
                 }}
                 aria-pressed={pressed}
-                className={`min-h-0 flex-1 border px-3 text-sm ${pressed ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
+                className={`min-h-[44px] flex-1 rounded-lg px-3 text-sm font-medium transition-colors ${pressed ? "bg-app-panel-elevated text-app-accent" : "text-app-muted hover:text-app-text"}`}
               >
                 {label}
               </button>
@@ -1042,7 +1042,7 @@ function DiveLibrary() {
           title={t("dives.refresh")}
           disabled={loading}
           onClick={() => { clearLibraryCache(); setReloadKey(key => key + 1); }}
-          className="library-refresh touch-target inline-flex shrink-0 items-center justify-center rounded-xl border border-app bg-app-panel text-app-muted hover:text-app-text disabled:opacity-50"
+          className="library-refresh touch-target inline-flex shrink-0 items-center justify-center rounded-xl border border-app bg-app-panel text-app-muted transition-colors hover:border-app-strong hover:text-app-text disabled:opacity-50"
         >
           <RefreshCw className="h-4 w-4" />
         </button>
@@ -1050,9 +1050,9 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
-      <section className="library-tools mt-4 space-y-2" aria-label={t("dives.filtersAria")}>
+      <section className="library-tools mt-4 space-y-2.5" aria-label={t("dives.filtersAria")}>
         <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto]">
-          <div className={`${filtersOpen ? "flex" : "hidden"} order-last h-11 w-full gap-1 border border-app bg-app-panel p-1 sm:order-none sm:flex sm:w-auto sm:shrink-0`}>
+          <div className={`${filtersOpen ? "flex" : "hidden"} order-last w-full gap-1 rounded-xl border border-app bg-app-panel p-1 sm:order-none sm:flex sm:h-11 sm:w-auto sm:shrink-0`}>
             {(
               [
                 ["self", t("dives.myDives")],
@@ -1066,7 +1066,7 @@ function DiveLibrary() {
                   update({ scope: value });
                 }}
                 aria-pressed={scope === value}
-                className={`min-h-0 flex-1 whitespace-nowrap border px-3 text-sm ${scope === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
+                className={`min-h-[44px] flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium transition-colors sm:min-h-0 ${scope === value ? "bg-app-panel-elevated text-app-accent" : "text-app-muted hover:text-app-text"}`}
               >
                 {label}
               </button>
@@ -1087,7 +1087,8 @@ function DiveLibrary() {
             type="button"
             onClick={() => setFiltersOpen((open) => !open)}
             aria-expanded={filtersOpen}
-            className={`touch-target relative inline-flex items-center justify-center border sm:hidden ${filtersOpen ? "border-app-accent text-app-accent" : "border-app text-app-muted"}`}
+            aria-controls="library-filters-panel"
+            className={`touch-target relative inline-flex items-center justify-center rounded-xl border sm:hidden ${filtersOpen ? "border-app-accent text-app-accent" : "border-app text-app-muted"}`}
             aria-label={t("dives.filters")}
           >
             <SlidersHorizontal className="h-4 w-4" />
@@ -1097,7 +1098,7 @@ function DiveLibrary() {
               </span>
             )}
           </button>
-          <div className="hidden h-11 gap-1 border border-app bg-app-panel p-1 sm:flex">
+          <div className="hidden h-11 gap-1 rounded-xl border border-app bg-app-panel p-1 sm:flex">
             {([
               ["grid", "dives.gridView", LayoutGrid],
               ["list", "dives.listView", List],
@@ -1110,7 +1111,7 @@ function DiveLibrary() {
                 onClick={() => {
                   update({ view: value });
                 }}
-                className={`inline-flex w-9 items-center justify-center rounded-lg border ${view === value ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted hover:bg-app-panel-elevated hover:text-app-text"}`}
+                className={`inline-flex w-9 items-center justify-center rounded-lg transition-colors ${view === value ? "bg-app-panel-elevated text-app-accent" : "text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text"}`}
                 aria-label={t(label)}
                 title={t(label)}
                 aria-pressed={(view ?? "grid") === value}
@@ -1120,7 +1121,7 @@ function DiveLibrary() {
             ))}
           </div>
         </div>
-        <div className={`${filtersOpen ? "grid" : "hidden"} library-filters items-center gap-2 sm:grid`}>
+        <div id="library-filters-panel" className={`${filtersOpen ? "grid" : "hidden"} library-filters items-center gap-2 sm:grid`}>
           <select
             aria-label={t("dives.heightFilter")}
             value={heightFilter}
@@ -1183,7 +1184,7 @@ function DiveLibrary() {
             <option value="dives">{t("libraryUX.contentTypeDives")}</option>
           </select>
           <div className="library-modifiers relative flex items-center gap-2 sm:justify-self-start">
-            <div role="group" aria-label={t("dives.modifiers")} className="flex h-11 flex-1 gap-1 border border-app bg-app-panel p-1">
+            <div role="group" aria-label={t("dives.modifiers")} className="flex flex-1 gap-1 rounded-xl border border-app bg-app-panel p-1 sm:h-11">
               {MODIFIERS.map((modifier) => (
                 <button
                   key={modifier}
@@ -1198,15 +1199,15 @@ function DiveLibrary() {
                     })
                   }
                   aria-pressed={modifiers.includes(modifier)}
-                  title={t(`dives.modifierDescriptions.${modifier}`)}
-                  className={`min-h-0 min-w-9 flex-1 border px-2 text-xs ${modifiers.includes(modifier) ? "border-app-accent bg-app-panel-elevated text-app-accent" : "border-transparent text-app-muted"}`}
+                  title={`${modifier} · ${t(`dives.modifierNames.${modifier}`)} — ${t(`dives.modifierDescriptions.${modifier}`)}`}
+                  className={`min-h-[44px] min-w-9 flex-1 rounded-lg px-2 text-xs font-medium transition-colors sm:min-h-0 ${modifiers.includes(modifier) ? "bg-app-panel-elevated text-app-accent" : "text-app-muted hover:text-app-text"}`}
                 >
                   {modifier}
                 </button>
               ))}
             </div>
             <details>
-              <summary aria-label={t("dives.modifierHelp")} title={t("dives.modifierHelp")} className="touch-target flex cursor-pointer list-none items-center justify-center border border-app bg-app-panel text-app-muted hover:text-app-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-app-accent [&::-webkit-details-marker]:hidden">
+              <summary aria-label={t("dives.modifierHelp")} title={t("dives.modifierHelp")} className="touch-target flex cursor-pointer list-none items-center justify-center rounded-xl border border-app bg-app-panel text-app-muted transition-colors hover:border-app-strong hover:text-app-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-app-accent [&::-webkit-details-marker]:hidden">
                 <HelpCircle className="h-4 w-4" aria-hidden="true" />
               </summary>
               <dl className="absolute left-0 top-full z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] space-y-3 border border-app bg-app-panel-elevated p-4 text-sm shadow-lg">

@@ -27,28 +27,7 @@ export function initials(name: string, fallbackEmail = ''): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
-type Prefs = {
-  emailNotifications: boolean
-  milestoneAlerts: boolean
-  weeklyDigest: boolean
-}
-
 const PREFS_KEY = 'dive-analyser.prefs.v1'
-const DEFAULT_PREFS: Prefs = {
-  emailNotifications: true,
-  milestoneAlerts: true,
-  weeklyDigest: false,
-}
-
-function loadPrefs(): Prefs {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY)
-    if (!raw) return DEFAULT_PREFS
-    return { ...DEFAULT_PREFS, ...JSON.parse(raw) }
-  } catch {
-    return DEFAULT_PREFS
-  }
-}
 
 /**
  * Server-backed in-app alert types (PR2). The backend owns defaults and
@@ -114,7 +93,7 @@ function loadServerFallback(userId?: number | string): Record<ServerNotifType, b
     // server `milestone` type until the server answers.
     const legacyRaw = localStorage.getItem(PREFS_KEY)
     if (legacyRaw) {
-      const legacy = JSON.parse(legacyRaw) as Partial<Prefs>
+      const legacy = JSON.parse(legacyRaw) as { milestoneAlerts?: boolean }
       if (typeof legacy.milestoneAlerts === 'boolean') fallback.milestone = legacy.milestoneAlerts
     }
   } catch {
@@ -266,35 +245,6 @@ function useServerNotifPrefs(active: boolean, userId?: number | string): {
 }
 
 /**
- * Notification preferences. Email and weekly digest have no delivery
- * endpoint yet, so they persist per device (see i18n/prefs.ts for the
- * shared blob). In-app alert types live on the server instead.
- */
-function usePrefs(): [Prefs, (patch: Partial<Prefs>) => void] {
-  const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS)
-  useEffect(() => {
-    setPrefs(loadPrefs())
-  }, [])
-  const update = (patch: Partial<Prefs>) => {
-    setPrefs(prev => {
-      const next = { ...prev, ...patch }
-      try {
-        // Merge into the stored blob, not `next`: language (and any future
-        // field written by another surface) must survive a notification
-        // toggle.
-        const raw = localStorage.getItem(PREFS_KEY)
-        const stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-        localStorage.setItem(PREFS_KEY, JSON.stringify({ ...stored, ...next }))
-      } catch {
-        // Private browsing etc: prefs simply don't persist.
-      }
-      return next
-    })
-  }
-  return [prefs, update]
-}
-
-/**
  * Server-backed batch-email opt-out ("Récupérer mes plongeons" mail).
  * Independent from the per-device email toggle below: this one actually
  * stops the server from sending deposit-batch emails.
@@ -381,9 +331,9 @@ function Toggle({
 }
 
 const inputCls =
-  'w-full border border-app bg-app-panel-elevated px-3 py-2.5 text-sm text-app-text focus:outline-none focus:ring-1 focus:ring-app-accent'
+  'app-input w-full text-sm'
 const labelCls =
-  'mb-1 block text-xs font-medium uppercase tracking-wide text-app-muted'
+  'mb-1.5 block text-sm font-medium text-app-text'
 
 const sections = [
   { id: 'profile', labelKey: 'account.sections.profile', icon: UserRound },
@@ -415,8 +365,8 @@ function LibrarySharingSection({ enabled, refresh }: { enabled?: boolean; refres
   }
 
   return (
-    <section aria-label={t('account.privacy.section')} className="space-y-3 border border-app bg-app-panel p-5">
-      <h2 className="font-semibold">{t('account.privacy.section')}</h2>
+    <section aria-label={t('account.privacy.section')} className="space-y-3 rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+      <h2 className="text-base font-semibold text-app-text">{t('account.privacy.section')}</h2>
       <div className="flex items-center justify-between gap-4">
         <p>{t('account.privacy.librarySharing')}</p>
         <Toggle checked={enabled === true} onChange={() => void toggle()} disabled={enabled === undefined || saving}
@@ -432,30 +382,33 @@ function LanguageSection() {
   const { t } = useTranslation()
   const { language, setLanguage } = useLang()
   return (
-    <section aria-label={t('settings.language')} className="border border-app bg-app-panel p-5">
-      <h2 className="flex items-center gap-2 font-semibold text-app-text">
-        <Globe className="h-4 w-4 text-app-accent" aria-hidden />
+    <section aria-label={t('settings.language')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+      <h2 className="text-base font-semibold text-app-text">
         {t('settings.language')}
       </h2>
       <p className="mt-1 text-sm text-app-muted">{t('settings.languageDesc')}</p>
-      <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label={t('settings.language')}>
+      <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label={t('settings.language')}>
         {LANGUAGES.map(option => {
           const selected = language === option.value
           return (
-            <button
+            <label
               key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              onClick={() => setLanguage(option.value as LanguageCode)}
-              className={`touch-target border px-3 py-2 text-sm font-medium transition-colors ${
+              className={`touch-target inline-flex cursor-pointer items-center justify-center rounded-lg border px-2 py-2 text-center text-sm font-medium transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--app-accent)] ${
                 selected
-                  ? 'border-app-accent bg-app-accent/10 text-app-accent'
-                  : 'border-app bg-app-panel-elevated text-app-muted hover:text-app-text'
+                  ? 'border-app-accent bg-[var(--app-accent-soft)] text-app-accent'
+                  : 'border-app bg-app-panel-elevated text-app-muted hover:border-app-strong hover:text-app-text'
               }`}
             >
+              <input
+                type="radio"
+                name="app-language"
+                value={option.value}
+                checked={selected}
+                onChange={() => setLanguage(option.value as LanguageCode)}
+                className="sr-only"
+              />
               {option.labelKey ? t(option.labelKey) : option.label}
-            </button>
+            </label>
           )
         })}
       </div>
@@ -512,26 +465,28 @@ function DiverScoreSection() {
     },
   ]
   return (
-    <section aria-label={t('account.diverScore.title')} className="mt-4 border border-app bg-app-panel-elevated p-5">
-      <div className="flex items-baseline gap-3">
-        <h2 className="font-semibold text-app-text">{t('account.diverScore.title')}</h2>
-        {score.provisional && (
-          <span className="border border-app-accent px-2 py-0.5 text-xs font-medium text-app-accent">
-            {t('account.diverScore.provisional')}
-          </span>
-        )}
+    <section aria-label={t('account.diverScore.title')} className="mt-6 border-t border-app pt-5">
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="flex items-baseline gap-2.5">
+          <h2 className="text-sm font-semibold text-app-text">{t('account.diverScore.title')}</h2>
+          {score.provisional && (
+            <span className="text-xs font-medium text-app-accent">
+              {t('account.diverScore.provisional')}
+            </span>
+          )}
+        </div>
+        <p className="text-2xl font-semibold tabular-nums text-app-accent" aria-live="polite">
+          {score.score.toLocaleString(i18n.language)}
+          <span className="text-sm font-normal text-app-muted"> / 100</span>
+        </p>
       </div>
       <p className="mt-1 text-sm text-app-muted">{t('account.diverScore.subtitle')}</p>
-      <p className="mt-3 text-4xl font-semibold text-app-accent" aria-live="polite">
-        {score.score.toLocaleString(i18n.language)}
-        <span className="text-base font-normal text-app-muted"> / 100</span>
-      </p>
       <ul className="mt-4 space-y-3">
         {rows.map(row => (
           <li key={row.label}>
             <div className="flex items-baseline justify-between gap-4 text-sm">
               <span className="text-app-text">{row.label}</span>
-              <span className="shrink-0 text-xs text-app-muted">
+              <span className="shrink-0 text-xs tabular-nums text-app-muted">
                 {row.points.toLocaleString(i18n.language)} / {row.weight.toLocaleString(i18n.language)}
               </span>
             </div>
@@ -541,10 +496,10 @@ function DiverScoreSection() {
               aria-valuenow={row.points}
               aria-valuemin={0}
               aria-valuemax={row.weight}
-              className="mt-1 h-1.5 w-full bg-app-panel"
+              className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-app-panel-elevated"
             >
               <div
-                className="h-full bg-app-accent"
+                className="h-full rounded-full bg-app-accent"
                 style={{ width: `${row.weight ? Math.min(100, (row.points / row.weight) * 100) : 0}%` }}
               />
             </div>
@@ -621,7 +576,6 @@ export default function Account() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [section, setSection] = useState<SectionId>('profile')
-  const [prefs, updatePrefs] = usePrefs()
 
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -678,11 +632,6 @@ export default function Account() {
     navigate('/login', { replace: true })
   }
 
-  const notifRows: { key: keyof Prefs; label: string; desc: string }[] = [
-    { key: 'emailNotifications', label: t('account.notifEmail'), desc: t('account.notifEmailDesc') },
-    { key: 'weeklyDigest', label: t('account.notifDigest'), desc: t('account.notifDigestDesc') },
-  ]
-
   const serverNotifRows: { type: ServerNotifType; label: string; desc: string }[] = [
     { type: 'new_video', label: t('account.notifNewVideo'), desc: t('account.notifNewVideoDesc') },
     { type: 'video_ready', label: t('account.notifVideoReady'), desc: t('account.notifVideoReadyDesc') },
@@ -705,83 +654,91 @@ export default function Account() {
       : []
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <header className="mb-5 border-b border-app pb-4">
-        <div className="flex items-center gap-2">
-          <h1 className="min-w-0 flex-1 text-3xl font-semibold tracking-tight text-app-text">{t('account.title')}</h1>
+    <div className="max-w-[1440px] pb-10">
+      <header className="mb-6 border-b border-app pb-4">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="min-w-0 flex-1 text-[30px] font-semibold leading-tight tracking-tight text-app-text sm:text-[32px]">{t('account.title')}</h1>
+          {user && (
+            <Link
+              to={`/users/${user.user_id}`}
+              className="hidden min-h-11 items-center gap-2 rounded-full border border-app bg-app-panel px-4 text-sm font-medium text-app-text transition-colors hover:border-app-strong hover:bg-app-panel-elevated sm:inline-flex"
+            >
+              <UserRound className="h-4 w-4 text-app-muted" aria-hidden />
+              {t('community.myProfile')}
+            </Link>
+          )}
           <MobileShellActions />
         </div>
         <p className="mt-1 text-sm text-app-muted">
           {t('account.signedInAs')} {displayName}
         </p>
-        {user && <Link to={`/users/${user.user_id}`} className="mt-3 inline-block text-sm text-app-accent hover:underline">{t('community.myProfile')}</Link>}
       </header>
 
-      <div className="grid gap-5 md:grid-cols-[220px_1fr]">
-        <nav aria-label={t('account.sectionsAria')} className="h-fit border border-app bg-app-panel p-2 md:sticky md:top-4">
+      <div className="grid gap-5 md:grid-cols-[208px_1fr] md:gap-6">
+        <nav
+          aria-label={t('account.sectionsAria')}
+          className="flex h-fit flex-wrap gap-1.5 md:sticky md:top-6 md:block md:space-y-0.5"
+        >
           {sections.map((item: { id: SectionId; labelKey: string; icon: React.ComponentType<{ className?: string }> }) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
               aria-current={section === item.id ? 'true' : undefined}
-              className={`touch-target flex w-full items-center gap-3 px-3 text-sm font-medium ${
+              className={`touch-target flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium transition-colors md:w-full md:gap-3 md:px-3 md:text-sm ${
                 section === item.id
-                  ? 'border border-app bg-app-panel-elevated text-app-text'
-                  : 'border border-transparent text-app-muted hover:text-app-text'
+                  ? 'bg-app-panel-elevated font-semibold text-app-text'
+                  : 'text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text'
               }`}
             >
-              <item.icon className="h-4 w-4" aria-hidden />
+              <item.icon className="h-4 w-4 shrink-0" aria-hidden />
               {t(item.labelKey)}
             </button>
           ))}
-          <div className="mt-2 border-t border-app pt-2">
+          <div className="mt-3 hidden border-t border-app pt-3 md:block">
             <button
               type="button"
               onClick={logout}
-              className="touch-target flex w-full items-center gap-3 px-3 text-sm text-app-muted hover:text-app-text"
+              className="touch-target flex w-full items-center gap-3 rounded-lg px-3 text-sm font-medium text-app-muted transition-colors hover:bg-[var(--app-hover)] hover:text-app-text"
             >
-              <LogOut className="h-4 w-4" aria-hidden />
+              <LogOut className="h-4 w-4 shrink-0" aria-hidden />
               {t('account.signOut')}
             </button>
           </div>
         </nav>
 
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-5">
 
           {section === 'profile' && (
-            <section aria-label={t('account.profileAria')} className="border border-app bg-app-panel p-5">
+            <section aria-label={t('account.profileAria')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
               <div className="flex items-center gap-4">
                 <MemberAvatar member={user ?? { display_name: displayName }} size={56} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-app-text">{displayName}</div>
-                  <div className="truncate text-sm text-app-muted">{user?.email}</div>
-                  <span
-                    className={`mt-1.5 inline-block rounded-full border px-2 py-0.5 text-xs font-medium ${
-                      isDiver ? 'border-app-accent text-app-accent' : 'border-app text-app-muted'
-                    }`}
-                  >
-                    {isDiver ? t('roles.Diver') : t('roles.Administrator')}
-                  </span>
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <span className="truncate text-base font-semibold text-app-text">{displayName}</span>
+                    <span className="text-xs font-medium text-app-muted">
+                      {isDiver ? t('roles.Diver') : t('roles.Administrator')}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-sm text-app-muted">{user?.email}</div>
                 </div>
               </div>
-              {isDiver && (
-                <p className="mt-3 text-sm leading-6 text-app-muted">
-                  {t('account.diverHint')}
-                </p>
-              )}
               {!isDiver && (
-                <p className="mt-3 text-sm leading-6 text-app-muted">
-                  <a href="/admin" className="text-app-accent underline underline-offset-2">
+                <p className="mt-4 text-sm leading-6 text-app-muted">
+                  <a href="/admin" className="font-medium text-app-accent hover:underline">
                     {t('account.adminHintLink')}
                   </a>
                   {t('account.adminHint')}
                 </p>
               )}
-              <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-app-muted">
-                <ShieldCheck className="mt-1 h-4 w-4 shrink-0 text-app-accent" aria-hidden />
-                {t('account.managedByAdmin')}
+              <p className="mt-3 text-xs leading-5 text-app-muted">
+                {t('account.editOnProfile')}
               </p>
+              {user && (
+                <Link to={`/users/${user.user_id}`} className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:hidden">
+                  {t('community.myProfile')}
+                </Link>
+              )}
               {user && <AvatarManager member={user} onChange={async () => { await refresh() }} />}
               <DiverScoreSection />
             </section>
@@ -790,8 +747,8 @@ export default function Account() {
           {section === 'activity' && <ActivitySection />}
 
           {section === 'notifications' && (
-            <section aria-label={t('account.notificationsAria')} className="border border-app bg-app-panel p-5">
-              <h2 className="font-semibold text-app-text">{t('account.notifications')}</h2>
+            <section aria-label={t('account.notificationsAria')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+              <h2 className="text-base font-semibold text-app-text">{t('account.notifications')}</h2>
               <p className="mt-1 text-sm text-app-muted">{t('account.notificationsStored')}</p>
               <h3 className="mt-4 text-sm font-semibold text-app-text">{t('account.notifInApp')}</h3>
               <p className="mt-1 text-xs text-app-muted">{t('account.notifInAppDesc')}</p>
@@ -850,48 +807,30 @@ export default function Account() {
                   </div>
                 </section>
               )}
-              <h3 className="mt-4 text-sm font-semibold text-app-text">{t('account.notifOnDevice')}</h3>
-              <BatchEmailToggle />
-              {user?.features?.shared_sessions && <SessionEmailToggle />}
-              <PushOptInSection />
+              <h3 className="mt-5 border-t border-app pt-4 text-sm font-semibold text-app-text">{t('account.notifEmailHeading')}</h3>
               <div className="mt-1 divide-y divide-[var(--app-border)]">
-                {notifRows.map(row => (
-                  <div key={row.key} className="flex items-center justify-between gap-4 py-3">
-                    <div>
-                      <div className="text-sm font-medium text-app-text">{row.label}</div>
-                      <div className="text-xs text-app-muted">{row.desc}</div>
-                    </div>
-                    <Toggle
-                      checked={prefs[row.key]}
-                      onChange={() => updatePrefs({ [row.key]: !prefs[row.key] })}
-                      label={row.label}
-                    />
-                  </div>
-                ))}
+                <BatchEmailToggle />
+                {user?.features?.shared_sessions && <SessionEmailToggle />}
               </div>
+              <h3 className="mt-5 border-t border-app pt-4 text-sm font-semibold text-app-text">{t('account.notifOnDevice')}</h3>
+              <PushOptInSection />
             </section>
           )}
 
           {section === 'fediverse' && (
-            <section aria-label={t('account.fediverse.section')} className="border border-app bg-app-panel p-5">
-              <h2 className="font-semibold text-app-text">{t('account.fediverse.heading')}</h2>
+            <section aria-label={t('account.fediverse.section')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+              <h2 className="text-base font-semibold text-app-text">{t('account.fediverse.heading')}</h2>
               <p className="mt-1 text-sm text-app-muted">
                 {t('account.fediverse.description')}
               </p>
 
-              <div
+              <p
                 role="note"
                 aria-label={t('account.fediverse.noteAria')}
-                className="mt-3 w-full rounded border border-amber-300/40 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100"
+                className="mt-3 text-sm leading-6 text-app-muted"
               >
-                <strong className="font-semibold">{t('account.fediverse.noteStrong')}</strong>{' '}
-                {t('account.fediverse.noteLocal')}{' '}
-                <strong className="font-semibold">{t('account.fediverse.notePublicWord')}</strong>{' '}
-                {t('account.fediverse.noteOptIn')}{' '}
-                <strong className="font-semibold">{t('account.fediverse.noteContentWord')}</strong>:
-                {t('account.fediverse.noteContent')}{' '}
-                {t('account.fediverse.noteAttach')}
-              </div>
+                {t('account.fediverse.noteFull')}
+              </p>
 
               <div className="mt-3 flex items-center justify-between gap-4 py-2">
                 <div className="min-w-0">
@@ -926,9 +865,6 @@ export default function Account() {
                 <li>{t('account.fediverse.step2')}</li>
                 <li>{t('account.fediverse.step3')}</li>
               </ul>
-              <p className="mt-3 text-xs leading-5 text-app-muted">
-                {t('account.fediverse.behaviorNote')}
-              </p>
             </section>
           )}
 
@@ -937,10 +873,9 @@ export default function Account() {
           )}
 
           {section === 'security' && (
-            <section aria-label={t('account.securityAria')} className="space-y-4">
-              <div className="border border-app bg-app-panel p-5">
-                <h2 className="flex items-center gap-2 font-semibold text-app-text">
-                  <KeyRound className="h-4 w-4 text-app-accent" aria-hidden />
+            <section aria-label={t('account.securityAria')} className="space-y-5">
+              <div className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+                <h2 className="text-base font-semibold text-app-text">
                   {t('account.changePassword')}
                 </h2>
                 {/* data-bwignore: documented Bitwarden extension exclusion —
@@ -965,7 +900,7 @@ export default function Account() {
                   </div>
                   <div>
                     <label className={labelCls} htmlFor="account-new-password">
-                      {t('account.newPassword')} <span className="normal-case">{t('account.newPasswordHint')}</span>
+                      {t('account.newPassword')} <span className="font-normal text-app-muted">{t('account.newPasswordHint')}</span>
                     </label>
                     <input
                       id="account-new-password"
@@ -1002,21 +937,20 @@ export default function Account() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="touch-target inline-flex items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 py-2.5 text-sm font-semibold text-app-text disabled:opacity-60"
+                    className="app-btn-primary touch-target inline-flex items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
                   >
-                    <KeyRound className="h-4 w-4" aria-hidden />
                     {busy ? t('account.changing') : t('account.changePassword')}
                   </button>
                 </form>
               </div>
 
-              <div className="border border-app bg-app-panel p-5">
-                <h2 className="font-semibold text-app-text">{t('account.sessions')}</h2>
+              <div className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
+                <h2 className="text-base font-semibold text-app-text">{t('account.sessions')}</h2>
                 <p className="mt-1 text-sm text-app-muted">{t('account.sessionsHint')}</p>
                 <button
                   type="button"
                   onClick={logout}
-                  className="touch-target mt-3 inline-flex items-center justify-center gap-2 border border-app bg-app-panel-elevated px-4 py-2.5 text-sm font-medium text-app-text"
+                  className="app-btn-secondary touch-target mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm"
                 >
                   <LogOut className="h-4 w-4" aria-hidden />
                   {t('account.signOut')}
@@ -1025,6 +959,18 @@ export default function Account() {
             </section>
           )}
           <LanguageSection />
+          {section !== 'security' && (
+            <div className="md:hidden">
+              <button
+                type="button"
+                onClick={logout}
+                className="app-btn-secondary touch-target inline-flex w-full items-center justify-center gap-2 px-4 py-2.5 text-sm"
+              >
+                <LogOut className="h-4 w-4" aria-hidden />
+                {t('account.signOut')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -1032,8 +978,33 @@ export default function Account() {
 }
 
 function SessionEmailToggle() {
-  const [enabled,setEnabled]=useState<boolean|null>(null)
-  useEffect(()=>{let alive=true;api.get('/api/v1/session-preferences').then(r=>{if(alive)setEnabled(r.data.enabled)}).catch(()=>{});return()=>{alive=false}},[])
-  if(enabled===null)return null
-  return <label className="flex items-center justify-between py-3">E-mails de mon groupe<input type="checkbox" checked={enabled} onChange={async e=>{const value=e.target.checked;await api.put('/api/v1/session-preferences',{enabled:value});setEnabled(value)}}/></label>
+  const { t } = useTranslation()
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    let alive = true
+    api.get('/api/v1/session-preferences').then(r => { if (alive) setEnabled(r.data.enabled) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
+  if (enabled === null) return null
+  return (
+    <div className="flex items-center justify-between gap-4 py-3">
+      <div className="text-sm font-medium text-app-text">{t('account.notifGroupEmails')}</div>
+      <Toggle
+        checked={enabled}
+        disabled={saving}
+        label={t('account.notifGroupEmails')}
+        onChange={async () => {
+          const value = !enabled
+          setSaving(true)
+          try {
+            await api.put('/api/v1/session-preferences', { enabled: value })
+            setEnabled(value)
+          } finally {
+            setSaving(false)
+          }
+        }}
+      />
+    </div>
+  )
 }

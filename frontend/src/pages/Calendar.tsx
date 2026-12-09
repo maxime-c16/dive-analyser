@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MapPin, Plus, Search, Users, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MapPin, Plus, Search, Users, X } from "lucide-react";
 import { CalendarError, calendarApi, type CalendarInfo, type MyClub, type Occurrence } from "../calendar/api";
 import { addDays, coversDay, lastDay, matches, monthWindow, overlapsMonth, parisToday, sortOccurrences, sourceOf, spanDays, validDate } from "../calendar/model";
 import { useCalendarStrings, type CalendarContext } from "../calendar/useStrings";
@@ -125,6 +125,16 @@ export default function Calendar() {
   const inMonth = useMemo(() => Array.isArray(monthData)
     ? sortOccurrences(withAnswers(monthData).filter((o) => overlapsMonth(o, month) && keep(o))) : [],
   [monthData, answers, interestAnswers, month, source, q]);
+  const pendingFocusDayRef = useRef<string | null>(null);
+  useEffect(() => {
+    const target = pendingFocusDayRef.current;
+    if (!target || !Array.isArray(monthData)) return;
+    const btn = document.querySelector<HTMLButtonElement>(`button[data-cal-day="${target}"]`);
+    if (btn) {
+      btn.focus();
+      pendingFocusDayRef.current = null;
+    }
+  }, [month, monthData, date]);
   const filtered = !!source || !!q.trim();
   const ctx: CalendarContext = { me: me ?? [], calendars, refresh };
   const search = location.search;
@@ -184,7 +194,7 @@ export default function Calendar() {
   if (content) {
     return (
       <section className="ca calendar-page cal-sub">
-        {head(<Link className="ca-back" to={`/calendar${search}`}><ChevronLeft size={18} aria-hidden="true" />{t.title}</Link>)}
+        <div className="sm:hidden">{head(<Link className="ca-back" to={`/calendar${search}`}><ArrowLeft size={16} aria-hidden="true" />{t.title}</Link>)}</div>
         {content}
       </section>
     );
@@ -238,8 +248,8 @@ export default function Calendar() {
       <div className={`cal-next cal-src-${sourceOf(next)}${isOpen ? " is-open" : ""}${isJoined ? " is-joined" : ""}${intro ? " ca-pop" : ""}`}>
         <Link className="cal-next-link" to={`/calendar/o/${next.id}${search}`}>
           <span className="cal-next-top">
-            <span className="cal-tag"><i className={`cal-dot${isOpen && !isJoined ? " is-open" : ""}`} />{t.nextUp}{group && !next.event.title.toLocaleLowerCase().includes(group.toLocaleLowerCase()) ? ` · ${isOpen && !isJoined ? `+ ${group}` : group}` : ""}</span>
-            <span className="cal-count">{n === 0 ? t.today : n}{n > 0 && <small>{t.daysLeft(n)}</small>}</span>
+            <span className="cal-tag"><i className={`cal-dot${isOpen && !isJoined ? " is-open" : ""}`} />{t.nextUp}{group && !next.event.title.toLocaleLowerCase().includes(group.toLocaleLowerCase()) ? ` · ${group}` : ""}</span>
+            <span className="cal-count">{n === 0 ? t.today : t.inDays(n)}</span>
           </span>
           <span className="cal-next-title">{next.event.title}</span>
           <span className="cal-next-meta">
@@ -275,10 +285,23 @@ export default function Calendar() {
       const dots = list.filter((o) => spanDays(o) === 1).slice(0, 3);
       const label = fmtDay(day, { weekday: "long", day: "numeric", month: "long" });
       cells.push(
-        <button key={day} type="button" onClick={() => update({ date: day })}
+        <button key={day} type="button" data-cal-day={day} tabIndex={day === date ? 0 : -1} onClick={() => update({ date: day })}
+          onKeyDown={(event) => {
+            const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? 7 : event.key === "ArrowUp" ? -7 : 0;
+            if (!delta) return;
+            event.preventDefault();
+            const target = addDays(day, delta);
+            pendingFocusDayRef.current = target;
+            update({ date: target });
+            const immediate = document.querySelector<HTMLButtonElement>(`button[data-cal-day="${target}"]`);
+            if (immediate) {
+              immediate.focus();
+              pendingFocusDayRef.current = null;
+            }
+          }}
           className={`cal-cell${day < today ? " is-past" : ""}${day === today ? " is-today" : ""}${day === date ? " is-selected" : ""}`}
           aria-pressed={day === date} aria-current={day === today ? "date" : undefined}
-          aria-label={`${label}${list.length ? ` · ${list.map((o) => o.event.title).join(", ")}` : ""}`}>
+          aria-label={`${label}${list.length ? ` · ${list.map((o) => `${t[sourceOf(o)]}: ${o.event.title}`).join(", ")}` : ""}`}>
           <span className="cal-cell-n">{i}</span>
           <span className="cal-cell-dots">{dots.map((o) => <i key={o.id} className={`cal-dot cal-src-${sourceOf(o)}${o.open_access && o.my_interest !== "interested" ? " is-open" : ""}`} />)}</span>
           {span && <span className={`cal-cell-span cal-src-${sourceOf(span)}${day === span.local_date ? " is-start" : ""}${day === lastDay(span) ? " is-end" : ""}`} />}
@@ -321,7 +344,7 @@ export default function Calendar() {
       <h2 className="cal-sheet-h">{date === today ? t.today : fmtDay(date, { weekday: "long", day: "numeric", month: "long" })}</h2>
       <div className="cal-day-events">
         {inMonth.filter((o) => coversDay(o, date)).map((o) => <EventRow key={o.id} o={o} today={today} search={search} />)}
-        {Array.isArray(monthData) && !inMonth.some((o) => coversDay(o, date)) && <p className="cal-none">{t.nothingThatDay}</p>}
+        {Array.isArray(monthData) && !inMonth.some((o) => coversDay(o, date)) && <p className="cal-none">{date === today ? t.nothingToday : t.nothingThatDay}</p>}
       </div>
     </section>
   );

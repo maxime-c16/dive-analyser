@@ -45,7 +45,7 @@ describe('update hints', () => {
 
   it('does not spam successive deployments and freezes the open history', async () => {
     mount(); await screen.findByRole('status')
-    fireEvent.click(screen.getByRole('button', { name: "See what's new →" }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('whatsNew.seeWhatsNew') }))
     expect(screen.getByRole('dialog')).toHaveTextContent(note.title)
     current = manifest([second, note])
     await act(async () => { window.dispatchEvent(new Event('focus')) })
@@ -111,7 +111,7 @@ describe('update hints', () => {
   it('shows the release version in the panel header', async () => {
     current = { ...manifest(), version: 'v1.2.3' }
     mount(); await screen.findByRole('status')
-    fireEvent.click(screen.getByRole('button', { name: "What's new" }))
+    fireEvent.click(screen.getByRole('button', { name: "See what's new" }))
     expect(screen.getByRole('dialog')).toHaveTextContent('Version v1.2.3')
   })
 
@@ -121,7 +121,7 @@ describe('update hints', () => {
     current = manifest([note, middle, older])
     mount()
     await screen.findByRole('status')
-    fireEvent.click(screen.getByRole('button', { name: "What's new" }))
+    fireEvent.click(screen.getByRole('button', { name: "See what's new" }))
     expect(screen.getByRole('dialog')).toHaveTextContent(i18n.t('whatsNew.latestUpdate'))
     expect(screen.getByText('The first description.')).toBeInTheDocument()
     // Older notes collapse to date + title rows; bodies stay out of the tree.
