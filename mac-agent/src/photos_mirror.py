@@ -358,12 +358,17 @@ class PhotosMirror:
             return "imported"
         except MirrorError as exc:
             logger.warning("Photos mirror dive %s: %s", job.get("dive_id"), exc.reason)
-            try:
-                self.post(f"/{int(job['job_id'])}/fail",
-                          {"lease_token": job["lease_token"], "error": exc.reason, "defer": exc.defer})
-            except MirrorError:
-                pass
-            return "failed"
+            reason, defer = exc.reason, exc.defer
+        except Exception as exc:  # noqa: BLE001 - release the lease, never strand it
+            logger.exception("Photos mirror dive %s: unexpected error", job.get("dive_id"))
+            # Counts as an attempt, so the server gives up after its retry limit.
+            reason, defer = f"unexpected_{type(exc).__name__}"[:240], False
+        try:
+            self.post(f"/{int(job['job_id'])}/fail",
+                      {"lease_token": job["lease_token"], "error": reason, "defer": defer})
+        except MirrorError:
+            pass
+        return "failed"
 
     def _update(self, job: dict) -> None:
         meta = validate_metadata(job.get("metadata"))

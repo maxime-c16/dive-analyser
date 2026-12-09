@@ -264,6 +264,15 @@ def test_failures_are_released_with_defer_flag(tmp_path, monkeypatch, fake_media
     assert server.calls[-1][1] == {"lease_token": "tok", "error": "low_disk", "defer": True}
 
 
+def test_unexpected_error_still_releases_the_lease(tmp_path, fake_media):
+    def broken_importer(path, creation_date, favorite, location):
+        raise RuntimeError("boom")
+    server = FakeServer([JOB])
+    worker, _ = _worker(tmp_path, server, importer=broken_importer)
+    assert worker.run_once() == "failed"
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "unexpected_RuntimeError", "defer": False})
+
+
 def test_job_with_foreign_filename_is_refused(tmp_path, fake_media):
     server = FakeServer([{**JOB, "filename_stem": "IMG_2651"}])
     worker, imported = _worker(tmp_path, server)
