@@ -83,6 +83,17 @@ def test_config_defaults_off_and_validates():
         PhotosMirrorConfig(max_total=-1)
 
 
+@pytest.mark.parametrize("written, mode", [("off", "off"), ('"off"', "off"), ("import", "import"), (None, "off")])
+def test_bare_yaml_off_still_means_off(tmp_path, monkeypatch, written, mode):
+    from src.config import Config
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "Pictures" / "Photos Library.photoslibrary").mkdir(parents=True)
+    path = tmp_path / "config.yaml"
+    path.write_text(f"server:\n  url: https://192.168.1.57:8000\n  api_key: {'a' * 44}\n"
+                    + (f"photos_mirror:\n  mode: {written}\n" if written else ""))
+    assert Config.from_file(str(path)).photos_mirror.mode == mode
+
+
 @pytest.mark.parametrize("value,expected", [
     ("+48.8566+002.3522+035.000/", (48.8566, 2.3522)),
     ("-33.8688+151.2093/", (-33.8688, 151.2093)),
@@ -123,14 +134,18 @@ def test_applescript_gets_values_as_arguments_and_checks_readback(monkeypatch):
 
 
 class FakeServer:
-    def __init__(self, jobs):
+    def __init__(self, jobs, edit_outcome="applied"):
         self.jobs = list(jobs)
         self.calls = []
+        self.edit_outcome = edit_outcome
 
     def __call__(self, path, payload):
         self.calls.append((path, payload))
         if path == "/preview":
             return {"count": 2, "items": [{"dive_id": 1}, {"dive_id": 2}]}
+        if path == "/caption-edits":
+            return {"results": [{"local_uuid": e["local_uuid"], "outcome": self.edit_outcome}
+                                for e in payload["edits"]]}
         if path == "/lease":
             usable = [j for j in self.jobs if not payload.get("updates_only") or j.get("kind") == "update"]
             if payload.get("dive_ids") is not None:
@@ -142,7 +157,8 @@ class FakeServer:
         return {"status": "ok"}
 
 
-def _worker(tmp_path, server, mode="import", max_total=5, importer=None, finder=None, text_error=None):
+def _worker(tmp_path, server, mode="import", max_total=5, importer=None, finder=None, text_error=None,
+            captions=None, probe=None):
     config = NS(photos_mirror=PhotosMirrorConfig(mode=mode, max_total=max_total),
                 media=NS(temp_dir=str(tmp_path / "tmp"), ffmpeg_path="ffmpeg", ffprobe_path="ffprobe"),
                 photos=NS(library_path="/nowhere"), agent=NS(id="mac-media-01"))
@@ -161,6 +177,8 @@ def _worker(tmp_path, server, mode="import", max_total=5, importer=None, finder=
     worker = pm.PhotosMirror(config, post=server, importer=importer or default_importer,
                              finder=finder or (lambda name: []), text_writer=text_writer,
                              favorite_setter=lambda uuid, fav: favorites.append((uuid, fav)),
+                             caption_reader=lambda uuids: {u: c for u, c in (captions or {}).items() if u in uuids},
+                             caption_probe=probe or (lambda uuid: META["caption"]),
                              root=tmp_path / "state")
     worker.texts, worker.favorites = texts, favorites
     return worker, imported
@@ -316,3 +334,69 @@ def test_real_stream_copy_keeps_hevc_texts_and_the_recording_location(tmp_path):
                                       str(out)], capture_output=True, text=True).stdout)["format"]["tags"]
     assert tags["com.apple.quicktime.title"] == META["title"]
     assert tags["com.apple.quicktime.keywords"] == "DiveAnalyser,Avant,Carpé,3 m,Note G"
+
+
+UPDATE = {"kind": "update", "job_id": 7, "dive_id": 42, "lease_token": "tok", "local_uuid": LOCAL_UUID,
+          "metadata": {**META, "caption": "101B G 3m", "sha256": "e" * 64}}
+
+
+def _copy_in_ledger(tmp_path, **fields):
+    pm.Ledger(tmp_path / "state").put(42, status="imported", local_uuid=LOCAL_UUID, reported=True, **fields)
+
+
+def test_caption_edited_in_photos_is_reported_once_with_what_was_there_before(tmp_path):
+    _copy_in_ledger(tmp_path, caption_seen="101B G 3m")
+    server = FakeServer([])
+    worker, _ = _worker(tmp_path, server, captions={
+        LOCAL_UUID: ("101B P 3m\r ", "2026-12-09T21:00:00+00:00"),
+        "11111111-2222-3333-4444-555555555555": ("not ours", None)})
+    assert worker.scan_captions(pm.Ledger(tmp_path / "state")) == 1
+    assert server.calls == [("/caption-edits", {"edits": [{
+        "local_uuid": LOCAL_UUID, "caption": "101B P 3m", "previous": "101B G 3m",
+        "edited_at": "2026-12-09T21:00:00+00:00"}]})]
+    assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B P 3m"
+    # Seen now: nothing more to report until Photos changes again.
+    assert worker.scan_captions(pm.Ledger(tmp_path / "state")) == 0 and len(server.calls) == 1
+
+
+def test_copy_without_a_known_caption_is_asked_about_until_the_server_can_tell(tmp_path):
+    _copy_in_ledger(tmp_path)
+    server = FakeServer([], edit_outcome="pending")
+    worker, _ = _worker(tmp_path, server, captions={LOCAL_UUID: ("101B G 3m", None)})
+    worker.scan_captions(pm.Ledger(tmp_path / "state"))
+    assert server.calls[-1][1]["edits"][0]["previous"] is None
+    assert "caption_seen" not in pm.Ledger(tmp_path / "state").get(42)
+    server.edit_outcome = "unchanged"
+    worker.scan_captions(pm.Ledger(tmp_path / "state"))
+    assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B G 3m"
+
+
+def test_scan_runs_before_leasing_and_at_most_every_ten_minutes(tmp_path):
+    _copy_in_ledger(tmp_path, caption_seen="101B G 3m")
+    server = FakeServer([])
+    worker, _ = _worker(tmp_path, server, captions={LOCAL_UUID: ("101B P 3m", None)})
+    worker.run_once()
+    assert [c[0] for c in server.calls] == ["/caption-edits", "/lease"]
+    worker.run_once()
+    assert [c[0] for c in server.calls] == ["/caption-edits", "/lease", "/lease"]
+
+
+def test_update_never_overwrites_an_unreported_photos_edit(tmp_path):
+    _copy_in_ledger(tmp_path, caption_seen="101B G 3m")
+    server = FakeServer([UPDATE])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B P 3m\nmodifié sur l'iPhone")
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "failed"
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "edited_in_photos", "defer": True})
+    assert worker.texts == [] and worker.favorites == []
+    # The next pass reports the edit before anything else.
+    assert worker._last_caption_scan == float("-inf")
+
+
+def test_update_records_the_caption_it_wrote(tmp_path):
+    _copy_in_ledger(tmp_path, caption_seen="101B G 3m")
+    server = FakeServer([{**UPDATE, "metadata": {**UPDATE["metadata"], "caption": "101B P 3m"}}])
+    worker, _ = _worker(tmp_path, server, probe=lambda uuid: "101B G 3m\r")
+    worker._last_caption_scan = pm.time.monotonic()
+    assert worker.run_once() == "updated"
+    assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B P 3m"

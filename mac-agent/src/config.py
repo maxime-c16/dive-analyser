@@ -496,7 +496,8 @@ class Config:
 
             mirror_data = data.get('photos_mirror', {}) or {}
             photos_mirror = PhotosMirrorConfig(
-                mode=str(mirror_data.get('mode', 'off')),
+                # YAML reads a bare `off` as false.
+                mode='off' if mirror_data.get('mode') in (None, False) else str(mirror_data['mode']),
                 max_total=mirror_data.get('max_total', 5),
                 interval_seconds=int(mirror_data.get('interval_seconds', 300)),
                 margin_seconds=float(mirror_data.get('margin_seconds', 1.0)),

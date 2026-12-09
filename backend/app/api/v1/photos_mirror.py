@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.session_videos import require_enabled
 from app.database import get_db
 from app.security import verify_media_worker_key
-from app.services import photos_mirror
+from app.services import photos_mirror, photos_mirror_edits
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 
 router = APIRouter(prefix="/media/photos-mirror", dependencies=[Depends(require_enabled)])
@@ -51,6 +52,18 @@ class FailInput(LeaseBound):
     defer: bool = False
 
 
+class CaptionEdit(BaseModel):
+    local_uuid: str = Field(..., min_length=36, max_length=36)
+    caption: str = Field(..., max_length=4000)
+    # The caption last written or seen on that copy; None when the worker never recorded one.
+    previous: Optional[str] = Field(None, max_length=4000)
+    edited_at: Optional[datetime] = None
+
+
+class CaptionEditsInput(AgentInput):
+    edits: list[CaptionEdit] = Field(..., max_length=photos_mirror_edits.MAX_EDITS)
+
+
 def _agent(db: Session, agent_id: str, api_key: dict, *, leasing: bool):
     try:
         if leasing:
@@ -64,6 +77,13 @@ def _agent(db: Session, agent_id: str, api_key: dict, *, leasing: bool):
 def preview(payload: PreviewInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     _agent(db, payload.agent_id, api_key, leasing=False)
     return photos_mirror.preview(db, offset=payload.offset)
+
+
+@router.post("/caption-edits")
+def caption_edits(payload: CaptionEditsInput, api_key: dict = Depends(verify_media_worker_key),
+                  db: Session = Depends(get_db)):
+    _agent(db, payload.agent_id, api_key, leasing=False)
+    return {"results": photos_mirror_edits.apply_edits(db, [edit.model_dump() for edit in payload.edits])}
 
 
 @router.post("/lease")

@@ -62,9 +62,36 @@ every hour.
 
 **Corrections.** When a dive changes in the app (grade, code, notes, DD), the
 next pass sees that its metadata fingerprint changed. The Mac then updates the
-copy's title, caption, keywords and favorite. Edits made on the iPhone never
-flow back. Limit: a favorite that depends on *another* dive (an earlier
-success added later) is refreshed only when this dive itself changes.
+copy's title, caption, keywords and favorite. Limit: a favorite that depends
+on *another* dive (an earlier success added later) is refreshed only when this
+dive itself changes.
+
+**Edits made on the iPhone.** Editing a copy's caption on the iPhone corrects
+the dive in the app:
+
+- Line 1 (`101B G/M 3m`) is read like any iPhone caption. It sets the code,
+  the rating and the height. `SYNC` changes nothing.
+- On the following lines, the parts the app writes itself (`Envol G`,
+  `Entrée M`, `DD 2,0`, `Synchro avec …`) are ignored. The rest becomes the
+  note.
+- Only what changed on the iPhone is applied. It goes through the triage
+  correction path, so the DD and synchro letters follow, and the app's own
+  permissions apply. A synchro partner's dive is corrected only if the app
+  would let the video owner correct it.
+- The most recent edit wins. If the app's text also changed since it was last
+  written to Photos, and that change is newer than the iPhone edit, the app
+  keeps its version.
+- After any edit, the copy is rewritten in the app's format. A caption whose
+  first line is not a rated dive, or an edit the app refuses, is rewritten
+  from the app. The iPhone then shows what the app holds.
+- Deleting a copy in Photos changes nothing in the app, and the copy is not
+  imported again.
+
+The Mac reads its copies' captions every 10 minutes, after iCloud has
+brought the edit over from the iPhone. It reports those that differ from the
+last caption it wrote or saw (`caption_seen` in the ledger). An update job
+never overwrites an edit that has not been reported yet: it is deferred with
+`edited_in_photos`, and the edit goes to the server first.
 
 ## Why it never becomes a second dive
 
@@ -83,15 +110,14 @@ become a new dive without these three guards:
    import is looked up in Photos by file name before any retry; two matches
    stop the job for an operator.
 
-The copy is a mirror: editing its caption on the iPhone changes nothing in the
-app. A clip re-cut later in the app is **not** replaced, because removing from
+A clip re-cut later in the app is **not** replaced, because removing from
 Photos requires a confirmation dialog.
 
 ## Modes (Mac `config.yaml`)
 
 ```yaml
 photos_mirror:
-  mode: off          # off | dry_run | import
+  mode: "off"        # off | dry_run | import (a bare off is read as off too)
   max_total: 5       # import stops after this many clips in all (ledger count)
   interval_seconds: 300
   margin_seconds: 1.0
