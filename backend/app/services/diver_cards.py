@@ -4,7 +4,7 @@ Triage used to be one clip at a time: play, name, next. Most of that time is
 spent finding out who is diving. The Mac agent cuts a portrait of the diver at
 take-off for every detected clip (a "card"); this module stores the cards and
 serves a whole session as one board in recording order, so the reviewer
-recognises divers at a glance and names or sets aside many clips per tap.
+recognises divers at a glance: pick a diver, tap their clips.
 
 What was measured on real sessions before building this (December 2026):
 
@@ -16,7 +16,7 @@ What was measured on real sessions before building this (December 2026):
   one-at-a-time queue, and worse with gaps;
 - when the three closest named cards all show the same diver, that diver is
   right about four times in five. Only those clips get a hint, and a hint
-  only pre-selects: the reviewer confirms every name.
+  only marks the card: the reviewer names every clip.
 
 Every assignment goes through the same `update_candidate` path and locks as
 the classic queue.
@@ -386,8 +386,14 @@ def board_sessions(db: Session, user: AppUser) -> dict[str, Any]:
     }
 
 
-def board(db: Session, user: AppUser, session_id: int, scope: str) -> dict[str, Any]:
-    """The session's unnamed clips in recording order: `scope` "pending", or "skipped" for set-aside ones."""
+def board(db: Session, user: AppUser, session_id: int) -> dict[str, Any]:
+    """Every clip of the session in recording order, with the name it carries.
+
+    Named clips stay on the board with their divers, so the reviewer sees the
+    session fill up and can correct a name. A clip set aside in the classic
+    queue is simply unnamed here. Clips named only for divers this user does
+    not manage are left out.
+    """
     from app.services import session_clip_triage as triage
 
     videos = _session_videos(db, user, session_id)
@@ -400,7 +406,7 @@ def board(db: Session, user: AppUser, session_id: int, scope: str) -> dict[str, 
     rows = db.execute(
         select(
             cand.id, cand.session_video_id, cand.start_s, cand.end_s, cand.detector_meta,
-            cand.triage_status, cand.skipped_at, cand.diver_id, cand.sync_partner_id,
+            cand.triage_status, cand.diver_id, cand.sync_partner_id,
             cand.assignment_parent_id, card.kind, card.start_ms, card.end_ms, card.descriptor,
         )
         .outerjoin(card, card.candidate_id == cand.id)
@@ -420,15 +426,13 @@ def board(db: Session, user: AppUser, session_id: int, scope: str) -> dict[str, 
                     divers.append(diver)
 
     clips, shown = [], {}
-    counts = {"pending": 0, "skipped": 0}
     cards_ready = 0
     for row in rows:
         if row.assignment_parent_id is not None:
             continue
         unnamed = row.triage_status == "pending"
-        if unnamed:
-            counts["skipped" if row.skipped_at is not None else "pending"] += 1
-        target = unnamed and (row.skipped_at is not None) == (scope == "skipped")
+        if not unnamed and row.id not in named:
+            continue
         current = row.kind is not None and (row.start_ms, row.end_ms) == (_ms(row.start_s), _ms(row.end_s))
         descriptor = None
         if current and row.kind == "diver" and row.descriptor and len(row.descriptor) == DESCRIPTOR_SIZE * 4:
@@ -436,35 +440,36 @@ def board(db: Session, user: AppUser, session_id: int, scope: str) -> dict[str, 
         hit = _hit_s(row.detector_meta, row.start_s, row.end_s)
         at = clock[row.session_video_id] + (hit if hit is not None else float(row.start_s))
         clips.append({
-            "id": row.id, "t": at, "divers": named.get(row.id, []), "target": target, "descriptor": descriptor,
+            "id": row.id, "t": at, "divers": named.get(row.id, []), "target": unnamed, "descriptor": descriptor,
         })
-        if target:
-            cards_ready += current
-            shown[row.id] = {
-                "id": row.id,
-                "session_video_id": row.session_video_id,
-                "start_s": row.start_s,
-                "end_s": row.end_s,
-                "t": round(at, 2),
-                "kind": row.kind if current else None,
-                "card_url": _card_url(row.id, row.start_ms, row.end_ms) if current and row.kind != "none" else None,
-            }
+        cards_ready += current
+        shown[row.id] = {
+            "id": row.id,
+            "session_video_id": row.session_video_id,
+            "start_s": row.start_s,
+            "end_s": row.end_s,
+            "t": round(at, 2),
+            "kind": row.kind if current else None,
+            "card_url": _card_url(row.id, row.start_ms, row.end_ms) if current and row.kind != "none" else None,
+            "diver_ids": named.get(row.id, []),
+        }
 
     likely = hints(clips)
-    order = sorted((clip for clip in clips if clip["target"]), key=lambda clip: (clip["t"], clip["id"]))
-    items = [{**shown[clip["id"]], "hint_diver_id": likely.get(clip["id"])} for clip in order[:MAX_BOARD_ITEMS]]
+    order = sorted(clips, key=lambda clip: (clip["t"], clip["id"]))[:MAX_BOARD_ITEMS]
+    items = [{**shown[clip["id"]], "hint_diver_id": likely.get(clip["id"])} for clip in order]
     diver_ids = {item["hint_diver_id"] for item in items} - {None}
+    for item in items:
+        diver_ids.update(item["diver_ids"])
     names = dict(
         db.query(Diver.id, Diver.display_name).filter(Diver.id.in_(diver_ids)).all()
     ) if diver_ids else {}
     db.rollback()
     return {
         "session_id": session_id,
-        "scope": scope,
-        "counts": counts,
+        "unnamed": sum(1 for clip in clips if clip["target"]),
         "total": len(shown),
         "cards_ready": cards_ready,
-        "hint_divers": [{"id": diver_id, "display_name": name} for diver_id, name in sorted(names.items())],
+        "divers": [{"id": diver_id, "display_name": name} for diver_id, name in sorted(names.items())],
         "items": items,
     }
 

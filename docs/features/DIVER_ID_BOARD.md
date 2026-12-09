@@ -1,9 +1,15 @@
 # DiverID board
 
-`/triage/board` shows every unnamed clip of a session as one picture of the
-diver at take-off, in recording order. The reviewer picks a diver, taps their
-cards and names them in one action. The clip is played only when a picture is
-not enough.
+`/triage/board` shows every clip of a session as one picture of the diver at
+take-off, in recording order. The reviewer picks a diver, then taps that
+diver's cards: each tap names the clip at once and the card keeps showing the
+name. A second tap takes the name off, a tap with another diver renames. There
+is no selection and no confirmation step. The clip is played only when a
+picture is not enough.
+
+A first version selected cards and applied a name afterwards, and printed the
+look-alike guess on every card. In real use the guesses read as saved names
+and the two-step selection was unclear, so both were removed.
 
 ## Why a board and not automatic naming
 
@@ -24,8 +30,9 @@ enough to write a name without a human:
 
 Same club swimsuits, bystanders in frame and divers who skip a turn explain
 the ceiling. The board therefore keeps the human decision and makes it cheap.
-The only automatic help is a pre-selection when the three nearest named cards
-of the same session agree; the reviewer still confirms it.
+The only automatic help is a dashed "name ?" mark, shown for the diver in hand
+when the three nearest named cards of the same session agree; the reviewer
+still taps the card.
 
 ## Card
 
@@ -54,8 +61,10 @@ hurdle, others at the entry.
    the previews.
 4. `GET /clip-triage/board/sessions`, `GET /clip-triage/board`,
    `POST /clip-triage/board/apply` (`assign`, `skip`, `reject`, `reset`, at
-   most 60 clips). Every clip goes through `update_candidate`, so rights,
-   extraction and undo behave exactly as in single-clip review.
+   most 60 clips). The board returns named clips too, with `diver_ids`; a
+   clip set aside in the classic queue is simply unnamed here. Every clip
+   goes through `update_candidate`, so rights and extraction behave exactly
+   as in single-clip review.
 
 ## Deployment
 

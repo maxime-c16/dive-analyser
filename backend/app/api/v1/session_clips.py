@@ -1207,12 +1207,11 @@ def upload_clip_card(
 def get_diver_board(
     response: Response,
     session_id: int = Query(..., ge=1),
-    scope: Literal["pending", "skipped"] = Query(default="pending"),
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     secure_headers(response)
-    return diver_cards.board(db, user, session_id, scope)
+    return diver_cards.board(db, user, session_id)
 
 
 @router.get("/clip-triage/board/sessions", dependencies=[Depends(require_enabled)])

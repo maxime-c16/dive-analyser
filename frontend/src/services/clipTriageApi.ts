@@ -378,7 +378,6 @@ export async function confirmPersonalClipSuggestion(item: PersonalClipSuggestion
   return data
 }
 
-export type DiverBoardScope = 'pending' | 'skipped'
 export type DiverBoardAction = 'assign' | 'skip' | 'reject' | 'reset'
 
 export type DiverBoardSession = {
@@ -399,17 +398,19 @@ export type DiverBoardItem = {
   /** "diver": take-off crop. "wide": no clear fall found. "none"/null: no picture (yet). */
   kind: 'diver' | 'wide' | 'none' | null
   card_url: string | null
-  /** Set only when the three closest named cards of the session agree. */
+  /** Divers the clip is named for; empty while unnamed. */
+  diver_ids: number[]
+  /** Unnamed clips only: set when the three closest named cards of the session agree. */
   hint_diver_id: number | null
 }
 
 export type DiverBoard = {
   session_id: number
-  scope: DiverBoardScope
-  counts: Record<DiverBoardScope, number>
+  unnamed: number
   total: number
   cards_ready: number
-  hint_divers: { id: number; display_name: string }[]
+  /** Names of every diver the items refer to. */
+  divers: { id: number; display_name: string }[]
   items: DiverBoardItem[]
 }
 
@@ -420,11 +421,9 @@ export async function listDiverBoardSessions(signal?: AbortSignal): Promise<Dive
   return data.items
 }
 
-export async function getDiverBoard(
-  sessionId: number, scope: DiverBoardScope, signal?: AbortSignal,
-): Promise<DiverBoard> {
+export async function getDiverBoard(sessionId: number, signal?: AbortSignal): Promise<DiverBoard> {
   const { data } = await api.get<DiverBoard>('/api/v1/clip-triage/board', {
-    params: { session_id: sessionId, scope }, signal,
+    params: { session_id: sessionId }, signal,
   })
   return data
 }

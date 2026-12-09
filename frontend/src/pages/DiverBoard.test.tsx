@@ -22,16 +22,16 @@ vi.mock('../services/clipTriageApi', async () => {
   }
 })
 
-const item = (id: number, hint: number | null = null): api.DiverBoardItem => ({
+const item = (id: number, divers: number[] = [], hint: number | null = null): api.DiverBoardItem => ({
   id, session_video_id: 1, start_s: id * 60, end_s: id * 60 + 6, t: id * 60,
-  kind: 'diver', card_url: `/api/v1/clip-triage/candidates/${id}/card?w=1`, hint_diver_id: hint,
+  kind: 'diver', card_url: `/api/v1/clip-triage/candidates/${id}/card?w=1`, diver_ids: divers, hint_diver_id: hint,
 })
 
-function board(ids: number[], hints: Record<number, number> = {}): api.DiverBoard {
+// Clip 1 is already Léa's, clip 3 looks like her, clips 2 and 4 are open.
+function board(): api.DiverBoard {
   return {
-    session_id: 5, scope: 'pending', counts: { pending: ids.length, skipped: 3 }, total: ids.length,
-    cards_ready: ids.length, hint_divers: Object.keys(hints).length ? [{ id: 9, display_name: 'Léa' }] : [],
-    items: ids.map((id) => item(id, hints[id] ?? null)),
+    session_id: 5, unnamed: 3, total: 4, cards_ready: 4, divers: [{ id: 9, display_name: 'Léa' }],
+    items: [item(1, [9]), item(2), item(3, [], 9), item(4)],
   }
 }
 
@@ -39,11 +39,13 @@ function open(path = '/triage/board') {
   return render(<MemoryRouter initialEntries={[path]}><DiverBoard /></MemoryRouter>)
 }
 
+const card = (n: number) => screen.getByRole('button', { name: new RegExp(`^clipTriage.boardCard:\\{"n":${n}\\}`) })
+
 describe('DiverBoard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(api.listDiverBoardSessions).mockResolvedValue([
-      { session_id: 5, date: '2026-12-01', title: null, pending: 4, skipped: 3 },
+      { session_id: 5, date: '2026-12-01', title: null, pending: 3, skipped: 0 },
     ])
     vi.mocked(api.listClipTriageDivers).mockResolvedValue({
       items: [
@@ -52,53 +54,67 @@ describe('DiverBoard', () => {
       ],
       total: 2, has_more: false, next_offset: null,
     })
-    vi.mocked(api.getDiverBoard).mockResolvedValue(board([1, 2, 3, 4], { 3: 9 }))
+    vi.mocked(api.getDiverBoard).mockResolvedValue(board())
+    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [], failed: 0 })
   })
 
-  it('opens the newest session and names several cards in one action, then undoes it', async () => {
-    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [1, 3], failed: 0 })
+  it('shows every clip with its name and saves nothing until a diver is in hand', async () => {
     open()
-    const first = await screen.findByRole('button', { name: 'clipTriage.boardCard:{"n":1}' })
-    expect(api.getDiverBoard).toHaveBeenCalledWith(5, 'pending')
+    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
+    expect(api.getDiverBoard).toHaveBeenCalledWith(5)
+    expect(card(1)).toHaveTextContent('Léa')
+    expect(card(3)).not.toHaveTextContent('Léa') // a look-alike is not a name
+    expect(screen.getByText('clipTriage.boardPickDiver')).toBeInTheDocument()
 
-    fireEvent.click(first)
-    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardCard:{"n":3}' }))
-    // No diver chosen yet: nothing can be named by accident.
-    expect(screen.getByRole('button', { name: /boardPickDiver/ })).toBeDisabled()
-
-    fireEvent.click(screen.getByRole('button', { name: /Tom/ }))
-    vi.mocked(api.getDiverBoard).mockResolvedValue(board([2, 4]))
-    fireEvent.click(screen.getByRole('button', { name: /boardAssign.*Tom.*2/ }))
-    await waitFor(() => expect(api.applyDiverBoard).toHaveBeenCalledWith([1, 3], 'assign', 4))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'clipTriage.boardCard:{"n":3}' })).toBeNull())
-
-    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [1, 3], failed: 0 })
-    fireEvent.click(screen.getByRole('button', { name: /clipTriage.undo/ }))
-    await waitFor(() => expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1, 3], 'reset', undefined))
+    fireEvent.click(card(2))
+    expect(api.applyDiverBoard).not.toHaveBeenCalled()
   })
 
-  it('selects a range, proposes agreed look-alikes and sets clips aside', async () => {
-    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [1, 2, 3], failed: 1 })
+  it('names each tapped clip at once, shows it on the card and takes it back on a second tap', async () => {
     open('/triage/board?session=5')
-    fireEvent.click(await screen.findByRole('button', { name: 'clipTriage.boardCard:{"n":1}' }))
-    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardCard:{"n":4}' }), { shiftKey: true })
-    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardSkip' }))
-    await waitFor(() => expect(api.applyDiverBoard).toHaveBeenCalledWith([1, 2, 3, 4], 'skip', undefined))
+    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
+    fireEvent.click(await screen.findByRole('button', { name: /Tom/ }))
+    expect(screen.getByText('clipTriage.boardTap:{"name":"Tom"}')).toBeInTheDocument()
+
+    fireEvent.click(card(2))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2], 'assign', 4)
+    expect(card(2)).toHaveTextContent('Tom')
+    expect(card(2)).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /^\d* ?Tom/ })).toHaveTextContent('1')
+
+    // Someone else's clip is renamed by the same tap; a second tap takes the name off.
+    fireEvent.click(card(1))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'assign', 4)
+    fireEvent.click(card(1))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reset', undefined)
+    expect(card(1)).not.toHaveTextContent('Tom')
+
+    // The look-alike mark only shows for the diver in hand.
+    fireEvent.click(screen.getByRole('button', { name: /^\d* ?Léa/ }))
+    expect(card(3)).toHaveTextContent('clipTriage.boardMaybe:{"name":"Léa"}')
+    expect(api.applyDiverBoard).toHaveBeenCalledTimes(3)
+  })
+
+  it('names a range, marks false detections and reports refused clips', async () => {
+    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [2, 3], failed: 1 })
+    open('/triage/board?session=5')
+    await screen.findByRole('button', { name: /boardCard:\{"n":4\}/ })
+    fireEvent.click(await screen.findByRole('button', { name: /Tom/ }))
+    fireEvent.click(card(2))
+    fireEvent.click(card(4), { shiftKey: true })
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([2, 3, 4], 'assign', 4)
     expect(await screen.findByRole('alert')).toHaveTextContent('boardFailed')
 
-    // The hint is only a pre-selection: the reviewer still confirms it.
-    fireEvent.click(screen.getByRole('button', { name: /Léa/ }))
-    fireEvent.click(screen.getByRole('button', { name: /boardProposed/ }))
-    expect(screen.getByRole('button', { name: 'clipTriage.boardCard:{"n":3}' })).toHaveAttribute('aria-pressed', 'true')
-    expect(api.applyDiverBoard).toHaveBeenCalledTimes(1)
-  })
+    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReject' }))
+    fireEvent.click(card(1))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reject', undefined)
+    expect(card(1)).toHaveTextContent('clipTriage.boardReject')
+    fireEvent.click(card(1))
+    expect(api.applyDiverBoard).toHaveBeenLastCalledWith([1], 'reset', undefined)
 
-  it('shows set-aside clips and puts them back', async () => {
-    vi.mocked(api.applyDiverBoard).mockResolvedValue({ done: [2], failed: 0 })
-    open('/triage/board?session=5&scope=skipped')
-    fireEvent.click(await screen.findByRole('button', { name: 'clipTriage.boardCard:{"n":2}' }))
-    expect(api.getDiverBoard).toHaveBeenCalledWith(5, 'skipped')
-    fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardRestore' }))
-    await waitFor(() => expect(api.applyDiverBoard).toHaveBeenCalledWith([2], 'reset', undefined))
+    // "To name" hides clips that already carry a name.
+    await waitFor(() => expect(card(1)).toHaveTextContent('Léa'), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: /boardPending/ }))
+    expect(screen.getAllByRole('button', { name: /^clipTriage.boardCard/ })).toHaveLength(3)
   })
 })

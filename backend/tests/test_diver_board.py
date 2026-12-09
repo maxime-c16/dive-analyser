@@ -82,7 +82,7 @@ def test_worker_cards_reach_the_board_and_only_managers_see_them(clip_env):
     assert _card(api, second, 156.0, 162.0, kind="none").status_code == 204
 
     board = alice.get("/api/v1/clip-triage/board", params={"session_id": session_id}).json()
-    assert board["counts"] == {"pending": 2, "skipped": 0} and board["total"] == 2 and board["cards_ready"] == 2
+    assert board["unnamed"] == 2 and board["total"] == 2 and board["cards_ready"] == 2
     assert [(i["id"], i["kind"]) for i in board["items"]] == [(first, "diver"), (second, "none")]
     assert board["items"][1]["card_url"] is None
     served = alice.get(board["items"][0]["card_url"])
@@ -124,8 +124,8 @@ def test_board_hints_from_named_cards_and_bulk_name_skip_reset(clip_env):
             "kind": "diver", "jpeg_b64": _jpeg(), "descriptor": _descriptor(look)}
         assert _card(api, cid, t - 4, t + 2, **body).status_code == 204
 
-    def board(scope="pending"):
-        return alice.get("/api/v1/clip-triage/board", params={"session_id": session_id, "scope": scope}).json()
+    def board():
+        return alice.get("/api/v1/clip-triage/board", params={"session_id": session_id}).json()
 
     assert all(item["hint_diver_id"] is None for item in board()["items"])  # nobody named yet
 
@@ -137,32 +137,40 @@ def test_board_hints_from_named_cards_and_bulk_name_skip_reset(clip_env):
     assert named == {"done": ids[:3], "failed": [{"id": 999999, "status": 404}]}
     assert apply(ids=ids[4:7], action="assign", diver_id=bob_diver).json()["done"] == ids[4:7]
 
+    # Named clips stay on the board, in recording order, carrying their name.
     now = board()
-    assert [item["id"] for item in now["items"]] == [ids[3], ids[7], ids[8], ids[9]]  # recording order
-    assert [item["hint_diver_id"] for item in now["items"]] == [alice_diver, bob_diver, alice_diver, None]
-    assert {d["id"] for d in now["hint_divers"]} == {alice_diver, bob_diver}
+    assert [item["id"] for item in now["items"]] == ids and now["unnamed"] == 4 and now["total"] == 10
+    assert [item["diver_ids"] for item in now["items"]] == [[alice_diver]] * 3 + [[]] + [[bob_diver]] * 3 + [[]] * 3
+    assert [item["hint_diver_id"] for item in now["items"]] == (
+        [None] * 3 + [alice_diver] + [None] * 3 + [bob_diver, alice_diver, None]
+    )
+    assert {d["id"] for d in now["divers"]} == {alice_diver, bob_diver}
     rows = {c.id: c for c in clip_env["db"].query(SessionClipCandidate)}
     clip_env["db"].refresh(rows[ids[0]])
     assert (rows[ids[0]].triage_status, rows[ids[0]].diver_id, rows[ids[0]].extraction_status) == ("kept", alice_diver, "queued")
 
+    # Renaming a named clip is one more assignment.
+    assert apply(ids=[ids[0]], action="assign", diver_id=bob_diver).json()["done"] == [ids[0]]
+    assert board()["items"][0]["diver_ids"] == [bob_diver]
+
+    # A clip set aside in the classic queue is still an unnamed card here.
     assert apply(ids=[ids[9], ids[8]], action="skip").json()["done"] == [ids[9], ids[8]]
-    assert board()["counts"] == {"pending": 2, "skipped": 2}
+    assert board()["unnamed"] == 4
     listed = alice.get("/api/v1/clip-triage/board/sessions").json()["items"]
     assert [(s["session_id"], s["pending"], s["skipped"]) for s in listed] == [(session_id, 2, 2)]
     assert clip_env["as_user"]("bob").get("/api/v1/clip-triage/board/sessions").json() == {"items": []}
     clip_env["as_user"]("alice")
-    assert [item["id"] for item in board("skipped")["items"]] == [ids[8], ids[9]]
-    # Put a set-aside clip back, and undo a name: both return to the board.
-    assert apply(ids=[ids[8], ids[0]], action="reset").json()["done"] == [ids[8], ids[0]]
-    assert [item["id"] for item in board()["items"]] == [ids[0], ids[3], ids[7], ids[8]]
-    # A false detection leaves the board, and undo brings it back.
+    # Taking a name off returns the clip to unnamed.
+    assert apply(ids=[ids[0]], action="reset").json()["done"] == [ids[0]]
+    assert board()["items"][0]["diver_ids"] == [] and board()["unnamed"] == 5
+    # A false detection leaves the board, and putting it back returns it.
     assert apply(ids=[ids[3]], action="reject").json()["done"] == [ids[3]]
     clip_env["db"].expire_all()
     rejected = clip_env["db"].get(SessionClipCandidate, ids[3])
     assert (rejected.triage_status, rejected.reject_reason) == ("rejected", "false_positive")
-    assert [item["id"] for item in board()["items"]] == [ids[0], ids[7], ids[8]]
+    assert ids[3] not in [item["id"] for item in board()["items"]]
     assert apply(ids=[ids[3]], action="reset").json()["done"] == [ids[3]]
-    assert [item["id"] for item in board()["items"]] == [ids[0], ids[3], ids[7], ids[8]]
+    assert [item["id"] for item in board()["items"]] == ids
     assert alice.post(
         "/api/v1/clip-triage/board/apply", headers={"Origin": "https://elsewhere.example"},
         json={"ids": ids[:1], "action": "skip"},

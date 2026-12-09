@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  padding-bottom: calc(5.5rem + var(--mobile-nav-offset, 0px) + env(safe-area-inset-bottom));
+  padding-bottom: calc(1.5rem + var(--mobile-nav-offset, 0px) + env(safe-area-inset-bottom));
 }
 
 .diver-board-header,
@@ -53,12 +53,30 @@
   color: var(--app-accent);
 }
 
-.diver-board-brushes {
+.diver-board-hand {
   position: sticky;
   top: 0;
   z-index: 5;
   padding: 0.5rem 0;
   background: var(--app-bg);
+}
+
+.diver-board-step {
+  margin-bottom: 0.4rem;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+.diver-board-hand[data-nudge] .diver-board-step {
+  color: var(--app-accent);
+}
+
+.diver-board-hand[data-nudge] .diver-board-brush {
+  border-color: var(--app-accent);
+}
+
+.diver-board-brushes {
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -82,18 +100,39 @@
   font-size: 0.875rem;
   font-weight: 650;
   white-space: nowrap;
+  transition: border-color 0.2s;
+}
+
+.diver-board-brush::before {
+  content: "";
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 999px;
+  background: var(--diver, transparent);
+}
+
+.diver-board-brush[data-reject]::before {
+  display: none;
 }
 
 .diver-board-brush[aria-pressed="true"] {
-  border-color: var(--app-accent);
-  background: var(--app-accent);
+  border-color: var(--diver, #f0a8a0);
+  background: var(--diver, #f0a8a0);
   color: #06201c;
+}
+
+.diver-board-brush[aria-pressed="true"]::before {
+  background: #06201c;
 }
 
 .diver-board-brush kbd {
   font: inherit;
   font-size: 0.6875rem;
   opacity: 0.6;
+}
+
+.diver-board-brush .tabular-nums {
+  opacity: 0.7;
 }
 
 @media (hover: none) {
@@ -140,22 +179,22 @@
   object-fit: cover;
 }
 
-.diver-board-card[data-kind="wide"] .diver-board-pick img {
-  opacity: 0.7;
+/* A diver is in hand: the clips of everyone else step back. */
+.diver-board-grid[data-hand] .diver-board-card:not([data-state="open"]):not([data-mine]) .diver-board-pick img {
+  opacity: 0.3;
 }
 
-.diver-board-card[data-proposed] .diver-board-pick {
-  border-color: rgba(84, 190, 171, 0.55);
+.diver-board-card[data-state="out"] .diver-board-pick img {
+  opacity: 0.2;
+}
+
+.diver-board-card[data-mine] .diver-board-pick {
+  border-color: var(--diver, #f0a8a0);
+}
+
+.diver-board-card[data-maybe] .diver-board-pick {
+  border-color: rgba(238, 244, 246, 0.6);
   border-style: dashed;
-}
-
-.diver-board-pick[aria-pressed="true"] {
-  border-color: var(--app-accent);
-  border-style: solid;
-}
-
-.diver-board-pick[aria-pressed="true"] img {
-  opacity: 0.55;
 }
 
 .diver-board-blank {
@@ -167,36 +206,37 @@
   font-variant-numeric: tabular-nums;
 }
 
-.diver-board-check {
-  position: absolute;
-  top: 0.3rem;
-  left: 0.3rem;
-  display: grid;
-  place-items: center;
-  width: 1.4rem;
-  height: 1.4rem;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #06201c;
-}
-
-.diver-board-hint {
+.diver-board-name,
+.diver-board-maybe {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 0.9rem 2.1rem 0.35rem 0.4rem;
-  background: linear-gradient(transparent, rgba(3, 10, 14, 0.85));
-  color: #eef4f6;
-  font-size: 0.6875rem;
-  font-weight: 650;
+  padding: 0.3rem 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 700;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.diver-board-name {
+  background: var(--diver, #3a2a2a);
+  color: #06201c;
+}
+
+.diver-board-card[data-state="out"] .diver-board-name {
+  color: #f0a8a0;
+}
+
+.diver-board-maybe {
+  background: rgba(3, 10, 14, 0.75);
+  color: #eef4f6;
+  font-weight: 600;
+}
+
 .diver-board-play {
   position: absolute;
-  bottom: 0.2rem;
+  top: 0.2rem;
   right: 0.2rem;
   display: grid;
   place-items: center;
@@ -209,24 +249,7 @@
   color: #eef4f6;
 }
 
-.diver-board-bar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: calc(var(--mobile-nav-offset, 0px) + env(safe-area-inset-bottom));
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.6rem 0.75rem;
-  border-top: 1px solid var(--app-border);
-  background: var(--app-panel-elevated);
-  overflow-x: auto;
-}
-
-.diver-board-primary,
-.diver-board-ghost {
+.diver-board-primary {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -242,16 +265,6 @@
 .diver-board-primary {
   background: var(--app-accent);
   color: #06201c;
-}
-
-.diver-board-ghost {
-  border: 1px solid var(--app-border);
-  color: var(--app-text);
-}
-
-.diver-board-primary:disabled,
-.diver-board-ghost:disabled {
-  opacity: 0.5;
 }
 
 .diver-board-error {
@@ -282,5 +295,11 @@
 .diver-board-dialog video {
   display: block;
   max-width: 100%;
-  max-height: 90dvh;
+  max-height: 78dvh;
+}
+
+.diver-board-dialog .diver-board-primary {
+  width: calc(100% - 1rem);
+  margin: 0.5rem;
+  justify-content: center;
 }
