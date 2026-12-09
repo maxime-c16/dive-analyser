@@ -91,6 +91,7 @@ describe('DiverBoard', () => {
     expect(screen.getByText('clipTriage.boardDone')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'clipTriage.boardReview:{"count":1}' }))
     expect(picture()).toBe('/card/3')
+    expect(screen.getByText('clipTriage.boardLeft:{"count":1}')).toBeInTheDocument()
   })
 
   it('names a synchro pair or several separate dives in one clip', async () => {

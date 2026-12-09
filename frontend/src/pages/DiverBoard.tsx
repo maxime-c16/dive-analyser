@@ -44,6 +44,8 @@ export default function DiverBoard() {
   const [clip, setClip] = useState<Clip | null>(null)
   // Several divers in one clip: null while naming one diver per tap.
   const [several, setSeveral] = useState<Diver[] | null>(null)
+  // Going through the set-aside clips again, after the pile.
+  const [reviewing, setReviewing] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -63,6 +65,7 @@ export default function DiverBoard() {
     setBoard(null)
     setRejected(new Set())
     setAt(0)
+    setReviewing(false)
     Promise.all([
       getDiverBoard(sessionId, controller.signal),
       listClipTriageDivers({ session_id: sessionId, limit: DIVER_LIMIT }, controller.signal).catch(() => ({ items: [] as Diver[] })),
@@ -103,6 +106,7 @@ export default function DiverBoard() {
   const left = (board?.items ?? []).filter((item) => open(item) && !item.skipped).map((item) => item.id)
   const aside = (board?.items ?? []).filter((item) => open(item) && item.skipped).map((item) => item.id)
   const total = (board?.items.length ?? 0) - rejected.size
+  const todo = reviewing ? aside : left
 
   // A wide picture does not show who dives: play the clip straight away.
   const currentId = current?.id
@@ -188,7 +192,7 @@ export default function DiverBoard() {
 
   if (sessions == null && !error) return <PageLoading />
 
-  const done = total - left.length
+  const done = total - left.length - (reviewing ? aside.length : 0)
   const upcoming = [queue[at + 1], queue[at + 2]].map((id) => byId.get(id)?.card_url).filter(Boolean) as string[]
   return (
     <div className="diver-board">
@@ -215,8 +219,8 @@ export default function DiverBoard() {
 
       {board && total > 0 && (
         <div className="diver-board-progress">
-          <progress value={done} max={total} aria-label={t('clipTriage.boardLeft', { count: left.length })} />
-          <span className="tabular-nums">{t('clipTriage.boardLeft', { count: left.length })}</span>
+          <progress value={done} max={total} aria-label={t('clipTriage.boardLeft', { count: todo.length })} />
+          <span className="tabular-nums">{t('clipTriage.boardLeft', { count: todo.length })}</span>
         </div>
       )}
 
@@ -229,12 +233,12 @@ export default function DiverBoard() {
         <div className="diver-board-empty">
           <p>{left.length ? t('clipTriage.boardLeft', { count: left.length }) : t('clipTriage.boardDone')}</p>
           {left.length > 0 && (
-            <button type="button" className="diver-board-name" onClick={() => { setQueue(left); setAt(0) }}>
+            <button type="button" className="diver-board-name" onClick={() => { setQueue(left); setAt(0); setReviewing(false) }}>
               {t('clipTriage.boardLeft', { count: left.length })}
             </button>
           )}
           {aside.length > 0 && (
-            <button type="button" className="diver-board-name" onClick={() => { setQueue(aside); setAt(0) }}>
+            <button type="button" className="diver-board-name" onClick={() => { setQueue(aside); setAt(0); setReviewing(true) }}>
               {t('clipTriage.boardReview', { count: aside.length })}
             </button>
           )}
