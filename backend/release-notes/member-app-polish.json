@@ -1,0 +1,8 @@
+{
+  "id": "member-app-polish",
+  "date": "2026-12-09",
+  "title": "A cleaner, more consistent app",
+  "body": "Every page now shares the same layout, buttons and spacing, with plainer wording in English and French. In the calendar, choose between \"Going\" and \"I'm not coming\" in one tap. What's new now sits in the sidebar instead of covering your dives, and keyboard and mobile use is smoother throughout.",
+  "audience": "all",
+  "components": ["frontend"]
+}

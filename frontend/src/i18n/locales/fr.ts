@@ -1027,6 +1027,10 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     adding: 'Ajout…',
   },
   releaseNotes: {
+    "member-app-polish": {
+      "title": "Une application plus claire et plus cohérente",
+      "body": "Toutes les pages partagent désormais la même mise en page, les mêmes boutons et les mêmes espacements, avec des libellés plus simples en français et en anglais. Dans le calendrier, choisissez « J’y vais » ou « Je ne viens pas » d’un seul geste. Les nouveautés s’affichent dans le menu latéral au lieu de masquer vos plongeons, et l’usage au clavier comme sur mobile est plus fluide."
+    },
     "library-layout-alignment": {
       "title": "Une Bibliothèque mieux structurée",
       "body": "L’en-tête de la Bibliothèque s’aligne avec le menu latéral. Les modes d’affichage et les filtres restent groupés quand la fenêtre se rétrécit."

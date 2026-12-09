@@ -1027,6 +1027,10 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     adding: 'Adding…',
   },
   releaseNotes: {
+    "member-app-polish": {
+      "title": "A cleaner, more consistent app",
+      "body": "Every page now shares the same layout, buttons and spacing, with plainer wording in English and French. In the calendar, choose between \"Going\" and \"I’m not coming\" in one tap. What’s new now sits in the sidebar instead of covering your dives, and keyboard and mobile use is smoother throughout."
+    },
     "library-layout-alignment": {
       "title": "A clearer Library layout",
       "body": "The Library header lines up with the sidebar, and the view controls and filters stay grouped as the window narrows."
