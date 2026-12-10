@@ -2,8 +2,10 @@
 
 Triage on a phone used to seek the 1080p60 10-bit HEVC session original on
 B2, so every clip switch or loop restart stalled. Each preview is the
-candidate window as a 720p H.264 MP4 with a keyframe every 0.5 s: a few MB,
-instantly seekable, rendered in ~10 s with VideoToolbox decoding. Previews
+candidate window as a 540p60 H.264 MP4 capped near 1 Mbit/s with a keyframe
+every second: about 0.7 MB, so a phone on a metro link downloads clips
+faster than the reviewer decides them (720p at 4 Mbit/s could not keep up),
+and triage plays it from a local copy. Rendered with VideoToolbox decoding. Previews
 are disposable (the backend keeps no state for them), so failures are only
 logged and the job comes back on a later poll.
 
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 PREVIEW_TIMEOUT_SECONDS = 180
 PREVIEW_MAX_BYTES = 40 * 1024 * 1024  # Matches backend MAX_PREVIEW_BYTES
-PREVIEW_LONG_SIDE = 1280  # 720p either orientation
+PREVIEW_LONG_SIDE = 960  # 540p either orientation
 PREVIEW_MAX_FPS = 60
 
 
@@ -52,7 +54,7 @@ def build_preview_ffmpeg_command(
     if_match = _format_if_match_header(source_etag)
     if if_match:
         header_args = ["-headers", if_match]
-    # Fit inside 720x1280 whatever the orientation (autorotate runs first,
+    # Fit inside 540x960 whatever the orientation (autorotate runs first,
     # so iw/ih are display dimensions); never upscale.
     scale = (
         f"scale='if(gt(iw,ih),min({PREVIEW_LONG_SIDE},iw),-2)'"
@@ -89,19 +91,19 @@ def build_preview_ffmpeg_command(
         "-preset",
         "veryfast",
         "-crf",
-        "21",
+        "28",
         "-maxrate",
-        "4M",
+        "1200k",
         "-bufsize",
-        "8M",
+        "2400k",
         "-force_key_frames",
-        "expr:gte(t,n_forced*0.5)",
+        "expr:gte(t,n_forced*1)",
         "-sc_threshold",
         "0",
         "-c:a",
         "aac",
         "-b:a",
-        "96k",
+        "64k",
         "-movflags",
         "+faststart",
         "-color_primaries",

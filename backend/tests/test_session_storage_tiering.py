@@ -129,7 +129,7 @@ def test_preview_lru_evicts_oldest_first_up_to_limit(clip_env, monkeypatch, fake
     assert clip_previews.existing_preview(cands[2]) is not None
     # Warm-tier copies were ensured first, oldest first.
     assert list(fake_b2.store)[0].endswith(
-        f"{cands[0].id}-{int(100.0 * 1000)}-{int(110.0 * 1000)}-v2.mp4"
+        f"{cands[0].id}-{int(100.0 * 1000)}-{int(110.0 * 1000)}-v{clip_previews.PREVIEW_VERSION}.mp4"
     )
 
 
@@ -174,6 +174,40 @@ def test_warm_preview_frees_headroom_before_full_but_keeps_local_copy_on_failure
     assert sum(clip_previews._evict_over_budget_lru(1) for _ in range(rotation)) == 1
     assert not path.exists()
     assert len(fake_b2.store) == 1
+
+
+def test_legacy_preview_serves_until_the_lighter_rendition_replaces_it(clip_env, monkeypatch):
+    db = clip_env["db"]
+    video_id = clip_env["video_id"]
+    legacy = _pending_candidate(db, video_id, 100.0, 110.0)
+    missing = _pending_candidate(db, video_id, 200.0, 210.0)
+    db.commit()
+    legacy_id, missing_id = legacy.id, missing.id
+    old = clip_previews.preview_path(legacy_id, 100.0, 110.0, version=clip_previews.LEGACY_PREVIEW_VERSIONS[0])
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"old")
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "_claims", {})
+
+    # Reviewers keep the old file meanwhile; its URL names its version.
+    assert clip_previews.existing_preview(legacy) == old
+    assert clip_previews.preview_fields(legacy)["preview_url"].endswith(
+        f"-v{clip_previews.LEGACY_PREVIEW_VERSIONS[0]}"
+    )
+    # A window with no preview at all renders first; the upgrade comes next.
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [missing_id]
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [legacy_id]
+    # Cleanup leaves the old file while its window is still under review.
+    clip_previews.cleanup_previews(db)
+    assert old.is_file()
+
+    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: None)
+    staged = clip_previews.staging_dir() / "upgrade.mp4"
+    staged.write_bytes(b"new")
+    new = clip_previews.publish_preview(db, candidate_id=legacy_id, start_s=100.0, end_s=110.0, staged=staged)
+    assert not old.exists()
+    assert clip_previews.existing_preview(legacy) == new
+    assert clip_previews.preview_fields(legacy)["preview_url"].endswith(f"-v{clip_previews.PREVIEW_VERSION}")
 
 
 def test_local_preview_cache_admits_work_above_the_hot_tier_budget(clip_env, monkeypatch):
@@ -733,3 +767,22 @@ def test_orphan_quarantines_bloated_folder(clip_env, monkeypatch, caplog):
     assert stats["removed_folders"] == 0
     assert fat.exists()  # left for the operator
     assert any("quarantined" in r.message for r in caplog.records)
+
+
+@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="ffmpeg not installed")
+@pytest.mark.parametrize("size,accepted", [("540x960", True), ("1280x720", False)])
+def test_publish_accepts_only_the_light_rendition(tmp_path, size, accepted):
+    import subprocess
+
+    clip = tmp_path / "p.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=teal:s={size}:d=1:r=15",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", str(clip)],
+        check=True, timeout=30,
+    )
+    if accepted:
+        clip_previews._probe_h264(clip)
+    else:
+        # An agent that predates the light rendition must not fill the cache with heavy files.
+        with pytest.raises(ValueError, match="too large"):
+            clip_previews._probe_h264(clip)

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft,
   Check,
+  CloudOff,
   Download,
   ListFilter,
   Maximize2,
@@ -33,6 +34,8 @@ import { PersonalClipSuggestions } from '../components/session-video/PersonalCli
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
+import { triageLocal, useStoreVersion, useWantedMedia } from '../services/triageLocal'
+import type { OutboxKind } from '../services/triageOutbox'
 import { useAuth } from '../contexts/AuthContext'
 import {
   downloadVideoGroundTruth,
@@ -70,6 +73,9 @@ const LETTERS = ['F', 'B', 'M', 'G', 'P'] as const
 const SPEEDS = [1, 0.5, 1.5] as const
 const CODE_RE = /^(?:0[0-9]{2,3}|[1-4][01][0-9]{1,2}|5[1-4][0-9]{1,2}|6[0-5][0-9]{1,2})[ABCD]$/
 const MAX_VIDEO_RETRIES = 3
+/** Clips kept downloaded ahead of the one on screen (~3.5 MB each). */
+const MEDIA_LOOKAHEAD = 12
+const PREVIEW_POLL_MS = 10_000
 const VIDEO_STALL_MS = 4500
 const MAX_CLIP_SPAN_S = 60
 const MOBILE_TRIAGE_QUERY = '(max-width: 959px)'
@@ -94,6 +100,20 @@ const COMMAND_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(n
 /** The digit a key stands for on any layout (AZERTY's top row types é, è… without Shift). */
 function keyDigit(e: KeyboardEvent): string | null {
   return /^(?:Digit|Numpad)(\d)$/.exec(e.code)?.[1] ?? (/^\d$/.test(e.key) ? e.key : null)
+}
+
+function useOnline(): boolean {
+  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false)
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine !== false)
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => {
+      window.removeEventListener('online', update)
+      window.removeEventListener('offline', update)
+    }
+  }, [])
+  return online
 }
 
 function useIsMobileTriage(): boolean {
@@ -265,24 +285,11 @@ function isInteractiveTarget(target: EventTarget | null): {
   return { isFormControl: false, isCodeInput: false, isInteractive: false }
 }
 
-/**
- * What the <video> plays. The small review preview (720p H.264, keyframe every
- * 0.5 s) starts and loops instantly; the session original on B2 (1080p60 HEVC,
- * GBs) stalls on every seek, so it is only the fallback when no preview exists
- * yet or a trim reaches outside the preview's window. `offset` maps
- * source-video seconds to media seconds: media = source - offset.
- */
-function playbackSource(
-  c: ClipCandidate,
-  start: number,
-  end: number,
-): { url: string; offset: number; key: string } {
-  const ps = c.preview_start_s
-  const pe = c.preview_end_s
-  if (c.preview_url && ps != null && pe != null && start >= ps - 0.05 && end <= pe + 0.05) {
-    return { url: c.preview_url, offset: ps, key: `preview:${c.id}` }
-  }
-  return { url: c.video_play_url, offset: 0, key: `video:${c.session_video_id}` }
+/** Keep a playback window inside the preview's range; the whole preview when they do not meet. */
+function clampWindow(window: { start: number; end: number }, range: { start: number; end: number }): { start: number; end: number } {
+  const start = Math.max(window.start, range.start)
+  const end = Math.min(window.end, range.end)
+  return end - start >= 0.5 ? { start, end } : { start: range.start, end: range.end }
 }
 
 function withRetryParam(url: string, attempt: number, cycle: string): string {
@@ -315,6 +322,16 @@ export default function ClipTriage() {
 }
 
 function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: string | null; canCreateDiver: boolean }) {
+  const { user: reviewer } = useAuth()
+  const local = triageLocal(reviewer?.user_id ?? 0)
+  const mediaStore = local?.media ?? null
+  const mediaStoreRef = useRef(mediaStore)
+  mediaStoreRef.current = mediaStore
+  const outbox = local?.outbox ?? null
+  const outboxRef = useRef(outbox)
+  outboxRef.current = outbox
+  useStoreVersion(mediaStore)
+  useStoreVersion(outbox)
   const { t, i18n } = useTranslation()
   const [search, setSearch] = useSearchParams()
   const rawTab = search.get('tab')
@@ -422,7 +439,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const peekTimer = useRef<number>()
   // Telemetry: how each clip was decided (see docs/TRIAGE_TELEMETRY.md).
   const lastInputRef = useRef('pointer')
-  const clipStatsRef = useRef({ id: 0, shownAt: 0, plays: 0, peeks: 0, letters: 0 })
+  const clipStatsRef = useRef({ id: 0, shownAt: 0, plays: 0, peeks: 0, letters: 0, ready: false })
   const [showDiverFilter, setShowDiverFilter] = useState(false)
   const [filterDiver, setFilterDiver] = useState<TriageDiver | null>(null)
   const isMobile = useIsMobileTriage()
@@ -449,6 +466,20 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const reviewControlsRef = useRef<HTMLDivElement>(null)
   const diverStripRef = useRef<HTMLDivElement | null>(null)
   const [playing, setPlaying] = useState(false)
+  /** Why a loaded clip is not moving: the reviewer paused it, or the browser refused autoplay. */
+  const [halted, setHalted] = useState<'user' | 'blocked' | null>(null)
+  const online = useOnline()
+  // Re-check how long decisions have waited while any are queued.
+  const [, setClock] = useState(0)
+  const hasWaiting = (outbox?.pending().length ?? 0) > 0
+  useEffect(() => {
+    if (!hasWaiting) return
+    const timer = window.setInterval(() => setClock((value) => value + 1), 1_000)
+    return () => window.clearInterval(timer)
+  }, [hasWaiting])
+  const [buffering, setBuffering] = useState(false)
+  /** The clip whose session original the reviewer chose to stream on a phone. */
+  const [originalOptIn, setOriginalOptIn] = useState<number | null>(null)
   const [muted, setMuted] = useState(true)
   const [speedIdx, setSpeedIdx] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
@@ -501,46 +532,77 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   draftRef.current = draft
   const defaultLoopHalf = editingDetails ? DETAILS_LOOP_HALF_S : ASSIGNMENT_LOOP_HALF_S
   const loopHalf = ownDraft && (trimOpen || expandedPlayer || peekFull) ? 0 : defaultLoopHalf
-  const loop = draft
+  const requestedLoop = draft
     ? playbackWindow(active?.detection_s, draft.trimmed_start_s, draft.trimmed_end_s, loopHalf)
     : null
+
+  // ---- Local-first playback -------------------------------------------------
+  // Every queued clip's review preview is downloaded whole, in queue order, and
+  // played from memory, so a clip on screen never waits on the network. The
+  // session original (GBs of HEVC on B2) only streams on a computer, or on a
+  // phone when the reviewer asks for it because no preview exists.
+  const activePosition = active ? items.indexOf(active) : -1
+  const upcoming = active && tab !== 'recent'
+    ? [...items.slice(activePosition + 1), ...items.slice(0, Math.max(0, activePosition))].slice(0, MEDIA_LOOKAHEAD)
+    : []
+  const wantedMedia = [active?.preview_url, ...upcoming.map((item) => item.preview_url)].filter((url): url is string => Boolean(url))
+  useWantedMedia(mediaStore, wantedMedia)
+  const activeEntry = mediaStore?.get(active?.preview_url)
+  const previewRange = active?.preview_url && active.preview_start_s != null && active.preview_end_s != null
+    ? { start: active.preview_start_s, end: active.preview_end_s }
+    : null
+  const previewCovers = Boolean(previewRange && requestedLoop
+    && requestedLoop.start >= previewRange.start - 0.05 && requestedLoop.end <= previewRange.end + 0.05)
+  const needsOriginal = Boolean(active && (!previewRange || activeEntry?.status === 'missing' || (!previewCovers && !isMobile)))
+  const originalAllowed = !isMobile || (active != null && originalOptIn === active.id)
+  // A phone keeps to the preview's window rather than streaming the original.
+  const loop = requestedLoop && previewRange && !needsOriginal ? clampWindow(requestedLoop, previewRange) : requestedLoop
   const loopStart = loop?.start ?? null
   const loopEnd = loop?.end ?? null
-  const preferredSource = active && loop
-    ? playbackSource(active, loop.start, loop.end)
-    : null
-  const recoveryKey = active && preferredSource ? `${active.id}:${preferredSource.url}` : ''
+  const source: { url: string; offset: number; key: string; local: boolean } | null = !active || !loop ? null
+    : needsOriginal
+      ? (originalAllowed ? { url: active.video_play_url, offset: 0, key: `video:${active.session_video_id}`, local: false } : null)
+      : activeEntry?.status === 'ready' && activeEntry.objectUrl
+        ? { url: activeEntry.objectUrl, offset: previewRange!.start, key: `local:${active.preview_url}`, local: true }
+        : activeEntry?.status === 'failed'
+          // The download keeps failing while online (e.g. a blocked redirect): let the player stream it.
+          ? { url: active.preview_url!, offset: previewRange!.start, key: `preview:${active.id}`, local: false }
+          : null
+  const recoveryKey = active && source ? `${active.id}:${source.key}` : ''
   const currentRecovery = recovery?.clip === recoveryKey ? recovery : undefined
   const videoRetry = currentRecovery?.attempt ?? 0
   const unplayable = Boolean(currentRecovery?.failed)
-  const source = active && videoRetry % 2 === 1
-    ? { url: active.video_play_url, offset: 0, key: `video:${active.session_video_id}` }
-    : preferredSource
   const sourceKey = source?.key ?? null
   const sourceOffset = source?.offset ?? 0
   const offsetRef = useRef(0)
   offsetRef.current = sourceOffset
 
-  const activeMediaUrl = source ? withRetryParam(source.url, videoRetry, currentRecovery?.cycle ?? '') : undefined
-  const activeMediaKey = activeMediaUrl && sourceKey ? JSON.stringify([sourceKey, activeMediaUrl]) : null
-  // Prepare the next two queue entries and keep their media keys on promotion.
-  const activePosition = active ? items.indexOf(active) : -1
-  const nextCandidates = !active || tab === 'recent' ? [] : (
-    activePosition === 0
-      ? items.slice(1, 3)
-      : [items[0], items[activePosition + 1] ?? items[1]].filter((item) => item && item.id !== active.id)
-  )
-  const standbys = nextCandidates.flatMap((candidate) => {
-    const candidateLoop = playbackWindow(candidate.detection_s, candidate.effective_start_s, candidate.effective_end_s, defaultLoopHalf)
-    const preview = playbackSource(candidate, candidateLoop.start, candidateLoop.end)
-    if (preview.url !== candidate.preview_url) return []
+  // Local media restarts by remounting the element; only a streamed source needs a fresh URL.
+  const activeMediaUrl = source ? (source.local ? source.url : withRetryParam(source.url, videoRetry, currentRecovery?.cycle ?? '')) : undefined
+  const activeMediaKey = activeMediaUrl && sourceKey
+    ? JSON.stringify([sourceKey, source?.local && currentRecovery ? `${activeMediaUrl}#${videoRetry}-${currentRecovery.cycle}` : activeMediaUrl])
+    : null
+  // The next clips sit decoded in standby elements so a decision swaps to a moving picture.
+  const standbys = upcoming.slice(0, 2).flatMap((candidate) => {
+    const entry = mediaStore?.get(candidate.preview_url)
+    if (entry?.status !== 'ready' || !entry.objectUrl || candidate.preview_start_s == null || candidate.preview_end_s == null) return []
+    const range = { start: candidate.preview_start_s, end: candidate.preview_end_s }
+    const window = clampWindow(playbackWindow(candidate.detection_s, candidate.effective_start_s, candidate.effective_end_s, defaultLoopHalf), range)
     return [{
-      key: JSON.stringify([preview.key, preview.url]),
-      url: preview.url,
+      key: JSON.stringify([`local:${candidate.preview_url}`, entry.objectUrl]),
+      url: entry.objectUrl,
       poster: candidate.video_poster_url,
-      start: Math.max(0, candidateLoop.start - preview.offset),
+      start: Math.max(0, window.start - range.start),
     }]
   })
+  const readyAhead = upcoming.filter((candidate) => mediaStore?.get(candidate.preview_url)?.status === 'ready').length
+  const mediaWait: { kind: 'loading' | 'offline' | 'original'; percent: number | null; missing?: boolean } | null = !active || source ? null
+    : needsOriginal
+      ? { kind: 'original', percent: null, missing: Boolean(previewRange) }
+      : {
+        kind: activeEntry?.waiting ? 'offline' : 'loading',
+        percent: activeEntry?.total ? Math.min(99, Math.floor((100 * activeEntry.loaded) / activeEntry.total)) : null,
+      }
 
   const enqueueCandidateOp = useCallback(<T,>(candidateId: number, op: () => Promise<T>): Promise<T> => {
     const prev = candidateChainsRef.current.get(candidateId) ?? Promise.resolve()
@@ -556,6 +618,22 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     candidateChainsRef.current.set(candidateId, settled)
     return next
   }, [])
+
+  /**
+   * Every queue decision and field edit goes through the outbox: it is kept
+   * across reloads and retried until the server has it. The chain entry lets
+   * a tab switch wait briefly for it.
+   */
+  const queuePatch = useCallback((candidateId: number, patch: CandidatePatch, kind: OutboxKind): Promise<ClipCandidate> => {
+    if (!outbox) return enqueueCandidateOp(candidateId, () => patchClipCandidate(candidateId, patch))
+    const promise = outbox.send(candidateId, patch, kind)
+    const settled = promise.then(() => undefined, () => undefined)
+    candidateChainsRef.current.set(candidateId, settled)
+    void settled.finally(() => {
+      if (candidateChainsRef.current.get(candidateId) === settled) candidateChainsRef.current.delete(candidateId)
+    })
+    return promise
+  }, [outbox, enqueueCandidateOp])
 
   const clearCandidateTimer = useCallback((candidateId?: number) => {
     if (candidateId != null) {
@@ -584,8 +662,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       pendingPatchesRef.current.delete(id)
       if (!buffered || Object.keys(buffered).length === 0) continue
       if (mountedRef.current) setSaveState('saving')
-      void enqueueCandidateOp(id, async () => {
-        const updated = await patchClipCandidate(id, buffered)
+      void queuePatch(id, buffered, 'autosave').then((updated) => {
         if (!mountedRef.current) return
         setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)))
         if (activeIdRef.current === id) setSaveState('saved')
@@ -593,7 +670,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         if (mountedRef.current && activeIdRef.current === id) setSaveState('error')
       })
     }
-  }, [clearCandidateTimer, enqueueCandidateOp])
+  }, [clearCandidateTimer, queuePatch])
 
   // Flush any buffered edits & clear timers on unmount (never drop edits within 420ms of navigation)
   useEffect(() => {
@@ -652,7 +729,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         listClipTriageCandidates({ tab, session_id: sessionFilter, diver_id: diverFilter, chronological, group_by_diver: groupByDiver, limit: 50 }, signal),
       ])
       if (signal?.aborted || gen !== generation.current) return
-      let nextItems = tab === 'pending' ? list.items.filter((item) => !item.skipped_at) : list.items
+      // Decisions still waiting in the outbox already took these clips out of the queue.
+      const decided = outboxRef.current?.decidedIds() ?? new Set<number>()
+      let nextItems = (tab === 'pending' ? list.items.filter((item) => !item.skipped_at) : list.items)
+        .filter((item) => !decided.has(item.id))
       let initialActive = tab === 'recent' ? null : nextItems[0]?.id ?? null
       if (editingRecent) {
         const direct = await getClipTriageCandidate(requestedClipId, signal)
@@ -724,7 +804,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       let cur: string | null = nextCursor
       let lastHasMore = false
       const collected: ClipCandidate[] = []
-      const seen = new Set([...itemsRef.current.map((it) => it.id), ...inFlightRemovedRef.current])
+      const seen = new Set([...itemsRef.current.map((it) => it.id), ...inFlightRemovedRef.current, ...(outboxRef.current?.decidedIds() ?? [])])
 
       // Advance across empty pages while retaining a bound on duplicate-page requests.
       for (let hop = 0; hop < 5 && cur; hop += 1) {
@@ -786,7 +866,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   // Keep the next page ready as either review queue approaches its end.
   useEffect(() => {
-    if (tab !== 'recent' && !loading && hasMore && items.length <= 5) {
+    if (tab !== 'recent' && !loading && hasMore && items.length <= MEDIA_LOOKAHEAD + 4) {
       void loadMoreItems()
     }
   }, [tab, loading, hasMore, items.length, loadMoreItems])
@@ -815,7 +895,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const recoverVideo = useCallback((element: HTMLVideoElement, reason: 'media_error' | 'stall' | 'play_rejected') => {
     if (!recoveryKey || unplayable || element !== videoRef.current || activePlayback.current !== playbackIdentity) return
     logTriage('playback_failure', {
-      reason, attempt: videoRetry, source: sourceKey?.startsWith('preview:') ? 'preview' : 'original',
+      reason, attempt: videoRetry, source: source?.local ? 'local' : sourceKey?.startsWith('preview:') ? 'preview' : 'original',
       media_error: element.error?.code ?? null, ready_state: element.readyState, seeking: element.seeking,
     })
     setPlaying(false)
@@ -827,7 +907,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         ? { clip: recoveryKey, attempt: videoRetry + 1, cycle }
         : { clip: recoveryKey, attempt: videoRetry, cycle, failed: true }
     })
-  }, [recoveryKey, unplayable, playbackIdentity, videoRetry, sourceKey, currentRecovery?.cycle, logTriage])
+  }, [recoveryKey, unplayable, playbackIdentity, videoRetry, source?.local, sourceKey, currentRecovery?.cycle, logTriage])
 
   const recoverCurrentVideo = useRef(recoverVideo)
   recoverCurrentVideo.current = recoverVideo
@@ -843,6 +923,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setPlaying(false)
       if (name === 'NotAllowedError') {
         blockedVideo.current = element
+        setHalted('blocked')
         logTriage('playback_failure', { reason: 'autoplay_blocked' })
       } else {
         recoverCurrentVideo.current(element, 'play_rejected')
@@ -868,10 +949,35 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   useEffect(() => () => previewRefresh.current?.abort(), [activeCandidateId])
 
+  // A clip without a preview yet picks it up as soon as the Mac renders it.
+  const awaitingPreview = activeCandidateId != null && !activePreviewUrl && tab !== 'recent'
+  useEffect(() => {
+    if (!awaitingPreview || activeCandidateId == null) return
+    const controller = new AbortController()
+    const timer = window.setInterval(() => {
+      void getClipTriageCandidate(activeCandidateId, controller.signal).then((clip) => {
+        if (controller.signal.aborted || !clip.preview_url) return
+        setItems((previous) => previous.map((item) => item.id === clip.id ? {
+          ...item,
+          preview_url: clip.preview_url,
+          preview_start_s: clip.preview_start_s,
+          preview_end_s: clip.preview_end_s,
+        } : item))
+      }).catch(() => {})
+    }, PREVIEW_POLL_MS)
+    return () => {
+      window.clearInterval(timer)
+      controller.abort()
+    }
+  }, [awaitingPreview, activeCandidateId])
+
   const retryVideo = useCallback(() => {
-    if (!recoveryKey || activeCandidateId == null) return
+    if (activeCandidateId == null) return
     logTriage('playback_retry', { attempt: videoRetry })
     pausedClip.current = null
+    setHalted(null)
+    if (activePreviewUrl && (activeEntry?.status === 'failed' || activeEntry?.status === 'missing')) mediaStore?.retry(activePreviewUrl)
+    if (!recoveryKey) return
     const cycle = `${Date.now()}-${++retrySequence.current}`
     // WebKit requires play() on the new element within the user's tap.
     flushSync(() => {
@@ -880,7 +986,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     })
     const element = videoRef.current
     if (element && loopStart != null) {
-      element.currentTime = Math.max(0, loopStart - (preferredSource?.offset ?? 0))
+      element.currentTime = Math.max(0, loopStart - sourceOffset)
       playVideo(element, activePlayback.current)
     }
     previewRefresh.current?.abort()
@@ -902,26 +1008,30 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         // The fresh media request is already in flight.
       })
     }
-  }, [recoveryKey, activeCandidateId, videoRetry, logTriage, loopStart, preferredSource?.offset, playVideo, activePreviewUrl])
+  }, [recoveryKey, activeCandidateId, videoRetry, logTriage, loopStart, sourceOffset, playVideo, activePreviewUrl, activeEntry?.status, mediaStore])
 
+  /**
+   * A tap means what it shows: pause what is moving (or buffering), play what
+   * is paused. It never restarts a download; only a failed clip retries.
+   */
   const togglePlayPause = useCallback(() => {
     const element = videoRef.current
     if (!element) return
-    const interrupted = !playing && pausedClip.current !== activeCandidateId && blockedVideo.current !== element
-      && (element.seeking || !element.paused)
-    if (unplayable || element.error || interrupted) {
+    if (unplayable || element.error) {
       retryVideo()
-    } else if (playing && !element.paused) {
+    } else if (!halted && !element.paused) {
       pausedClip.current = activeCandidateId
       ++playRequest.current
       element.pause()
       setPlaying(false)
+      setHalted('user')
     } else {
       pausedClip.current = null
+      setHalted(null)
       logTriage('playback_play', { attempt: videoRetry })
       playVideo(element)
     }
-  }, [unplayable, playing, retryVideo, activeCandidateId, playVideo, logTriage, videoRetry])
+  }, [unplayable, halted, retryVideo, activeCandidateId, playVideo, logTriage, videoRetry])
 
   // Sync draft whenever active clip changes
   useEffect(() => {
@@ -950,6 +1060,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setCurrentTime(initial)
     pausedClip.current = null
     blockedVideo.current = null
+    setHalted(null)
+    setBuffering(false)
   }, [activeCandidateId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Segment loop enforcement + black-frame detection with live recovery
@@ -1040,7 +1152,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     el.addEventListener('seeking', watchForStall)
     const onWaiting = () => {
       if (!isCurrentPlayback()) return
-      setPlaying(false)
+      setBuffering(true)
       watchForStall()
     }
     el.addEventListener('waiting', onWaiting)
@@ -1173,12 +1285,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   useEffect(() => {
     if (activeCandidateId == null) return
-    clipStatsRef.current = { id: activeCandidateId, shownAt: performance.now(), plays: 0, peeks: 0, letters: 0 }
+    clipStatsRef.current = { id: activeCandidateId, shownAt: performance.now(), plays: 0, peeks: 0, letters: 0, ready: false }
     const clip = telemetryRef.current.active
     logTriage('clip_shown', {
       suggested: quickOrder.current.ranking.slice(0, 3),
       queue: itemsRef.current.length,
       preview: Boolean(clip?.preview_url),
+      local: mediaStoreRef.current?.get(clip?.preview_url)?.status === 'ready',
       detection: clip?.detection_s != null,
     })
   }, [activeCandidateId, tab, logTriage])
@@ -1330,7 +1443,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const snapshot = active
     const opGen = generation.current
     const pending = tab === 'pending'
-    const optimistic = pending && draft.assignment_mode === 'solo'
+    // Queue decisions never wait for the network; only a published dive's edit does.
+    const optimistic = !editingRecent
     const position = itemsRef.current.findIndex((item) => item.id === snapshot.id)
     const nextActiveId = itemsRef.current[position + 1]?.id ?? null
     const rotationEntry: RotationEntry | null = pending && snapshot.rotation_key && snapshot.rotation_t != null
@@ -1344,43 +1458,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
       setActiveId(nextActiveId)
     }
-    const undo = !editingRecent && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
-      ? {
-        candidate: snapshot,
-        label: complete
-          ? t('clipTriage.undoKeptComplete', { code: codeClean, diver: diverName })
-          : t('clipTriage.undoKeptDraft', { diver: diverName }),
-        previousTab: tab,
-        originGen: opGen,
-        wasIncompleteDraft: !pending && !complete,
-      }
-      : null
-    setQueueActionPending(snapshot.id, true)
-    if (optimistic) advanceAssignment()
-    else setSaveState('saving')
-    if (undo && (optimistic || !pending)) setUndo(undo)
-    else clearUndo()
-
-    try {
-      await enqueueCandidateOp(snapshot.id, async () => {
-        try {
-          return await patchClipCandidate(snapshot.id, patch)
-        } catch (err) {
-          const status = (err as { response?: { status?: number } })?.response?.status
-          if (status !== 409 || !editingRecent || publishedDiveId != null || !complete || recentTrimChanged
-            || draft.visibility !== snapshot.visibility || !mountedRef.current || opGen !== generation.current) throw err
-          // The worker can publish an already confirmed clip while the editor is open.
-          const published = await getClipTriageCandidate(snapshot.id)
-          if (published.dive_id == null || !published.can_edit_published_details
-            || !mountedRef.current || opGen !== generation.current) throw err
-          const changes = detailChanges(draft, codeClean, snapshot)
-          return Object.keys(changes).length > 0
-            ? patchClipCandidate(snapshot.id, { ...changes, published_dive_id: published.dive_id })
-            : published
-        }
-      })
-      if (!mountedRef.current) return
-      refreshSummary()
+    const advanceDetails = () => {
+      // Incomplete drafts remain in storage and can be reopened after this pass.
+      hapticPulse(14)
+      setTriagedByTab((prev) => ({ ...prev, incomplete: prev.incomplete + 1 }))
+      if (!complete) setDeferredDraftsInPass((n) => n + 1)
+      setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
+      if (activeIdRef.current === snapshot.id) setActiveId(nextActiveId)
+    }
+    const rememberDetails = () => {
       if (!pending && draft.height && draft.platform_type) {
         const remembered: Apparatus = { platform_type: draft.platform_type, height: draft.height }
         setApparatusMemory((previous) => ({
@@ -1398,32 +1484,81 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           ].slice(0, 60),
         }))
       }
-      if (opGen !== generation.current) return
-      if (editingRecent) {
-        closeRecentEdit()
-      } else if (pending) {
-        if (!optimistic) {
-          advanceAssignment()
-          if (undo) setUndo(undo)
-        }
-      } else {
-        // Incomplete drafts remain in storage and can be reopened after this pass.
-        setTriagedByTab((prev) => ({ ...prev, incomplete: prev.incomplete + 1 }))
-        if (!complete) setDeferredDraftsInPass((n) => n + 1)
-        setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
-        if (activeIdRef.current === snapshot.id) {
-          setSaveState('saved')
-          setActiveId(nextActiveId)
-        }
+    }
+    // Details come back as the reviewer left them; an undone assignment reopens the choice.
+    const { triage_status: _status, confirm_publish: _confirm, additional_diver_ids: _extra, ...typed } = patch
+    const asTyped = {
+      ...snapshot,
+      ...typed,
+      ...(diverId !== snapshot.diver_id ? { diver_name: diverName } : {}),
+    } as ClipCandidate
+    const undo = !editingRecent && !groupAssignment && !(complete && snapshot.extraction_status === 'ready')
+      ? {
+        candidate: pending ? snapshot : asTyped,
+        label: complete
+          ? t('clipTriage.undoKeptComplete', { code: codeClean, diver: diverName })
+          : t('clipTriage.undoKeptDraft', { diver: diverName }),
+        previousTab: tab,
+        originGen: opGen,
+        wasIncompleteDraft: !pending && !complete,
       }
+      : null
+    setQueueActionPending(snapshot.id, true)
+    if (optimistic) {
+      if (pending) advanceAssignment()
+      else advanceDetails()
+      rememberDetails()
+    } else {
+      setSaveState('saving')
+    }
+    if (undo) setUndo(undo)
+    else clearUndo()
+
+    try {
+      if (optimistic) {
+        await queuePatch(snapshot.id, patch, pending ? 'assign' : complete ? 'publish' : 'save_draft')
+      } else {
+        await enqueueCandidateOp(snapshot.id, async () => {
+          try {
+            return await patchClipCandidate(snapshot.id, patch)
+          } catch (err) {
+            const status = (err as { response?: { status?: number } })?.response?.status
+            if (status !== 409 || publishedDiveId != null || !complete || recentTrimChanged
+              || draft.visibility !== snapshot.visibility || !mountedRef.current || opGen !== generation.current) throw err
+            // The worker can publish an already confirmed clip while the editor is open.
+            const published = await getClipTriageCandidate(snapshot.id)
+            if (published.dive_id == null || !published.can_edit_published_details
+              || !mountedRef.current || opGen !== generation.current) throw err
+            const changes = detailChanges(draft, codeClean, snapshot)
+            return Object.keys(changes).length > 0
+              ? patchClipCandidate(snapshot.id, { ...changes, published_dive_id: published.dive_id })
+              : published
+          }
+        })
+      }
+      if (!mountedRef.current) return
+      refreshSummary()
+      if (!optimistic) rememberDetails()
+      if (opGen !== generation.current) return
+      if (editingRecent) closeRecentEdit()
     } catch {
       if (!mountedRef.current || opGen !== generation.current) return
       if (!editingRecent && patch.trimmed_start_s != null) trimDirtyRef.current.add(snapshot.id)
       if (optimistic) {
-        setItems((prev) => [snapshot, ...prev.filter((it) => it.id !== snapshot.id)])
+        // The server refused it: bring the clip back to the front, edits kept and still unsent.
+        if (publishedDiveId == null) {
+          const { trimmed_start_s: _start, trimmed_end_s: _end, published_dive_id: _dive, ...unsent } = typed
+          pendingPatchesRef.current.set(snapshot.id, { ...unsent, ...pendingPatchesRef.current.get(snapshot.id) })
+        }
+        setItems((prev) => [asTyped, ...prev.filter((it) => it.id !== snapshot.id)])
         setActiveId(snapshot.id)
-        setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
-        forgetRotation(snapshot.id)
+        if (pending) {
+          setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
+          forgetRotation(snapshot.id)
+        } else {
+          setTriagedByTab((prev) => ({ ...prev, incomplete: Math.max(0, prev.incomplete - 1) }))
+          if (!complete) setDeferredDraftsInPass((n) => Math.max(0, n - 1))
+        }
       }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setSaveState('error')
@@ -1432,7 +1567,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setQueueActionPending(snapshot.id, false)
     }
   }, [active, draft, ownDraft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
-    clearCandidateTimer, enqueueCandidateOp, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
+    clearCandidateTimer, enqueueCandidateOp, queuePatch, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
   const handleDiverChipClick = useCallback((diver: TriageDiver) => {
     if (tab !== 'pending' || !draft || inFlightRemovedRef.current.has(activeIdRef.current ?? -1)) return
@@ -1533,9 +1668,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     })
 
     try {
-      await enqueueCandidateOp(snapshot.id, () =>
-        patchClipCandidate(snapshot.id, { triage_status: 'rejected', reject_reason: 'false_positive' }),
-      )
+      await queuePatch(snapshot.id, { triage_status: 'rejected', reject_reason: 'false_positive' }, 'reject')
       refreshSummary()
     } catch {
       if (!mountedRef.current || opGen !== generation.current) return
@@ -1547,7 +1680,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       setQueueActionPending(snapshot.id, false)
     }
-  }, [active, editingRecent, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, enqueueCandidateOp, setQueueActionPending, logDecision])
+  }, [active, editingRecent, clearCandidateTimer, t, tab, triggerFlash, setUndo, refreshSummary, queuePatch, setQueueActionPending, logDecision])
 
   const commitSkip = useCallback(async () => {
     if (tab !== 'pending' || !active || inFlightRemovedRef.current.has(active.id)) return
@@ -1563,7 +1696,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
     setUndo({ candidate: snapshot, label: t('clipTriage.flashSkipped'), previousTab: tab, originGen: opGen })
     try {
-      await enqueueCandidateOp(snapshot.id, () => patchClipCandidate(snapshot.id, { skip: true }))
+      await queuePatch(snapshot.id, { skip: true }, 'skip')
       refreshSummary()
     } catch {
       if (!mountedRef.current || opGen !== generation.current) return
@@ -1575,7 +1708,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } finally {
       setQueueActionPending(snapshot.id, false)
     }
-  }, [active, tab, flushAutosave, t, triggerFlash, enqueueCandidateOp, refreshSummary, setUndo, setQueueActionPending, logDecision])
+  }, [active, tab, flushAutosave, t, triggerFlash, queuePatch, refreshSummary, setUndo, setQueueActionPending, logDecision])
 
   const handleUndo = useCallback(async () => {
     if (!undoEntry) return
@@ -1593,17 +1726,27 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       targetStatus === 'kept'
         ? { triage_status: 'kept', confirm_publish: false }
         : { triage_status: targetStatus }
+    const sameTab = visibleTab === entry.previousTab
+    const undoTab = entry.previousTab === 'pending' || entry.previousTab === 'incomplete' ? entry.previousTab : null
+    const countBack = (delta: number) => {
+      if (undoTab) setTriagedByTab((prev) => ({ ...prev, [undoTab]: Math.max(0, prev[undoTab] + delta) }))
+      if (entry.wasIncompleteDraft) setDeferredDraftsInPass((n) => Math.max(0, n + delta))
+    }
+    if (sameTab) {
+      // The clip comes back at once; the server catches up through the outbox.
+      forgetRotation(entry.candidate.id)
+      setItems((prev) => [entry.candidate, ...prev.filter((it) => it.id !== entry.candidate.id)])
+      setActiveId(entry.candidate.id)
+      countBack(-1)
+    }
     setPendingQueueActions((count) => count + 1)
     try {
-      const restored = await enqueueCandidateOp(entry.candidate.id, () =>
-        patchClipCandidate(entry.candidate.id, undoPatch),
-      )
+      const restored = await queuePatch(entry.candidate.id, undoPatch, 'undo')
       if (!mountedRef.current || entry.originGen !== generation.current || visibleTab !== tabRef.current) return
-      forgetRotation(restored.id)
-      if (visibleTab === entry.previousTab) {
-        setItems((prev) => [restored, ...prev.filter((it) => it.id !== restored.id)])
-        setActiveId(restored.id)
+      if (sameTab) {
+        setItems((prev) => prev.map((it) => (it.id === restored.id ? restored : it)))
       } else {
+        forgetRotation(restored.id)
         setSearch((previous) => {
           const next = new URLSearchParams(previous)
           if (entry.previousTab === 'pending') next.delete('tab')
@@ -1611,21 +1754,21 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           next.set('clip', String(restored.id))
           return next
         }, { replace: true })
-      }
-      if (entry.previousTab === 'pending' || entry.previousTab === 'incomplete') {
-        const undoTab = entry.previousTab
-        setTriagedByTab((prev) => ({ ...prev, [undoTab]: Math.max(0, prev[undoTab] - 1) }))
-      }
-      if (entry.wasIncompleteDraft) {
-        setDeferredDraftsInPass((n) => Math.max(0, n - 1))
+        countBack(-1)
       }
       refreshSummary()
     } catch {
-      if (mountedRef.current && entry.originGen === generation.current) setError(t('clipTriage.saveError'))
+      if (!mountedRef.current || entry.originGen !== generation.current) return
+      if (sameTab) {
+        // The decision stands on the server: take the clip out again.
+        setItems((prev) => prev.filter((it) => it.id !== entry.candidate.id))
+        countBack(1)
+      }
+      setError(t('clipTriage.saveError'))
     } finally {
       if (mountedRef.current) setPendingQueueActions((count) => count - 1)
     }
-  }, [undoEntry, clearUndo, enqueueCandidateOp, refreshSummary, setSearch, t, forgetRotation])
+  }, [undoEntry, clearUndo, queuePatch, refreshSummary, setSearch, t, forgetRotation])
 
   // Keyboard triage, scoped away from fields, modifiers and repeats. Assigning: letters type a
   // diver name (fuzzy), Enter assigns the highlighted one. Details: keys fill the first empty step.
@@ -1869,7 +2012,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setShowDiverFilter(false)
     setTyped('')
     if (tab === 'pending' && nextTab === 'incomplete' && candidateChainsRef.current.size) {
-      await Promise.all(candidateChainsRef.current.values())
+      // Assignments that reach the server in time show up in the details queue; never block on a dead link.
+      await Promise.race([Promise.all(candidateChainsRef.current.values()), new Promise((resolve) => setTimeout(resolve, 3_000))])
       if (!mountedRef.current || intent !== navigationIntent.current || opGen !== generation.current) return
     }
     automaticTabRef.current = automatic ? nextTab : null
@@ -1953,6 +2097,14 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         ? estimateReviewSeconds(tab, totalWork - activeTabDone, isMobile, reviewPace) : null}
     />
   )
+
+  const waitingDecisions = outbox?.decidedIds().size ?? 0
+  const syncChip = waitingDecisions > 0 && (!online || outbox!.pending().some((op) => op.attempts > 1 || Date.now() - op.createdAt > 4_000)) ? (
+    <p className="triage-sync-chip" role="status">
+      <CloudOff size={13} aria-hidden />
+      {t('clipTriage.syncPending', { count: waitingDecisions })}
+    </p>
+  ) : null
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
@@ -2583,6 +2735,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         onPlaying={warmup ? undefined : ({ currentTarget }) => {
           if (currentTarget !== videoRef.current || activePlayback.current !== playbackIdentity) return
           setPlaying(true)
+          setBuffering(false)
+          setHalted(null)
+          const stats = clipStatsRef.current
+          if (stats.id === activeCandidateId && !stats.ready) {
+            stats.ready = true
+            logTriage('clip_ready', { local: Boolean(source?.local), ready_ahead: readyAhead })
+          }
         }}
         onPause={warmup ? undefined : ({ currentTarget }) => {
           if (currentTarget === videoRef.current) setPlaying(false)
@@ -2595,6 +2754,39 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       />
     )
   })
+
+  const showsPause = !halted && Boolean(source) && !unplayable
+  const mediaOverlay = mediaWait ? (
+    <div className="triage-media-wait" role="status" aria-live="polite" data-kind={mediaWait.kind}>
+      {mediaWait.kind === 'original' ? (
+        <>
+          <p>{t(mediaWait.missing ? 'clipTriage.previewMissing' : 'clipTriage.previewPending')}</p>
+          <button type="button" className="touch-target rounded-lg border border-app-accent px-4 text-xs font-semibold text-app-accent" onClick={() => active && setOriginalOptIn(active.id)}>
+            {t('clipTriage.playOriginal')}
+          </button>
+        </>
+      ) : (
+        <>
+          <svg className="triage-media-ring" viewBox="0 0 36 36" aria-hidden data-indeterminate={mediaWait.percent == null || mediaWait.kind === 'offline'}>
+            <circle cx="18" cy="18" r="15.5" pathLength="100" className="triage-media-ring-track" />
+            <circle cx="18" cy="18" r="15.5" pathLength="100" className="triage-media-ring-value" strokeDasharray={`${mediaWait.percent ?? 25} 100`} />
+          </svg>
+          <p>
+            {mediaWait.kind === 'offline'
+              ? t('clipTriage.mediaOffline')
+              : mediaWait.percent == null ? t('clipTriage.mediaLoading') : t('clipTriage.mediaLoadingPercent', { percent: mediaWait.percent })}
+          </p>
+        </>
+      )}
+    </div>
+  ) : source && !source.local && buffering && !halted && !unplayable ? (
+    <div className="triage-media-wait" role="status" data-kind="buffering">
+      <svg className="triage-media-ring" viewBox="0 0 36 36" aria-hidden data-indeterminate="true">
+        <circle cx="18" cy="18" r="15.5" pathLength="100" className="triage-media-ring-track" />
+        <circle cx="18" cy="18" r="15.5" pathLength="100" className="triage-media-ring-value" strokeDasharray="25 100" />
+      </svg>
+    </div>
+  ) : null
 
   const platformAnnouncement = (
     <span className="sr-only" aria-live="polite">{platformPrefix ? t('clipTriage.kbdPlatformPick') : ''}</span>
@@ -2617,6 +2809,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     return (
       <div
         className="triage-mobile-stage"
+        data-clip-id={active.id}
         style={keyboardOpen ? { height: mobileViewport.height } : undefined}
         data-keyboard-open={keyboardOpen}
         data-expanded={expandedPlayer}
@@ -2672,12 +2865,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             </header>
             {personalSuggestions}
             {reviewProgress}
+            {syncChip}
           </div>
 
           <div className="triage-mobile-visual">
             {videoPlayers}
 
-            {!playing && !unplayable && (
+            {halted && source && !unplayable && (
               <button
                 type="button"
                 className="triage-mobile-play-indicator"
@@ -2687,6 +2881,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                 <Play size={34} fill="currentColor" aria-hidden />
               </button>
             )}
+            {mediaOverlay}
 
             {error && (
               <p role="alert" className="triage-mobile-error">
@@ -2860,6 +3055,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       {platformAnnouncement}
 
       {reviewProgress}
+      {syncChip}
 
       <header className="triage-topbar">
         {(showEditor || editingRecent) && backButton(false)}
@@ -2952,6 +3148,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
               <div className="triage-desktop-visual">
                 {videoPlayers}
+                {mediaOverlay}
                 {unplayable && (
                   <div className="triage-unplayable" role="alert">
                     <p>{t('clipTriage.unplayable')}</p>
@@ -2997,8 +3194,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                       className="triage-ctrl-btn"
                       onClick={togglePlayPause}
                     >
-                      {playing ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
-                      <span>{playing ? t('clipTriage.pause') : t('clipTriage.play')}</span>
+                      {showsPause ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
+                      <span>{showsPause ? t('clipTriage.pause') : t('clipTriage.play')}</span>
                     </button>
                     <button
                       type="button"

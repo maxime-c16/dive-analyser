@@ -1,5 +1,6 @@
 import { clearNavigationSession } from '../navigation/sessionContext'
 import { clearLibraryCache } from '../services/libraryCache'
+import { resetTriageLocal } from '../services/triageLocal'
 import { clearCodeSummaryCache } from '../services/codeSummariesApi'
 import { clearCodeCommunityCache } from '../services/codeCommunityApi'
 import { clearIntentData } from '../services/intentCache'
@@ -104,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (sessionChanged && userRef.current) {
       clearNavigationSession(userRef.current.user_id)
       resetPlaybackWarming()
+      resetTriageLocal()
       userRef.current = null
       setUser(null)
     }
@@ -127,6 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (res.status === 401 || res.status === 403) {
             clearNavigationSession()
             resetPlaybackWarming()
+            resetTriageLocal()
             setUser(null)
             return
           }
@@ -136,6 +139,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (userRef.current && userRef.current.user_id !== data.user_id) {
             clearNavigationSession(userRef.current.user_id)
             resetPlaybackWarming()
+            resetTriageLocal()
           }
           clearDerivedReads()
           if (bootstrapped) storeBootstrapSeed(data.user_id, body)
@@ -182,6 +186,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Sign-out begins here: tear warm transfers down before the network
     // round-trip, so a stalled logout cannot keep signed-URL pulls running.
     resetPlaybackWarming()
+    resetTriageLocal()
     // Serialize with session-establishing requests (login, registration,
     // ...): the logout response must never land after a newer login response
     // and clear the fresh cookie, nor may a login response land first and be
@@ -204,6 +209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (started === generation.current) {
           clearDerivedReads()
           resetPlaybackWarming()
+          resetTriageLocal()
           setUser(null)
         }
       }

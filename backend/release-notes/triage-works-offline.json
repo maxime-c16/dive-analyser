@@ -1,0 +1,8 @@
+{
+  "id": "triage-works-offline",
+  "date": "2026-12-10",
+  "title": "Clip review keeps going on a weak or dropping connection",
+  "body": "Clip review now downloads the next clips to your phone ahead of time and plays them from there, so the metro or a weak signal no longer freezes the video. Your decisions show at once and are sent when the connection allows, even after a reload. Review previews are about five times lighter, so the queue stays ahead of you.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

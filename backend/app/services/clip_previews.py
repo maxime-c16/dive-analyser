@@ -42,7 +42,14 @@ from app.models.session_video import SessionVideo
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_VERSION = 2
+# v3: 540p H.264 near 1 Mbit/s (about 0.7 MB per window; v2 was 3.5 MB), so a
+# phone on a weak link downloads clips faster than the reviewer decides them.
+PREVIEW_VERSION = 3
+# Served, and kept by cleanup, until the current version replaces them.
+LEGACY_PREVIEW_VERSIONS = (2,)
+# The current rendition's long side. A heavier upload (an agent that predates
+# the version) is refused instead of being served under the light name.
+PREVIEW_MAX_LONG_SIDE = 960
 MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 # Hot-cache budget on deb-serv disk. The B2 warm tier (below) carries
 # availability, so this caps disk rather than triage coverage.
@@ -108,16 +115,31 @@ def _ms(seconds: float) -> int:
     return int(round(float(seconds) * 1000))
 
 
-def preview_path(candidate_id: int, start_s: float, end_s: float) -> Path:
+def preview_path(
+    candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
+) -> Path:
     shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{PREVIEW_VERSION}.mp4"
+    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
     return _root() / shard / name
 
 
+def window_files(candidate_id: int, start_s: float, end_s: float) -> list[Path]:
+    """Every acceptable file for a window, current version first."""
+    return [
+        preview_path(candidate_id, start_s, end_s, version)
+        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
+    ]
+
+
 def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
-    """The preview file for the candidate's current raw window, if rendered."""
-    path = preview_path(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
-    return path if path.is_file() and not path.is_symlink() else None
+    """The preview file for the candidate's current raw window, if rendered.
+
+    A legacy-version file serves until the current version replaces it.
+    """
+    for path in window_files(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s):
+        if path.is_file() and not path.is_symlink():
+            return path
+    return None
 
 
 def _tier_manifest_path() -> Path:
@@ -373,11 +395,14 @@ def delete_b2_copy(key: str) -> bool:
 
 def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
     """API fields: the preview covers [start_s, end_s] of the source timeline."""
-    if existing_preview(cand) is not None:
+    local = existing_preview(cand)
+    if local is not None:
+        # The URL names the file's version, so a client that keeps previews by
+        # URL fetches the new rendition once it replaces the old one.
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(local.name)[4]}"
             ),
             "preview_start_s": cand.start_s,
             "preview_end_s": cand.end_s,
@@ -512,65 +537,95 @@ def next_preview_jobs(
     )
     now = time.time()
     jobs: list[dict[str, Any]] = []
+    # Windows served only by a legacy-version file are re-rendered once no
+    # scanned window lacks a preview altogether.
+    upgrades: list[Any] = []
     manifest = _tier_manifest_load() if tier_on else {}
     wrapped = _scan_offset == 0
-    for _ in range(JOB_SCAN_PAGES):
-        rows = db.execute(query.offset(_scan_offset)).all()
-        db.rollback()  # no connection held while presigning
-        if not rows:
-            if wrapped:
-                break
-            _scan_offset, wrapped = 0, True
-            continue
-        for cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id in rows:
-            if len(jobs) >= limit:
-                break
-            if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
+    try:
+        for _ in range(JOB_SCAN_PAGES):
+            rows = db.execute(query.offset(_scan_offset)).all()
+            db.rollback()  # no connection held while presigning
+            if not rows:
+                if wrapped:
+                    break
+                _scan_offset, wrapped = 0, True
                 continue
-            if manifest and preview_b2_key(cid, start_s, end_s) in manifest:
-                # Warm tier already serves this window (LRU-evicted locally):
-                # handing out a render job would pointlessly re-render it.
-                _release(cid)
-                continue
-            try:
-                url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
-            except sv_service.SessionsStorageUnavailable:
-                _release(cid)
-                return jobs
-            hit = meta.get("t_s") if isinstance(meta, dict) else None
-            personal = (
-                {
-                    "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
-                    "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
-                }
-                if personal_target is not None and cid > personal_target["start_after_id"] and etag
-                and status == "pending" and diver_id is None
-                and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
-            )
-            jobs.append(
-                {
-                    "candidate_id": cid,
-                    "start_s": start_s,
-                    "end_s": end_s,
-                    "color_transfer": transfer,
-                    "source_etag": etag,
-                    "source_url": url,
-                    **(
-                        {
-                            "personal": personal,
-                            "personal_target": {
-                                "owner_user_id": personal_target["owner_user_id"],
-                                "diver_id": personal_target["diver_id"],
-                            },
-                        }
-                        if personal else {}
-                    ),
-                }
-            )
-        if jobs:
-            break  # stay on this page: it may still hold unrendered rows
-        _scan_offset += len(rows)
+            for row in rows:
+                if len(jobs) >= limit:
+                    break
+                current, *legacy = window_files(row[0], row[1], row[2])
+                if current.is_file():
+                    continue
+                if any(path.is_file() for path in legacy):
+                    if len(upgrades) < limit:
+                        upgrades.append(row)
+                    continue
+                job = _preview_job(row, now, manifest, personal_target)
+                if job is not None:
+                    jobs.append(job)
+            if jobs:
+                break  # stay on this page: it may still hold unrendered rows
+            _scan_offset += len(rows)
+        for row in upgrades[: limit - len(jobs)]:
+            job = _preview_job(row, now, manifest, personal_target)
+            if job is not None:
+                jobs.append(job)
+    except sv_service.SessionsStorageUnavailable:
+        pass
     return jobs
+
+
+def _preview_job(
+    row: Any, now: float, manifest: dict[str, float], personal_target: dict[str, int] | None
+) -> Optional[dict[str, Any]]:
+    """Claim one scanned window and describe its render; None when not needed now.
+
+    Raises SessionsStorageUnavailable (claim released) when the source cannot be signed.
+    """
+    from app.services import session_videos as sv_service
+
+    cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
+    if not _claim(cid, now):
+        return None
+    if manifest and preview_b2_key(cid, start_s, end_s) in manifest:
+        # Warm tier already serves this window (LRU-evicted locally):
+        # handing out a render job would pointlessly re-render it.
+        _release(cid)
+        return None
+    try:
+        url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
+    except sv_service.SessionsStorageUnavailable:
+        _release(cid)
+        raise
+    hit = meta.get("t_s") if isinstance(meta, dict) else None
+    personal = (
+        {
+            "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
+            "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
+        }
+        if personal_target is not None and cid > personal_target["start_after_id"] and etag
+        and status == "pending" and diver_id is None
+        and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
+    )
+    return {
+        "candidate_id": cid,
+        "start_s": start_s,
+        "end_s": end_s,
+        "color_transfer": transfer,
+        "source_etag": etag,
+        "source_url": url,
+        **(
+            {
+                "personal": personal,
+                "personal_target": {
+                    "owner_user_id": personal_target["owner_user_id"],
+                    "diver_id": personal_target["diver_id"],
+                },
+            }
+            if personal else {}
+        ),
+    }
 
 
 def staging_dir() -> Path:
@@ -598,7 +653,7 @@ def _probe_h264(path: Path) -> None:
         raise ValueError("Preview is not a readable MP4") from None
     if stream.get("codec_name") != "h264" or duration <= 0:
         raise ValueError("Preview must be an H.264 MP4")
-    if int(stream.get("width") or 0) > 1920 or int(stream.get("height") or 0) > 1920:
+    if max(int(stream.get("width") or 0), int(stream.get("height") or 0)) > PREVIEW_MAX_LONG_SIDE:
         raise ValueError("Preview resolution too large")
 
 
@@ -684,7 +739,7 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
         gone = 0
         for cid, path in batch:
             window = live.get(cid)
-            if window is None or path != preview_path(cid, *window):
+            if window is None or path not in window_files(cid, *window):
                 try:
                     path.unlink()
                     gone += 1

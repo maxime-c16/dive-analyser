@@ -1,0 +1,476 @@
+/**
+ * Local-first media for clip triage.
+ *
+ * Triage never streams a clip it is about to show. Each review preview (a few
+ * MB) is downloaded whole, in queue order, into a Blob that the <video> plays
+ * from memory: once a clip is ready, playback, loops and seeks cannot stall
+ * on the network. Downloads resume with a Range request after a dropout
+ * instead of starting over, back off while the phone is offline, and never
+ * retry a preview the server no longer has (404). Finished files are also put
+ * in Cache Storage so a reload, or a tunnel, does not throw them away.
+ */
+
+export type MediaStatus = 'queued' | 'loading' | 'ready' | 'missing' | 'failed'
+
+export type MediaEntry = Readonly<{
+  url: string
+  status: MediaStatus
+  /** Bytes received so far (kept across retries). */
+  loaded: number
+  total: number | null
+  /** blob: URL once ready. */
+  objectUrl: string | null
+  attempts: number
+  /** True while the last attempt failed and the next one waits (offline or backing off). */
+  waiting: boolean
+}>
+
+export type MediaFetchInfo = {
+  url: string
+  bytes: number
+  ms: number
+  attempts: number
+  resumed: boolean
+  cached: boolean
+}
+
+type CacheLike = Pick<Cache, 'match' | 'put' | 'delete' | 'keys'>
+
+export type TriageMediaOptions = {
+  fetchImpl?: typeof fetch
+  /** Persistent copy; null disables it. */
+  openCache?: (() => Promise<CacheLike | null>) | null
+  concurrency?: number
+  /** Abort and resume an attempt that received no byte for this long. */
+  stallMs?: number
+  backoffMs?: readonly number[]
+  /** Finished files kept in memory after they leave the wanted list (undo, going back). */
+  keepReady?: number
+  /** Persistent entries kept; the oldest go first. */
+  maxCached?: number
+  /** Zero-byte attempts in a row, while online, before giving up (e.g. a blocked redirect). */
+  maxEmptyAttempts?: number
+  onFetched?: (info: MediaFetchInfo) => void
+  isOnline?: () => boolean
+  createObjectURL?: (blob: Blob) => string
+  revokeObjectURL?: (url: string) => void
+}
+
+type Entry = {
+  url: string
+  status: MediaStatus
+  loaded: number
+  total: number | null
+  objectUrl: string | null
+  attempts: number
+  emptyAttempts: number
+  waiting: boolean
+  chunks: Uint8Array[]
+  type: string
+  running: AbortController | null
+  retryTimer: ReturnType<typeof setTimeout> | null
+  firstAttemptAt: number | null
+  resumed: boolean
+  checkedCache: boolean
+  preempted: boolean
+  /** ETag or Last-Modified of the bytes held, so a resume never splices two files. */
+  validator: string | null
+  snapshot: MediaEntry | null
+}
+
+export type TriageMediaStore = {
+  /** Clips the page wants local, most urgent first. Anything else may be dropped. */
+  want(urls: readonly string[]): void
+  get(url: string | null | undefined): MediaEntry | undefined
+  subscribe(listener: () => void): () => void
+  version(): number
+  /** Retry everything that is waiting now (the network is back). */
+  wake(): void
+  /** Start over on a failed file (the reviewer asked to retry). */
+  retry(url: string): void
+  dispose(): void
+}
+
+export const TRIAGE_MEDIA_CACHE_PREFIX = 'triage-media-v1'
+
+const DEFAULT_BACKOFF = [500, 1_000, 2_000, 4_000, 8_000] as const
+const CACHE_LOOKUP_MS = 3_000
+
+function contentTotal(response: Response, offset: number): number | null {
+  const range = response.headers.get('Content-Range')
+  const whole = range ? /\/(\d+)\s*$/.exec(range)?.[1] : null
+  if (whole) return Number(whole)
+  const length = response.headers.get('Content-Length')
+  return length != null && length !== '' ? offset + Number(length) : null
+}
+
+export function createTriageMediaStore(options: TriageMediaOptions = {}): TriageMediaStore {
+  const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const concurrency = Math.max(1, options.concurrency ?? 1)
+  const stallMs = options.stallMs ?? 10_000
+  const backoff = options.backoffMs ?? DEFAULT_BACKOFF
+  const keepReady = options.keepReady ?? 4
+  const maxCached = options.maxCached ?? 80
+  const maxEmptyAttempts = options.maxEmptyAttempts ?? 4
+  const isOnline = options.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine !== false)
+  const createObjectURL = options.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob))
+  const revokeObjectURL = options.revokeObjectURL ?? ((url: string) => URL.revokeObjectURL(url))
+  let cachePromise: Promise<CacheLike | null> | null = null
+  const cache = () => {
+    if (!options.openCache) return Promise.resolve(null)
+    cachePromise ??= options.openCache().catch(() => null)
+    return cachePromise
+  }
+
+  const entries = new Map<string, Entry>()
+  let wanted: string[] = []
+  /** Ready files no longer wanted, oldest first. */
+  let retained: string[] = []
+  const listeners = new Set<() => void>()
+  let revision = 0
+  let notifyQueued = false
+  let disposed = false
+
+  const notify = () => {
+    revision += 1
+    if (notifyQueued) return
+    notifyQueued = true
+    queueMicrotask(() => {
+      notifyQueued = false
+      for (const listener of [...listeners]) listener()
+    })
+  }
+
+  const touch = (entry: Entry) => {
+    entry.snapshot = null
+    notify()
+  }
+
+  const create = (url: string): Entry => ({
+    url,
+    status: 'queued',
+    loaded: 0,
+    total: null,
+    objectUrl: null,
+    attempts: 0,
+    emptyAttempts: 0,
+    waiting: false,
+    chunks: [],
+    type: 'video/mp4',
+    running: null,
+    retryTimer: null,
+    firstAttemptAt: null,
+    resumed: false,
+    checkedCache: false,
+    preempted: false,
+    validator: null,
+    snapshot: null,
+  })
+
+  const isWanted = (url: string) => wanted.includes(url)
+  const rank = (url: string) => {
+    const index = wanted.indexOf(url)
+    return index === -1 ? Number.MAX_SAFE_INTEGER : index
+  }
+  const runningCount = () => [...entries.values()].filter((entry) => entry.running).length
+
+  const drop = (entry: Entry) => {
+    entry.running?.abort()
+    if (entry.retryTimer) clearTimeout(entry.retryTimer)
+    if (entry.objectUrl) revokeObjectURL(entry.objectUrl)
+    entries.delete(entry.url)
+    retained = retained.filter((url) => url !== entry.url)
+  }
+
+  const persist = async (entry: Entry, blob: Blob) => {
+    const store = await cache()
+    if (!store) return
+    try {
+      await store.put(entry.url, new Response(blob, { headers: { 'Content-Type': entry.type, 'Content-Length': String(blob.size) } }))
+      const keys = await store.keys()
+      for (const request of keys.slice(0, Math.max(0, keys.length - maxCached))) await store.delete(request)
+    } catch {
+      // Quota or private mode: the in-memory copy still works for this visit.
+    }
+  }
+
+  const finish = (entry: Entry, blob: Blob, cached: boolean) => {
+    entry.status = 'ready'
+    entry.waiting = false
+    entry.total = blob.size
+    entry.loaded = blob.size
+    entry.chunks = []
+    entry.objectUrl = createObjectURL(blob)
+    options.onFetched?.({
+      url: entry.url,
+      bytes: blob.size,
+      ms: entry.firstAttemptAt == null ? 0 : Date.now() - entry.firstAttemptAt,
+      attempts: entry.attempts,
+      resumed: entry.resumed,
+      cached,
+    })
+    if (!cached) void persist(entry, blob)
+    if (!isWanted(entry.url)) retain(entry.url)
+    touch(entry)
+  }
+
+  const retain = (url: string) => {
+    retained = [...retained.filter((item) => item !== url), url]
+    while (retained.length > keepReady) {
+      const old = entries.get(retained[0])
+      retained = retained.slice(1)
+      if (old && !isWanted(old.url)) drop(old)
+    }
+  }
+
+  const scheduleRetry = (entry: Entry) => {
+    entry.waiting = true
+    if (entry.retryTimer) clearTimeout(entry.retryTimer)
+    const delay = backoff[Math.min(entry.attempts - 1, backoff.length - 1)] ?? 1_000
+    entry.retryTimer = setTimeout(() => {
+      entry.retryTimer = null
+      pump()
+    }, delay)
+    touch(entry)
+  }
+
+  async function run(entry: Entry) {
+    const controller = new AbortController()
+    entry.running = controller
+    entry.status = 'loading'
+    entry.attempts += 1
+    entry.firstAttemptAt ??= Date.now()
+    touch(entry)
+    let watchdog = setTimeout(() => controller.abort(), stallMs)
+    const alive = () => {
+      clearTimeout(watchdog)
+      watchdog = setTimeout(() => controller.abort(), stallMs)
+    }
+    const startedWith = entry.loaded
+    try {
+      if (!entry.checkedCache) {
+        entry.checkedCache = true
+        // A storage lookup that hangs must not hold the only download slot.
+        const blob = await Promise.race([
+          (async () => {
+            const store = await cache()
+            const hit = store ? await store.match(entry.url).catch(() => undefined) : undefined
+            return hit?.ok ? await hit.blob() : null
+          })().catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), CACHE_LOOKUP_MS)),
+        ])
+        if (disposed || !entries.has(entry.url)) return
+        if (blob) {
+          if (blob.size > 0) {
+            entry.type = blob.type || entry.type
+            finish(entry, blob, true)
+            return
+          }
+        }
+      }
+      const headers: Record<string, string> = {}
+      if (entry.loaded > 0 && entry.validator) {
+        headers.Range = `bytes=${entry.loaded}-`
+        headers['If-Range'] = entry.validator
+        entry.resumed = true
+      } else if (entry.loaded > 0) {
+        entry.chunks = []
+        entry.loaded = 0
+      }
+      const response = await fetchImpl(entry.url, { credentials: 'same-origin', headers, signal: controller.signal, cache: 'no-store' })
+      alive()
+      if (response.status === 404 || response.status === 410 || response.status === 401 || response.status === 403) {
+        // A later retry starts from scratch: never append to bytes of a file we no longer hold.
+        entry.status = response.status === 404 || response.status === 410 ? 'missing' : 'failed'
+        entry.waiting = false
+        entry.chunks = []
+        entry.loaded = 0
+        entry.validator = null
+        touch(entry)
+        return
+      }
+      if (response.status === 416) {
+        // Our offset no longer matches the file: start over.
+        entry.chunks = []
+        entry.loaded = 0
+        throw new Error('range')
+      }
+      if (!response.ok) throw new Error(`http ${response.status}`)
+      if (entry.loaded > 0 && response.status !== 206) {
+        // The file changed on the server (If-Range missed) or the range was ignored: take the fresh bytes only.
+        entry.chunks = []
+        entry.loaded = 0
+      }
+      const total = contentTotal(response, entry.loaded)
+      if (entry.loaded > 0 && entry.total != null && total !== entry.total) {
+        entry.chunks = []
+        entry.loaded = 0
+        entry.validator = null
+        throw new Error('changed')
+      }
+      if (entry.loaded === 0) entry.validator = response.headers.get('ETag') ?? response.headers.get('Last-Modified')
+      entry.type = response.headers.get('Content-Type')?.split(';')[0] || entry.type
+      entry.total = total
+      const reader = response.body?.getReader()
+      if (!reader) {
+        const buffer = new Uint8Array(await response.arrayBuffer())
+        entry.chunks.push(buffer)
+        entry.loaded += buffer.length
+      } else {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value?.length) continue
+          alive()
+          entry.chunks.push(value)
+          entry.loaded += value.length
+          touch(entry)
+        }
+      }
+      if (entry.total != null && entry.loaded < entry.total) throw new Error('short read')
+      finish(entry, new Blob(entry.chunks as BlobPart[], { type: entry.type }), false)
+    } catch {
+      if (disposed || !entries.has(entry.url)) return
+      if (entry.preempted || !isWanted(entry.url)) {
+        entry.preempted = false
+        if (!isWanted(entry.url)) {
+          drop(entry)
+          return
+        }
+        entry.status = 'queued'
+        entry.waiting = false
+        touch(entry)
+        return
+      }
+      const progressed = entry.loaded > startedWith
+      // Only failures on a live connection count towards giving up; offline we just wait.
+      if (progressed) entry.emptyAttempts = 0
+      else if (isOnline()) entry.emptyAttempts += 1
+      if (entry.emptyAttempts >= maxEmptyAttempts && isOnline()) {
+        entry.status = 'failed'
+        entry.waiting = false
+        touch(entry)
+        return
+      }
+      entry.status = 'loading'
+      scheduleRetry(entry)
+    } finally {
+      clearTimeout(watchdog)
+      if (entry.running === controller) entry.running = null
+      if (!disposed) pump()
+    }
+  }
+
+  function pump() {
+    if (disposed) return
+    const candidates = wanted
+      .map((url) => entries.get(url))
+      .filter((entry): entry is Entry => Boolean(entry && (entry.status === 'queued' || entry.status === 'loading')))
+    const startable = candidates.filter((entry) => !entry.running && !entry.retryTimer)
+    // The most urgent clip preempts a less urgent download (its bytes are kept).
+    const head = candidates[0]
+    if (head && !head.running && !head.retryTimer && runningCount() >= concurrency) {
+      const victim = [...entries.values()]
+        .filter((entry) => entry.running)
+        .sort((a, b) => rank(b.url) - rank(a.url))[0]
+      if (victim && victim !== head && rank(victim.url) > rank(head.url)) {
+        victim.preempted = true
+        victim.running?.abort()
+      }
+    }
+    for (const entry of startable) {
+      if (runningCount() >= concurrency) break
+      void run(entry)
+    }
+  }
+
+  return {
+    want(urls) {
+      const next = [...new Set(urls.filter(Boolean))]
+      if (next.length === wanted.length && next.every((url, index) => url === wanted[index])) return
+      const previous = wanted
+      wanted = next
+      for (const url of next) {
+        if (!entries.has(url)) entries.set(url, create(url))
+        retained = retained.filter((item) => item !== url)
+      }
+      for (const url of previous) {
+        if (next.includes(url)) continue
+        const entry = entries.get(url)
+        if (!entry) continue
+        if (entry.status === 'ready') retain(url)
+        else if (entry.running) {
+          entry.preempted = true
+          entry.running.abort()
+        }
+        else drop(entry)
+      }
+      // Unwanted partial downloads are dropped once their attempt stops.
+      for (const entry of [...entries.values()]) {
+        if (!isWanted(entry.url) && entry.status !== 'ready' && !entry.running) drop(entry)
+      }
+      notify()
+      pump()
+    },
+    get(url) {
+      if (!url) return undefined
+      const entry = entries.get(url)
+      if (!entry) return undefined
+      entry.snapshot ??= {
+        url: entry.url,
+        status: entry.status,
+        loaded: entry.loaded,
+        total: entry.total,
+        objectUrl: entry.objectUrl,
+        attempts: entry.attempts,
+        waiting: entry.waiting,
+      }
+      return entry.snapshot
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    version: () => revision,
+    wake() {
+      for (const entry of entries.values()) {
+        if (entry.retryTimer) {
+          clearTimeout(entry.retryTimer)
+          entry.retryTimer = null
+        }
+      }
+      pump()
+    },
+    retry(url) {
+      const entry = entries.get(url)
+      if (!entry || (entry.status !== 'failed' && entry.status !== 'missing')) return
+      entry.status = 'queued'
+      entry.emptyAttempts = 0
+      entry.waiting = false
+      touch(entry)
+      pump()
+    },
+    dispose() {
+      disposed = true
+      for (const entry of [...entries.values()]) drop(entry)
+      listeners.clear()
+    },
+  }
+}
+
+/** Cache Storage for one signed-in user; null where unavailable (insecure origin, old WebKit). */
+export function triageMediaCache(userId: number): (() => Promise<CacheLike | null>) | null {
+  if (typeof caches === 'undefined') return null
+  return () => caches.open(`${TRIAGE_MEDIA_CACHE_PREFIX}:${userId}`)
+}
+
+/** Remove every user's persisted clips (sign-out, account switch). */
+export async function clearTriageMediaCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return
+  try {
+    const names = await caches.keys()
+    await Promise.all(names.filter((name) => name.startsWith(TRIAGE_MEDIA_CACHE_PREFIX)).map((name) => caches.delete(name)))
+  } catch {
+    // Storage unavailable: nothing was persisted.
+  }
+}
