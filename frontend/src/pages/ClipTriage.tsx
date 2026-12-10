@@ -3192,6 +3192,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                     <button
                       type="button"
                       className="triage-ctrl-btn"
+                      // Nothing to play until the clip has downloaded (or may be streamed).
+                      disabled={!source}
                       onClick={togglePlayPause}
                     >
                       {showsPause ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
