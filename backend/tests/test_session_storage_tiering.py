@@ -360,7 +360,17 @@ def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_
     served = alice.get(item["preview_url"], follow_redirects=False)
     assert served.status_code == 302
     assert served.headers["location"].endswith(legacy_key)
+    # An older agent would only redo it; a current one upgrades it.
     assert clip_previews.next_preview_jobs(db, limit=4) == []
+    jobs = clip_previews.next_preview_jobs(db, limit=4, renders_current=True)
+    assert [j["candidate_id"] for j in jobs] == [cand_id]
+    clip_previews._claims.clear()
+    # Once the current version sits in the warm tier, nothing is left to render.
+    clip_previews._tier_manifest_add(clip_previews.preview_b2_key(cand_id, 500.0, 514.0))
+    assert clip_previews.next_preview_jobs(db, limit=4, renders_current=True) == []
+    clip_previews._tier_manifest_store(
+        {k: v for k, v in clip_previews._tier_manifest_load().items() if k != clip_previews.preview_b2_key(cand_id, 500.0, 514.0)}
+    )
 
     # A lost manifest still finds the legacy copy with a HEAD.
     monkeypatch.setattr(clip_previews, "_tier_manifest_load", lambda: {})

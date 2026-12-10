@@ -583,20 +583,22 @@ def next_preview_jobs(
                 if len(jobs) >= limit:
                     break
                 current, *legacy = window_files(row[0], row[1], row[2])
-                if current.is_file():
-                    continue
-                if any(path.is_file() for path in legacy):
+                warm_current, *warm_legacy = window_b2_keys(row[0], row[1], row[2])
+                if current.is_file() or warm_current in manifest:
+                    continue  # served at the current version (local or warm tier)
+                if any(path.is_file() for path in legacy) or any(k in manifest for k in warm_legacy):
+                    # Served by a legacy copy, local or evicted to the warm tier.
                     if renders_current and len(upgrades) < limit:
                         upgrades.append(row)
                     continue
-                job = _preview_job(row, now, manifest, personal_target)
+                job = _preview_job(row, now, personal_target)
                 if job is not None:
                     jobs.append(job)
             if jobs:
                 break  # stay on this page: it may still hold unrendered rows
             _scan_offset += len(rows)
         for row in upgrades[: limit - len(jobs)]:
-            job = _preview_job(row, now, manifest, personal_target)
+            job = _preview_job(row, now, personal_target)
             if job is not None:
                 jobs.append(job)
     except sv_service.SessionsStorageUnavailable:
@@ -605,7 +607,7 @@ def next_preview_jobs(
 
 
 def _preview_job(
-    row: Any, now: float, manifest: dict[str, float], personal_target: dict[str, int] | None
+    row: Any, now: float, personal_target: dict[str, int] | None
 ) -> Optional[dict[str, Any]]:
     """Claim one scanned window and describe its render; None when not needed now.
 
@@ -615,11 +617,6 @@ def _preview_job(
 
     cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
     if not _claim(cid, now):
-        return None
-    if manifest and any(key in manifest for key in window_b2_keys(cid, start_s, end_s)):
-        # Warm tier already serves this window (LRU-evicted locally):
-        # handing out a render job would pointlessly re-render it.
-        _release(cid)
         return None
     try:
         url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
