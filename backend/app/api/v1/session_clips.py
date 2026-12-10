@@ -1130,18 +1130,18 @@ def get_clip_preview(
         # (triage falls back to the session video) instead of signing a URL
         # for a key that may not exist. On a manifest miss one HEAD double-
         # checks B2 (heals a manifest lost out-of-band) before giving up.
-        key = clip_previews.preview_b2_key(
-            cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s
-        )
-        url = None
-        if clip_previews.b2_tier_enabled() and (
-            # Same gate as preview_fields: only advertised (or HEAD-verified)
-            # copies get signed URLs, so a missing warm copy stays a 404
-            # that triage falls back from instead of a dead B2 redirect.
-            # (Cross-module private use matches _serve_media_file above.)
-            clip_previews._tier_manifest_has(key) or clip_previews.b2_copy_exists(key) is True
-        ):
-            url = clip_previews.presigned_b2_preview(key)
+        # Same gate as preview_fields: only advertised (or HEAD-verified)
+        # copies get signed URLs, so a missing warm copy stays a 404 that
+        # triage falls back from instead of a dead B2 redirect. A legacy-
+        # version copy serves until the current version replaces it.
+        window = (cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+        key = None
+        if clip_previews.b2_tier_enabled():
+            key = clip_previews.warm_preview_key(*window) or next(
+                (k for k in clip_previews.window_b2_keys(*window) if clip_previews.b2_copy_exists(k) is True),
+                None,
+            )
+        url = clip_previews.presigned_b2_preview(key) if key is not None else None
         if url is None:
             raise HTTPException(404, "Preview not found")
         # no-cache: every play re-runs this authorization (the signed URL

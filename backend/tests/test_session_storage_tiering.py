@@ -335,6 +335,40 @@ def test_evicted_preview_stays_advertised_and_servable(clip_env, fake_b2, monkey
     assert served.headers["location"].startswith("https://b2.example/")
 
 
+def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_b2, monkeypatch):
+    """A v2 preview evicted to B2 stays advertised, servable and un-re-rendered."""
+    clip_previews._claims.clear()
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    db = clip_env["db"]
+    alice = clip_env["as_user"]("alice")
+    cand = _pending_candidate(db, clip_env["video_id"], 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    legacy = clip_previews.LEGACY_PREVIEW_VERSIONS[0]
+    path = clip_previews.preview_path(cand_id, 500.0, 514.0, legacy)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"p" * 2048)
+
+    monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1024)
+    assert clip_previews.cleanup_previews(db) == 1
+    assert not path.exists()
+    legacy_key = clip_previews.preview_b2_key(cand_id, 500.0, 514.0, legacy)
+    assert legacy_key in fake_b2.store
+
+    item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert item["preview_url"].endswith(f"-v{legacy}")
+    served = alice.get(item["preview_url"], follow_redirects=False)
+    assert served.status_code == 302
+    assert served.headers["location"].endswith(legacy_key)
+    assert clip_previews.next_preview_jobs(db, limit=4) == []
+
+    # A lost manifest still finds the legacy copy with a HEAD.
+    monkeypatch.setattr(clip_previews, "_tier_manifest_load", lambda: {})
+    served = alice.get(item["preview_url"], follow_redirects=False)
+    assert served.status_code == 302
+    assert served.headers["location"].endswith(legacy_key)
+
+
 def test_evicted_preview_is_not_re_rendered(clip_env, fake_b2, monkeypatch):
     """A warm-tier preview suppresses Mac re-render jobs (no churn)."""
     clip_previews._claims.clear()

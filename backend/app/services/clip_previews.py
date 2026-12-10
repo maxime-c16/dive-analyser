@@ -230,11 +230,30 @@ def _tier_manifest_has(key: str) -> bool:
     return key in _tier_manifest_load()
 
 
-def preview_b2_key(candidate_id: int, start_s: float, end_s: float) -> str:
+def preview_b2_key(
+    candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
+) -> str:
     """B2 warm-tier key for a candidate window (same sharding as local)."""
     shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{PREVIEW_VERSION}.mp4"
+    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
     return f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
+
+
+def window_b2_keys(candidate_id: int, start_s: float, end_s: float) -> list[str]:
+    """Every acceptable warm-tier key for a window, current version first.
+
+    A legacy-version copy keeps serving until the current version replaces it.
+    """
+    return [
+        preview_b2_key(candidate_id, start_s, end_s, version)
+        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
+    ]
+
+
+def warm_preview_key(candidate_id: int, start_s: float, end_s: float) -> Optional[str]:
+    """The recorded warm-tier copy for a window, if any (manifest only, no network)."""
+    manifest = _tier_manifest_load()
+    return next((key for key in window_b2_keys(candidate_id, start_s, end_s) if key in manifest), None)
 
 
 def _b2_client():
@@ -411,13 +430,16 @@ def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
     # Warm tier: the hot file was LRU-evicted but the same bytes are one
     # redirect away. The serve route re-checks authorization and 404s when the
     # copy is gone, in which case triage falls back to the session video.
-    if b2_tier_enabled() and _tier_manifest_has(
-        preview_b2_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
-    ):
+    warm = (
+        warm_preview_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+        if b2_tier_enabled()
+        else None
+    )
+    if warm is not None:
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(PurePosixPath(warm).name)[4]}"
             ),
             "preview_start_s": cand.start_s,
             "preview_end_s": cand.end_s,
@@ -594,7 +616,7 @@ def _preview_job(
     cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
     if not _claim(cid, now):
         return None
-    if manifest and preview_b2_key(cid, start_s, end_s) in manifest:
+    if manifest and any(key in manifest for key in window_b2_keys(cid, start_s, end_s)):
         # Warm tier already serves this window (LRU-evicted locally):
         # handing out a render job would pointlessly re-render it.
         _release(cid)
