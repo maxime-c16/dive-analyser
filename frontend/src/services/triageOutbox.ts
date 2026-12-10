@@ -95,7 +95,7 @@ export function patchApplied(patch: CandidatePatch, clip: ClipCandidate): boolea
         if (want && !clip.skipped_at) return false
         break
       case 'confirm_publish':
-        if (want && clip.dive_id == null && !clip.publish_requested) return false
+        if (want ? clip.dive_id == null && !clip.publish_requested : clip.publish_requested) return false
         break
       case 'published_dive_id':
         if (clip.dive_id !== want) return false

@@ -799,3 +799,16 @@ def test_upload_is_named_by_its_rendition(clip_env, monkeypatch):
     # A late heavy upload never replaces the light file.
     assert upload("1280x720") == light
     assert not clip_previews.preview_path(cand_id, 100.0, 110.0, legacy).exists()
+
+    # A light upload landing while a heavy one is in flight still wins.
+    light.unlink()
+    real_budget = clip_previews._disk_budget
+
+    def light_lands_meanwhile(*args, **kwargs):
+        light.write_bytes(b"light")
+        return real_budget(*args, **kwargs)
+
+    monkeypatch.setattr(clip_previews, "_disk_budget", light_lands_meanwhile)
+    assert upload("1280x720") == light
+    assert light.read_bytes() == b"light"
+    assert not clip_previews.preview_path(cand_id, 100.0, 110.0, legacy).exists()

@@ -686,8 +686,6 @@ def publish_preview(
         version = PREVIEW_VERSION if light else LEGACY_PREVIEW_VERSIONS[0]
         size = staged.stat().st_size
         target = preview_path(candidate_id, start_s, end_s, version)
-        if not light and preview_path(candidate_id, start_s, end_s).is_file():
-            return preview_path(candidate_id, start_s, end_s)  # never trade a light file for a heavy one
         target.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
@@ -695,6 +693,10 @@ def publish_preview(
         budget = _disk_budget(b2_tier_enabled())
         with open(_root() / ".publish.lock", "a") as lock:  # never swept by cleanup
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # Checked under the lock: a concurrent light upload may have just landed.
+            current = preview_path(candidate_id, start_s, end_s)
+            if not light and current.is_file():
+                return current  # never trade a light file for a heavy one
             replacing = sum(
                 p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
             )

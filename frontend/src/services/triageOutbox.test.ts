@@ -132,6 +132,8 @@ describe('triage outbox', () => {
     expect(patchApplied({ triage_status: 'kept', dive_code: '101B' }, clip(1, { triage_status: 'kept', dive_code: '103B' }))).toBe(false)
     expect(patchApplied({ skip: true }, clip(1))).toBe(false)
     expect(patchApplied({ confirm_publish: true }, clip(1, { publish_requested: true }))).toBe(true)
+    expect(patchApplied({ confirm_publish: false }, clip(1, { publish_requested: true }))).toBe(false)
+    expect(patchApplied({ confirm_publish: false }, clip(1, { publish_requested: false }))).toBe(true)
   })
 
   it('checks every requested field, including trims, ratings, modifiers and reasons', () => {
@@ -160,6 +162,18 @@ describe('triage outbox', () => {
     expect(patchApplied({ modifiers: ['DB'] }, kept)).toBe(false)
     expect(patchApplied({ additional_diver_ids: [] }, kept)).toBe(true)
     expect(patchApplied({ additional_diver_ids: [9] }, kept)).toBe(false)
+  })
+
+  it('reports an uncertain retry that withdrew a publish the clip still requests', async () => {
+    const send = vi.fn()
+      .mockRejectedValueOnce(networkError())
+      .mockRejectedValueOnce(httpError(409))
+    const read = vi.fn().mockResolvedValue(clip(5, { publish_requested: true }))
+    const onFailed = vi.fn()
+    const outbox = createTriageOutbox({ send, read, backoffMs: [5], onFailed })
+    await expect(outbox.send(5, { confirm_publish: false }, 'save_draft')).rejects.toMatchObject({ response: { status: 409 } })
+    expect(onFailed).toHaveBeenCalledWith(expect.objectContaining({ candidateId: 5 }), 409)
+    outbox.dispose()
   })
 
   it('reports an uncertain retry whose omitted field never landed', async () => {
