@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 PREVIEW_TIMEOUT_SECONDS = 180
 PREVIEW_MAX_BYTES = 40 * 1024 * 1024  # Matches backend MAX_PREVIEW_BYTES
 PREVIEW_LONG_SIDE = 960  # 540p either orientation
+# Rendition this agent produces; the server only hands re-renders of older
+# previews to agents that declare the current one.
+PREVIEW_VERSION = 3
 PREVIEW_MAX_FPS = 60
 
 
@@ -174,7 +177,7 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
     )
 
     await flush_personal_suggestions(sync_client, agent_id)
-    jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=1)
+    jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=1, preview_version=PREVIEW_VERSION)
     processed = 0
     for job in jobs:
         candidate_id = int(job["candidate_id"])

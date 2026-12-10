@@ -1010,6 +1010,8 @@ _PREVIEW_UPLOAD_SLOTS = threading.BoundedSemaphore(2)
 class ClipPreviewJobsInput(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=100)
     limit: int = Field(default=1, ge=1, le=clip_previews.MAX_JOBS_PER_POLL)
+    # Preview rendition the agent produces; agents that predate it send nothing.
+    preview_version: Optional[int] = Field(default=None, ge=1, le=99)
 
 
 @router.post("/media/clip-previews/jobs", dependencies=[Depends(require_enabled)])
@@ -1021,6 +1023,7 @@ def next_clip_preview_jobs(
     _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
     return {"jobs": clip_previews.next_preview_jobs(
         db, limit=payload.limit, personal_target=personal_clip_suggestions.automation_target(payload.agent_id),
+        renders_current=(payload.preview_version or 0) >= clip_previews.PREVIEW_VERSION,
     )}
 
 

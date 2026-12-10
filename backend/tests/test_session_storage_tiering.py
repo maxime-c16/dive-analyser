@@ -194,14 +194,16 @@ def test_legacy_preview_serves_until_the_lighter_rendition_replaces_it(clip_env,
     assert clip_previews.preview_fields(legacy)["preview_url"].endswith(
         f"-v{clip_previews.LEGACY_PREVIEW_VERSIONS[0]}"
     )
-    # A window with no preview at all renders first; the upgrade comes next.
+    # A window with no preview at all renders first; the upgrade comes next,
+    # and only for an agent that renders the current version.
     assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [missing_id]
-    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [legacy_id]
+    assert clip_previews.next_preview_jobs(db) == []
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db, renders_current=True)] == [legacy_id]
     # Cleanup leaves the old file while its window is still under review.
     clip_previews.cleanup_previews(db)
     assert old.is_file()
 
-    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: None)
+    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: clip_previews.PREVIEW_MAX_LONG_SIDE)
     staged = clip_previews.staging_dir() / "upgrade.mp4"
     staged.write_bytes(b"new")
     new = clip_previews.publish_preview(db, candidate_id=legacy_id, start_s=100.0, end_s=110.0, staged=staged)
@@ -227,7 +229,7 @@ def test_local_preview_cache_admits_work_above_the_hot_tier_budget(clip_env, mon
 
     staged = clip_previews.staging_dir() / "upload.mp4"
     staged.write_bytes(b"p" * 2500)
-    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: None)
+    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: clip_previews.PREVIEW_MAX_LONG_SIDE)
     published = clip_previews.publish_preview(db, candidate_id=waiting_id, start_s=200, end_s=210, staged=staged)
     assert published.stat().st_size == 2500
     assert clip_previews.disk_bytes() == 3600
@@ -770,19 +772,30 @@ def test_orphan_quarantines_bloated_folder(clip_env, monkeypatch, caplog):
 
 
 @pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="ffmpeg not installed")
-@pytest.mark.parametrize("size,accepted", [("540x960", True), ("1280x720", False)])
-def test_publish_accepts_only_the_light_rendition(tmp_path, size, accepted):
+def test_upload_is_named_by_its_rendition(clip_env, monkeypatch):
+    """A server deployed before the Mac agent keeps previews flowing: heavy uploads stay legacy."""
     import subprocess
 
-    clip = tmp_path / "p.mp4"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=teal:s={size}:d=1:r=15",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", str(clip)],
-        check=True, timeout=30,
-    )
-    if accepted:
-        clip_previews._probe_h264(clip)
-    else:
-        # An agent that predates the light rendition must not fill the cache with heavy files.
-        with pytest.raises(ValueError, match="too large"):
-            clip_previews._probe_h264(clip)
+    db = clip_env["db"]
+    cand = _pending_candidate(db, clip_env["video_id"], 100.0, 110.0)
+    db.commit()
+    cand_id = cand.id
+    monkeypatch.setattr(clip_previews, "_claims", {})
+
+    def upload(size):
+        staged = clip_previews.staging_dir() / f"{size}.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=teal:s={size}:d=1:r=15",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4", "-y", str(staged)],
+            check=True, timeout=30,
+        )
+        return clip_previews.publish_preview(db, candidate_id=cand_id, start_s=100.0, end_s=110.0, staged=staged)
+
+    legacy = clip_previews.LEGACY_PREVIEW_VERSIONS[0]
+    assert upload("1280x720") == clip_previews.preview_path(cand_id, 100.0, 110.0, legacy)
+    light = upload("540x960")
+    assert light == clip_previews.preview_path(cand_id, 100.0, 110.0)
+    assert not clip_previews.preview_path(cand_id, 100.0, 110.0, legacy).exists()
+    # A late heavy upload never replaces the light file.
+    assert upload("1280x720") == light
+    assert not clip_previews.preview_path(cand_id, 100.0, 110.0, legacy).exists()

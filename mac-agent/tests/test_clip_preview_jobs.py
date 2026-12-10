@@ -53,6 +53,8 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
         upload_clip_preview=AsyncMock(return_value=None),
     )
     assert await clip_preview_jobs.process_clip_preview_once(_config(tmp_path), client, "mac-1") == 1
+    # The server hands re-renders of older previews only to agents declaring the current rendition.
+    client.next_clip_preview_jobs.assert_awaited_with("mac-1", limit=1, preview_version=3)
     kwargs = client.upload_clip_preview.await_args.kwargs
     assert (kwargs["candidate_id"], kwargs["start_s"], kwargs["end_s"]) == (7, 14.1, 28.1)
     assert not (tmp_path / "tmp" / "clip-preview-7").exists()

@@ -48,7 +48,8 @@ PREVIEW_VERSION = 3
 # Served, and kept by cleanup, until the current version replaces them.
 LEGACY_PREVIEW_VERSIONS = (2,)
 # The current rendition's long side. A heavier upload (an agent that predates
-# the version) is refused instead of being served under the light name.
+# the version) is kept under the legacy name, so a server deployed before the
+# Mac agent keeps previews flowing and later upgrades them.
 PREVIEW_MAX_LONG_SIDE = 960
 MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 # Hot-cache budget on deb-serv disk. The B2 warm tier (below) carries
@@ -494,8 +495,13 @@ def _needs_preview(candidate):
 
 def next_preview_jobs(
     db: Session, *, limit: int = 1, personal_target: dict[str, int] | None = None,
+    renders_current: bool = False,
 ) -> list[dict[str, Any]]:
-    """Unfinished review windows without a preview, newest recording first."""
+    """Unfinished review windows without a preview, newest recording first.
+
+    Only an agent that renders the current version also gets windows that
+    still hold a legacy-version file: an older agent would just redo them.
+    """
     from app.services import session_videos as sv_service
 
     global _scan_offset
@@ -558,7 +564,7 @@ def next_preview_jobs(
                 if current.is_file():
                     continue
                 if any(path.is_file() for path in legacy):
-                    if len(upgrades) < limit:
+                    if renders_current and len(upgrades) < limit:
                         upgrades.append(row)
                     continue
                 job = _preview_job(row, now, manifest, personal_target)
@@ -634,7 +640,8 @@ def staging_dir() -> Path:
     return path
 
 
-def _probe_h264(path: Path) -> None:
+def _probe_h264(path: Path) -> int:
+    """Validate a staged preview; returns its long side in pixels."""
     try:
         out = subprocess.run(
             [
@@ -653,8 +660,10 @@ def _probe_h264(path: Path) -> None:
         raise ValueError("Preview is not a readable MP4") from None
     if stream.get("codec_name") != "h264" or duration <= 0:
         raise ValueError("Preview must be an H.264 MP4")
-    if max(int(stream.get("width") or 0), int(stream.get("height") or 0)) > PREVIEW_MAX_LONG_SIDE:
+    long_side = max(int(stream.get("width") or 0), int(stream.get("height") or 0))
+    if long_side > 1920:
         raise ValueError("Preview resolution too large")
+    return long_side
 
 
 def publish_preview(
@@ -673,9 +682,12 @@ def publish_preview(
         db.rollback()
         if window is None or _ms(window[0]) != _ms(start_s) or _ms(window[1]) != _ms(end_s):
             raise LookupError("Candidate window changed")
-        _probe_h264(staged)
+        light = _probe_h264(staged) <= PREVIEW_MAX_LONG_SIDE
+        version = PREVIEW_VERSION if light else LEGACY_PREVIEW_VERSIONS[0]
         size = staged.stat().st_size
-        target = preview_path(candidate_id, start_s, end_s)
+        target = preview_path(candidate_id, start_s, end_s, version)
+        if not light and preview_path(candidate_id, start_s, end_s).is_file():
+            return preview_path(candidate_id, start_s, end_s)  # never trade a light file for a heavy one
         target.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
