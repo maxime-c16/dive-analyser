@@ -152,3 +152,6 @@ frontend/public/series-review-demo.jpg
 
 # Private session detector assets are provisioned by ci/ship.sh mac.
 mac-agent/detector-assets/
+
+# Triage lab fixtures hold real clips and names: never commit them.
+frontend/.triage-lab/

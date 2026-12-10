@@ -42,7 +42,15 @@ from app.models.session_video import SessionVideo
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_VERSION = 2
+# v3: 540p H.264 near 1 Mbit/s (about 0.7 MB per window; v2 was 3.5 MB), so a
+# phone on a weak link downloads clips faster than the reviewer decides them.
+PREVIEW_VERSION = 3
+# Served, and kept by cleanup, until the current version replaces them.
+LEGACY_PREVIEW_VERSIONS = (2,)
+# The current rendition's long side. A heavier upload (an agent that predates
+# the version) is kept under the legacy name, so a server deployed before the
+# Mac agent keeps previews flowing and later upgrades them.
+PREVIEW_MAX_LONG_SIDE = 960
 MAX_PREVIEW_BYTES = 40 * 1024 * 1024
 # Hot-cache budget on deb-serv disk. The B2 warm tier (below) carries
 # availability, so this caps disk rather than triage coverage.
@@ -108,16 +116,31 @@ def _ms(seconds: float) -> int:
     return int(round(float(seconds) * 1000))
 
 
-def preview_path(candidate_id: int, start_s: float, end_s: float) -> Path:
+def preview_path(
+    candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
+) -> Path:
     shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{PREVIEW_VERSION}.mp4"
+    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
     return _root() / shard / name
 
 
+def window_files(candidate_id: int, start_s: float, end_s: float) -> list[Path]:
+    """Every acceptable file for a window, current version first."""
+    return [
+        preview_path(candidate_id, start_s, end_s, version)
+        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
+    ]
+
+
 def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
-    """The preview file for the candidate's current raw window, if rendered."""
-    path = preview_path(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
-    return path if path.is_file() and not path.is_symlink() else None
+    """The preview file for the candidate's current raw window, if rendered.
+
+    A legacy-version file serves until the current version replaces it.
+    """
+    for path in window_files(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s):
+        if path.is_file() and not path.is_symlink():
+            return path
+    return None
 
 
 def _tier_manifest_path() -> Path:
@@ -207,11 +230,30 @@ def _tier_manifest_has(key: str) -> bool:
     return key in _tier_manifest_load()
 
 
-def preview_b2_key(candidate_id: int, start_s: float, end_s: float) -> str:
+def preview_b2_key(
+    candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
+) -> str:
     """B2 warm-tier key for a candidate window (same sharding as local)."""
     shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{PREVIEW_VERSION}.mp4"
+    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
     return f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
+
+
+def window_b2_keys(candidate_id: int, start_s: float, end_s: float) -> list[str]:
+    """Every acceptable warm-tier key for a window, current version first.
+
+    A legacy-version copy keeps serving until the current version replaces it.
+    """
+    return [
+        preview_b2_key(candidate_id, start_s, end_s, version)
+        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
+    ]
+
+
+def warm_preview_key(candidate_id: int, start_s: float, end_s: float) -> Optional[str]:
+    """The recorded warm-tier copy for a window, if any (manifest only, no network)."""
+    manifest = _tier_manifest_load()
+    return next((key for key in window_b2_keys(candidate_id, start_s, end_s) if key in manifest), None)
 
 
 def _b2_client():
@@ -373,11 +415,14 @@ def delete_b2_copy(key: str) -> bool:
 
 def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
     """API fields: the preview covers [start_s, end_s] of the source timeline."""
-    if existing_preview(cand) is not None:
+    local = existing_preview(cand)
+    if local is not None:
+        # The URL names the file's version, so a client that keeps previews by
+        # URL fetches the new rendition once it replaces the old one.
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(local.name)[4]}"
             ),
             "preview_start_s": cand.start_s,
             "preview_end_s": cand.end_s,
@@ -385,13 +430,16 @@ def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
     # Warm tier: the hot file was LRU-evicted but the same bytes are one
     # redirect away. The serve route re-checks authorization and 404s when the
     # copy is gone, in which case triage falls back to the session video.
-    if b2_tier_enabled() and _tier_manifest_has(
-        preview_b2_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
-    ):
+    warm = (
+        warm_preview_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+        if b2_tier_enabled()
+        else None
+    )
+    if warm is not None:
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{PREVIEW_VERSION}"
+                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(PurePosixPath(warm).name)[4]}"
             ),
             "preview_start_s": cand.start_s,
             "preview_end_s": cand.end_s,
@@ -469,8 +517,13 @@ def _needs_preview(candidate):
 
 def next_preview_jobs(
     db: Session, *, limit: int = 1, personal_target: dict[str, int] | None = None,
+    renders_current: bool = False,
 ) -> list[dict[str, Any]]:
-    """Unfinished review windows without a preview, newest recording first."""
+    """Unfinished review windows without a preview, newest recording first.
+
+    Only an agent that renders the current version also gets windows that
+    still hold a legacy-version file: an older agent would just redo them.
+    """
     from app.services import session_videos as sv_service
 
     global _scan_offset
@@ -512,65 +565,92 @@ def next_preview_jobs(
     )
     now = time.time()
     jobs: list[dict[str, Any]] = []
+    # Windows served only by a legacy-version file are re-rendered once no
+    # scanned window lacks a preview altogether.
+    upgrades: list[Any] = []
     manifest = _tier_manifest_load() if tier_on else {}
     wrapped = _scan_offset == 0
-    for _ in range(JOB_SCAN_PAGES):
-        rows = db.execute(query.offset(_scan_offset)).all()
-        db.rollback()  # no connection held while presigning
-        if not rows:
-            if wrapped:
-                break
-            _scan_offset, wrapped = 0, True
-            continue
-        for cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id in rows:
-            if len(jobs) >= limit:
-                break
-            if preview_path(cid, start_s, end_s).is_file() or not _claim(cid, now):
+    try:
+        for _ in range(JOB_SCAN_PAGES):
+            rows = db.execute(query.offset(_scan_offset)).all()
+            db.rollback()  # no connection held while presigning
+            if not rows:
+                if wrapped:
+                    break
+                _scan_offset, wrapped = 0, True
                 continue
-            if manifest and preview_b2_key(cid, start_s, end_s) in manifest:
-                # Warm tier already serves this window (LRU-evicted locally):
-                # handing out a render job would pointlessly re-render it.
-                _release(cid)
-                continue
-            try:
-                url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
-            except sv_service.SessionsStorageUnavailable:
-                _release(cid)
-                return jobs
-            hit = meta.get("t_s") if isinstance(meta, dict) else None
-            personal = (
-                {
-                    "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
-                    "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
-                }
-                if personal_target is not None and cid > personal_target["start_after_id"] and etag
-                and status == "pending" and diver_id is None
-                and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
-            )
-            jobs.append(
-                {
-                    "candidate_id": cid,
-                    "start_s": start_s,
-                    "end_s": end_s,
-                    "color_transfer": transfer,
-                    "source_etag": etag,
-                    "source_url": url,
-                    **(
-                        {
-                            "personal": personal,
-                            "personal_target": {
-                                "owner_user_id": personal_target["owner_user_id"],
-                                "diver_id": personal_target["diver_id"],
-                            },
-                        }
-                        if personal else {}
-                    ),
-                }
-            )
-        if jobs:
-            break  # stay on this page: it may still hold unrendered rows
-        _scan_offset += len(rows)
+            for row in rows:
+                if len(jobs) >= limit:
+                    break
+                current, *legacy = window_files(row[0], row[1], row[2])
+                warm_current, *warm_legacy = window_b2_keys(row[0], row[1], row[2])
+                if current.is_file() or warm_current in manifest:
+                    continue  # served at the current version (local or warm tier)
+                if any(path.is_file() for path in legacy) or any(k in manifest for k in warm_legacy):
+                    # Served by a legacy copy, local or evicted to the warm tier.
+                    if renders_current and len(upgrades) < limit:
+                        upgrades.append(row)
+                    continue
+                job = _preview_job(row, now, personal_target)
+                if job is not None:
+                    jobs.append(job)
+            if jobs:
+                break  # stay on this page: it may still hold unrendered rows
+            _scan_offset += len(rows)
+        for row in upgrades[: limit - len(jobs)]:
+            job = _preview_job(row, now, personal_target)
+            if job is not None:
+                jobs.append(job)
+    except sv_service.SessionsStorageUnavailable:
+        pass
     return jobs
+
+
+def _preview_job(
+    row: Any, now: float, personal_target: dict[str, int] | None
+) -> Optional[dict[str, Any]]:
+    """Claim one scanned window and describe its render; None when not needed now.
+
+    Raises SessionsStorageUnavailable (claim released) when the source cannot be signed.
+    """
+    from app.services import session_videos as sv_service
+
+    cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
+    if not _claim(cid, now):
+        return None
+    try:
+        url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
+    except sv_service.SessionsStorageUnavailable:
+        _release(cid)
+        raise
+    hit = meta.get("t_s") if isinstance(meta, dict) else None
+    personal = (
+        {
+            "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
+            "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
+        }
+        if personal_target is not None and cid > personal_target["start_after_id"] and etag
+        and status == "pending" and diver_id is None
+        and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
+    )
+    return {
+        "candidate_id": cid,
+        "start_s": start_s,
+        "end_s": end_s,
+        "color_transfer": transfer,
+        "source_etag": etag,
+        "source_url": url,
+        **(
+            {
+                "personal": personal,
+                "personal_target": {
+                    "owner_user_id": personal_target["owner_user_id"],
+                    "diver_id": personal_target["diver_id"],
+                },
+            }
+            if personal else {}
+        ),
+    }
 
 
 def staging_dir() -> Path:
@@ -579,7 +659,8 @@ def staging_dir() -> Path:
     return path
 
 
-def _probe_h264(path: Path) -> None:
+def _probe_h264(path: Path) -> int:
+    """Validate a staged preview; returns its long side in pixels."""
     try:
         out = subprocess.run(
             [
@@ -598,15 +679,19 @@ def _probe_h264(path: Path) -> None:
         raise ValueError("Preview is not a readable MP4") from None
     if stream.get("codec_name") != "h264" or duration <= 0:
         raise ValueError("Preview must be an H.264 MP4")
-    if int(stream.get("width") or 0) > 1920 or int(stream.get("height") or 0) > 1920:
+    long_side = max(int(stream.get("width") or 0), int(stream.get("height") or 0))
+    if long_side > 1920:
         raise ValueError("Preview resolution too large")
+    return long_side
 
 
 def publish_preview(
     db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path
-) -> Path:
+) -> Optional[Path]:
     """Validate a staged upload and atomically publish it for the candidate's window.
 
+    Returns the file now serving the window, or None when a current-version
+    copy in the warm tier already serves it (a heavy upload is then dropped).
     Raises LookupError when the candidate is gone or its window changed (the
     render is stale), ValueError when the file is not a usable preview, and
     OSError (ENOSPC) when the disk budget is exhausted. The staged file is
@@ -618,16 +703,25 @@ def publish_preview(
         db.rollback()
         if window is None or _ms(window[0]) != _ms(start_s) or _ms(window[1]) != _ms(end_s):
             raise LookupError("Candidate window changed")
-        _probe_h264(staged)
+        light = _probe_h264(staged) <= PREVIEW_MAX_LONG_SIDE
+        version = PREVIEW_VERSION if light else LEGACY_PREVIEW_VERSIONS[0]
         size = staged.stat().st_size
-        target = preview_path(candidate_id, start_s, end_s)
+        target = preview_path(candidate_id, start_s, end_s, version)
         target.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
         # worker processes, so concurrent uploads cannot both slip under the cap.
-        budget = _disk_budget(b2_tier_enabled())
+        tier_on = b2_tier_enabled()
+        budget = _disk_budget(tier_on)
         with open(_root() / ".publish.lock", "a") as lock:  # never swept by cleanup
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # Checked under the lock: a concurrent light upload may have just landed.
+            # Never trade a light file for a heavy one, even one evicted to the warm tier.
+            current = preview_path(candidate_id, start_s, end_s)
+            if not light and current.is_file():
+                return current
+            if not light and tier_on and _tier_manifest_has(preview_b2_key(candidate_id, start_s, end_s)):
+                return None
             replacing = sum(
                 p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
             )
@@ -684,7 +778,7 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
         gone = 0
         for cid, path in batch:
             window = live.get(cid)
-            if window is None or path != preview_path(cid, *window):
+            if window is None or path not in window_files(cid, *window):
                 try:
                     path.unlink()
                     gone += 1

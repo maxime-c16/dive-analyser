@@ -264,8 +264,9 @@ export async function getClipTriageCandidate(
 export async function patchClipCandidate(
   candidateId: number,
   patch: CandidatePatch,
+  signal?: AbortSignal,
 ): Promise<ClipCandidate> {
-  const { data } = await api.patch<ClipCandidate>(`/api/v1/clip-triage/candidates/${candidateId}`, patch)
+  const { data } = await api.patch<ClipCandidate>(`/api/v1/clip-triage/candidates/${candidateId}`, patch, { signal })
   if (patch.published_dive_id != null) clearLibraryCache()
   return data
 }

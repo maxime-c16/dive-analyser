@@ -1195,9 +1195,13 @@ class SyncClient:
             raise SyncHTTPError(f"session detection {action} failed (HTTP {status})", status_code=status)
         return data
 
-    async def next_clip_preview_jobs(self, agent_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+    async def next_clip_preview_jobs(
+        self, agent_id: str, limit: int = 1, preview_version: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         url = f"{self.server_config.url}/api/v1/media/clip-previews/jobs"
-        payload = {"agent_id": agent_id, "limit": limit}
+        payload: Dict[str, Any] = {"agent_id": agent_id, "limit": limit}
+        if preview_version is not None:
+            payload["preview_version"] = preview_version
         status, body = await asyncio.to_thread(
             _curl_post, url, payload, self.server_config.api_key or "", self.server_config.timeout_seconds or 30.0, self.server_config.ca_cert_path
         )

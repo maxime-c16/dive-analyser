@@ -302,6 +302,67 @@
 }
 .triage-ctrl-btn:hover { background: rgba(24, 34, 39, 0.92); }
 
+.triage-sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.triage-media-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  background: rgba(10, 15, 18, 0.45);
+  color: #edf2f4;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+.triage-media-wait button {
+  pointer-events: auto;
+}
+.triage-media-wait[data-kind='buffering'] {
+  background: transparent;
+}
+.triage-media-ring {
+  width: 44px;
+  height: 44px;
+  transform: rotate(-90deg);
+}
+.triage-media-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.triage-media-ring-track {
+  stroke: rgba(255, 255, 255, 0.18);
+}
+.triage-media-ring-value {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.2s linear;
+}
+.triage-media-ring[data-indeterminate='true'] {
+  animation: triage-media-spin 1s linear infinite;
+}
+@keyframes triage-media-spin {
+  to { transform: rotate(270deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .triage-media-ring[data-indeterminate='true'] { animation: none; }
+}
 .triage-flash-badge {
   position: absolute;
   inset: 0;
