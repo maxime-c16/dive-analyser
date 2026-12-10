@@ -48,6 +48,12 @@ export type TriageMediaOptions = {
   keepReady?: number
   /** Persistent entries kept; the oldest go first. */
   maxCached?: number
+  /**
+   * Video bytes held in memory at most (finished files and partial downloads).
+   * The current clip always loads; clips further ahead wait for room, and
+   * older finished files are freed first.
+   */
+  maxBytes?: number
   /** Zero-byte attempts in a row, while online, before giving up (e.g. a blocked redirect). */
   maxEmptyAttempts?: number
   onFetched?: (info: MediaFetchInfo) => void
@@ -94,6 +100,8 @@ export type TriageMediaStore = {
 export const TRIAGE_MEDIA_CACHE_PREFIX = 'triage-media-v1'
 
 const DEFAULT_BACKOFF = [500, 1_000, 2_000, 4_000, 8_000] as const
+/** ~100 light previews or ~20 legacy ones; the server accepts files up to 40 MiB. */
+const DEFAULT_MAX_BYTES = 80 * 1024 * 1024
 const CACHE_LOOKUP_MS = 3_000
 
 function contentTotal(response: Response, offset: number): number | null {
@@ -111,6 +119,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
   const backoff = options.backoffMs ?? DEFAULT_BACKOFF
   const keepReady = options.keepReady ?? 4
   const maxCached = options.maxCached ?? 80
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxEmptyAttempts = options.maxEmptyAttempts ?? 4
   const isOnline = options.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine !== false)
   const createObjectURL = options.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob))
@@ -124,6 +133,8 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
 
   const entries = new Map<string, Entry>()
   let wanted: string[] = []
+  /** Sizes learned from the server, kept after an entry is freed so it waits for room. */
+  const knownSize = new Map<string, number>()
   /** Ready files no longer wanted, oldest first. */
   let retained: string[] = []
   const listeners = new Set<() => void>()
@@ -172,6 +183,15 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
     const index = wanted.indexOf(url)
     return index === -1 ? Number.MAX_SAFE_INTEGER : index
   }
+  /** Bytes an entry holds or is about to hold. */
+  const held = (entry: Entry) => {
+    if (entry.status === 'ready') return entry.loaded
+    if (!entry.running && entry.loaded === 0) return 0
+    return Math.max(entry.loaded, entry.total ?? 0)
+  }
+  /** Bytes an entry needs once downloaded. */
+  const needed = (entry: Entry) =>
+    entry.status === 'ready' ? entry.loaded : Math.max(entry.loaded, entry.total ?? knownSize.get(entry.url) ?? 0)
   const runningCount = () => [...entries.values()].filter((entry) => entry.running).length
 
   const drop = (entry: Entry) => {
@@ -211,6 +231,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
     })
     if (!cached) void persist(entry, blob)
     if (!isWanted(entry.url)) retain(entry.url)
+    trim()
     touch(entry)
   }
 
@@ -220,6 +241,26 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
       const old = entries.get(retained[0])
       retained = retained.slice(1)
       if (old && !isWanted(old.url)) drop(old)
+    }
+  }
+
+  /** Stay under the byte budget: older finished files go first, then the least urgent clips ahead. */
+  const trim = () => {
+    let total = [...entries.values()].reduce((sum, entry) => sum + held(entry), 0)
+    while (total > maxBytes && retained.length) {
+      const old = entries.get(retained[0])
+      retained = retained.slice(1)
+      if (old && !isWanted(old.url)) {
+        total -= held(old)
+        drop(old)
+      }
+    }
+    for (let index = wanted.length - 1; index > 0 && total > maxBytes; index -= 1) {
+      const entry = entries.get(wanted[index])
+      if (!entry || held(entry) === 0) continue
+      total -= held(entry)
+      drop(entry)
+      entries.set(entry.url, create(entry.url))
     }
   }
 
@@ -259,7 +300,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
           })().catch(() => null),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), CACHE_LOOKUP_MS)),
         ])
-        if (disposed || !entries.has(entry.url)) return
+        if (disposed || entries.get(entry.url) !== entry) return
         if (blob) {
           if (blob.size > 0) {
             entry.type = blob.type || entry.type
@@ -311,6 +352,12 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
       if (entry.loaded === 0) entry.validator = response.headers.get('ETag') ?? response.headers.get('Last-Modified')
       entry.type = response.headers.get('Content-Type')?.split(';')[0] || entry.type
       entry.total = total
+      if (total != null) {
+        knownSize.set(entry.url, total)
+        // A file too big for the room left waits until earlier clips are done.
+        trim()
+        if (entries.get(entry.url) !== entry) return
+      }
       const reader = response.body?.getReader()
       if (!reader) {
         const buffer = new Uint8Array(await response.arrayBuffer())
@@ -330,7 +377,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
       if (entry.total != null && entry.loaded < entry.total) throw new Error('short read')
       finish(entry, new Blob(entry.chunks as BlobPart[], { type: entry.type }), false)
     } catch {
-      if (disposed || !entries.has(entry.url)) return
+      if (disposed || entries.get(entry.url) !== entry) return
       if (entry.preempted || !isWanted(entry.url)) {
         entry.preempted = false
         if (!isWanted(entry.url)) {
@@ -363,9 +410,17 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
 
   function pump() {
     if (disposed) return
-    const candidates = wanted
-      .map((url) => entries.get(url))
-      .filter((entry): entry is Entry => Boolean(entry && (entry.status === 'queued' || entry.status === 'loading')))
+    // Look ahead only as far as the byte budget allows; the current clip always loads.
+    const candidates: Entry[] = []
+    let ahead = 0
+    for (const [index, url] of wanted.entries()) {
+      const entry = entries.get(url)
+      if (!entry) continue
+      const need = needed(entry)
+      if (index > 0 && ahead + need > maxBytes) break
+      ahead += need
+      if (entry.status === 'queued' || entry.status === 'loading') candidates.push(entry)
+    }
     const startable = candidates.filter((entry) => !entry.running && !entry.retryTimer)
     // The most urgent clip preempts a less urgent download (its bytes are kept).
     const head = candidates[0]
@@ -409,6 +464,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
       for (const entry of [...entries.values()]) {
         if (!isWanted(entry.url) && entry.status !== 'ready' && !entry.running) drop(entry)
       }
+      trim()
       notify()
       pump()
     },

@@ -224,6 +224,38 @@ describe('triage media store', () => {
     expect(revoked).toEqual(['blob:test/0', 'blob:test/1'])
   })
 
+  it('holds at most the byte budget: looks ahead less and frees older clips first', async () => {
+    const files = { '/a': bytes(400), '/b': bytes(400), '/c': bytes(400), '/d': bytes(400) }
+    const { calls, fetchImpl } = server(files)
+    const { store, revoked } = makeStore({ fetchImpl, maxBytes: 1_000 })
+    store.want(['/a', '/b', '/c'])
+    await until(() => store.get('/b')?.status === 'ready')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // Only two 400-byte clips fit in 1000 bytes: the third learns its size from
+    // one response, is freed, and waits for room without asking again.
+    expect(store.get('/c')).toMatchObject({ status: 'queued', loaded: 0 })
+    expect(calls.map((call) => call.url)).toEqual(['/a', '/b', '/c'])
+
+    // Moving on frees the reviewed clip before anything still ahead.
+    store.want(['/b', '/c', '/d'])
+    await until(() => store.get('/c')?.status === 'ready')
+    expect(store.get('/a')).toBeUndefined()
+    expect(revoked).toContain('blob:test/0')
+    expect(store.get('/d')?.status).toBe('queued')
+  })
+
+  it('always loads the current clip, even when it alone exceeds the budget', async () => {
+    const { calls, fetchImpl } = server({ '/big': bytes(2_000), '/next': bytes(100) })
+    const { store } = makeStore({ fetchImpl, maxBytes: 1_000 })
+    store.want(['/big', '/next'])
+    await until(() => store.get('/big')?.status === 'ready')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(store.get('/next')?.status).toBe('queued')
+    store.want(['/next'])
+    await until(() => store.get('/next')?.status === 'ready')
+    expect(calls.map((call) => call.url)).toEqual(['/big', '/next'])
+  })
+
   it('serves a clip from the persistent cache without touching the network', async () => {
     const { calls, fetchImpl } = server({})
     const cached = new Map<string, Response>([['/a', new Response(new Blob([bytes(30)], { type: 'video/mp4' }))]])
