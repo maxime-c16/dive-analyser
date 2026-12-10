@@ -379,6 +379,27 @@ def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_
     assert served.headers["location"].endswith(legacy_key)
 
 
+def test_heavy_upload_never_shadows_a_light_preview_in_the_warm_tier(clip_env, fake_b2, monkeypatch):
+    """A late v2 upload must not hide a v3 preview that was evicted to B2."""
+    db = clip_env["db"]
+    cand = _pending_candidate(db, clip_env["video_id"], 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    monkeypatch.setattr(clip_previews, "_claims", {})
+    monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: 1280)
+    staged = clip_previews.staging_dir() / "heavy.mp4"
+    staged.write_bytes(b"h" * 2048)
+    clip_previews._tier_manifest_add(clip_previews.preview_b2_key(cand_id, 500.0, 514.0))
+    assert clip_previews.warm_preview_key(cand_id, 500.0, 514.0) is not None
+    assert clip_previews.publish_preview(db, candidate_id=cand_id, start_s=500.0, end_s=514.0, staged=staged) is None
+    assert not staged.exists()
+    legacy = clip_previews.LEGACY_PREVIEW_VERSIONS[0]
+    assert not clip_previews.preview_path(cand_id, 500.0, 514.0, legacy).exists()
+    assert clip_previews.preview_fields(db.get(SessionClipCandidate, cand_id))["preview_url"].endswith(
+        f"-v{clip_previews.PREVIEW_VERSION}"
+    )
+
+
 def test_evicted_preview_is_not_re_rendered(clip_env, fake_b2, monkeypatch):
     """A warm-tier preview suppresses Mac re-render jobs (no churn)."""
     clip_previews._claims.clear()

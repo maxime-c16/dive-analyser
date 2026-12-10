@@ -176,6 +176,19 @@ describe('triage outbox', () => {
     outbox.dispose()
   })
 
+  it('reports a change once checking it keeps failing on the server', async () => {
+    const send = vi.fn()
+      .mockRejectedValueOnce(networkError())
+      .mockRejectedValue(httpError(409))
+    const read = vi.fn().mockRejectedValue(httpError(503))
+    const onFailed = vi.fn()
+    const outbox = createTriageOutbox({ send, read, backoffMs: [1], onFailed })
+    await expect(outbox.send(6, { skip: true }, 'skip')).rejects.toMatchObject({ response: { status: 409 } })
+    expect(read).toHaveBeenCalledTimes(8)
+    expect(onFailed).toHaveBeenCalledWith(expect.objectContaining({ candidateId: 6 }), 409)
+    outbox.dispose()
+  })
+
   it('reports an uncertain retry whose omitted field never landed', async () => {
     const send = vi.fn()
       .mockRejectedValueOnce(networkError())

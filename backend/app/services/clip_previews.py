@@ -687,9 +687,11 @@ def _probe_h264(path: Path) -> int:
 
 def publish_preview(
     db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path
-) -> Path:
+) -> Optional[Path]:
     """Validate a staged upload and atomically publish it for the candidate's window.
 
+    Returns the file now serving the window, or None when a current-version
+    copy in the warm tier already serves it (a heavy upload is then dropped).
     Raises LookupError when the candidate is gone or its window changed (the
     render is stale), ValueError when the file is not a usable preview, and
     OSError (ENOSPC) when the disk budget is exhausted. The staged file is
@@ -709,13 +711,17 @@ def publish_preview(
         os.chmod(staged, 0o644)  # nginx re-serves it via X-Accel-Redirect
         # Budget check + publish are one critical section across threads and
         # worker processes, so concurrent uploads cannot both slip under the cap.
-        budget = _disk_budget(b2_tier_enabled())
+        tier_on = b2_tier_enabled()
+        budget = _disk_budget(tier_on)
         with open(_root() / ".publish.lock", "a") as lock:  # never swept by cleanup
             fcntl.flock(lock, fcntl.LOCK_EX)
             # Checked under the lock: a concurrent light upload may have just landed.
+            # Never trade a light file for a heavy one, even one evicted to the warm tier.
             current = preview_path(candidate_id, start_s, end_s)
             if not light and current.is_file():
-                return current  # never trade a light file for a heavy one
+                return current
+            if not light and tier_on and _tier_manifest_has(preview_b2_key(candidate_id, start_s, end_s)):
+                return None
             replacing = sum(
                 p.stat().st_size for p in target.parent.glob(f"{int(candidate_id)}-*.mp4") if p.is_file()
             )

@@ -241,7 +241,10 @@ export function createTriageOutbox(options: OutboxOptions): TriageOutbox {
             return
           }
         } catch (readError) {
-          if (retryable(statusOf(readError))) {
+          // Unsure whether the change landed: check again later, within the same server-error cap.
+          const readStatus = statusOf(readError)
+          if (readStatus != null && readStatus >= 500) op.serverErrors = (op.serverErrors ?? 0) + 1
+          if (retryable(readStatus) && (op.serverErrors ?? 0) < MAX_SERVER_ERRORS) {
             retryAt.set(op.candidateId, Date.now() + backoff[Math.min(op.attempts - 1, backoff.length - 1)])
             notify()
             return
