@@ -136,6 +136,7 @@ def search_members(q: str = Query("", max_length=120), after: int = Query(0, ge=
         count, latest = stats.get(row.id, (0, None))
         items.append(dict(**_identity(row), accessible_dive_count=count,
                           latest_dive_at=latest.isoformat() + "Z" if latest else None,
+                          last_connected_at=row.last_connected_at.isoformat() + "Z" if row.last_connected_at else None,
                           linked=row.id in linked))
     return dict(items=items,
                 next_after=rows[limit - 1].id if len(rows) > limit else None)
@@ -144,13 +145,9 @@ def search_members(q: str = Query("", max_length=120), after: int = Query(0, ge=
 def _community_totals(db: Session, user: AppUser, now: datetime) -> dict | None:
     """Complete Community counts, over the whole directory (never the page subset).
 
-    Same semantics the page computed client-side so far: peers are active
-    accounts minus the viewer and the accounts bound to the viewer's own
-    divers; divers have at least one dive visible to the requester; recent
-    divers dove within the last 30 days. The client uses these so a partially
-    loaded directory never silently truncates section counts. Returns None on
-    a failure (the caller serves the page without totals; the frontend falls
-    back to the loaded page's own counts instead of reporting fake zeros).
+    Peers are active accounts excluding the viewer and accounts bound to the
+    viewer's own divers. Divers have at least one dive visible to the viewer.
+    Recent peers used the app within the last 30 days.
     """
     own = owned_diver_ids(db, user.id)
     # Bounded by the viewer's own divers (small); the LINKED-account rule is
@@ -163,47 +160,27 @@ def _community_totals(db: Session, user: AppUser, now: datetime) -> dict | None:
         owns.access_kind == "OWNER",
         owns.diver_id.in_(own),
     )) if own else false()
-    stamp = func.coalesce(Dive.dive_datetime, Dive.created_at)
     horizon = now - timedelta(days=30)
 
-    # Bounded by construction: one aggregate row for the whole community.
-    # The per-account rows never materialize (aggregate over a subquery).
-    def _peer_counts():
-        per_user = db.query(
-            UserDiverAccess.user_id,
-            func.count(Dive.id).label("count"),
-            func.max(stamp).label("latest"),
-        ).join(Dive, Dive.diver_id == UserDiverAccess.diver_id).join(
+    peers = (AppUser.is_active.is_(True), AppUser.id != user.id, ~linked)
+    try:
+        divers = db.query(func.count(func.distinct(UserDiverAccess.user_id))).join(
+            Dive, Dive.diver_id == UserDiverAccess.diver_id,
+        ).join(
             AppUser, AppUser.id == UserDiverAccess.user_id,
         ).filter(
+            *peers,
             UserDiverAccess.access_kind == "OWNER",
             visible_dive_clause(own, bool(user.is_admin)),
-            # Account deactivation keeps OWNER bindings (admin_users keeps
-            # them so a re-activation restores the workspace): the dive
-            # aggregates must match the served directory and count only
-            # active accounts.
-            AppUser.is_active.is_(True),
-            UserDiverAccess.user_id != user.id,
-            ~exists(select(1).where(
-                owns.user_id == UserDiverAccess.user_id,
-                owns.access_kind == "OWNER",
-                owns.diver_id.in_(own),
-            )),
-        ).group_by(UserDiverAccess.user_id).subquery()
-        return db.query(
-            func.count(per_user.c.user_id),
-            func.count(case((per_user.c.latest >= horizon, per_user.c.user_id))),
-        ).filter(per_user.c.count > 0).one()
-
-    try:
-        divers, recent = _peer_counts()
+        ).scalar()
+        member_total, recent = db.query(
+            func.count(AppUser.id),
+            func.count(case((AppUser.last_connected_at >= horizon, AppUser.id))),
+        ).filter(*peers).one()
     except Exception as exc:
         db.rollback()
         logging.getLogger(__name__).error("directory totals failed (%s)", type(exc).__name__)
         return None
-    member_total = db.query(func.count(AppUser.id)).filter(
-        AppUser.is_active.is_(True), AppUser.id != user.id, ~linked,
-    ).scalar() or 0
     return dict(members=member_total, divers=divers,
                 others=max(member_total - divers, 0), recent=recent)
 
@@ -219,7 +196,7 @@ def member_directory(after: int = Query(0, ge=0), limit: int = Query(200, ge=1, 
     an explicit `has_more`, and totals computed over the WHOLE directory so
     an explicit continuation never truncates the section counts silently.
     """
-    now = datetime.now()
+    now = datetime.utcnow()
     search_query = db.query(AppUser).filter(
         AppUser.is_active.is_(True), AppUser.id > after)
     rows = search_query.order_by(AppUser.id).limit(limit + 1).all()
@@ -245,6 +222,7 @@ def member_directory(after: int = Query(0, ge=0), limit: int = Query(200, ge=1, 
         count, latest = stats.get(row.id, (0, None))
         items.append(dict(**_identity(row), accessible_dive_count=count,
                           latest_dive_at=latest.isoformat() + "Z" if latest else None,
+                          last_connected_at=row.last_connected_at.isoformat() + "Z" if row.last_connected_at else None,
                           linked=row.id in linked))
     return dict(items=items,
                 has_more=has_more,

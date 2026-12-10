@@ -1802,7 +1802,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   community: {
     searchPlaceholder: 'Nom ou @pseudo',
     results: 'Résultats',
-    recentlyActive: 'Dernières activités',
+    recentConnections: 'Dernières connexions',
+    lastConnection: 'Connexion {{time}}',
     divers: 'Plongeurs',
     otherMembers: 'Autres membres',
     you: 'Vous',

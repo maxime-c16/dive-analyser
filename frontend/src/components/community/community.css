@@ -75,13 +75,15 @@
 .cm-row-main { display: grid; gap: 2px; min-width: 0; }
 .cm-row-main b { overflow: hidden; font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text); }
 .cm-row-main b small { font-size: 13px; font-weight: 500; color: var(--app-accent); }
-.cm-row-main > span { overflow: hidden; font-size: 13px; color: var(--app-muted); text-overflow: ellipsis; white-space: nowrap; }
+.cm-row-main > span { font-size: 13px; color: var(--app-muted); }
 .cm-row-go { color: var(--app-muted); }
 .cm-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .cm-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px 0 4px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-panel); color: var(--app-text); font-size: 14px; text-decoration: none; transition: border-color .2s, transform .18s; }
 .cm-chip:hover { border-color: var(--app-border-strong); }
 .cm-chip .member-avatar-hud { display: none; }
 .cm-chip .member-avatar-face { inset: 0; border-radius: 50%; }
+.cm-chip-main { min-width: 0; overflow-wrap: anywhere; }
+.cm-chip-main small { display: block; font-size: 12px; color: var(--app-muted); }
 .cm-chip-more { padding: 0 14px; color: var(--app-muted); }
 
 /* ---- Profile ---- */
@@ -129,7 +131,7 @@
 
 .cm-board-category { display:block; max-width:100%; min-height:44px; margin:4px 0; padding:8px 32px 8px 10px; border:1px solid var(--app-input-border); border-radius:10px; background:var(--app-input-bg); color:var(--app-text); font:inherit; font-size:14px; }
 
-@media (max-width:639px) { .cm-row-main > span { white-space:normal; overflow:visible; line-height:1.4; } }
+@media (max-width:639px) { .cm-row-main > span { line-height:1.4; } }
 .cm-board { align-self:start; }
 
 .cm-board-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; min-width:0; }

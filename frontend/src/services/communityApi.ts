@@ -3,7 +3,13 @@ import type { AvatarHud } from '../components/MemberAvatar'
 import type { CodeSummaries } from './codeSummariesApi'
 
 export type MemberIdentity = Pick<MemberProfile, 'user_id' | 'display_name' | 'handle' | 'bio' | 'avatar_url' | 'avatar_hud'>
-export type MemberSummary = MemberIdentity & { accessible_dive_count?: number; latest_dive_at?: string | null; /** Shares one of my own divers (a second login, a test account). */ linked?: boolean }
+export type MemberSummary = MemberIdentity & {
+  accessible_dive_count?: number
+  latest_dive_at?: string | null
+  last_connected_at?: string | null
+  /** Shares one of my own divers (a second login, a test account). */
+  linked?: boolean
+}
 export type ProfileDive = { id: number; dive_code: string; height: string; dive_datetime: string; visibility: 'public' | 'private'; poster_url: string | null; playback_url?: string | null; performance?: string | null; phase1_performance?: string | null; phase2_performance?: string | null }
 export type DivePage = { items: ProfileDive[]; next_before: string | null }
 

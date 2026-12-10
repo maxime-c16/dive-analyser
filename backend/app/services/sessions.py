@@ -15,6 +15,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from app.models.user_auth import AppUser, UserSession
@@ -36,6 +37,15 @@ def generate_session_token() -> str:
 def hash_session_token(raw_token: str) -> str:
     """DB-side lookup identity: SHA-256 hex of the raw token."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _record_connection(db: Session, user_id: int, now: datetime) -> None:
+    # Concurrent requests must not move this timestamp backwards or bump the
+    # profile's updated_at, which invalidates sharing caches.
+    db.execute(update(AppUser).where(
+        AppUser.id == user_id,
+        or_(AppUser.last_connected_at.is_(None), AppUser.last_connected_at < now),
+    ).values(last_connected_at=now, updated_at=AppUser.updated_at))
 
 
 def create_session(
@@ -65,6 +75,7 @@ def create_session(
         revoked_at=None,
         last_used_at=None,
     )
+    _record_connection(db, user_id, now)
     db.add(session)
     db.commit()
     return raw_token, session
@@ -105,6 +116,7 @@ def resolve_session(
         or (now - session.last_used_at).total_seconds()
         >= LAST_USED_WRITE_SECONDS
     ):
+        _record_connection(db, user.id, now)
         session.last_used_at = now
         db.commit()
     return session, user

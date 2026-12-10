@@ -20,17 +20,22 @@ function api(directory: (url: string) => unknown, leaderboard: unknown = board) 
 describe('Community discovery', () => {
   it('sorts peers into divers and other members, leaving out you and accounts on your own diver', async () => {
     const recent = new Date(Date.now() - 3 * 86_400_000).toISOString()
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString()
     api(() => ({ items: [
-      { ...fanny, accessible_dive_count: 32, latest_dive_at: recent },
-      { ...fanny, user_id: 3, display_name: 'Alex', accessible_dive_count: 0, latest_dive_at: null },
-      { ...fanny, user_id: 1, display_name: 'Me', accessible_dive_count: 90, latest_dive_at: recent },
-      { ...fanny, user_id: 4, display_name: 'Twin', accessible_dive_count: 90, latest_dive_at: recent, linked: true },
+      { ...fanny, accessible_dive_count: 32, last_connected_at: recent },
+      { ...fanny, user_id: 3, display_name: 'Alex', accessible_dive_count: 0, last_connected_at: yesterday },
+      { ...fanny, user_id: 1, display_name: 'Me', accessible_dive_count: 90, last_connected_at: recent },
+      { ...fanny, user_id: 4, display_name: 'Twin', accessible_dive_count: 90, last_connected_at: recent, linked: true },
     ], next_after: null }))
     renderPage()
     const divers = await screen.findByRole('region', { name: /Divers/ })
     expect(divers).toHaveTextContent(/32 shared dives/)
-    expect(screen.getByRole('region', { name: /Other members/ })).toHaveTextContent('Alex')
-    expect(screen.getByRole('region', { name: /Latest activity/ })).toHaveTextContent('Fanny')
+    const others = screen.getByRole('region', { name: /Other members/ })
+    expect(within(others).getByRole('link', { name: /Alex.*Last seen 1 day ago/ })).toBeInTheDocument()
+    const connections = screen.getByRole('region', { name: /Recently connected/ })
+    const cards = within(connections).getAllByRole('link')
+    expect(cards[0]).toHaveTextContent('Alex')
+    expect(cards[1]).toHaveTextContent('Fanny')
     expect(screen.queryByText('Me')).not.toBeInTheDocument()
     expect(screen.queryByText('Twin')).not.toBeInTheDocument()
   })
@@ -90,35 +95,40 @@ describe('Community discovery', () => {
   })
 
   it('searches names/handles and links to the selected member profile', async () => {
-    const fetchMock = api(url => ({ items: url.includes('q=%40fanny') ? [fanny] : [], next_after: null }))
+    const last_connected_at = new Date(Date.now() - 2 * 86_400_000).toISOString()
+    const fetchMock = api(url => ({ items: url.includes('q=%40fanny') ? [{ ...fanny, last_connected_at }] : [], next_after: null }))
     renderPage()
     const user = userEvent.setup()
     // The search field carries an accessible name (sr-only label), like the
     // Library's "Search dives" — a placeholder alone would announce nothing.
     const search = screen.getByRole('searchbox', { name: 'Search by name or @handle' })
     await user.type(search, '@fanny')
-    expect(await screen.findByRole('link', { name: /Fanny/ })).toHaveAttribute('href', '/users/2')
+    expect(await screen.findByRole('link', { name: /Fanny.*No shared dives yet.*Last seen 2 days ago/ })).toHaveAttribute('href', '/users/2')
     expect(screen.getByRole('link', { name: 'My profile' })).toHaveAttribute('href', '/users/1')
     expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/users?q=%40fanny', expect.objectContaining({ credentials: 'same-origin' }))
   })
 
   it('names member cards as "name, facts" instead of welded segments', async () => {
-    const recent = new Date(Date.now() - 19 * 86_400_000).toISOString()
+    const latestDive = new Date(Date.now() - 19 * 86_400_000).toISOString()
+    const lastConnection = new Date(Date.now() - 2 * 86_400_000).toISOString()
     api(() => ({ items: [
-      { ...fanny, user_id: 2, display_name: 'Louis', accessible_dive_count: 2, latest_dive_at: recent },
+      { ...fanny, user_id: 2, display_name: 'Louis', accessible_dive_count: 2, latest_dive_at: latestDive, last_connected_at: lastConnection },
+      { ...fanny, user_id: 3, display_name: 'Alex', accessible_dive_count: 5, latest_dive_at: latestDive, last_connected_at: null },
     ], next_after: null }))
     renderPage()
     // Vertically stacked words are one computed name for screen readers:
     // "Louis" and "2 shared dives" must be separated, not "Louis2 shared
-    // dives · 19 days ago".
+    // dives".
     const card = await screen.findByRole('link', { name: /Louis @fanny_dive\s*,\s*2 shared dives/ })
     expect(card.getAttribute('href')).toBe('/users/2')
-    expect(card).toHaveTextContent(/19 days ago/)
+    expect(card).toHaveTextContent('Last seen 2 days ago')
+    expect(card).not.toHaveTextContent('19 days ago')
+    expect(screen.getByRole('link', { name: /Alex/ })).not.toHaveTextContent('Last seen')
   })
 
   it('separates the name and age on recently active story cards', async () => {
     const recent = new Date(Date.now() - 19 * 86_400_000).toISOString()
-    api(() => ({ items: [{ ...fanny, user_id: 2, accessible_dive_count: 5, latest_dive_at: recent }], next_after: null }))
+    api(() => ({ items: [{ ...fanny, user_id: 2, accessible_dive_count: 5, last_connected_at: recent }], next_after: null }))
     renderPage()
     expect(await screen.findByRole('link', { name: /Fanny\s*,\s*\d+ days?/ })).toBeInTheDocument()
   })
