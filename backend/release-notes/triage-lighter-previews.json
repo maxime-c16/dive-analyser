@@ -1,0 +1,8 @@
+{
+  "id": "triage-lighter-previews",
+  "date": "2026-12-11",
+  "title": "Lighter clip review previews",
+  "body": "Clip review previews are now several times smaller, so on a weak connection the next clips are ready sooner and use less of your data plan. Older previews are redone in the background.",
+  "audience": "all",
+  "components": ["backend"]
+}
