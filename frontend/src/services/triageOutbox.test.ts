@@ -133,4 +133,45 @@ describe('triage outbox', () => {
     expect(patchApplied({ skip: true }, clip(1))).toBe(false)
     expect(patchApplied({ confirm_publish: true }, clip(1, { publish_requested: true }))).toBe(true)
   })
+
+  it('checks every requested field, including trims, ratings, modifiers and reasons', () => {
+    const kept = clip(1, {
+      triage_status: 'rejected',
+      reject_reason: 'duplicate',
+      trimmed_start_s: 3.25,
+      trimmed_end_s: 6.5,
+      effective_start_s: 3.25,
+      effective_end_s: 6.5,
+      video_duration_seconds: 6.5,
+      phase1_performance: 'B',
+      phase2_performance: null,
+      partner_performance: 'C',
+      modifiers: ['HU', 'DB'],
+    })
+    expect(patchApplied({ triage_status: 'rejected', reject_reason: 'duplicate' }, kept)).toBe(true)
+    expect(patchApplied({ triage_status: 'rejected', reject_reason: 'other' }, kept)).toBe(false)
+    expect(patchApplied({ trimmed_start_s: 3.251, trimmed_end_s: 9 }, kept)).toBe(true)
+    expect(patchApplied({ trimmed_start_s: 2, trimmed_end_s: 6.5 }, kept)).toBe(false)
+    expect(patchApplied({ trimmed_start_s: null, trimmed_end_s: null }, kept)).toBe(false)
+    expect(patchApplied({ phase1_performance: 'B', partner_performance: 'C' }, kept)).toBe(true)
+    expect(patchApplied({ phase2_performance: 'A' }, kept)).toBe(false)
+    expect(patchApplied({ partner_performance: null }, kept)).toBe(false)
+    expect(patchApplied({ modifiers: ['DB', 'HU'] }, kept)).toBe(true)
+    expect(patchApplied({ modifiers: ['DB'] }, kept)).toBe(false)
+    expect(patchApplied({ additional_diver_ids: [] }, kept)).toBe(true)
+    expect(patchApplied({ additional_diver_ids: [9] }, kept)).toBe(false)
+  })
+
+  it('reports an uncertain retry whose omitted field never landed', async () => {
+    const send = vi.fn()
+      .mockRejectedValueOnce(networkError())
+      .mockRejectedValueOnce(httpError(409))
+    const read = vi.fn().mockResolvedValue(clip(4, { triage_status: 'kept', modifiers: [] }))
+    const onFailed = vi.fn()
+    const outbox = createTriageOutbox({ send, read, backoffMs: [5], onFailed })
+    await expect(outbox.send(4, { triage_status: 'kept', modifiers: ['HU'] }, 'publish')).rejects.toMatchObject({ response: { status: 409 } })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(onFailed).toHaveBeenCalledWith(expect.objectContaining({ candidateId: 4 }), 409)
+    outbox.dispose()
+  })
 })

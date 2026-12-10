@@ -314,4 +314,6 @@ async function handle(req, res) {
   serveStatic(res, url.pathname)
 }
 server.keepAliveTimeout = 120_000
-server.listen(PORT, () => console.log(`triage lab on http://localhost:${PORT} (dist ${DIST})`))
+// Loopback only: the lab serves private fixtures and clips without any login.
+const HOST = process.env.TRIAGE_LAB_HOST ?? '127.0.0.1'
+server.listen(PORT, HOST, () => console.log(`triage lab on http://${HOST}:${PORT} (dist ${DIST})`))

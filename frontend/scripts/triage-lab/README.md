@@ -28,7 +28,7 @@ which is gitignored. Never commit them or paste them in issues.
 ```sh
 npx vite build --outDir /tmp/triage-new
 node scripts/triage-lab/server.mjs --dist /tmp/triage-new --fixtures .triage-lab/fixtures --port 4801 &
-node scripts/triage-lab/reviewer.mjs --base http://localhost:4801 --profile metro --seed 7 --minutes 10 --out new-metro.json
+node scripts/triage-lab/reviewer.mjs --base http://127.0.0.1:4801 --profile metro --seed 7 --minutes 10 --out new-metro.json
 ```
 
 Run the build you compare against on another port with the same profile and

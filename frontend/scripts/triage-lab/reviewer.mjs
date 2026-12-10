@@ -5,7 +5,7 @@
 // publish, repeat. When the clip does not move it does what a person does:
 // tap play, then tap retry. Everything is timed from inside the page.
 //
-//   node scripts/triage-lab/reviewer.mjs --base http://localhost:4800 --profile metro --seed 7 --minutes 10 --out run.json
+//   node scripts/triage-lab/reviewer.mjs --base http://127.0.0.1:4800 --profile metro --seed 7 --minutes 10 --out run.json
 import { webkit, devices } from 'playwright'
 import fs from 'node:fs'
 
@@ -13,7 +13,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, inde
   if (value.startsWith('--')) pairs.push([value.slice(2), all[index + 1]])
   return pairs
 }, []))
-const BASE = args.base ?? 'http://localhost:4800'
+const BASE = args.base ?? 'http://127.0.0.1:4800'
 const PROFILE = args.profile ?? 'metro'
 const SEED = Number(args.seed ?? 7)
 const MINUTES = Number(args.minutes ?? 10)

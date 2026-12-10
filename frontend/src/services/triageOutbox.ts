@@ -72,19 +72,77 @@ function retryable(status: number | null): boolean {
   return status == null || status === 408 || status === 425 || status === 429 || status >= 500
 }
 
-/** Whether the clip already reflects everything the change asked for. */
+/** Trim bounds are stored rounded to 0.01 s; smaller differences are noise. */
+const TRIM_TOLERANCE_S = 0.011
+
+const sameModifiers = (want: unknown, have: unknown) => {
+  const set = (value: unknown) => [...new Set(Array.isArray(value) ? (value as string[]) : [])].sort().join(',')
+  return set(want) === set(have)
+}
+
+/**
+ * Whether the clip already reflects everything the change asked for. Every
+ * CandidatePatch field must be checked here: a field the clip cannot show back
+ * counts as not applied, so the change is reported instead of silently dropped.
+ */
 export function patchApplied(patch: CandidatePatch, clip: ClipCandidate): boolean {
-  if (patch.skip && !clip.skipped_at) return false
-  if (patch.triage_status != null && clip.triage_status !== patch.triage_status) return false
-  if (patch.confirm_publish && clip.dive_id == null && !clip.publish_requested) return false
-  if (patch.published_dive_id != null && clip.dive_id !== patch.published_dive_id) return false
-  const simple = ['diver_id', 'sync_partner_id', 'dive_code', 'height', 'platform_type', 'performance', 'visibility', 'notes'] as const
-  for (const key of simple) {
-    if (!(key in patch)) continue
-    const want = (patch as Record<string, unknown>)[key] ?? null
+  for (const key of Object.keys(patch) as (keyof CandidatePatch)[]) {
+    const want = patch[key]
+    if (want === undefined) continue
     const have = (clip as unknown as Record<string, unknown>)[key] ?? null
-    const normalize = (value: unknown) => (typeof value === 'string' && key === 'dive_code' ? value.toUpperCase() : value)
-    if (normalize(want) !== normalize(have)) return false
+    switch (key) {
+      case 'skip':
+        if (want && !clip.skipped_at) return false
+        break
+      case 'confirm_publish':
+        if (want && clip.dive_id == null && !clip.publish_requested) return false
+        break
+      case 'published_dive_id':
+        if (clip.dive_id !== want) return false
+        break
+      case 'trimmed_start_s':
+      case 'trimmed_end_s': {
+        if (want === null) {
+          if (have !== null) return false
+          break
+        }
+        const effective = key === 'trimmed_start_s' ? clip.effective_start_s : clip.effective_end_s
+        let target = want as number
+        if (key === 'trimmed_end_s' && clip.video_duration_seconds != null) target = Math.min(target, clip.video_duration_seconds)
+        if (typeof effective !== 'number' || Math.abs(effective - target) > TRIM_TOLERANCE_S) return false
+        break
+      }
+      case 'additional_diver_ids':
+        // Extra divers get their own clips; this one cannot show them back.
+        if ((want as number[]).length) return false
+        break
+      case 'modifiers':
+        if (!sameModifiers(want, have)) return false
+        break
+      case 'dive_code':
+        if (String(want ?? '').toUpperCase() !== String(have ?? '').toUpperCase()) return false
+        break
+      case 'triage_status':
+      case 'reject_reason':
+      case 'diver_id':
+      case 'sync_partner_id':
+      case 'height':
+      case 'platform_type':
+      case 'performance':
+      case 'phase1_performance':
+      case 'phase2_performance':
+      case 'partner_performance':
+      case 'notes':
+      case 'visibility':
+        if ((want ?? null) !== have) return false
+        break
+      default: {
+        // A new CandidatePatch field must be handled above.
+        const unknown: never = key
+        void unknown
+        return false
+      }
+    }
   }
   return true
 }
