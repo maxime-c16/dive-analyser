@@ -1134,7 +1134,7 @@ def get_clip_preview(
         # copies get signed URLs, so a missing warm copy stays a 404 that
         # triage falls back from instead of a dead B2 redirect. A legacy-
         # version copy serves until the current version replaces it.
-        window = (cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+        window = (cand.assignment_parent_id or cand.id, *clip_previews.candidate_window(cand))
         key = None
         if clip_previews.b2_tier_enabled():
             key = clip_previews.warm_preview_key(*window) or next(
