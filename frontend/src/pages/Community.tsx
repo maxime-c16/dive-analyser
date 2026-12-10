@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { formatDistanceToNowStrict, parseISO } from 'date-fns'
+import { formatDistanceStrict } from 'date-fns'
 import { ChevronRight, Search, User } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { searchMembers, getMemberDirectory, type MemberSummary, type MemberTotals } from '../services/communityApi'
@@ -15,6 +15,10 @@ import '../components/community/community.css'
 
 const RECENT_DAYS = 30
 const DAY_MS = 86_400_000
+
+function connectionTime(member: MemberSummary) {
+  return Date.parse(member.last_connected_at ?? '') || 0
+}
 
 export default function Community() {
   const { t } = useTranslation()
@@ -105,11 +109,14 @@ export default function Community() {
   const peers = useMemo(() => (directory ?? []).filter(member => member.user_id !== me && !member.linked), [directory, me])
   const excluded = useMemo(() => new Set((directory ?? []).filter(member => member.linked && member.user_id !== me).map(member => member.user_id)), [directory, me])
   const now = Date.now()
-  const lastAt = (member: MemberSummary) => member.latest_dive_at ? Date.parse(member.latest_dive_at) : 0
-  const divers = peers.filter(member => (member.accessible_dive_count ?? 0) > 0).sort((a, b) => lastAt(b) - lastAt(a))
-  const recent = divers.filter(member => now - lastAt(member) <= RECENT_DAYS * DAY_MS)
+  const byLastConnection = (a: MemberSummary, b: MemberSummary) => connectionTime(b) - connectionTime(a)
+  const divers = peers.filter(member => (member.accessible_dive_count ?? 0) > 0).sort(byLastConnection)
+  const recent = peers.filter(member => now - connectionTime(member) <= RECENT_DAYS * DAY_MS).sort(byLastConnection)
   const others = peers.filter(member => !(member.accessible_dive_count ?? 0)).sort((a, b) => a.display_name.localeCompare(b.display_name))
-  const ago = (iso: string) => formatDistanceToNowStrict(parseISO(iso), { addSuffix: true, locale: appLocale() })
+  const lastConnection = (iso: string, compact = false) => {
+    const age = formatDistanceStrict(Math.min(now, Date.parse(iso)), now, { addSuffix: !compact, locale: appLocale() })
+    return <time dateTime={iso}>{compact ? age : t('community.lastConnection', { time: age })}</time>
+  }
   // Section banners stay the complete-directory count even while the page
   // continues explicitly: the server total, never a silently truncated slice.
   const diversTotal = totals?.divers ?? divers.length
@@ -130,8 +137,8 @@ export default function Community() {
           computed name from welding them ("Louis2 shared dives"). */}
       <span className="sr-only">{', '}</span>
       <span>{(member.accessible_dive_count ?? 0) > 0
-        ? <>{t('community.sharedDives', { count: member.accessible_dive_count })}{member.latest_dive_at && <> · {ago(member.latest_dive_at)}</>}</>
-        : t('community.noSharedDives')}</span>
+        ? t('community.sharedDives', { count: member.accessible_dive_count })
+        : t('community.noSharedDives')}{member.last_connected_at && <> · {lastConnection(member.last_connected_at)}</>}</span>
     </span>
     <ChevronRight size={18} className="cm-row-go" aria-hidden="true" />
   </Link>
@@ -155,12 +162,12 @@ export default function Community() {
         : <p className="cm-empty">{t('community.empty')}</p>}
     </section> : directory === null ? <PageLoading /> : <>
       {(totalsKnown ? (totals!.recent > 0 || recent.length > 0) : recent.length > 0) && <section className="cm-section ca-arrive" aria-labelledby="cm-recent">
-        <h2 id="cm-recent" className="cm-h2">{t('community.recentlyActive')}{totalsKnown && <span>{recentTotal}</span>}</h2>
+        <h2 id="cm-recent" className="cm-h2">{t('community.recentConnections')}{totalsKnown && <span>{recentTotal}</span>}</h2>
         <div className="cm-stories">{recent.map((member, index) => <Link key={member.user_id} to={`/users/${member.user_id}`} className="cm-story ca-pop" style={{ '--i': index } as CSSProperties}>
-          <span className={`cm-story-ring${now - lastAt(member) <= 7 * DAY_MS ? ' is-hot' : ''}`}><MemberAvatar member={member} size={36} /></span>
+          <span className={`cm-story-ring${now - connectionTime(member) <= 7 * DAY_MS ? ' is-hot' : ''}`}><MemberAvatar member={member} size={36} /></span>
           <b>{member.display_name}</b>
           <span className="sr-only">{', '}</span>
-          <small>{member.latest_dive_at && formatDistanceToNowStrict(parseISO(member.latest_dive_at), { locale: appLocale() })}</small>
+          <small>{member.last_connected_at && lastConnection(member.last_connected_at, true)}</small>
         </Link>)}</div>
       </section>}
 
@@ -185,7 +192,8 @@ export default function Community() {
       {(totalsKnown ? (totals!.others > 0 || others.length > 0) : others.length > 0) && <section className="cm-section" aria-labelledby="cm-others">
         <h2 id="cm-others" className="cm-h2">{t('community.otherMembers')}{totalsKnown && <span>{othersTotal}</span>}</h2>
         <div className="cm-chips">{(showAll ? others : others.slice(0, 8)).map((member, index) => <Link key={member.user_id} to={`/users/${member.user_id}`} className="cm-chip ca-pop" style={{ '--i': index } as CSSProperties}>
-          <MemberAvatar member={member} size={30} />{member.display_name}
+          <MemberAvatar member={member} size={30} />
+          <span className="cm-chip-main">{member.display_name}{member.last_connected_at && <> <small>{lastConnection(member.last_connected_at)}</small></>}</span>
         </Link>)}
           {others.length > 8 && !showAll && <button type="button" className="cm-chip cm-chip-more" onClick={() => setShowAll(true)}>+{others.length - 8}</button>}
         </div>

@@ -1,5 +1,5 @@
 """Discovery/profile writes and grids through real member sessions."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 
 from PIL import Image
@@ -8,6 +8,7 @@ from tests.test_member_dive_visibility import workspace
 from app.models.dive import Dive
 from app.models.diver import Diver
 from app.models.user_auth import AppUser, UserDiverAccess
+from app.services.sessions import cleanup_stale_sessions, create_session
 
 
 def test_search_linked_diver_name_respects_binding_visibility(workspace):
@@ -115,7 +116,7 @@ def test_member_endpoints_require_browser_session(workspace):
     _, login, _, users, _ = workspace
     client = login('alice')
     client.cookies.clear()
-    for path in ('/api/v1/users', f"/api/v1/users/{users['alice'].id}/dives", f"/api/v1/users/{users['alice'].id}/avatar"):
+    for path in ('/api/v1/users', '/api/v1/users/directory', f"/api/v1/users/{users['alice'].id}/dives", f"/api/v1/users/{users['alice'].id}/avatar"):
         assert client.get(path).status_code == 401
     assert client.put('/api/v1/users/me/profile', json={'display_name': 'No'}).status_code == 401
 
@@ -339,6 +340,37 @@ def test_directory_answers_one_bounded_page_with_explicit_has_more(workspace):
     assert len(whole['items']) == 3
 
 
+def test_directory_recency_follows_browser_connections_including_non_divers(workspace):
+    db, login, _, users, _ = workspace
+    alice_id = users['alice'].id
+    alice = db.get(AppUser, alice_id)
+    alice.last_connected_at = datetime.utcnow() - timedelta(days=31)
+    db.get(AppUser, users['bob'].id).last_connected_at = None
+    friend = AppUser(email='friend@example.test', display_name='Friend', role='friend')
+    db.add(friend)
+    db.flush()
+    friend_id = friend.id
+    _, friend_session = create_session(db, user_id=friend_id, ttl_seconds=3600)
+    friend_connected = friend_session.created_at.isoformat() + 'Z'
+    friend_session.expires_at = friend_session.created_at
+    assert cleanup_stale_sessions(db) == 1
+    profile_updated = alice.updated_at
+
+    client = login('viewer')
+    page = client.get('/api/v1/users/directory', params={'limit': 1}).json()
+    assert page['totals'] == {'members': 3, 'divers': 2, 'others': 1, 'recent': 1}
+    search = client.get('/api/v1/users', params={'q': 'friend'}).json()['items'][0]
+    assert search['accessible_dive_count'] == 0
+    assert search['last_connected_at'] == friend_connected
+    assert client.get('/api/v1/users', params={'q': 'bob'}).json()['items'][0]['last_connected_at'] is None
+
+    assert login('alice').get('/api/v1/auth/me').status_code == 200
+    assert db.get(AppUser, alice_id).updated_at == profile_updated
+    whole = login('viewer').get('/api/v1/users/directory').json()
+    assert whole['totals']['recent'] == 2
+    assert next(item for item in whole['items'] if item['user_id'] == friend_id)['last_connected_at'] == friend_connected
+
+
 def test_directory_totals_exclude_deactivated_accounts_via_sql_aggregate(workspace):
     """Account deactivation keeps OWNER bindings (admin_users), but the dive
     aggregates must match the served directory: they join the active rule and
@@ -347,7 +379,7 @@ def test_directory_totals_exclude_deactivated_accounts_via_sql_aggregate(workspa
     community)."""
     db, login, _, users, session_id = workspace
     bob_diver = db.query(UserDiverAccess).filter_by(user_id=users['bob'].id).one().diver_id
-    # A fresh public dive for bob, inside the 30-day recency window.
+    # More than one shared dive still counts as a single diver.
     db.add(Dive(session_id=session_id, dive_code='107B', performance='G',
                 performance_numeric=3, height='1m', dive_datetime=datetime.now(),
                 diver_id=bob_diver, visibility='public', video_uuid='bob-recent-video'))
@@ -359,8 +391,7 @@ def test_directory_totals_exclude_deactivated_accounts_via_sql_aggregate(workspa
     db.commit()
     viewer = login('viewer')
     totals = viewer.get('/api/v1/users/directory').json()['totals']
-    # Only alice stays served: bob is inactive (its dive days stop counting)
-    # and the viewer is excluded as self.
+    # Bob is inactive and the viewer is excluded as self.
     assert totals == {'members': 1, 'divers': 1, 'others': 0, 'recent': 1}
     bob = db.query(AppUser).filter_by(email='bob@example.test').one()
     bob.is_active = True

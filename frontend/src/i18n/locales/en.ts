@@ -1800,7 +1800,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   community: {
     searchPlaceholder: 'Name or @handle',
     results: 'Results',
-    recentlyActive: 'Latest activity',
+    recentConnections: 'Recently connected',
+    lastConnection: 'Last seen {{time}}',
     divers: 'Divers',
     otherMembers: 'Other members',
     you: 'You',

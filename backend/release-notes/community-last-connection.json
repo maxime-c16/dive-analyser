@@ -1,0 +1,8 @@
+{
+  "id": "community-last-connection",
+  "date": "2026-12-10",
+  "title": "See when members last connected",
+  "body": "Community shows when members last used the app, including members who haven't shared a dive yet.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}
