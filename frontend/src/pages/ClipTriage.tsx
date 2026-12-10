@@ -564,8 +564,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       ? (originalAllowed ? { url: active.video_play_url, offset: 0, key: `video:${active.session_video_id}`, local: false } : null)
       : activeEntry?.status === 'ready' && activeEntry.objectUrl
         ? { url: activeEntry.objectUrl, offset: previewRange!.start, key: `local:${active.preview_url}`, local: true }
-        : activeEntry?.status === 'failed'
-          // The download keeps failing while online (e.g. a blocked redirect): let the player stream it.
+        : activeEntry?.status === 'failed' || activeEntry?.status === 'remote'
+          // The download keeps failing while online, or the preview lives in remote storage: stream it.
           ? { url: active.preview_url!, offset: previewRange!.start, key: `preview:${active.id}`, local: false }
           : null
   const recoveryKey = active && source ? `${active.id}:${source.key}` : ''

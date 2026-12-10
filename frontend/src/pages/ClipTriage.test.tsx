@@ -16,7 +16,7 @@ const framesRenderedMock = vi.fn(() => true)
 
 /** Local media in tests: every wanted preview is ready at once as `blob:<url>`, unless a test says otherwise. */
 const media = vi.hoisted(() => ({
-  status: new Map<string, 'ready' | 'loading' | 'missing' | 'failed'>(),
+  status: new Map<string, 'ready' | 'loading' | 'missing' | 'failed' | 'remote'>(),
   wanted: [] as string[],
   retry: (_url: string) => {},
 }))
@@ -880,6 +880,23 @@ describe('ClipTriage fast workflow', () => {
     await expectActiveClip(127)
     expect(container.querySelector('video')!.getAttribute('src')).toBeNull()
     expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled()
+  })
+
+  it('on a phone, streams a preview kept in remote storage through its own route', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    const url = '/api/v1/clip-triage/candidates/10/preview'
+    media.status.set(url, 'remote')
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items: [makeCandidate(10, 120, { detection_s: 128, preview_url: url, preview_start_s: 120, preview_end_s: 132 })],
+      has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const { container } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(127)
+    expect(container.querySelector('video')!.getAttribute('src')).toContain(url)
+    expect(container.querySelector('.triage-media-wait')).toBeNull()
   })
 
   it('on a phone, waits for a preview instead of streaming the session original, unless asked', async () => {

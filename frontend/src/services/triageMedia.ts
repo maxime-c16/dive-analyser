@@ -8,9 +8,16 @@
  * instead of starting over, back off while the phone is offline, and never
  * retry a preview the server no longer has (404). Finished files are also put
  * in Cache Storage so a reload, or a tunnel, does not throw them away.
+ *
+ * A preview evicted to the warm tier answers with a redirect to B2. Script
+ * reads of B2 would need CORS on the bucket, which playback deliberately does
+ * not require (docs/architecture/EXTERNAL_ACCESS_V1.md), so the store does
+ * not follow redirects: such a clip is marked 'remote' at once and the
+ * player streams it through the same route -> 302 -> B2 path as before.
  */
 
-export type MediaStatus = 'queued' | 'loading' | 'ready' | 'missing' | 'failed'
+/** 'remote': the server redirects to storage the page may not read; stream it instead. */
+export type MediaStatus = 'queued' | 'loading' | 'ready' | 'missing' | 'failed' | 'remote'
 
 export type MediaEntry = Readonly<{
   url: string
@@ -318,8 +325,17 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
         entry.chunks = []
         entry.loaded = 0
       }
-      const response = await fetchImpl(entry.url, { credentials: 'same-origin', headers, signal: controller.signal, cache: 'no-store' })
+      const response = await fetchImpl(entry.url, { credentials: 'same-origin', headers, signal: controller.signal, cache: 'no-store', redirect: 'manual' })
       alive()
+      if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+        entry.status = 'remote'
+        entry.waiting = false
+        entry.chunks = []
+        entry.loaded = 0
+        entry.validator = null
+        touch(entry)
+        return
+      }
       if (response.status === 404 || response.status === 410 || response.status === 401 || response.status === 403) {
         // A later retry starts from scratch: never append to bytes of a file we no longer hold.
         entry.status = response.status === 404 || response.status === 410 ? 'missing' : 'failed'

@@ -155,6 +155,24 @@ describe('triage media store', () => {
     expect(store.get('/a')).toMatchObject({ loaded: 1_000, total: 1_000 })
   })
 
+  it('never follows a redirect to remote storage: marks the clip for streaming at once', async () => {
+    const calls: RequestInit[] = []
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(init ?? {})
+      // What fetch returns for a redirect with redirect: 'manual'.
+      return { type: 'opaqueredirect', status: 0, ok: false, headers: new Headers(), body: null } as unknown as Response
+    }) as unknown as typeof fetch
+    const { store } = makeStore({ fetchImpl })
+    store.want(['/warm', '/next'])
+    await until(() => store.get('/warm')?.status === 'remote')
+    expect(calls[0].redirect).toBe('manual')
+    expect(store.get('/warm')).toMatchObject({ loaded: 0, objectUrl: null, waiting: false })
+    // One request, no retries: the queue moves on to the next clip.
+    await until(() => calls.length === 2)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it('never retries a preview the server no longer has', async () => {
     const { calls, fetchImpl } = server({}, ['404'])
     const { store } = makeStore({ fetchImpl })
