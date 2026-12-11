@@ -21,7 +21,7 @@ describe('HeldBatchEmails', () => {
         current = [alice]
         return { ok: true, json: async () => ({ released: 4 }) } as Response
       }
-      return { ok: true, json: async () => ({ groups: current }) } as Response
+      return { ok: true, json: async () => ({ groups: current, total: current.length, next_offset: null }) } as Response
     })
     render(<HeldBatchEmails />)
     expect(await screen.findByText(/DIVER · 51 clips/)).toBeTruthy()
@@ -41,12 +41,27 @@ describe('HeldBatchEmails', () => {
         current = []
         return { ok: true, json: async () => ({ released: 5 }) } as Response
       }
-      return { ok: true, json: async () => ({ groups: current }) } as Response
+      return { ok: true, json: async () => ({ groups: current, total: current.length, next_offset: null }) } as Response
     })
     render(<HeldBatchEmails />)
     fireEvent.click(await screen.findByRole('button', { name: /Send all \(2\)/ }))
     await waitFor(() => expect(screen.getByText(/No email is waiting/)).toBeTruthy())
     expect(screen.getByText(/2 email\(s\) confirmed/)).toBeTruthy()
+  })
+
+  it('loads more groups when the queue has several pages', async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const more = String(input).endsWith('offset=50')
+      return { ok: true, json: async () => (more
+        ? { groups: [alice], total: 2, next_offset: null }
+        : { groups: [diver], total: 2, next_offset: 50 }) } as Response
+    })
+    render(<HeldBatchEmails />)
+    expect(await screen.findByText(/DIVER · 51 clips/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Send all \(2\)/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Show more \(1 left\)/ }))
+    expect(await screen.findByText(/Alice · 3 clips/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
   })
 
   it('shows an empty state when nothing is held', async () => {

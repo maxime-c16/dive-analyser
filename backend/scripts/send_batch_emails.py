@@ -19,7 +19,7 @@ Usage (inside the backend container, or any host with DATABASE_URL):
 import argparse
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # Allow direct script invocation from any CWD/container entrypoint.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -35,6 +35,9 @@ from app.models.user_auth import AppUser
 from app.services import claim_tokens, email_service
 
 CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 3600
+# While one pass sends a pair's email, its rows are pushed out of the due
+# window for this long (see main).
+SEND_LEASE = timedelta(hours=1)
 # The email lists this many clips; the count and the claim cover them all.
 MAX_LISTED_CLIPS = 50
 
@@ -115,7 +118,11 @@ def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
 
 
 def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEmailOutbox]:
-    """Lock every still-due row of the pair; rows re-held or skipped meanwhile drop out."""
+    """Lock every still-due row of the pair; rows re-held or skipped meanwhile drop out.
+
+    Only rows whose own ``scheduled_for`` has passed are taken, so a session
+    still inside its delay waits for a later email.
+    """
     return (
         db.query(BatchEmailOutbox)
         .filter(
@@ -128,6 +135,15 @@ def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEm
         .with_for_update()
         .all()
     )
+
+
+def _finish(db, ids: list[int], values: dict) -> None:
+    """Settle leased rows that are still pending (an ingest that re-held one wins)."""
+    db.query(BatchEmailOutbox).filter(
+        BatchEmailOutbox.id.in_(ids),
+        BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
+    ).update(values, synchronize_session=False)
+    db.commit()
 
 
 def main() -> int:
@@ -156,45 +172,56 @@ def main() -> int:
         print(f"{len(pairs)} due batch email(s)")
         for user_id, diver_id in pairs:
             label = f"user={user_id} diver={diver_id}"
-            rows: list[BatchEmailOutbox] = []
+            ids: list[int] = []
             try:
-                # Claim under a lock and re-check each row is still pending:
-                # an ingest that re-held it (or an admin who skipped it) after
-                # we listed it wins.
+                # Claim under a short row lock and re-check each row is still
+                # pending: an ingest that re-held it (or an admin who skipped
+                # it) after we listed it wins.
                 rows = _claim_group(db, user_id, diver_id, now)
                 if not rows:
                     db.rollback()
                     print(f"{label}: skipped: no longer pending")
                     continue
+                ids = [row.id for row in rows]
                 label = f"{label} batches={','.join(row.batch_id for row in rows)}"
-                outcome = _send_group(db, rows, args.dry_run)
                 if args.dry_run:
                     # A dry run never changes a row, skips included.
+                    outcome = _send_group(db, rows, True)
                     db.rollback()
                     if outcome != "dry-run":
                         print(f"{label}: {outcome}")
                     continue
+                # Lease: push the rows out of every sender's due window and
+                # commit, so an overlapping run cannot pick them up while SMTP
+                # runs (no transaction is held across the network: production
+                # kills idle-in-transaction sessions after 30 s). A crash
+                # mid-send retries them once the lease expires.
+                for row in rows:
+                    row.scheduled_for = now + SEND_LEASE
+                db.commit()
+                outcome = _send_group(db, rows, False)
                 if outcome.startswith("skipped: APP_PUBLIC_URL"):
                     # Configuration gap: retry on a later pass once fixed.
                     db.rollback()
+                    _finish(db, ids, {BatchEmailOutbox.scheduled_for: now})
                     print(f"{label}: {outcome}")
                     continue
-                sent_at = datetime.utcnow()
-                for row in rows:
-                    row.status = BatchEmailOutbox.STATUS_SENT
-                    row.sent_at = sent_at
-                    # Terminal skips (opt-out, gone, nothing left to claim) are
-                    # not errors, and retrying would never help.
-                    row.error = None if outcome.startswith("sent to") else outcome
-                db.commit()
+                # Terminal skips (opt-out, gone, nothing left to claim) are not
+                # errors, and retrying would never help.
+                _finish(db, ids, {
+                    BatchEmailOutbox.status: BatchEmailOutbox.STATUS_SENT,
+                    BatchEmailOutbox.sent_at: datetime.utcnow(),
+                    BatchEmailOutbox.error: None if outcome.startswith("sent to") else outcome,
+                })
                 print(f"{label}: {outcome}")
             except Exception as exc:
                 db.rollback()
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                for row in rows:
-                    row.status = BatchEmailOutbox.STATUS_FAILED
-                    row.error = error
-                db.commit()
+                if ids:
+                    _finish(db, ids, {
+                        BatchEmailOutbox.status: BatchEmailOutbox.STATUS_FAILED,
+                        BatchEmailOutbox.error: error,
+                    })
                 print(f"{label}: FAILED {error}")
         return 0
     finally:

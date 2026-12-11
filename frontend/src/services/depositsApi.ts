@@ -201,12 +201,19 @@ export type HeldEmailGroup = {
   queued_at: string | null
 }
 
-/** Admin: batch emails parked until someone confirms them, one entry per diver + recipient. */
-export async function listHeldEmails(): Promise<HeldEmailGroup[]> {
+export type HeldEmailPage = { groups: HeldEmailGroup[]; total: number; nextOffset: number | null }
+
+/** Admin: batch emails parked until someone confirms them, one entry per diver + recipient (paged). */
+export async function listHeldEmails(offset = 0): Promise<HeldEmailPage> {
   const data = (await readJson(
-    await fetch('/api/v1/deposits/outbox/held', { credentials: 'same-origin', cache: 'no-store' }),
-  )) as { groups?: unknown }
-  return Array.isArray(data.groups) ? (data.groups as HeldEmailGroup[]) : []
+    await fetch(`/api/v1/deposits/outbox/held?offset=${offset}`, { credentials: 'same-origin', cache: 'no-store' }),
+  )) as { groups?: unknown; total?: unknown; next_offset?: unknown }
+  const groups = Array.isArray(data.groups) ? (data.groups as HeldEmailGroup[]) : []
+  return {
+    groups,
+    total: typeof data.total === 'number' ? data.total : groups.length,
+    nextOffset: typeof data.next_offset === 'number' ? data.next_offset : null,
+  }
 }
 
 async function heldAction(action: 'release' | 'discard', groups?: HeldEmailGroup[]): Promise<number> {

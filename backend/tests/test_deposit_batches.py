@@ -826,7 +826,12 @@ def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
         db.flush()
         _outbox(db, f"clip-sv-x{number}", users["bob"], extra, "held")
     db.commit()
-    groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
+    groups, offset = [], 0
+    while offset is not None:
+        page = login("maxime").get("/api/v1/deposits/outbox/held", params={"offset": offset}).json()
+        assert page["total"] == 207 and len(page["groups"]) <= 50
+        groups += page["groups"]
+        offset = page["next_offset"]
     by_diver = {g["diver_name"]: g for g in groups}
     assert len(groups) == 207 and {"alice", "bob"} <= set(by_diver)
     # Every held session counts, past the 200-row listing cap.
@@ -837,5 +842,39 @@ def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
     assert released.json() == {"released": MAX_GROUP_SESSIONS + 1}
     db.expire_all()
     assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 206
-    remaining = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
-    assert "alice" not in {g["diver_name"] for g in remaining} and len(remaining) == 206
+    remaining = login("maxime").get("/api/v1/deposits/outbox/held").json()
+    assert remaining["total"] == 206
+    assert "alice" not in {g["diver_name"] for g in remaining["groups"]}
+
+
+def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+    due = datetime.utcnow() - timedelta(minutes=1)
+    later = datetime.utcnow() + timedelta(minutes=30)
+    db.add_all([
+        BatchEmailOutbox(batch_id="b-due", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=due),
+        BatchEmailOutbox(batch_id="b-later", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=later),
+    ])
+    db.commit()
+    sender = _load_sender()
+    seen = []
+
+    def deliver(_db, rows, _dry):
+        # While SMTP runs, an overlapping pass finds nothing due.
+        overlapping = db.query(BatchEmailOutbox).filter(
+            BatchEmailOutbox.status == "pending", BatchEmailOutbox.scheduled_for <= datetime.utcnow()).count()
+        seen.append(([r.batch_id for r in rows], overlapping))
+        return "sent to a@b (1 clips)"
+
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender, "_send_group", deliver)
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    assert sender.main() == 0
+    assert seen == [(["b-due"], 0)]
+    db.expire_all()
+    statuses = {r.batch_id: r.status for r in db.query(BatchEmailOutbox).all()}
+    # A session still inside its delay waits for its own email.
+    assert statuses == {"b-due": "sent", "b-later": "pending"}

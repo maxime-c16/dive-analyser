@@ -367,21 +367,29 @@ def _require_admin(user) -> None:
 MAX_HELD_ACTION_ITEMS = 200
 
 
+HELD_GROUP_PAGE = 50
+
+
 @router.get("/outbox/held")
-def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_db)):
+def list_held_emails(
+    offset: int = Query(default=0, ge=0),
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Emails waiting for admin confirmation (auto-ingested clips), one per diver + recipient.
 
     Each session queues its own outbox row, but the sender mails a diver once
     for all their sessions, so the listing aggregates rows per (diver,
     recipient) in SQL: a card always counts every held session and clip.
-    Every group is returned (no page cap): their number is bounded by the
-    club's diver-owner bindings, and each needs its own Send/Skip card.
+    Groups come in pages of HELD_GROUP_PAGE (``next_offset``); ``total``
+    counts every held group. Send/Skip act on a whole group, whatever page
+    it is on, and "Send all" on every held row.
     """
     _require_admin(user)
     from app.models.user_auth import AppUser
 
     held = BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD
-    groups = (
+    grouped = (
         db.query(
             BatchEmailOutbox.diver_id,
             BatchEmailOutbox.user_id,
@@ -390,11 +398,24 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
         )
         .filter(held)
         .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
-        .order_by(func.min(BatchEmailOutbox.created_at).asc())
+    )
+    total = grouped.order_by(None).subquery()
+    total_groups = db.query(func.count()).select_from(total).scalar() or 0
+    page = (
+        grouped.order_by(
+            func.min(BatchEmailOutbox.created_at).asc(),
+            BatchEmailOutbox.diver_id,
+            BatchEmailOutbox.user_id,
+        )
+        .offset(offset)
+        .limit(HELD_GROUP_PAGE + 1)
         .all()
     )
+    groups = page[:HELD_GROUP_PAGE]
+    next_offset = offset + HELD_GROUP_PAGE if len(page) > HELD_GROUP_PAGE else None
     if not groups:
-        return {"groups": []}
+        return {"groups": [], "total": total_groups, "next_offset": None}
+    pairs = [(diver_id, user_id) for diver_id, user_id, _, _ in groups]
     diver_ids = {diver_id for diver_id, _, _, _ in groups}
     with _unscoped(db):
         clip_counts = {
@@ -408,7 +429,13 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
                 & (Dive.diver_id == BatchEmailOutbox.diver_id)
                 & Dive.accepted_at.is_(None),
             )
-            .filter(held, BatchEmailOutbox.diver_id.in_(diver_ids))
+            .filter(
+                held,
+                or_(*[
+                    and_(BatchEmailOutbox.diver_id == diver_id, BatchEmailOutbox.user_id == user_id)
+                    for diver_id, user_id in pairs
+                ]),
+            )
             .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
             .all()
         }
@@ -430,7 +457,9 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
                 "queued_at": first_queued.isoformat() if first_queued else None,
             }
             for diver_id, user_id, sessions, first_queued in groups
-        ]
+        ],
+        "total": total_groups,
+        "next_offset": next_offset,
     }
 
 

@@ -21,13 +21,18 @@ function stamp(value?: string | null) {
  */
 export default function HeldBatchEmails() {
   const [groups, setGroups] = useState<HeldEmailGroup[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setGroups(await listHeldEmails())
+      const page = await listHeldEmails()
+      setGroups(page.groups)
+      setTotal(page.total)
+      setNextOffset(page.nextOffset)
       setError(null)
     } catch {
       setError('Unable to load the held emails.')
@@ -38,6 +43,21 @@ export default function HeldBatchEmails() {
     void load()
   }, [load])
 
+  async function loadMore() {
+    if (nextOffset === null) return
+    setBusy(true)
+    try {
+      const page = await listHeldEmails(nextOffset)
+      setGroups((current) => [...(current ?? []), ...page.groups])
+      setTotal(page.total)
+      setNextOffset(page.nextOffset)
+    } catch {
+      setError('Unable to load the held emails.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function act(kind: 'release' | 'discard', target?: HeldEmailGroup) {
     if (!groups) return
     setBusy(true)
@@ -45,7 +65,7 @@ export default function HeldBatchEmails() {
     try {
       const targets = target ? [target] : undefined
       await (kind === 'release' ? releaseHeldEmails(targets) : discardHeldEmails(targets))
-      const count = target ? 1 : groups.length
+      const count = target ? 1 : total
       setNotice(
         kind === 'release'
           ? `${count} email(s) confirmed — they go out within about 15 minutes.`
@@ -76,7 +96,7 @@ export default function HeldBatchEmails() {
               onClick={() => void act('release')}
               className="touch-target inline-flex items-center gap-2 bg-app-accent px-4 text-sm font-semibold text-white disabled:opacity-50"
             >
-              <Send className="h-4 w-4" aria-hidden /> Send all ({groups.length})
+              <Send className="h-4 w-4" aria-hidden /> Send all ({total})
             </button>
             <button
               type="button"
@@ -135,6 +155,16 @@ export default function HeldBatchEmails() {
             </li>
           ))}
         </ul>
+      )}
+      {nextOffset !== null && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void loadMore()}
+          className="touch-target w-full border border-app px-4 text-sm text-app-muted hover:text-app-text disabled:opacity-50"
+        >
+          Show more ({total - (groups?.length ?? 0)} left)
+        </button>
       )}
     </section>
   )
