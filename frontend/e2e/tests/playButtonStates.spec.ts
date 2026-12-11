@@ -13,6 +13,8 @@ let mediaBase = ''
 let released = false
 let held: Array<() => void> = []
 const mediaUrls: string[] = []
+const mediaRequests: Array<{ url: string; range: string }> = []
+const openResponses = new Set<http.ServerResponse>()
 
 test.beforeAll(async () => {
   const bytes = fs.readFileSync(previewPath)
@@ -23,6 +25,9 @@ test.beforeAll(async () => {
   const CHUNK = 64 * 1024
   mediaServer = http.createServer((request, response) => {
     mediaUrls.push(request.url ?? '')
+    mediaRequests.push({ url: request.url ?? '', range: request.headers.range ?? '' })
+    openResponses.add(response)
+    response.on('close', () => openResponses.delete(response))
     if (request.url?.includes('/media/revisions/')) {
       // The original never arrives: the player must stay on the preview.
       held.push(() => response.destroy())
@@ -49,6 +54,7 @@ test.beforeAll(async () => {
   await new Promise<void>(resolve => mediaServer.listen(0, '127.0.0.1', resolve))
   mediaBase = `http://127.0.0.1:${(mediaServer.address() as { port: number }).port}`
 })
+test.afterEach(() => { held = []; openResponses.forEach(response => response.destroy()); openResponses.clear() })
 test.afterAll(async () => { mediaServer.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
 
 const status = (uuid: string) => ({
@@ -61,6 +67,13 @@ test.beforeEach(async ({ page }) => {
   released = false
   held = []
   mediaUrls.length = 0
+  mediaRequests.length = 0
+  // Count every source reload the page makes, whatever URL it uses.
+  await page.addInitScript(() => {
+    const load = HTMLMediaElement.prototype.load
+    ;(window as any).__mediaLoads = 0
+    HTMLMediaElement.prototype.load = function (this: HTMLMediaElement) { (window as any).__mediaLoads += 1; return load.call(this) }
+  })
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const pathname = url.pathname
@@ -94,7 +107,8 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
   await expect(playIndicator).toHaveCount(0)
   await expect(transport.locator('.lucide-pause')).toHaveCount(0)
   const src = await video.evaluate((v: HTMLVideoElement) => v.currentSrc)
-  const urlsBefore = new Set(mediaUrls)
+  const requestsBefore = mediaRequests.length
+  const loadsBefore = await page.evaluate(() => (window as any).__mediaLoads as number)
 
   // Tap during the wait: it pauses, and ▶ now tells the truth.
   await surface.click()
@@ -107,7 +121,9 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
   await expect(ring).toBeVisible()
   await expect(playIndicator).toHaveCount(0)
   expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc)).toBe(src)
-  expect(mediaUrls.filter(url => !urlsBefore.has(url))).toEqual([])
+  // No new request at all, not even the same URL again, and no load().
+  expect(mediaRequests.slice(requestsBefore)).toEqual([])
+  expect(await page.evaluate(() => (window as any).__mediaLoads as number)).toBe(loadsBefore)
 
   // The link comes back: the ring goes away and ⏸ returns while time moves.
   released = true

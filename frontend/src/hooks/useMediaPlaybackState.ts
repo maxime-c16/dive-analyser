@@ -3,8 +3,9 @@ import { useEffect, useState, type RefObject } from 'react'
 /**
  * What a <video> element is actually doing, so a control never guesses from
  * `paused` alone:
- * - `loading`: asked to play, no frame has played yet.
- * - `buffering`: was playing, now waiting for data (frozen frame).
+ * - `loading`: asked to play, no frame has played yet (or the owner is
+ *   reloading the source to recover).
+ * - `buffering`: was playing, now the clock is not moving.
  * - `playing` / `paused`: a tap on the control does what its icon says.
  * - `failed`: the element reported a media error. The owner offers the retry.
  */
@@ -12,6 +13,9 @@ export type MediaPlaybackState = 'loading' | 'buffering' | 'playing' | 'paused' 
 
 /** Short waits (a seek inside the buffer) stay invisible. */
 export const MEDIA_WAIT_REVEAL_MS = 400
+/** A clock that has not moved for this long while asked to play is a stall. */
+export const MEDIA_STALL_MS = 700
+const WATCHDOG_MS = 250
 
 const EVENTS = [
   'loadstart', 'emptied', 'loadeddata', 'canplay', 'canplaythrough', 'play', 'playing', 'pause',
@@ -25,17 +29,39 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    // `waiting` is the only reliable stall signal: readyState can stay at
-    // HAVE_FUTURE_DATA in WebKit while the frame is frozen. It clears on the
-    // next `playing`, a pause, a new source, or time moving again.
+    // Events alone are not trusted: WebKit can fire `playing` and then freeze
+    // without `waiting`, with readyState still at HAVE_FUTURE_DATA. Only a
+    // clock that moves proves playback; a watchdog re-reads it while playing.
     let waiting = false
-    let played = false
+    // A source reload (`load()` during recovery) flips `paused` without a
+    // `pause` event. The viewer's wish to play survives it until a real pause.
+    let wantsPlay = !video.paused
+    let played = !video.paused && (video.played?.length > 0 || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
     let lastTime = video.currentTime
+    let movedAt = Date.now()
+    let watchdog: ReturnType<typeof setInterval> | undefined
+
     const read = (): MediaPlaybackState => {
       if (video.error) return 'failed'
-      if (video.paused || video.ended) return 'paused'
-      if (waiting || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return played ? 'buffering' : 'loading'
-      return played ? 'playing' : 'loading'
+      if (video.paused) return wantsPlay && !video.ended ? (played ? 'buffering' : 'loading') : 'paused'
+      const stalled = waiting || video.seeking || Date.now() - movedAt >= MEDIA_STALL_MS
+      if (!played) return 'loading'
+      return stalled ? 'buffering' : 'playing'
+    }
+    const update = () => {
+      const time = video.currentTime
+      if (time !== lastTime) {
+        lastTime = time
+        if (!video.paused && !video.seeking) {
+          movedAt = Date.now()
+          waiting = false
+          played = true
+        }
+      }
+      setState(read())
+      const running = !video.paused && !video.error
+      if (running && !watchdog) watchdog = setInterval(update, WATCHDOG_MS)
+      if (!running && watchdog) { clearInterval(watchdog); watchdog = undefined }
     }
     const onEvent = (event: Event) => {
       switch (event.type) {
@@ -43,33 +69,38 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
         case 'emptied':
           waiting = false
           played = false
+          lastTime = video.currentTime
+          break
+        case 'play':
+          wantsPlay = true
+          // Resuming must be proven by the clock, not by the event.
+          movedAt = Date.now()
+          break
+        case 'playing':
+          waiting = false
+          movedAt = Date.now()
           break
         case 'waiting':
           waiting = true
           break
-        case 'playing':
-          waiting = false
-          played = true
+        case 'seeked':
+          movedAt = Date.now()
+          lastTime = video.currentTime
           break
         case 'pause':
         case 'ended':
+          wantsPlay = false
           waiting = false
           break
-        case 'timeupdate':
-          // Some WebKit builds resume after a stall without a `playing` event.
-          if (!video.paused && !video.seeking && video.currentTime !== lastTime) {
-            waiting = false
-            played = true
-          }
-          break
       }
-      lastTime = video.currentTime
-      setState(read())
+      update()
     }
     EVENTS.forEach((name) => video.addEventListener(name, onEvent))
-    if (!video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && video.currentTime > 0) played = true
-    setState(read())
-    return () => EVENTS.forEach((name) => video.removeEventListener(name, onEvent))
+    update()
+    return () => {
+      if (watchdog) clearInterval(watchdog)
+      EVENTS.forEach((name) => video.removeEventListener(name, onEvent))
+    }
   }, [videoRef])
 
   const waitingForData = state === 'loading' || state === 'buffering'

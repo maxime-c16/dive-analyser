@@ -508,3 +508,75 @@ it('never offers ▶ on a failed element', () => {
   expect(document.querySelector('.clip-play-indicator')).toBeNull();
   expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
 });
+
+it('a frozen clock after `playing`, with no `waiting` event, still shows the ring', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_FUTURE_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('playing'));
+  m.state.currentTime = 0.4;
+  fireEvent(m.video, new Event('timeupdate'));
+  expect(document.querySelector('.clip-transport .lucide-pause')).not.toBeNull();
+  // WebKit: the frame freezes, readyState stays HAVE_FUTURE_DATA, no event.
+  act(() => vi.advanceTimersByTime(800));
+  act(() => vi.advanceTimersByTime(450));
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'buffering');
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  // The clock moves again: playing, ring gone.
+  m.state.currentTime = 0.9;
+  act(() => vi.advanceTimersByTime(250));
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-pause')).not.toBeNull();
+});
+
+it('a source reload during recovery never offers ▶, and a tap does nothing', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // load(): paused flips to true with no `pause` event, then emptied/loadstart.
+  m.state.paused = true;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  fireEvent(m.video, new Event('loadstart'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'loading');
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).not.toHaveBeenCalled();
+  expect(m.pause).not.toHaveBeenCalled();
+});
+
+it('hides both ring and ▶ under the owner\'s recovery layer, keeping a wait icon below', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_NOTHING });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} waitCovered />);
+  fireEvent(m.video, new Event('play'));
+  m.state.paused = true;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+});
+
+it('a cold start shows the small wait icon at once, never a ⏸ flash', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_NOTHING });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  m.state.paused = false;
+  fireEvent(m.video, new Event('play'));
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+});
+
+it('a failed element disables the transport and ignores taps', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_CURRENT_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  m.state.error = { code: 2 } as MediaError;
+  fireEvent(m.video, new Event('error'));
+  const button = document.querySelector('.clip-transport button') as HTMLButtonElement;
+  expect(button).toBeDisabled();
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Play video' })[0]);
+  expect(m.play).not.toHaveBeenCalled();
+  expect(m.pause).not.toHaveBeenCalled();
+});
