@@ -140,7 +140,13 @@ function NotificationRow({
   const showCategory = Boolean(rawTitle && rawTitle !== category)
   const body = calendar
     ? calendarView
-      ? calendarLines(t, calendarView, lang).join(' · ')
+      ? calendarView.kind === 'step'
+        ? [calendarView.step_label, calendarView.step_phase === 'open' ? t('notifications.calendar.stepOpen')
+          : calendarView.step_due_at && t('notifications.calendar.stepDue', {
+            when: new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short',
+              timeZone: calendarView.timezone }).format(new Date(calendarView.step_due_at)),
+          })].filter(Boolean).join(' · ')
+        : calendarLines(t, calendarView, lang).join(' · ')
       : t('notifications.calendar.redacted')
     : generated.body
   // The item carries the sync moment as its own date; when the server

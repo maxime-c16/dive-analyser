@@ -24,7 +24,7 @@ from app.services.calendar_launch import enabled as calendar_enabled
 from app.database import get_db
 from app.models.calendar import (
     Calendar, CalendarChangeLog, CalendarEvent, CalendarEventFollow, CalendarSourceMapping, CalendarSubscription,
-    Club, ClubMembership, EventInvitation, EventOccurrence, OccurrenceAbsenceReport, OccurrenceDiveLink,
+    Club, ClubMembership, EventInvitation, EventOccurrence, EventResourceCompletion, OccurrenceAbsenceReport, OccurrenceDiveLink,
     OccurrenceInterest, TrainingGroup, TrainingGroupMembership,
 )
 from app.models.dive import Dive
@@ -149,12 +149,22 @@ def group_out(g: TrainingGroup) -> s.GroupOut:
     return s.GroupOut(id=g.id, club_id=g.club_id, slug=g.slug, name=g.name)
 
 
-def resource_out(r) -> s.ResourceOut:
+def resource_out(r, *, completed: bool = False) -> s.ResourceOut:
     return s.ResourceOut(id=r.id, kind=r.kind, label=r.label, url=r.url,
                          restricted_to_club=bool(r.restricted_to_club),
                          deadline_kind=r.deadline_kind,
-                         due_at=iso(r.due_at), edition_label=r.edition_label,
+                         due_at=iso(r.due_at), opens_at=iso(r.opens_at), my_completed=completed,
+                         edition_label=r.edition_label,
                          source_verified_at=iso(r.source_verified_at))
+
+
+def event_resources_out(db: Session, user: AppUser, event_id: int) -> list[s.ResourceOut]:
+    rows = access.visible_event_resources(db, user, [event_id])
+    ids = {row.id for row in rows if row.deadline_kind}
+    completed = {rid for (rid,) in db.query(EventResourceCompletion.resource_id).filter(
+        EventResourceCompletion.user_id == user.id, EventResourceCompletion.resource_id.in_(ids)
+    )} if ids else set()
+    return [resource_out(row, completed=row.id in completed) for row in rows]
 
 
 def event_summary(e: CalendarEvent, c: Calendar) -> dict:
@@ -302,7 +312,7 @@ def occurrence_detail(occurrence_id: int, user: AppUser = Depends(calendar_user)
         raise HTTPException(404, "Occurrence not found")
     o, e, c = row
     payload = occurrence_payloads(db, user, [row])[0]
-    resources = [resource_out(r) for r in access.visible_event_resources(db, user, [e.id])]
+    resources = event_resources_out(db, user, e.id)
     organizer = db.get(AppUser, e.organizer_user_id) if e.organizer_user_id else None
     return s.OccurrenceDetail(
         **payload, going=going_summary(db, o.id), resources=resources, description=e.description, venue_address=e.venue_address,
@@ -442,7 +452,7 @@ def event_detail(event_id: int, user: AppUser = Depends(calendar_user), db: Sess
         map_url=e.map_url, recurrence_rule=e.recurrence_rule if has_full_event_access else None,
         organizer_user_id=e.organizer_user_id,
         organizer_name=organizer.display_name if organizer else None, my_invitation=invitation,
-        resources=[resource_out(r) for r in access.visible_event_resources(db, user, [e.id])],
+        resources=event_resources_out(db, user, e.id),
         occurrences=occurrence_payloads(db, user, occ),
         following=db.get(CalendarEventFollow, (e.id, user.id)) is not None,
         can_edit=events.can_edit(db, user, c),
@@ -662,6 +672,37 @@ def update_event(event_id: int, payload: s.EventUpdate, user: AppUser = Depends(
     events.update_event(db, user, event_id, payload)
     commit(db)
     return event_detail_out(db, user, event_id)
+
+
+@router.patch("/events/{event_id}/resources/{resource_id}", response_model=s.EventDetail)
+def patch_event_resource(event_id: int, resource_id: int, payload: s.ResourcePatch,
+                         user: AppUser = Depends(writer), db: Session = Depends(get_db)):
+    events.patch_resource(db, user, event_id, resource_id, payload)
+    commit(db)
+    return event_detail_out(db, user, event_id)
+
+
+@router.put("/events/{event_id}/resources/{resource_id}/completion", response_model=s.ResourceOut)
+def complete_event_resource(event_id: int, resource_id: int, payload: s.ResourceCompletionInput,
+                            user: AppUser = Depends(writer), db: Session = Depends(get_db)):
+    from app.services.calendar_steps import visible_step
+    row = visible_step(db, user, event_id, resource_id)
+    if row is None:
+        raise HTTPException(404, "Step not found")
+    key = (row.id, user.id)
+    prior = db.get(EventResourceCompletion, key)
+    if payload.completed and prior is None:
+        # A retried or concurrent PUT is still an idempotent mark-as-done.
+        try:
+            with db.begin_nested():
+                db.add(EventResourceCompletion(resource_id=row.id, user_id=user.id))
+        except IntegrityError:
+            if db.get(EventResourceCompletion, key) is None:
+                raise
+    elif not payload.completed and prior is not None:
+        db.delete(prior)
+    commit(db)
+    return resource_out(row, completed=payload.completed)
 
 
 @router.post("/events/{event_id}/cancel", response_model=s.EventDetail)

@@ -137,6 +137,8 @@ class ResourceOut(BaseModel):
     restricted_to_club: bool = False
     deadline_kind: Optional[str]
     due_at: Optional[str]
+    opens_at: Optional[str] = None
+    my_completed: bool = False
     edition_label: Optional[str]
     source_verified_at: Optional[str]
 
@@ -318,12 +320,14 @@ class ItineraryItem(BaseModel):
 
 class EventResourceInput(BaseModel):
     """Typed link or verified reference attached to an event."""
+    id: Optional[int] = Field(None, gt=0)  # Keep the identity when editing an existing resource.
     kind: ResourceKind
     label: str = Field(..., min_length=1, max_length=200)
     url: Optional[str] = Field(None, max_length=1000)
     restricted_to_club: bool = False
     deadline_kind: Optional[DeadlineKind] = None
     due_at: Optional[datetime] = None
+    opens_at: Optional[datetime] = None
     edition_label: Optional[str] = Field(None, max_length=80)
     verified: bool = False
 
@@ -347,6 +351,30 @@ class EventResourceInput(BaseModel):
             return None
         clean = v.strip()
         return clean or None
+
+
+class ResourcePatch(BaseModel):
+    expected_version: int = Field(..., ge=1)
+    label: Optional[str] = Field(None, min_length=1, max_length=200)
+    url: Optional[str] = Field(None, max_length=1000)
+    due_at: Optional[datetime] = None
+    opens_at: Optional[datetime] = None
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value):
+        return _plain_url(value)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, value):
+        if value is None or not value.strip():
+            raise ValueError("Resource label is required")
+        return value.strip()
+
+
+class ResourceCompletionInput(BaseModel):
+    completed: bool
 
 
 class EventCreate(BaseModel):

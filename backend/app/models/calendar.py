@@ -361,6 +361,7 @@ class EventResource(Base):
     url = Column(String(1000), nullable=True)
     restricted_to_club = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     deadline_kind = Column(String(24), nullable=True)
+    opens_at = Column(DateTime, nullable=True)
     due_at = Column(DateTime, nullable=True)
     edition_label = Column(String(80), nullable=True)
     source_verified_at = Column(DateTime, nullable=True)
@@ -373,6 +374,15 @@ class EventResource(Base):
         Index("ix_event_resources_club", "club_id"),
         MIGRATION_ONLY,
     )
+
+
+class EventResourceCompletion(Base):
+    """Private, per-member checklist state for a competition resource."""
+    __tablename__ = "event_resource_completions"
+    resource_id = Column(Integer, ForeignKey("event_resources.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
+    completed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (MIGRATION_ONLY,)
 
 
 class CalendarSourceMapping(Base):
@@ -521,7 +531,7 @@ class EventItineraryItem(Base):
 # --- Task05 (backend/migrations/add_calendar_task05.sql) -------------------
 
 OUTBOX_STATUSES = ("pending", "done", "dead")
-DELIVERY_KINDS = ("invitation", "change", "cancellation", "reminder", "new_event")
+DELIVERY_KINDS = ("invitation", "change", "cancellation", "reminder", "new_event", "step")
 DELIVERY_STATUSES = ("pending", "delivered", "suppressed", "dead")
 PUSH_STATES = ("pending", "sent", "skipped", "expired")
 

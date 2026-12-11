@@ -29,7 +29,10 @@ export type CalendarNotificationView =
   | { redacted: true }
   | {
       redacted: false
-      kind: 'invitation' | 'change' | 'cancellation' | 'reminder' | 'new_event'
+      kind: 'invitation' | 'change' | 'cancellation' | 'reminder' | 'new_event' | 'step'
+      step_label?: string
+      step_phase?: 'open' | 'd7' | 'd1'
+      step_due_at?: string | null
       event_id: number
       occurrence_id: number
       url: string

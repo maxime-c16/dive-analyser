@@ -1,0 +1,8 @@
+{
+  "id": "calendar-competition-steps",
+  "date": "2026-12-11",
+  "title": "Keep track of competition entry steps",
+  "body": "See registration and dive-sheet steps on the competition page, mark them done and get reminders for the steps you still need to complete.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}
