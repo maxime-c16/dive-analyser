@@ -5,9 +5,9 @@ Security contract (mirrors user_sessions):
   the email link). The DB stores ONLY its SHA-256 hex.
 - One token = one user + one diver, single-use (used_at), short expiry
   (CLAIM_TOKEN_TTL_SECONDS, default 7 days). The batch email groups every
-  session of a diver, so its token covers that diver's pending clips in the
-  batches emailed to this recipient, deposited up to the moment the link was
-  made (``batch_id == ALL_BATCHES``); held or skipped batches never count.
+  session of a diver, so its token covers that diver's pending clips in
+  exactly the batches of that email (``batch_id == ALL_BATCHES``, matched by
+  the outbox rows' ``sent_at`` stamp), deposited up to the email.
   Older links name a single batch and keep working.
 - Redeeming mints a NORMAL user session (no admin power is ever embedded);
   it never revokes the account's existing sessions, and it accepts the
@@ -50,12 +50,19 @@ def mint_claim_token(
     created_by_user_id: Optional[int],
     diver_id: Optional[int] = None,
     ttl_seconds: Optional[int] = None,
+    created_at: Optional[datetime] = None,
 ) -> str:
-    """Create a single-use claim token. Returns the raw token (email link)."""
+    """Create a single-use claim token. Returns the raw token (email link).
+
+    A diver-wide token (``ALL_BATCHES``) gets ``created_at`` equal to the
+    ``sent_at`` stamp the sender put on the outbox rows of that one email:
+    that stamp is what scopes the link to exactly those sessions.
+    """
     ttl = ttl_seconds if ttl_seconds and ttl_seconds > 0 else get_settings().claim_token_ttl_seconds
     raw_token = generate_claim_token()
     db.add(
         ClaimToken(
+            created_at=created_at or datetime.utcnow(),
             user_id=user_id,
             batch_id=batch_id,
             diver_id=diver_id,
@@ -83,15 +90,16 @@ def pending_dives_query(db: Session, row: ClaimToken):
     """Pending clips a claim token covers (callers add ordering/limits)."""
     query = db.query(Dive).filter(Dive.accepted_at.is_(None), Dive.batch_id.is_not(None))
     if row.batch_id == ALL_BATCHES:
-        # Only batches confirmed for this recipient: 'pending' (released, or
-        # never held) and 'sent' without a skip reason. A session still held
-        # for admin confirmation, skipped, or failed never rides along.
-        # 'pending' counts so a link opened between SMTP delivery and the
-        # sender's commit still claims its clips. Clips deposited after the
+        # Exactly the sessions of this email: the sender stamps their outbox
+        # rows' sent_at with the token's created_at before delivery. 'pending'
+        # counts so a link opened between SMTP delivery and the sender's
+        # commit still claims its clips. Held, skipped, failed and
+        # not-yet-due sessions carry no such stamp; clips deposited after the
         # email get their own email.
         emailed = db.query(BatchEmailOutbox.batch_id).filter(
             BatchEmailOutbox.user_id == row.user_id,
             BatchEmailOutbox.diver_id == row.diver_id,
+            BatchEmailOutbox.sent_at == row.created_at,
             BatchEmailOutbox.status.in_(
                 (BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.STATUS_SENT)
             ),

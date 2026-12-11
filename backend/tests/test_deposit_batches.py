@@ -714,23 +714,33 @@ def test_sender_mails_each_diver_once_for_all_sessions(workspace, monkeypatch):
     assert statuses == {seed_batch: "sent", "clip-sv-2": "sent", "clip-sv-3": "sent", "clip-sv-4": "held"}
     token = db.query(ClaimToken).one()
     assert token.batch_id == claim_tokens.ALL_BATCHES and token.diver_id == divers["alice"].id
+    # The link is scoped by the stamp shared with exactly the emailed rows.
+    stamped = {r.batch_id for r in db.query(BatchEmailOutbox).filter(BatchEmailOutbox.sent_at == token.created_at)}
+    assert stamped == {seed_batch, "clip-sv-2", "clip-sv-3"}
 
 
-def _outbox(db, batch_id, user, diver, status, error=None):
+def _outbox(db, batch_id, user, diver, status, error=None, sent_at=None):
     db.add(BatchEmailOutbox(batch_id=batch_id, diver_id=diver.id, user_id=user.id, status=status,
-                            scheduled_for=datetime.utcnow(), error=error))
+                            scheduled_for=datetime.utcnow(), error=error, sent_at=sent_at))
 
 
 def test_claim_link_accepts_every_session_of_the_diver(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("claim-a1", "alice"), _video("claim-b1", "bob")])
     seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
-    db.query(BatchEmailOutbox).update({"status": "sent"})
+    # The sender stamps rows once their clips exist; a second of slack here.
+    stamp = datetime.utcnow() + timedelta(seconds=1)
+    db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": stamp})
     other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
-    _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent")
-    # Released but not marked sent yet (link opened right after SMTP): claimed.
+    _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent", sent_at=stamp)
+    # Leased but not marked sent yet (link opened right after SMTP): claimed.
     in_flight = _pending_dive(db, seed, "clip-sv-13", "claim-a6")
-    _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending")
+    _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending", sent_at=stamp)
+    # Confirmed but still inside its delay, or sent in another email: not this link.
+    waiting = _pending_dive(db, seed, "clip-sv-14", "claim-a7")
+    _outbox(db, "clip-sv-14", users["alice"], divers["alice"], "pending")
+    other_email = _pending_dive(db, seed, "clip-sv-15", "claim-a8")
+    _outbox(db, "clip-sv-15", users["alice"], divers["alice"], "sent", sent_at=stamp - timedelta(days=1))
     # Not confirmed by an admin, or skipped: never claimed through the link.
     held = _pending_dive(db, seed, "clip-sv-11", "claim-a4")
     _outbox(db, "clip-sv-11", users["alice"], divers["alice"], "held")
@@ -739,13 +749,14 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     db.commit()
     raw = claim_tokens.mint_claim_token(
         db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
-        diver_id=divers["alice"].id, created_by_user_id=users["maxime"].id, ttl_seconds=3600)
-    later = _pending_dive(db, seed, "clip-sv-10", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
-    _outbox(db, "clip-sv-10", users["alice"], divers["alice"], "sent")
+        diver_id=divers["alice"].id, created_by_user_id=users["maxime"].id, ttl_seconds=3600,
+        created_at=stamp)
+    # Deposited after the email into a batch of the same email: not listed, not claimed.
+    later = _pending_dive(db, seed, "clip-sv-9", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
     db.commit()
     claimed_ids = {seed.id, other_session.id, in_flight.id}
     later_id = later.id
-    unconfirmed_ids = {held.id, skipped.id}
+    unconfirmed_ids = {held.id, skipped.id, waiting.id, other_email.id}
     bob_id = db.query(Dive.id).filter(Dive.diver_id == divers["bob"].id).scalar()
     anon = TestClient(app)
     peek = anon.post("/api/v1/deposits/claim/peek", json={"token": raw})
@@ -790,13 +801,15 @@ def test_claim_link_accepts_more_than_one_page_of_clips(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("claim-big", "alice")])
     seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
-    db.query(BatchEmailOutbox).update({"status": "sent"})
     for number in range(500):
         _pending_dive(db, seed, seed.batch_id, f"claim-big-{number}")
     db.commit()
+    stamp = datetime.utcnow()
+    db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": stamp})
+    db.commit()
     raw = claim_tokens.mint_claim_token(
         db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
-        diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600)
+        diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600, created_at=stamp)
     anon = TestClient(app)
     assert anon.post("/api/v1/deposits/claim/peek", json={"token": raw}).json()["pending"] == 501
     redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
@@ -863,8 +876,7 @@ def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(worksp
 
     def deliver(_db, rows, _dry):
         # While SMTP runs, an overlapping pass finds nothing due.
-        overlapping = db.query(BatchEmailOutbox).filter(
-            BatchEmailOutbox.status == "pending", BatchEmailOutbox.scheduled_for <= datetime.utcnow()).count()
+        overlapping = db.query(BatchEmailOutbox).filter(*sender._due(datetime.utcnow())).count()
         seen.append(([r.batch_id for r in rows], overlapping))
         return "sent to a@b (1 clips)"
 

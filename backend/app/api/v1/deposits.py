@@ -502,7 +502,12 @@ def release_held_emails(
     """One-click confirm: schedule the held emails (the cron sends them)."""
     _require_admin(user)
     released = _held_query(db, payload).update(
-        {BatchEmailOutbox.status: BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.scheduled_for: datetime.utcnow()},
+        {
+            BatchEmailOutbox.status: BatchEmailOutbox.STATUS_PENDING,
+            BatchEmailOutbox.scheduled_for: datetime.utcnow(),
+            # A row re-held mid-delivery keeps a lease stamp: clear it.
+            BatchEmailOutbox.sent_at: None,
+        },
         synchronize_session=False,
     )
     db.commit()
