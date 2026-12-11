@@ -1,0 +1,8 @@
+{
+  "id": "triage-phone-step-bar",
+  "date": "2026-12-11",
+  "title": "Review clips on your phone with the video full size",
+  "body": "On a phone, clip review now asks one thing at a time in a small see-through bar over the video, with the most common choices as the biggest buttons. Publishing goes straight to the next dive. Find any diver by initial without the keyboard, and pinch the video to zoom in on far boards.",
+  "audience": "all",
+  "components": ["frontend"]
+}
