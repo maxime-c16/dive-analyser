@@ -5,6 +5,7 @@ import { Download, CheckCheck, Pause, Play, RotateCcw } from 'lucide-react'
 import ProgressMeter from './ProgressMeter'
 import {
   batchDelayMs,
+  claimedDownloadClips,
   saveDownloadBatch,
   startClipDownload,
   type DownloadClip,
@@ -14,6 +15,8 @@ import { TransferMeter, TransferUnavailable, downloadToMemory } from '../service
 
 /** Two clips in flight keep the connection busy; touch devices take one at a time (memory). */
 export const BATCH_CONCURRENCY = 2
+/** Manual download links rendered per page (the automatic queue is not paged). */
+export const LINK_PAGE = 50
 const concurrency = () =>
   typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches ? 1 : BATCH_CONCURRENCY
 
@@ -39,12 +42,17 @@ function clipForQuality(clip: DownloadClip, quality: DownloadQuality): DownloadC
 type Progress = { done: number; handedOff: number; failed: number; fraction: number; eta: number | null; validUntil: number | null }
 const initialProgress: Progress = { done: 0, handedOff: 0, failed: 0, fraction: 0, eta: null, validUntil: null }
 
-export default function BatchDownload({ batchId, diverId }: { batchId: string; diverId: number | null }) {
+/** Either one batch (saved then downloaded) or the clips one claim link accepted. */
+type DownloadSource = { batchId: string; diverId: number | null; claimedAt?: undefined } | { diverId: number; claimedAt: string; batchId?: undefined }
+
+export default function BatchDownload({ batchId, diverId, claimedAt }: DownloadSource) {
   const { t } = useTranslation()
   const [clips, setClips] = useState<DownloadClip[] | null>(null)
   const [error, setError] = useState(false)
   const [downloadError, setDownloadError] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // The download queue covers every clip; only the manual links are paged.
+  const [shownLinks, setShownLinks] = useState(LINK_PAGE)
   const [running, setRunning] = useState(false)
   const [paused, setPaused] = useState(false)
   const [quality, setQuality] = useState<DownloadQuality | null>(null)
@@ -190,10 +198,10 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
     let active = true
     setError(false)
     setDownloadError(false)
-    if (diverId === null) { setError(true); return }
+    if (diverId == null) { setError(true); return }
     // Share the request across StrictMode's effect replay, and stop transfers
     // on unmount so changing account/page cannot keep downloading in background.
-    operation.current ??= saveDownloadBatch(batchId, diverId)
+    operation.current ??= claimedAt !== undefined ? claimedDownloadClips(diverId, claimedAt) : saveDownloadBatch(batchId!, diverId)
     operation.current.then(items => {
       if (!active) return
       setClips(items)
@@ -201,7 +209,7 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
       if (!items.some(clip => clip.light_url)) begin(items, 'original')
     }).catch(() => { if (active) { operation.current = null; setError(true) } })
     return () => { active = false; stop() }
-  }, [batchId, diverId, attempt, begin, stop])
+  }, [batchId, diverId, claimedAt, attempt, begin, stop])
 
   const hasLight = Boolean(clips?.some(clip => Boolean(clip.light_url)))
   const total = clips?.length ?? 0
@@ -311,10 +319,19 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
           </button>
         </p>
       )}
-      <div className="mt-4 grid gap-2">{clips.map(clip => {
+      <div className="mt-4 grid gap-2">{clips.slice(0, shownLinks).map(clip => {
         const target = clipForQuality(clip, quality ?? 'original')
         return <a key={clip.id} href={target.url} download={target.name} className="touch-target inline-flex items-center gap-2 border border-app px-3 py-2"><Download size={18} />{target.name}</a>
       })}</div>
+      {clips.length > shownLinks && (
+        <button
+          type="button"
+          onClick={() => setShownLinks(count => count + LINK_PAGE)}
+          className="touch-target mt-2 w-full border border-app px-3 py-2 text-sm text-app-muted"
+        >
+          {t('downloads.moreLinks', { count: clips.length - shownLinks })}
+        </button>
+      )}
     </>}
     <Link to="/dives" className="touch-target mt-5 inline-block text-app-accent">{t('deposits.backToLibrary')}</Link>
   </div>

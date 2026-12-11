@@ -166,7 +166,10 @@ def queue_batch_email(
     scheduling them. An existing row that is still ``pending`` is parked too:
     the agent-day batch id is reused all day, so a row queued before the hold
     existed (or released earlier) must not let new clips slip out unconfirmed.
-    Rows already sent/failed/held are left alone.
+    Callers only queue for a newly created pending clip, so a row already
+    ``sent`` or ``failed`` is reopened (held, or pending after the delay):
+    clips added to a batch after its email get a new, confirmed email whose
+    link covers them. Held rows are left alone.
     """
     owners = [uid for uid in diver_owner_ids(db, diver_id) if uid != exclude_user_id]
     if not owners:
@@ -183,6 +186,11 @@ def queue_batch_email(
         if existing is not None:
             if hold and existing.status == BatchEmailOutbox.STATUS_PENDING:
                 existing.status = BatchEmailOutbox.STATUS_HELD
+            elif existing.status in (BatchEmailOutbox.STATUS_SENT, BatchEmailOutbox.STATUS_FAILED):
+                existing.status = BatchEmailOutbox.STATUS_HELD if hold else BatchEmailOutbox.STATUS_PENDING
+                existing.scheduled_for = scheduled_for
+                existing.sent_at = None
+                existing.error = None
             rows.append(existing)
             continue
         row = BatchEmailOutbox(

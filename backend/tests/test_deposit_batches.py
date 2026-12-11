@@ -320,7 +320,7 @@ def test_email_pref_and_render_without_smtp(workspace):
         recipient_name="Alice", diver_name="Alice", depositor_name="Maxime",
         dives=[{"dive_code": "403B", "height": "3m", "dive_datetime": "2026-10-06T12:00:00"}],
         evaluator_note="belle hauteur", claim_url="https://app.test/claim/abc",
-        review_url="https://app.test/deposits/batch-1", posters=[])
+        library_url="https://app.test/dives", settings_url="https://app.test/account", posters=[])
     assert "Récupérer mes plongeons" in msg.get_body(("html",)).get_content()
     assert "https://app.test/claim/abc" in msg.get_body(("plain",)).get_content()
     ok, _error = email_service.send_message(msg, "alice@example.test")
@@ -488,9 +488,9 @@ def test_held_emails_need_admin_confirmation_and_cron_ignores_them(workspace):
     assert login("alice").post("/api/v1/deposits/outbox/release", json={}).status_code == 403
     held = login("maxime").get("/api/v1/deposits/outbox/held")
     assert held.status_code == 200, held.text
-    emails = held.json()["emails"]
-    assert [(e["diver_name"], e["recipient_email"], e["clips"]) for e in emails] == [
-        ("alice", "alice@example.test", 2)]
+    groups = held.json()["groups"]
+    assert [(g["diver_name"], g["recipient_email"], g["clips"], g["sessions"]) for g in groups] == [
+        ("alice", "alice@example.test", 2, 1)]
     # The sender only picks 'pending' rows: nothing is due while held.
     due = db.query(BatchEmailOutbox).filter(
         BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING).count()
@@ -500,7 +500,7 @@ def test_held_emails_need_admin_confirmation_and_cron_ignores_them(workspace):
     db.expire_all()
     fresh = db.get(BatchEmailOutbox, row_id)
     assert fresh.status == "pending" and fresh.scheduled_for <= datetime.utcnow()
-    assert login("maxime").get("/api/v1/deposits/outbox/held").json()["emails"] == []
+    assert login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"] == []
 
 
 def test_discarding_a_held_email_is_terminal(workspace):
@@ -545,7 +545,7 @@ def test_email_headers_are_spam_filter_friendly(workspace):
             recipient_name="Alice", diver_name="Alice", depositor_name="Maxime",
             dives=[{"dive_code": "403B", "height": "3m", "dive_datetime": ""}],
             evaluator_note=None, claim_url="https://app.test/claim#t=abc",
-            review_url="https://app.test/deposits/b?diver=1", posters=[])
+            library_url="https://app.test/dives", settings_url="https://app.test/account", posters=[])
     finally:
         settings.email_from = prev
     assert msg["Reply-To"] == "notifs@example.test"
@@ -568,16 +568,20 @@ def test_machine_ingest_re_holds_a_still_pending_row_for_the_same_batch(workspac
     db.commit()
     db.expire_all()
     assert db.get(BatchEmailOutbox, row_id).status == "held"
-    # Terminal rows are never reopened.
+    # A new clip in a batch whose email already went out reopens it for a new,
+    # confirmed email (the agent-day id is reused all day).
     row = db.get(BatchEmailOutbox, row_id)
     row.status = BatchEmailOutbox.STATUS_SENT
+    row.sent_at = datetime.utcnow()
+    row.error = "skipped: discarded by admin"
     db.commit()
     deposit_batches.queue_batch_email(
         db, batch_id=batch_id, diver_id=divers["alice"].id,
         exclude_user_id=users["maxime"].id, hold=True)
     db.commit()
     db.expire_all()
-    assert db.get(BatchEmailOutbox, row_id).status == "sent"
+    reopened = db.get(BatchEmailOutbox, row_id)
+    assert (reopened.status, reopened.sent_at, reopened.error) == ("held", None, None)
 
 
 def test_sender_only_sends_pending_rows_and_rechecks_before_sending(workspace, monkeypatch):
@@ -600,10 +604,10 @@ def test_sender_only_sends_pending_rows_and_rechecks_before_sending(workspace, m
     sent = []
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
     monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
-    monkeypatch.setattr(sender, "_send_one", lambda _db, row, _dry: sent.append(row.batch_id) or "sent to a@b (1 clips)")
+    monkeypatch.setattr(sender, "_send_group", lambda _db, group, _dry: sent.append(sorted(b for (b,) in group.batch_ids(_db))) or "sent to a@b (1 clips)")
     monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
     assert sender.main() == 0
-    assert sent == ["b-due"]
+    assert sent == [["b-due"]]
     statuses = {r.batch_id: r.status for r in db.query(BatchEmailOutbox).all()}
     assert statuses == {"b-held": "held", "b-due": "sent"}
 
@@ -651,3 +655,304 @@ def test_save_download_accepts_entire_batch_and_pages_manifest(workspace):
     second = login('alice').post(path + '&offset=500').json()
     assert len(second['clips']) == 1 and second['next_offset'] is None
     assert second['clips'][0]['id'] not in {d['id'] for d in first['clips']}
+
+
+def _load_sender():
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "send_batch_emails.py"
+    spec = importlib.util.spec_from_file_location("send_batch_emails_grouped", path)
+    sender = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sender)
+    return sender
+
+
+def _pending_dive(db, seed, batch_id, uuid, created_at=None):
+    dive = Dive(session_id=seed.session_id, diver_id=seed.diver_id, batch_id=batch_id,
+                dive_code="101B", height="3m", performance="G", performance_numeric=3,
+                dive_datetime=seed.dive_datetime, visibility="private", video_uuid=uuid,
+                deposited_by_user_id=seed.deposited_by_user_id)
+    if created_at is not None:
+        dive.created_at = created_at
+    db.add(dive)
+    return dive
+
+
+def test_sender_mails_each_diver_once_for_all_sessions(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("multi-seed", "alice")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    seed_batch = seed.batch_id
+    for batch in ("clip-sv-2", "clip-sv-3"):
+        _pending_dive(db, seed, batch, f"multi-{batch}")
+    due = datetime.utcnow() - timedelta(minutes=1)
+    db.query(BatchEmailOutbox).update({"status": "pending", "scheduled_for": due})
+    db.add_all([
+        BatchEmailOutbox(batch_id=batch, diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=due)
+        for batch in ("clip-sv-2", "clip-sv-3")
+    ] + [
+        # Not confirmed yet: stays out of the email.
+        BatchEmailOutbox(batch_id="clip-sv-4", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="held", scheduled_for=due),
+    ])
+    db.commit()
+    settings = get_settings()
+    prev_url = settings.app_public_url
+    settings.app_public_url = "https://app.test"
+    sender = _load_sender()
+    sent = []
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to: sent.append((to, msg)) or (True, None))
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    try:
+        assert sender.main() == 0
+    finally:
+        settings.app_public_url = prev_url
+    assert [to for to, _msg in sent] == ["alice@example.test"]
+    body = sent[0][1].get_body(("plain",)).get_content()
+    assert "3 plongeons" in body
+    statuses = {r.batch_id: r.status for r in db.query(BatchEmailOutbox).all()}
+    assert statuses == {seed_batch: "sent", "clip-sv-2": "sent", "clip-sv-3": "sent", "clip-sv-4": "held"}
+    token = db.query(ClaimToken).one()
+    assert token.batch_id == claim_tokens.ALL_BATCHES and token.diver_id == divers["alice"].id
+    # The link is scoped by the stamp shared with exactly the emailed rows.
+    stamped = {r.batch_id for r in db.query(BatchEmailOutbox).filter(BatchEmailOutbox.sent_at == token.created_at)}
+    assert stamped == {seed_batch, "clip-sv-2", "clip-sv-3"}
+
+
+def _outbox(db, batch_id, user, diver, status, error=None, sent_at=None):
+    db.add(BatchEmailOutbox(batch_id=batch_id, diver_id=diver.id, user_id=user.id, status=status,
+                            scheduled_for=datetime.utcnow(), error=error, sent_at=sent_at))
+
+
+def test_claim_link_accepts_every_session_of_the_diver(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("claim-a1", "alice"), _video("claim-b1", "bob")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    # The sender stamps rows once their clips exist; a second of slack here.
+    stamp = datetime.utcnow() + timedelta(seconds=1)
+    db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": stamp})
+    other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
+    _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent", sent_at=stamp)
+    # Leased but not marked sent yet (link opened right after SMTP): claimed.
+    in_flight = _pending_dive(db, seed, "clip-sv-13", "claim-a6")
+    _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending", sent_at=stamp)
+    # Confirmed but still inside its delay, or sent in another email: not this link.
+    waiting = _pending_dive(db, seed, "clip-sv-14", "claim-a7")
+    _outbox(db, "clip-sv-14", users["alice"], divers["alice"], "pending")
+    other_email = _pending_dive(db, seed, "clip-sv-15", "claim-a8")
+    _outbox(db, "clip-sv-15", users["alice"], divers["alice"], "sent", sent_at=stamp - timedelta(days=1))
+    # Not confirmed by an admin, or skipped: never claimed through the link.
+    held = _pending_dive(db, seed, "clip-sv-11", "claim-a4")
+    _outbox(db, "clip-sv-11", users["alice"], divers["alice"], "held")
+    skipped = _pending_dive(db, seed, "clip-sv-12", "claim-a5")
+    _outbox(db, "clip-sv-12", users["alice"], divers["alice"], "sent", error="skipped: discarded by admin")
+    db.commit()
+    raw = claim_tokens.mint_claim_token(
+        db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
+        diver_id=divers["alice"].id, created_by_user_id=users["maxime"].id, ttl_seconds=3600,
+        created_at=stamp)
+    # Deposited after the email into a batch of the same email: not listed, not claimed.
+    later = _pending_dive(db, seed, "clip-sv-9", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
+    db.commit()
+    claimed_ids = {seed.id, other_session.id, in_flight.id}
+    later_id = later.id
+    unconfirmed_ids = {held.id, skipped.id, waiting.id, other_email.id}
+    bob_id = db.query(Dive.id).filter(Dive.diver_id == divers["bob"].id).scalar()
+    anon = TestClient(app)
+    peek = anon.post("/api/v1/deposits/claim/peek", json={"token": raw})
+    assert peek.status_code == 200 and peek.json()["pending"] == 3
+    redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200, redeem.text
+    assert redeem.json()["accepted"] == len(claimed_ids)
+    claimed_at = redeem.json()["claimed_at"]
+    db.expire_all()
+    assert all(db.get(Dive, i).accepted_at is not None for i in claimed_ids)
+    assert all(db.get(Dive, i).visibility == "private" for i in claimed_ids)
+    # Clips deposited after the email, and other divers' clips, stay pending.
+    assert db.get(Dive, later_id).accepted_at is None
+    assert db.get(Dive, bob_id).accepted_at is None
+    assert all(db.get(Dive, i).accepted_at is None for i in unconfirmed_ids)
+    # The claimed clips can be downloaded right away, only by their owner.
+    manifest = anon.post(
+        "/api/v1/deposits/claimed-download",
+        params={"diver_id": divers["alice"].id, "claimed_at": claimed_at})
+    assert manifest.status_code == 200, manifest.text
+    assert {c["id"] for c in manifest.json()["clips"]} == claimed_ids
+    assert manifest.json()["next_offset"] is None
+    assert login("bob").post(
+        "/api/v1/deposits/claimed-download",
+        params={"diver_id": divers["alice"].id, "claimed_at": claimed_at}).status_code == 404
+    anon.close()
+
+
+def test_claim_link_never_accepts_for_a_non_owner(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("claim-x1", "alice")])
+    raw = claim_tokens.mint_claim_token(
+        db, user_id=users["bob"].id, batch_id=claim_tokens.ALL_BATCHES,
+        diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600)
+    redeem = TestClient(app).post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 0
+    db.expire_all()
+    assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 1
+
+
+def test_claim_link_accepts_more_than_one_page_of_clips(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("claim-big", "alice")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    for number in range(500):
+        _pending_dive(db, seed, seed.batch_id, f"claim-big-{number}")
+    db.commit()
+    stamp = datetime.utcnow()
+    db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": stamp})
+    db.commit()
+    raw = claim_tokens.mint_claim_token(
+        db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
+        diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600, created_at=stamp)
+    anon = TestClient(app)
+    assert anon.post("/api/v1/deposits/claim/peek", json={"token": raw}).json()["pending"] == 501
+    redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 501
+    db.expire_all()
+    assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 0
+    path = "/api/v1/deposits/claimed-download"
+    params = {"diver_id": divers["alice"].id, "claimed_at": redeem.json()["claimed_at"]}
+    first = anon.post(path, params=params).json()
+    assert len(first["clips"]) == 500 and first["next_offset"] == 500
+    second = anon.post(path, params={**params, "offset": 500}).json()
+    assert len(second["clips"]) == 1 and second["next_offset"] is None
+    anon.close()
+
+
+def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("group-a1", "alice"), _video("group-b1", "bob")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    for number in range(MAX_GROUP_SESSIONS := 250):
+        _pending_dive(db, seed, f"clip-sv-g{number}", f"group-a-{number}")
+        _outbox(db, f"clip-sv-g{number}", users["alice"], divers["alice"], "held")
+    # More diver-recipient groups than one action may name: all are listed.
+    for number in range(205):
+        extra = Diver(display_name=f"extra{number}", canonical_name=f"extra{number}")
+        db.add(extra)
+        db.flush()
+        _outbox(db, f"clip-sv-x{number}", users["bob"], extra, "held")
+    db.commit()
+    groups, offset = [], 0
+    while offset is not None:
+        page = login("maxime").get("/api/v1/deposits/outbox/held", params={"offset": offset}).json()
+        assert page["total"] == 207 and len(page["groups"]) <= 50
+        groups += page["groups"]
+        offset = page["next_offset"]
+    by_diver = {g["diver_name"]: g for g in groups}
+    assert len(groups) == 207 and {"alice", "bob"} <= set(by_diver)
+    # Every held session counts, past the 200-row listing cap.
+    assert by_diver["alice"]["sessions"] == MAX_GROUP_SESSIONS + 1
+    assert by_diver["alice"]["clips"] == MAX_GROUP_SESSIONS + 1
+    released = login("maxime").post("/api/v1/deposits/outbox/release", json={
+        "groups": [{"diver_id": divers["alice"].id, "user_id": users["alice"].id}]})
+    assert released.json() == {"released": MAX_GROUP_SESSIONS + 1}
+    db.expire_all()
+    assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 206
+    remaining = login("maxime").get("/api/v1/deposits/outbox/held").json()
+    assert remaining["total"] == 206
+    assert "alice" not in {g["diver_name"] for g in remaining["groups"]}
+
+
+def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+    due = datetime.utcnow() - timedelta(minutes=1)
+    later = datetime.utcnow() + timedelta(minutes=30)
+    db.add_all([
+        BatchEmailOutbox(batch_id="b-due", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=due),
+        BatchEmailOutbox(batch_id="b-later", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=later),
+    ])
+    db.commit()
+    sender = _load_sender()
+    seen = []
+
+    def deliver(_db, group, _dry):
+        # While SMTP runs, an overlapping pass finds nothing due.
+        overlapping = db.query(BatchEmailOutbox).filter(*sender._due(datetime.utcnow())).count()
+        seen.append((sorted(b for (b,) in group.batch_ids(_db)), overlapping))
+        return "sent to a@b (1 clips)"
+
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender, "_send_group", deliver)
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    assert sender.main() == 0
+    assert seen == [(["b-due"], 0)]
+    db.expire_all()
+    statuses = {r.batch_id: r.status for r in db.query(BatchEmailOutbox).all()}
+    # A session still inside its delay waits for its own email.
+    assert statuses == {"b-due": "sent", "b-later": "pending"}
+
+
+def test_sender_sends_one_email_for_a_large_backlog(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+    due = datetime.utcnow() - timedelta(minutes=1)
+    db.add_all([
+        BatchEmailOutbox(batch_id=f"b-{n:03d}", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=due)
+        for n in range(150)
+    ])
+    db.commit()
+    sender = _load_sender()
+    sent = []
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender, "_send_group", lambda _db, group, _dry: sent.append(group.sessions(_db)) or "sent to a@b (1 clips)")
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    assert sender.main() == 0
+    # Every confirmed session in one email; rows are leased and settled in SQL.
+    assert sent == [150]
+    db.expire_all()
+    assert db.query(BatchEmailOutbox).filter_by(status="sent").count() == 150
+
+
+def test_clips_added_after_an_email_get_a_new_email_that_claims_them(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+
+    def sync_one(suffix, code):
+        # The Mac agent syncs clip by clip into one agent-day batch.
+        response = machine.post("/api/v1/videos/sync", json={**_video(suffix, "alice", code=code), "agent_id": "mac-1"})
+        assert response.status_code == 201, response.text
+
+    sync_one("late-a1", "403B")
+    row = db.query(BatchEmailOutbox).one()
+    stamp = datetime.utcnow()
+    row.status, row.sent_at = "sent", stamp
+    db.commit()
+    # Same agent-day batch, later the same day.
+    sync_one("late-a2", "201C")
+    db.expire_all()
+    row = db.query(BatchEmailOutbox).one()
+    assert row.status == "held"
+    groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
+    assert [(g["diver_name"], g["clips"]) for g in groups] == [("alice", 2)]
+    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json() == {"released": 1}
+    settings = get_settings()
+    prev_url = settings.app_public_url
+    settings.app_public_url = "https://app.test"
+    sender = _load_sender()
+    sent = []
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to: sent.append(msg) or (True, None))
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    try:
+        assert sender.main() == 0
+    finally:
+        settings.app_public_url = prev_url
+    assert len(sent) == 1
+    raw = sent[0].get_body(("plain",)).get_content().split("#t=")[1].split()[0]
+    redeem = TestClient(app).post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 2

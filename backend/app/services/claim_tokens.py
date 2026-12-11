@@ -3,12 +3,17 @@
 Security contract (mirrors user_sessions):
 - The raw token is CSPRNG 256-bit, URL-safe, returned exactly once (inside
   the email link). The DB stores ONLY its SHA-256 hex.
-- One token = one user + one batch (+ diver), single-use (used_at), short expiry
-  (CLAIM_TOKEN_TTL_SECONDS, default 7 days).
+- One token = one user + one diver, single-use (used_at), short expiry
+  (CLAIM_TOKEN_TTL_SECONDS, default 7 days). The batch email groups every
+  session of a diver, so its token covers that diver's pending clips in
+  exactly the batches of that email (``batch_id == ALL_BATCHES``, matched by
+  the outbox rows' ``sent_at`` stamp), deposited up to the email.
+  Older links name a single batch and keep working.
 - Redeeming mints a NORMAL user session (no admin power is ever embedded);
-  it never revokes the account's existing sessions. The GET claim page only
-  displays; consumption happens on the explicit POST (email prefetchers must
-  not burn the link).
+  it never revokes the account's existing sessions, and it accepts the
+  covered clips when the recipient owns the diver (clicking the link is the
+  claim). The GET claim page only displays; consumption happens on the POST
+  (email prefetchers must not burn the link).
 """
 
 import logging
@@ -16,16 +21,21 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.deposit_batch import ClaimToken
-from app.models.user_auth import AppUser
+from app.models.deposit_batch import BatchEmailOutbox, ClaimToken
+from app.models.dive import Dive
+from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import sessions
+from app.services.dive_access import unscoped_reads
 
 logger = logging.getLogger(__name__)
 
 CLAIM_TOKEN_BYTES = 32
+# Token scope marker: every pending clip of the token's diver, not one batch.
+ALL_BATCHES = "*"
 
 
 def generate_claim_token() -> str:
@@ -40,12 +50,19 @@ def mint_claim_token(
     created_by_user_id: Optional[int],
     diver_id: Optional[int] = None,
     ttl_seconds: Optional[int] = None,
+    created_at: Optional[datetime] = None,
 ) -> str:
-    """Create a single-use claim token. Returns the raw token (email link)."""
+    """Create a single-use claim token. Returns the raw token (email link).
+
+    A diver-wide token (``ALL_BATCHES``) gets ``created_at`` equal to the
+    ``sent_at`` stamp the sender put on the outbox rows of that one email:
+    that stamp is what scopes the link to exactly those sessions.
+    """
     ttl = ttl_seconds if ttl_seconds and ttl_seconds > 0 else get_settings().claim_token_ttl_seconds
     raw_token = generate_claim_token()
     db.add(
         ClaimToken(
+            created_at=created_at or datetime.utcnow(),
             user_id=user_id,
             batch_id=batch_id,
             diver_id=diver_id,
@@ -69,10 +86,68 @@ def peek_claim_token(db: Session, raw_token: Optional[str]) -> Optional[ClaimTok
     )
 
 
+def pending_dives_query(db: Session, row: ClaimToken):
+    """Pending clips a claim token covers (callers add ordering/limits)."""
+    query = db.query(Dive).filter(Dive.accepted_at.is_(None), Dive.batch_id.is_not(None))
+    if row.batch_id == ALL_BATCHES:
+        # Exactly the sessions of this email: the sender stamps their outbox
+        # rows' sent_at with the token's created_at before delivery. 'pending'
+        # counts so a link opened between SMTP delivery and the sender's
+        # commit still claims its clips. Held, skipped, failed and
+        # not-yet-due sessions carry no such stamp; clips deposited after the
+        # email get their own email.
+        emailed = db.query(BatchEmailOutbox.batch_id).filter(
+            BatchEmailOutbox.user_id == row.user_id,
+            BatchEmailOutbox.diver_id == row.diver_id,
+            BatchEmailOutbox.sent_at == row.created_at,
+            BatchEmailOutbox.status.in_(
+                (BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.STATUS_SENT)
+            ),
+            BatchEmailOutbox.error.is_(None),
+        )
+        return query.filter(
+            Dive.diver_id == row.diver_id,
+            Dive.created_at <= row.created_at,
+            Dive.batch_id.in_(emailed),
+        )
+    query = query.filter(Dive.batch_id == row.batch_id)
+    if row.diver_id is not None:
+        query = query.filter(Dive.diver_id == row.diver_id)
+    return query
+
+
+def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[datetime, int]:
+    """Accept every covered clip of divers this user owns (never anyone else's).
+
+    One set-based UPDATE (no cap, nothing materialized). All clips share the
+    returned ``accepted_at`` stamp, which pages the download manifest.
+    """
+    now = datetime.utcnow()
+    owned = select(UserDiverAccess.diver_id).where(
+        UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
+    )
+    with unscoped_reads(db):
+        covered = (
+            pending_dives_query(db, row)
+            .filter(Dive.diver_id.in_(owned))
+            .with_entities(Dive.id)
+            .scalar_subquery()
+        )
+        accepted = (
+            db.query(Dive)
+            .filter(Dive.id.in_(covered))
+            .update({Dive.accepted_at: now}, synchronize_session=False)
+        )
+    return now, int(accepted or 0)
+
+
 def redeem_claim_token(
     db: Session, raw_token: Optional[str]
-) -> Optional[tuple[str, AppUser, ClaimToken]]:
-    """Consume a token and mint a session. Returns (raw_session, user, claim).
+) -> Optional[tuple[str, AppUser, ClaimToken, datetime, int]]:
+    """Consume a token, mint a session and accept the covered clips.
+
+    Returns (raw_session, user, claim, accepted_at, accepted_count).
+    Acceptance commits with the consume, so a link claims everything or nothing.
 
     Single-use and expiry enforced; every failure path returns None (the API
     maps misses to 404, no oracle for valid-but-used vs unknown). The consume
@@ -94,6 +169,8 @@ def redeem_claim_token(
     if consumed != 1:
         db.rollback()
         return None
+    # Accepted in the same transaction as the consume: create_session commits.
+    accepted_at, accepted = _accept_claimed_dives(db, user, row)
     raw_session, _ = sessions.create_session(
         db,
         user_id=user.id,
@@ -102,4 +179,4 @@ def redeem_claim_token(
     )
     db.commit()
     db.refresh(row)
-    return raw_session, user, row
+    return raw_session, user, row, accepted_at, accepted

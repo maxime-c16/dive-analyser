@@ -141,7 +141,11 @@ export async function peekClaim(
   return data
 }
 
-export async function redeemClaim(token: string): Promise<{ batch_id: string; diver_id: number | null }> {
+/** `claimed_at` stamps every clip this link accepted: it pages their downloads. */
+export type RedeemedClaim = { batch_id: string; diver_id: number | null; accepted: number; claimed_at: string | null }
+
+/** Signs the recipient in and accepts the clips the link covers (the link is the claim). */
+export async function redeemClaim(token: string): Promise<RedeemedClaim> {
   // Like login, redeeming signs the recipient in: serialize with logout so
   // the fresh cookie survives whichever response the browser applies last.
   const data = (await readJson(
@@ -150,8 +154,13 @@ export async function redeemClaim(token: string): Promise<{ batch_id: string; di
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     })),
-  )) as { batch_id: string; diver_id: number | null }
-  return data
+  )) as Partial<RedeemedClaim>
+  return {
+    batch_id: data.batch_id ?? '',
+    diver_id: data.diver_id ?? null,
+    accepted: typeof data.accepted === 'number' ? data.accepted : 0,
+    claimed_at: data.claimed_at ?? null,
+  }
 }
 
 export async function getBatchEmailPref(): Promise<boolean> {
@@ -180,37 +189,47 @@ export async function setBatchEmailPref(enabled: boolean): Promise<boolean> {
   return data.enabled !== false
 }
 
-export type HeldEmail = {
-  id: number
-  batch_id: string
+/** Every held session of one diver for one recipient: they go out as one email. */
+export type HeldEmailGroup = {
   diver_id: number
   diver_name: string | null
+  user_id: number
   recipient_name: string | null
   recipient_email: string | null
+  sessions: number
   clips: number
   queued_at: string | null
 }
 
-/** Admin: batch emails parked until someone confirms them. */
-export async function listHeldEmails(): Promise<HeldEmail[]> {
+export type HeldEmailPage = { groups: HeldEmailGroup[]; total: number; nextOffset: number | null }
+
+/** Admin: batch emails parked until someone confirms them, one entry per diver + recipient (paged). */
+export async function listHeldEmails(offset = 0): Promise<HeldEmailPage> {
   const data = (await readJson(
-    await fetch('/api/v1/deposits/outbox/held', { credentials: 'same-origin', cache: 'no-store' }),
-  )) as { emails?: unknown }
-  return Array.isArray(data.emails) ? (data.emails as HeldEmail[]) : []
+    await fetch(`/api/v1/deposits/outbox/held?offset=${offset}`, { credentials: 'same-origin', cache: 'no-store' }),
+  )) as { groups?: unknown; total?: unknown; next_offset?: unknown }
+  const groups = Array.isArray(data.groups) ? (data.groups as HeldEmailGroup[]) : []
+  return {
+    groups,
+    total: typeof data.total === 'number' ? data.total : groups.length,
+    nextOffset: typeof data.next_offset === 'number' ? data.next_offset : null,
+  }
 }
 
-async function heldAction(action: 'release' | 'discard', ids?: number[]): Promise<number> {
+async function heldAction(action: 'release' | 'discard', groups?: HeldEmailGroup[]): Promise<number> {
   const data = (await readJson(
     await fetch(`/api/v1/deposits/outbox/${action}`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(ids && ids.length > 0 ? { ids } : {}),
+      body: JSON.stringify(
+        groups ? { groups: groups.map(({ diver_id, user_id }) => ({ diver_id, user_id })) } : {},
+      ),
     }),
   )) as { released?: number; discarded?: number }
   return data.released ?? data.discarded ?? 0
 }
 
-/** No ids = every held email. */
-export const releaseHeldEmails = (ids?: number[]) => heldAction('release', ids)
-export const discardHeldEmails = (ids?: number[]) => heldAction('discard', ids)
+/** No groups = every held email; a group covers all its held sessions. */
+export const releaseHeldEmails = (groups?: HeldEmailGroup[]) => heldAction('release', groups)
+export const discardHeldEmails = (groups?: HeldEmailGroup[]) => heldAction('discard', groups)

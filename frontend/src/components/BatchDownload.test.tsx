@@ -2,7 +2,7 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
-import BatchDownload from './BatchDownload'
+import BatchDownload, { LINK_PAGE } from './BatchDownload'
 import { saveDownloadBatch, startClipDownload } from '../services/clipDownloads'
 import { TransferUnavailable, downloadToMemory } from '../services/transfers'
 vi.mock('../services/clipDownloads', async (original) => ({
@@ -148,4 +148,14 @@ it('asks for a quality first, reports real progress, and pauses without download
   expect(downloadToMemory).toHaveBeenCalledTimes(5)
   expect(screen.getByRole('button', { name: 'Download all again' })).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'dive-1.mp4' })).toHaveAttribute('href', '/api/v1/dives/1/download')
+})
+
+it('pages the manual links while the queue still covers every clip', async () => {
+  const many = Array.from({ length: LINK_PAGE + 3 }, (_, index) => ({ id: index + 1, name: `dive-${index + 1}.mp4`, url: `/api/v1/dives/${index + 1}/download` }))
+  vi.mocked(saveDownloadBatch).mockResolvedValue(many)
+  render(<MemoryRouter><BatchDownload batchId="b" diverId={7} /></MemoryRouter>)
+  await waitFor(() => expect(screen.getByRole('progressbar', { name: `${many.length} of ${many.length} clips downloaded` })).toBeInTheDocument())
+  expect(screen.getAllByRole('link', { name: /^dive-\d+\.mp4$/ })).toHaveLength(LINK_PAGE)
+  fireEvent.click(screen.getByRole('button', { name: 'Show more links (3 left)' }))
+  expect(screen.getAllByRole('link', { name: /^dive-\d+\.mp4$/ })).toHaveLength(many.length)
 })

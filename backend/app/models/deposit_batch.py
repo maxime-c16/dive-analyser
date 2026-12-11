@@ -72,7 +72,11 @@ class ClaimToken(Base):
 
 
 class BatchEmailOutbox(Base):
-    """One email per (batch, recipient). Status machine for the sender cron."""
+    """One row per (batch, diver, recipient). Status machine for the sender cron.
+
+    The sender sends one email per (recipient, diver) covering all its due
+    rows, so several sessions of the same diver never mean several emails.
+    """
 
     __tablename__ = "batch_email_outbox"
 
