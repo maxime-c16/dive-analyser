@@ -2093,13 +2093,47 @@ describe('ClipTriage fast workflow', () => {
       expect(publish).toBeDisabled()
       await user.click(bar().getByRole('button', { name: 'B' }))
       expect(publish).toBeEnabled()
+      // Phase 2 is next, but phase 1 stays one tap away.
+      expect(bar().getByRole('button', { name: 'Ph. 2' })).toHaveAttribute('aria-pressed', 'true')
+      await user.click(bar().getByRole('button', { name: 'Ph. 1 B' }))
+      expect(bar().getByRole('button', { name: 'B' })).toHaveAttribute('aria-pressed', 'true')
+      await user.click(bar().getByRole('button', { name: 'G' }))
+      expect(bar().getByRole('button', { name: 'Ph. 1 G' })).toBeInTheDocument()
       await user.click(publish)
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
-        dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'B', confirm_publish: true,
+        dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'G', confirm_publish: true,
       })))
       await expectActiveClip(240)
       expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    })
+
+    it('corrects the diver from the bar, without a form or the keyboard', async () => {
+      const clip = makeCandidate(10, 120, {
+        triage_status: 'kept', diver_id: 1, diver_name: 'Sara', dive_code: '103B', height: '3m', platform_type: 'springboard',
+      })
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [clip], has_more: false, next_offset: null,
+        divers: [{ ...sampleDivers[0], display_name: 'Sara' }, { ...sampleDivers[1], display_name: 'Juliette' }],
+      })
+      vi.spyOn(triageApi, 'listClipTriageDivers').mockResolvedValue({ items: [], total: 0, has_more: false, next_offset: null })
+      const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(clip)
+      const user = userEvent.setup()
+      render(<MemoryRouter initialEntries={['/triage?tab=incomplete']}><ClipTriage /></MemoryRouter>)
+
+      await user.click(await screen.findByRole('button', { name: 'Change diver (Sara)' }))
+      const search = within(screen.getByRole('group', { name: 'Search for a diver…' }))
+      expect(screen.queryByRole('combobox')).toBeNull()
+      expect(screen.queryByRole('textbox')).toBeNull()
+      expect(document.querySelector('.triage-mobile-footer')).toBeNull()
+      expect(search.getByRole('button', { name: 'Sara' })).toHaveAttribute('aria-pressed', 'true')
+      await user.click(search.getByRole('button', { name: 'Juliette' }))
+
+      expect(screen.getByRole('button', { name: 'Change diver (Juliette)' })).toBeInTheDocument()
+      // Back on the details bar, with the code and board kept.
+      const bar = within(screen.getByRole('group', { name: 'Dive details' }))
+      expect(bar.getByRole('button', { name: '103B' })).toBeInTheDocument()
+      expect(patch).not.toHaveBeenCalledWith(10, expect.objectContaining({ dive_code: null }))
     })
 
     it('keeps rare actions in the menu: modifiers, note, later and reject', async () => {

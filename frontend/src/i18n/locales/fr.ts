@@ -2466,6 +2466,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
       mode: { solo: 'Solo', multiple: 'Plusieurs', synchro: 'Synchro' },
       typeName: 'Taper un nom',
       initial: 'Initiale ?',
+      phase1Short: 'Ph. 1',
+      phase2Short: 'Ph. 2',
       more: 'Plus d’options',
       publish: 'Publier',
       short: { springboard: 'Tremp.', platform: 'Plat.' },
