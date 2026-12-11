@@ -890,3 +890,25 @@ def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(worksp
     statuses = {r.batch_id: r.status for r in db.query(BatchEmailOutbox).all()}
     # A session still inside its delay waits for its own email.
     assert statuses == {"b-due": "sent", "b-later": "pending"}
+
+
+def test_sender_splits_a_huge_backlog_into_bounded_emails(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+    due = datetime.utcnow() - timedelta(minutes=1)
+    db.add_all([
+        BatchEmailOutbox(batch_id=f"b-{n}", diver_id=divers["alice"].id, user_id=users["alice"].id,
+                         status="pending", scheduled_for=due)
+        for n in range(3)
+    ])
+    db.commit()
+    sender = _load_sender()
+    sent = []
+    monkeypatch.setattr(sender, "MAX_SESSIONS_PER_EMAIL", 2)
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender, "_send_group", lambda _db, rows, _dry: sent.append([r.batch_id for r in rows]) or "sent to a@b (1 clips)")
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    assert sender.main() == 0
+    assert sender.main() == 0
+    # Every session goes out, never more than the cap per email.
+    assert sent == [["b-0", "b-1"], ["b-2"]]

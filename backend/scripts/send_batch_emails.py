@@ -3,8 +3,9 @@
 
 One email per (recipient, diver): every due outbox row of that pair (one per
 session batch) goes out together, so a diver filmed in four sessions gets one
-email listing all their clips, not four. The button signs the recipient in
-and claims every clip of that diver deposited up to the email.
+email listing all their clips, not four (up to MAX_SESSIONS_PER_EMAIL sessions
+per email). The button signs the recipient in and claims the clips of exactly
+those sessions.
 Run from cron on the app host (see ops/send-batch-emails.sh); safe to run
 often — rows flip pending->sent/failed exactly once per process pass.
 
@@ -40,6 +41,10 @@ CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 3600
 SEND_LEASE = timedelta(hours=1)
 # The email lists this many clips; the count and the claim cover them all.
 MAX_LISTED_CLIPS = 50
+# One email covers at most this many sessions (outbox rows) of a pair, so a
+# pass never loads an unbounded backlog. Any rest is still due and goes out in
+# the next email, with its own link scoped to its own sessions.
+MAX_SESSIONS_PER_EMAIL = 100
 
 
 def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
@@ -132,7 +137,8 @@ def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEm
     """Lock every still-due row of the pair; rows re-held or skipped meanwhile drop out.
 
     Only rows whose own ``scheduled_for`` has passed are taken, so a session
-    still inside its delay waits for a later email.
+    still inside its delay waits for a later email. At most
+    MAX_SESSIONS_PER_EMAIL rows, oldest first; the rest stay due.
     """
     return (
         db.query(BatchEmailOutbox)
@@ -142,6 +148,7 @@ def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEm
             *_due(now),
         )
         .order_by(BatchEmailOutbox.id.asc())
+        .limit(MAX_SESSIONS_PER_EMAIL)
         .with_for_update()
         .all()
     )
