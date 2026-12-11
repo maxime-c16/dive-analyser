@@ -1,0 +1,8 @@
+{
+  "id": "triage-trimmed-clip-preview",
+  "date": "2026-12-11",
+  "title": "Trimmed clips keep playing in review",
+  "body": "When you widen a clip past what was detected, its light review preview is rebuilt to cover the new bounds, so the clip keeps playing instead of waiting on the full session recording.",
+  "audience": "all",
+  "components": ["backend"]
+}
