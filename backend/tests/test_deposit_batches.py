@@ -716,19 +716,33 @@ def test_sender_mails_each_diver_once_for_all_sessions(workspace, monkeypatch):
     assert token.batch_id == claim_tokens.ALL_BATCHES and token.diver_id == divers["alice"].id
 
 
+def _outbox(db, batch_id, user, diver, status, error=None):
+    db.add(BatchEmailOutbox(batch_id=batch_id, diver_id=diver.id, user_id=user.id, status=status,
+                            scheduled_for=datetime.utcnow(), error=error))
+
+
 def test_claim_link_accepts_every_session_of_the_diver(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("claim-a1", "alice"), _video("claim-b1", "bob")])
     seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    db.query(BatchEmailOutbox).update({"status": "sent"})
     other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
+    _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent")
+    # Not confirmed by an admin, or skipped: never claimed through the link.
+    held = _pending_dive(db, seed, "clip-sv-11", "claim-a4")
+    _outbox(db, "clip-sv-11", users["alice"], divers["alice"], "held")
+    skipped = _pending_dive(db, seed, "clip-sv-12", "claim-a5")
+    _outbox(db, "clip-sv-12", users["alice"], divers["alice"], "sent", error="skipped: discarded by admin")
     db.commit()
     raw = claim_tokens.mint_claim_token(
         db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
         diver_id=divers["alice"].id, created_by_user_id=users["maxime"].id, ttl_seconds=3600)
     later = _pending_dive(db, seed, "clip-sv-10", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
+    _outbox(db, "clip-sv-10", users["alice"], divers["alice"], "sent")
     db.commit()
     claimed_ids = {seed.id, other_session.id}
     later_id = later.id
+    unconfirmed_ids = {held.id, skipped.id}
     bob_id = db.query(Dive.id).filter(Dive.diver_id == divers["bob"].id).scalar()
     anon = TestClient(app)
     peek = anon.post("/api/v1/deposits/claim/peek", json={"token": raw})
@@ -742,6 +756,7 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     # Clips deposited after the email, and other divers' clips, stay pending.
     assert db.get(Dive, later_id).accepted_at is None
     assert db.get(Dive, bob_id).accepted_at is None
+    assert all(db.get(Dive, i).accepted_at is None for i in unconfirmed_ids)
     # The claimed clips can be downloaded right away, only by their owner.
     manifest = anon.post("/api/v1/deposits/download-manifest", json={"dive_ids": [*claimed_ids, bob_id]})
     assert manifest.status_code == 200, manifest.text
@@ -759,3 +774,23 @@ def test_claim_link_never_accepts_for_a_non_owner(workspace):
     assert redeem.status_code == 200 and redeem.json()["accepted"] == []
     db.expire_all()
     assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 1
+
+
+def test_claim_link_accepts_more_than_one_page_of_clips(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("claim-big", "alice")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    db.query(BatchEmailOutbox).update({"status": "sent"})
+    for number in range(claim_tokens.CLAIM_PAGE_SIZE):
+        _pending_dive(db, seed, seed.batch_id, f"claim-big-{number}")
+    db.commit()
+    raw = claim_tokens.mint_claim_token(
+        db, user_id=users["alice"].id, batch_id=claim_tokens.ALL_BATCHES,
+        diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600)
+    anon = TestClient(app)
+    assert anon.post("/api/v1/deposits/claim/peek", json={"token": raw}).json()["pending"] == 501
+    redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200 and len(redeem.json()["accepted"]) == 501
+    db.expire_all()
+    assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 0
+    anon.close()

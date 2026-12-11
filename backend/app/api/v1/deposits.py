@@ -227,14 +227,17 @@ def _download_clips(db: Session, dives: list[Dive]) -> list[dict]:
 
 
 class DownloadManifestInput(BaseModel):
-    dive_ids: list[int] = Field(min_length=1, max_length=claim_tokens.MAX_CLAIMED_DIVES)
+    dive_ids: list[int] = Field(min_length=1, max_length=claim_tokens.CLAIM_PAGE_SIZE)
 
 
 @router.post("/download-manifest")
 def download_manifest(
     payload: DownloadManifestInput, user=Depends(get_current_user), db: Session = Depends(get_db),
 ):
-    """Download links for clips a claim link just accepted (owner's divers only)."""
+    """Download links for clips a claim link just accepted (owner's divers only).
+
+    One page of ids per call; the client pages through larger claims.
+    """
     from app.services.dive_access import owned_diver_ids
 
     owned = owned_diver_ids(db, user.id)

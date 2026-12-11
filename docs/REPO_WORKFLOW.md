@@ -244,8 +244,9 @@ accepts them. The deploy that ships this feature needs
    shows one card per diver and recipient (all their sessions together) with
    Send / Send all / Skip, and cron then sends **one email per diver and
    recipient** covering every confirmed session. Its link signs the recipient
-   in and accepts that diver's pending clips deposited up to the email (no
-   SQL migration: the claim token stores `batch_id = '*'`).
+   in and accepts that diver's pending clips from the sessions emailed to them
+   (never a held or skipped one), deposited up to the email (no SQL
+   migration: the claim token stores `batch_id = '*'`).
    Admin browser deposits on behalf of someone are explicit, so they skip the hold.
 1. `~/.config/diveanalyzer/email.env` (mode `600`, same pattern as
    `browser-upload.env`): `INGEST_DEPOSITOR_EMAIL` (operator account credited

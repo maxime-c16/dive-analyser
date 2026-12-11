@@ -42,18 +42,24 @@ export function startBrowserDownload(url: string, filename?: string): void {
   link.remove()
 }
 
-/** Download links for clips a claim link just accepted. */
+/** Server cap on ids per manifest request. */
+export const CLAIM_MANIFEST_PAGE = 500
+
+/** Download links for clips a claim link just accepted, paged for large claims. */
 export async function claimedDownloadClips(diveIds: number[]): Promise<DownloadClip[]> {
-  if (diveIds.length === 0) return []
-  const response = await fetch('/api/v1/deposits/download-manifest', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dive_ids: diveIds }),
-  })
-  if (!response.ok) throw new Error('Could not list clips')
-  const data: { clips?: DownloadClip[] } = await response.json()
-  return Array.isArray(data.clips) ? data.clips : []
+  const clips: DownloadClip[] = []
+  for (let start = 0; start < diveIds.length; start += CLAIM_MANIFEST_PAGE) {
+    const response = await fetch('/api/v1/deposits/download-manifest', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dive_ids: diveIds.slice(start, start + CLAIM_MANIFEST_PAGE) }),
+    })
+    if (!response.ok) throw new Error('Could not list clips')
+    const data: { clips?: DownloadClip[] } = await response.json()
+    if (Array.isArray(data.clips)) clips.push(...data.clips)
+  }
+  return clips
 }
 
 export async function saveDownloadBatch(batchId: string, diverId: number): Promise<DownloadClip[]> {

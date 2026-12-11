@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { saveDownloadBatch } from './clipDownloads'
+import { CLAIM_MANIFEST_PAGE, claimedDownloadClips, saveDownloadBatch } from './clipDownloads'
 import { clearLibraryCache, loadLibraryCache, readLibraryCache } from './libraryCache'
 
 beforeEach(() => { clearLibraryCache(); vi.stubGlobal('fetch', vi.fn()) })
@@ -22,4 +22,15 @@ it('retains the existing library when acceptance is denied', async () => {
   vi.mocked(fetch).mockResolvedValue(Response.json({}, { status: 404 }))
   await expect(saveDownloadBatch('batch', 7)).rejects.toThrow('Could not save clips')
   expect(readLibraryCache('owner')).not.toBeNull()
+})
+
+it('pages claimed clip ids so a large claim downloads every clip', async () => {
+  const ids = Array.from({ length: CLAIM_MANIFEST_PAGE + 1 }, (_, index) => index + 1)
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    const { dive_ids } = JSON.parse(String(init?.body)) as { dive_ids: number[] }
+    return Response.json({ clips: dive_ids.map(id => ({ id, name: `${id}.mp4`, url: `/api/v1/dives/${id}/download` })) })
+  })
+  const clips = await claimedDownloadClips(ids)
+  expect(clips).toHaveLength(ids.length)
+  expect(vi.mocked(fetch).mock.calls.map(call => JSON.parse(String(call[1]?.body)).dive_ids.length)).toEqual([CLAIM_MANIFEST_PAGE, 1])
 })

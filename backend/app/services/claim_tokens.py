@@ -5,8 +5,9 @@ Security contract (mirrors user_sessions):
   the email link). The DB stores ONLY its SHA-256 hex.
 - One token = one user + one diver, single-use (used_at), short expiry
   (CLAIM_TOKEN_TTL_SECONDS, default 7 days). The batch email groups every
-  session of a diver, so its token covers all of that diver's pending clips
-  deposited up to the moment the link was made (``batch_id == ALL_BATCHES``).
+  session of a diver, so its token covers that diver's pending clips in the
+  batches emailed to this recipient, deposited up to the moment the link was
+  made (``batch_id == ALL_BATCHES``); held or skipped batches never count.
   Older links name a single batch and keep working.
 - Redeeming mints a NORMAL user session (no admin power is ever embedded);
   it never revokes the account's existing sessions, and it accepts the
@@ -23,7 +24,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.deposit_batch import ClaimToken
+from app.models.deposit_batch import BatchEmailOutbox, ClaimToken
 from app.models.dive import Dive
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import sessions
@@ -34,8 +35,8 @@ logger = logging.getLogger(__name__)
 CLAIM_TOKEN_BYTES = 32
 # Token scope marker: every pending clip of the token's diver, not one batch.
 ALL_BATCHES = "*"
-# A claim accepts at most this many clips (the email lists far fewer).
-MAX_CLAIMED_DIVES = 500
+# Acceptance and download manifests work in pages of this many clips.
+CLAIM_PAGE_SIZE = 500
 
 
 def generate_claim_token() -> str:
@@ -83,9 +84,20 @@ def pending_dives_query(db: Session, row: ClaimToken):
     """Pending clips a claim token covers (callers add ordering/limits)."""
     query = db.query(Dive).filter(Dive.accepted_at.is_(None), Dive.batch_id.is_not(None))
     if row.batch_id == ALL_BATCHES:
-        # Clips deposited after the email was made are not in it: they get
-        # their own email once an admin confirms it.
-        return query.filter(Dive.diver_id == row.diver_id, Dive.created_at <= row.created_at)
+        # Only batches actually emailed to this recipient: a session still
+        # held for admin confirmation (or skipped by an admin) never rides
+        # along. Clips deposited after the email get their own email.
+        emailed = db.query(BatchEmailOutbox.batch_id).filter(
+            BatchEmailOutbox.user_id == row.user_id,
+            BatchEmailOutbox.diver_id == row.diver_id,
+            BatchEmailOutbox.status == BatchEmailOutbox.STATUS_SENT,
+            BatchEmailOutbox.error.is_(None),
+        )
+        return query.filter(
+            Dive.diver_id == row.diver_id,
+            Dive.created_at <= row.created_at,
+            Dive.batch_id.in_(emailed),
+        )
     query = query.filter(Dive.batch_id == row.batch_id)
     if row.diver_id is not None:
         query = query.filter(Dive.diver_id == row.diver_id)
@@ -103,17 +115,20 @@ def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> list[i
     if not owned:
         return []
     with unscoped_reads(db):
-        dives = (
-            pending_dives_query(db, row)
+        ids = [
+            dive_id
+            for (dive_id,) in pending_dives_query(db, row)
             .filter(Dive.diver_id.in_(owned))
-            .order_by(Dive.dive_datetime.desc(), Dive.id.desc())
-            .limit(MAX_CLAIMED_DIVES)
-            .all()
-        )
+            .with_entities(Dive.id)
+            .order_by(Dive.id)
+        ]
+    # Every covered clip is accepted (no cap), in bounded UPDATE pages.
     now = datetime.utcnow()
-    for dive in dives:
-        dive.accepted_at = now
-    return [dive.id for dive in dives]
+    for start in range(0, len(ids), CLAIM_PAGE_SIZE):
+        db.query(Dive).filter(Dive.id.in_(ids[start:start + CLAIM_PAGE_SIZE])).update(
+            {Dive.accepted_at: now}, synchronize_session=False
+        )
+    return ids
 
 
 def redeem_claim_token(
