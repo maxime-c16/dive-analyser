@@ -96,7 +96,7 @@ export default function EventForm({ ctx, eventId, defaultDate }: { ctx: Calendar
         start: o?.local_start ?? "10:00", end: o?.local_end ?? "12:00", repeat: !!e.recurrence,
         weekdays: e.recurrence?.weekdays ?? [], until: e.recurrence?.until_date ?? "",
         excluded: e.recurrence?.excluded_dates ?? [], itinerary: e.itinerary ?? [],
-        registration: e.resources.find((r) => r.kind === "registration")?.url ?? "",
+        registration: e.resources.find((r) => r.kind === "registration" && !r.deadline_kind)?.url ?? "",
       };
       setSingle(e.occurrences.length === 1 && !e.recurrence);
       setVersion(e.version);

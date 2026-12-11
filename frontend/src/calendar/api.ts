@@ -52,6 +52,7 @@ export interface SchedulePreview {
 export interface Resource {
   id: number; kind: string; label: string; url: string | null; deadline_kind: string | null; due_at: string | null
   edition_label: string | null; source_verified_at: string | null
+  opens_at?: string | null; my_completed?: boolean
 }
 export interface Change { kind: 'time_changed' | 'venue_changed' | 'cancelled'; at: string; fields: string[] }
 export interface OccurrenceDetail extends Occurrence {
@@ -198,6 +199,8 @@ export const calendarApi = {
     request<EventDetail>('/events', { ...json('POST', input), headers: { 'Idempotency-Key': idempotencyKey } }),
   updateEvent: (id: number, body: Partial<EventInput> & { expected_version: number; status?: 'published' }) =>
     request<EventDetail>(`/events/${id}`, json('PATCH', body)),
+  setStepCompleted: (eventId: number, resourceId: number, completed: boolean) =>
+    request<Resource>(`/events/${eventId}/resources/${resourceId}/completion`, json('PUT', { completed })),
   cancelEvent: (id: number, expected_version: number) => request<EventDetail>(`/events/${id}/cancel`, json('POST', { expected_version })),
   updateOccurrence: (id: number, body: { expected_version: number; when?: When; venue_name?: string | null }) =>
     request<OccurrenceDetail>(`/occurrences/${id}`, json('PATCH', body)),

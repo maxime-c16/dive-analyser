@@ -47,13 +47,13 @@ from app.config import get_settings
 from app.services.calendar_launch import enabled as calendar_enabled
 from app.models.calendar import (
     Calendar, CalendarAlertDelivery, CalendarAlertOutbox, CalendarChangeLog, CalendarEvent, CalendarEventFollow,
-    CalendarSubscription, CalendarWorkerState, ClubMembership, EventInvitation, EventOccurrence,
+    CalendarSubscription, CalendarWorkerState, ClubMembership, EventInvitation, EventOccurrence, EventResourceCompletion,
     OccurrenceAbsenceReport, OccurrenceInterest, TrainingGroupMembership,
 )
 from app.models.notification import Notification, NotificationPref
 from app.models.user_auth import AppUser
 from app.services import calendar_access as access
-from app.services import notification_service
+from app.services import calendar_steps, notification_service
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,7 @@ GENERIC_TITLES = {
     "change": "Calendar event changed",
     "cancellation": "Calendar event cancelled",
     "reminder": "Calendar reminder: tomorrow",
+    "step": "Competition step",
     "new_event": "New event in a calendar you follow",
 }
 PUSH_BODY_PRIVATE = "Open the app to see the details."
@@ -749,7 +750,21 @@ def suppression_reason(db: Session, d: CalendarAlertDelivery, now: datetime) -> 
         visible = access.visible_events(db, user, include_openings=False).filter(CalendarEvent.id == d.event_id).first()
     if visible is None:
         return "no_access"
-    if d.kind == "reminder":
+    if d.kind == "step":
+        if occ is None or occ.status != "scheduled" or event.status != "published":
+            return "cancelled"
+        details = d.details or {}
+        step = calendar_steps.visible_step(db, user, event.id, details.get("step_id"))
+        if step is None:
+            return "no_access"
+        if db.get(EventResourceCompletion, (step.id, user.id)):
+            return "completed"
+        current_anchor = step.opens_at if details.get("phase") == "open" else step.due_at
+        if current_anchor is None or current_anchor != d.target_start or (step.due_at and now >= step.due_at):
+            return "changed"
+        if not calendar_steps.eligible(db, d.user_id, occ.id):
+            return "not_interested"
+    elif d.kind == "reminder":
         if occ.status != "scheduled" or event.status != "published":
             return "cancelled"
         if occ.window_start != d.target_start or occ.version != d.target_version:
@@ -827,6 +842,10 @@ def _push_body(db: Session, d: CalendarAlertDelivery, event: CalendarEvent) -> s
     """'What · where · group · when' (plus what changed), ' · '-joined."""
     occ = db.get(EventOccurrence, d.occurrence_id) if d.occurrence_id else None
     details = d.details or {}
+    if d.kind == "step":
+        user = db.get(AppUser, d.user_id)
+        step = calendar_steps.visible_step(db, user, event.id, details.get("step_id"))
+        return f"{event.title} · {step.label}" if step is not None else PUSH_BODY_PRIVATE
     items = details.get("occurrences") or []
     # d.occurrence_id is the newest alert's first affected session, but merged
     # details are sorted by occurrence id: select the change item of the
@@ -1046,6 +1065,9 @@ def run_once(factory: Callable[[], Session], *, now: Optional[datetime] = None, 
     try:
         stats.update(expand_outbox(factory, owner, now, batch))
         stats.update(plan_reminders(factory, now, batch))
+        with factory() as db:
+            stats["steps_planned"] = calendar_steps.plan(db, now, batch, REMINDER_GRACE, _new_delivery)
+            db.commit()
         # Scheduled CLI defers all network work to the oldest-first push phase.
         # Inbox batches remain independent of the bounded network allowance.
         stats.update(dispatch(factory, owner, now, batch, sender, [0] if push_limit is not None else None))
@@ -1195,6 +1217,11 @@ def render_for_reader(db: Session, user: AppUser, rows: List[Notification]) -> D
             continue
         occ, event, calendar = visible[d.occurrence_id]
         details = d.details or {}
+        step = None
+        if d.kind == "step":
+            step = calendar_steps.visible_step(db, user, event.id, details.get("step_id"))
+            if step is None:
+                continue
         changes = _read_changes(occurrences_by_id, details, occ)
         raw_items = details.get("occurrences") or []
         raw_ids = details.get("ids")
@@ -1208,7 +1235,9 @@ def render_for_reader(db: Session, user: AppUser, rows: List[Notification]) -> D
         else:
             total = details.get("total", 0)
             total_exact = bool(details.get("total_exact", True))
-        out[r.id] = {"title": event.title, "body": None, "calendar": {
+        out[r.id] = {"title": event.title, "body": step.label if step else None, "calendar": {
+            **({"step_label": step.label, "step_phase": details.get("phase"),
+                "step_due_at": _iso(step.due_at)} if step else {}),
             "redacted": False, "kind": d.kind, "event_id": event.id, "occurrence_id": occ.id,
             "url": _occurrence_url(occ.id), "event_title": event.title, "timezone": event.timezone,
             "calendar_name": calendar.name, "calendar_kind": calendar.kind,

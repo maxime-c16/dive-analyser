@@ -62,6 +62,11 @@ export default function OccurrenceView({ ctx, occurrenceId }: { ctx: CalendarCon
         : e instanceof CalendarError && e.status === 403 ? t.forbidden : t.retrySave);
     } finally { setBusy(false); }
   };
+  const steps = event.event_type === "competition" ? event.resources.filter((r) => r.deadline_kind) : [];
+  const resources = event.resources.filter((r) => !steps.includes(r));
+  const stepDate = (value: string) => new Intl.DateTimeFormat(lang, {
+    dateStyle: "medium", timeStyle: "short", timeZone: event.timezone,
+  }).format(new Date(value));
   const cancelled = occ.status === "cancelled" || event.status === "cancelled";
   const open = !cancelled && event.status === "published";
   const today = parisToday();
@@ -236,10 +241,31 @@ export default function OccurrenceView({ ctx, occurrenceId }: { ctx: CalendarCon
 
       {occ.local_date <= today && <DiveLinks occurrenceId={occ.id} />}
 
-      {event.resources.length > 0 && (
+      {steps.length > 0 && (
+        <section className="ca-panel cal-list">
+          <div className="ca-panel-h"><h2>{lang === "fr" ? "Étapes obligatoires" : "Required steps"}</h2></div>
+          {steps.map((step) => (
+            <div key={step.id} className="cal-list-row">
+              <span className="cal-list-main">
+                {step.url ? <a href={step.url} target="_blank" rel="noopener noreferrer"><b>{step.label}</b></a>
+                  : <b>{step.label}</b>}
+                {step.opens_at && <small>{lang === "fr" ? "Ouverture : " : "Opens: "}{stepDate(step.opens_at)}</small>}
+                {step.due_at && <small>{lang === "fr" ? "Date limite : " : "Deadline: "}{stepDate(step.due_at)}</small>}
+              </span>
+              <button type="button" className="ca-pill" aria-pressed={!!step.my_completed} disabled={busy || cancelled}
+                aria-label={`${lang === "fr" ? "Fait" : "Done"} : ${step.label}`}
+                onClick={() => act(() => calendarApi.setStepCompleted(event.id, step.id, !step.my_completed))}>
+                {step.my_completed ? (lang === "fr" ? "✓ Fait" : "✓ Done") : (lang === "fr" ? "Marquer fait" : "Mark done")}
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {resources.length > 0 && (
         <section className="ca-panel cal-list">
           <div className="ca-panel-h"><h2>{t.resources}</h2></div>
-          {event.resources.map((r) => {
+          {resources.map((r) => {
             const label = t[`resourceKind_${r.kind}` as keyof typeof t] as string || t.resourceKind_other;
             const inner = <>
               <span className="cal-list-main"><b>{label}</b>{(r.label !== label || r.edition_label) && <small>{[r.label !== label ? r.label : null, r.edition_label].filter(Boolean).join(" · ")}</small>}</span>

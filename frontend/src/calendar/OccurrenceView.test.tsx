@@ -5,7 +5,7 @@ import OccurrenceView from './OccurrenceView'
 import { calendarApi } from './api'
 
 vi.mock('./api', async (original) => ({...await original<typeof import('./api')>(), calendarApi: {
-  occurrence: vi.fn(), event: vi.fn(), setAbsence: vi.fn(), setInterest: vi.fn(), dives: vi.fn(),
+  occurrence: vi.fn(), event: vi.fn(), setAbsence: vi.fn(), setInterest: vi.fn(), setStepCompleted: vi.fn(), dives: vi.fn(),
   results: vi.fn(), eventTrainingOpenings: vi.fn(), createTrainingOpening: vi.fn(), deleteTrainingOpening: vi.fn(),
 }}))
 vi.mock('./useStrings', async original => {
@@ -107,4 +107,28 @@ it('paginates additional clubs when eventTrainingOpenings returns next_cursor', 
   await waitFor(() => expect(calendarApi.eventTrainingOpenings).toHaveBeenLastCalledWith(25, 1))
   expect(await screen.findByRole('option', {name: 'Confirmés B'})).toBeInTheDocument()
   expect(screen.queryByRole('button', {name: 'Afficher plus de clubs'})).toBeNull()
+})
+
+it('shows a deadline and marks a competition step independently of attendance', async () => {
+  const step = {id: 42, kind: 'registration', label: 'Inscription PSV', deadline_kind: 'official_entry',
+    due_at: '2027-01-15T22:59:00Z', opens_at: null, url: 'https://example.test/entry', my_completed: false}
+  const compEvent = {...event, id: 20, title: 'Eindhoven', event_type: 'competition', calendar_kind: 'federal'}
+  vi.mocked(calendarApi.event).mockImplementation(async () => ({...compEvent, resources: [step]} as never))
+  vi.mocked(calendarApi.results).mockResolvedValue({available: false, can_import: false, results: null})
+  vi.mocked(calendarApi.eventTrainingOpenings).mockResolvedValue({clubs: []} as never)
+  vi.mocked(calendarApi.occurrence).mockResolvedValue({id: 21, event: compEvent, local_date: '2027-03-05',
+    local_end_date: '2027-03-07', is_all_day: true, status: 'scheduled', can_report_absence: false,
+    my_absence_reported: false, changes: [], going: {interested: 0, maybe: 0, people: []}} as never)
+  vi.mocked(calendarApi.setStepCompleted).mockImplementation(async (_, __, done) => {
+    step.my_completed = done
+    return step as never
+  })
+  render(<MemoryRouter><OccurrenceView occurrenceId={21} ctx={{me: [], calendars: [], refresh: vi.fn()}}/></MemoryRouter>)
+  expect(await screen.findByRole('heading', {name: 'Étapes obligatoires'})).toBeInTheDocument()
+  expect(screen.getByText(/Date limite.*15.*2027/)).toBeInTheDocument()
+  const button = screen.getByRole('button', {name: 'Fait : Inscription PSV'})
+  fireEvent.click(button)
+  await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'))
+  expect(calendarApi.setStepCompleted).toHaveBeenCalledWith(20, 42, true)
+  expect(calendarApi.setInterest).not.toHaveBeenCalled()
 })

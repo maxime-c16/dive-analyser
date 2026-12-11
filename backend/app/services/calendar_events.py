@@ -313,7 +313,7 @@ def update_event(db: Session, user: AppUser, event_id: int, payload) -> Calendar
 def set_registration(db: Session, event: CalendarEvent, url: Optional[str]) -> bool:
     """External registration link (e.g. the organizer's booking page), kept
     as an event resource. It is separate from in-app interest."""
-    row = db.query(EventResource).filter_by(event_id=event.id, kind="registration").order_by(EventResource.id).first()
+    row = db.query(EventResource).filter_by(event_id=event.id, kind="registration", deadline_kind=None).order_by(EventResource.id).first()
     if not url:
         if row is None:
             return False
@@ -337,8 +337,7 @@ def _utc_naive(value: Optional[datetime]) -> Optional[datetime]:
 def set_resources(db: Session, event: CalendarEvent, calendar: Calendar, items: list) -> tuple[bool, int, int]:
     """Replace an event's resources declaratively under the event lock.
 
-    Preserves existing ``source_verified_at`` timestamps for unchanged verified
-    items and avoids bumping the event version on a no-op write.
+    Reuses explicit IDs or unchanged rows so checklist state is not discarded.
     """
     existing = (
         db.query(EventResource)
@@ -346,59 +345,78 @@ def set_resources(db: Session, event: CalendarEvent, calendar: Calendar, items: 
         .order_by(EventResource.id)
         .all()
     )
-    normalized = []
+    fields = ("kind", "label", "url", "restricted_to_club", "deadline_kind",
+              "due_at", "opens_at", "edition_label")
+    def signature(row):
+        return tuple(getattr(row, field) for field in fields) + (row.source_verified_at is not None,)
+
+    by_id = {row.id: row for row in existing}
+    desired = []
+    explicit = set()
     for item in items:
         if item.restricted_to_club and calendar.club_id is None:
             fail(422, "invalid_field", "Club-restricted resources require a club calendar")
-        normalized.append((
-            item.kind,
-            item.label,
-            item.url,
-            bool(item.restricted_to_club),
-            item.deadline_kind,
-            _utc_naive(item.due_at),
-            item.edition_label,
-            bool(item.verified),
-        ))
-    current = [
-        (
-            r.kind,
-            r.label,
-            r.url,
-            bool(r.restricted_to_club),
-            r.deadline_kind,
-            r.due_at,
-            r.edition_label,
-            r.source_verified_at is not None,
-        )
-        for r in existing
-    ]
-    if current == normalized:
-        return False, len(existing), len(normalized)
-    prior_verified = {
-        (r.kind, r.url, r.label): r.source_verified_at
-        for r in existing
-        if r.source_verified_at is not None
-    }
+        if item.id is not None:
+            if item.id not in by_id or item.id in explicit:
+                fail(422, "invalid_resource", "Resource ID must be unique and belong to this event")
+            explicit.add(item.id)
+        due, opens = _utc_naive(item.due_at), _utc_naive(item.opens_at)
+        check_resource_dates(opens, due)
+        desired.append((item.id, (item.kind, item.label, item.url, item.restricted_to_club,
+                                  item.deadline_kind, due, opens, item.edition_label, item.verified)))
+
+    used = set()
+    changed = False
     now = datetime.utcnow()
+    for row_id, values in desired:
+        row = by_id.get(row_id) if row_id is not None else next(
+            (r for r in existing if r.id not in used and r.id not in explicit and signature(r) == values), None
+        )
+        if row is not None:
+            used.add(row.id)
+            if signature(row) == values:
+                continue
+        else:
+            row = EventResource(event_id=event.id)
+            db.add(row)
+        changed = True
+        for field, value in zip(fields, values):
+            setattr(row, field, value)
+        row.source_verified_at = (row.source_verified_at or now) if values[-1] else None
     for row in existing:
-        db.delete(row)
+        if row.id not in used:
+            db.delete(row)
+            changed = True
     db.flush()
-    for kind, label, url, restricted, deadline_kind, due_at, edition_label, verified in normalized:
-        verified_at = (prior_verified.get((kind, url, label)) or now) if verified else None
-        db.add(EventResource(
-            event_id=event.id,
-            kind=kind,
-            label=label,
-            url=url,
-            restricted_to_club=restricted,
-            deadline_kind=deadline_kind,
-            due_at=due_at,
-            edition_label=edition_label,
-            source_verified_at=verified_at,
-        ))
-    db.flush()
-    return True, len(existing), len(normalized)
+    return changed, len(existing), len(desired)
+
+
+def check_resource_dates(opens, due) -> None:
+    if opens is not None and due is not None and opens >= due:
+        fail(422, "invalid_dates", "Opening must be before the deadline")
+
+
+def patch_resource(db: Session, user: AppUser, event_id: int, resource_id: int, payload) -> EventResource:
+    event, _calendar = editable_event(db, user, event_id)
+    _check_version(event, payload.expected_version, "event")
+    row = db.query(EventResource).filter_by(id=resource_id, event_id=event.id).one_or_none()
+    if row is None:
+        fail(404, "not_found", "Resource not found")
+    values = payload.model_dump(exclude_unset=True, exclude={"expected_version"})
+    for key in ("opens_at", "due_at"):
+        if key in values:
+            values[key] = _utc_naive(values[key])
+    check_resource_dates(values.get("opens_at", row.opens_at), values.get("due_at", row.due_at))
+    if any(getattr(row, key) != value for key, value in values.items()):
+        for key, value in values.items():
+            setattr(row, key, value)
+        # A changed external link or date is no longer the verified source.
+        row.source_verified_at = None
+        event.version += 1
+        log_change(db, event, "updated", user, {"resources": (None, None)})
+        _mark_overridden(db, event.id)
+        db.flush()
+    return row
 
 
 def cancel_event(db: Session, user: AppUser, event_id: int, expected_version: int) -> CalendarEvent:
