@@ -78,15 +78,16 @@ describe('depositsApi', () => {
 
   it('lists, releases and discards held emails (admin confirm)', async () => {
     const { discardHeldEmails, listHeldEmails, releaseHeldEmails } = await import('./depositsApi')
-    mockFetch(() => ({ emails: [{ id: 3, diver_name: 'Alice', clips: 2 }] }))
-    await expect(listHeldEmails()).resolves.toEqual([{ id: 3, diver_name: 'Alice', clips: 2 }])
+    const group = { diver_id: 7, diver_name: 'Alice', user_id: 2, recipient_name: 'Alice', recipient_email: 'a@example.test', sessions: 2, clips: 5, queued_at: null }
+    mockFetch(() => ({ groups: [group] }))
+    await expect(listHeldEmails()).resolves.toEqual([group])
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/deposits/outbox/held')
     mockFetch((url, init) => {
       expect(url).toBe('/api/v1/deposits/outbox/release')
-      expect(JSON.parse(init?.body as string)).toEqual({ ids: [3] })
-      return { released: 1 }
+      expect(JSON.parse(init?.body as string)).toEqual({ groups: [{ diver_id: 7, user_id: 2 }] })
+      return { released: 2 }
     })
-    await expect(releaseHeldEmails([3])).resolves.toBe(1)
+    await expect(releaseHeldEmails([group])).resolves.toBe(2)
     mockFetch((url, init) => {
       expect(url).toBe('/api/v1/deposits/outbox/discard')
       expect(JSON.parse(init?.body as string)).toEqual({})

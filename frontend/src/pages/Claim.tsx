@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { CheckCheck } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import { claimTokenFromHash, peekClaim, redeemClaim } from '../services/depositsApi'
+import { claimTokenFromHash, peekClaim, redeemClaim, type RedeemedClaim } from '../services/depositsApi'
 import { clearLibraryCache } from '../services/libraryCache'
 import { clearIntentData } from '../services/intentCache'
 import BatchDownload from '../components/BatchDownload'
@@ -30,7 +30,7 @@ export default function Claim() {
   const [diverName, setDiverName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
-  const [claimed, setClaimed] = useState<number[] | null>(null)
+  const [claimed, setClaimed] = useState<RedeemedClaim | null>(null)
   const [downloading, setDownloading] = useState(false)
 
   useEffect(() => {
@@ -65,8 +65,8 @@ export default function Claim() {
       clearLibraryCache()
       clearIntentData()
       await refresh({ sessionChanged: true })
-      setClaimed(data.accepted)
-      setDownloading(download && data.accepted.length > 0)
+      setClaimed(data)
+      setDownloading(download && data.accepted > 0)
     } catch {
       setError(true)
     } finally {
@@ -91,10 +91,10 @@ export default function Claim() {
     }
   }, [state])
 
-  if (claimed && downloading) {
+  if (claimed && downloading && claimed.diver_id !== null && claimed.claimed_at) {
     return (
       <div className="min-h-screen bg-app px-4 py-10">
-        <BatchDownload diveIds={claimed} />
+        <BatchDownload diverId={claimed.diver_id} claimedAt={claimed.claimed_at} />
       </div>
     )
   }
@@ -120,13 +120,13 @@ export default function Claim() {
           <>
             <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-app-text" role="status">
               <CheckCheck className="mt-0.5 h-5 w-5 shrink-0 text-app-accent" aria-hidden />
-              {claimed.length > 0 ? t('claim.claimed', { count: claimed.length }) : t('claim.nothingLeft')}
+              {claimed.accepted > 0 ? t('claim.claimed', { count: claimed.accepted }) : t('claim.nothingLeft')}
             </p>
             {diverName && <p className="mt-2 text-base font-semibold text-app-text">{diverName}</p>}
             <Link to="/dives" className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">
               {t('claim.openLibrary')}
             </Link>
-            {claimed.length > 0 && (
+            {claimed.accepted > 0 && claimed.diver_id !== null && claimed.claimed_at && (
               <button
                 type="button"
                 onClick={() => setDownloading(true)}

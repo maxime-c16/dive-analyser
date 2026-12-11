@@ -12,12 +12,12 @@ vi.mock('../services/depositsApi', async original => ({
   peekClaim: vi.fn(), redeemClaim: vi.fn(),
 }))
 vi.mock('../components/BatchDownload', () => ({
-  default: ({ diveIds }: { diveIds: number[] }) => <p>Downloading {diveIds.join(',')}</p>,
+  default: ({ diverId, claimedAt }: { diverId: number; claimedAt: string }) => <p>Downloading {diverId} {claimedAt}</p>,
 }))
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(peekClaim).mockResolvedValue({ valid: true, batch_id: '*', diver_id: 7, diver_name: 'Alice', pending: 2 })
-  vi.mocked(redeemClaim).mockResolvedValue({ batch_id: '*', diver_id: 7, accepted: [11, 12] })
+  vi.mocked(redeemClaim).mockResolvedValue({ batch_id: '*', diver_id: 7, accepted: 2, claimed_at: '2026-12-11T20:00:00.123456' })
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 })
 function renderClaim(download = false) {
@@ -34,7 +34,7 @@ it('claims the dives as soon as the link is opened, once even in StrictMode', as
 })
 it('downloads exactly the claimed clips from the download link', async () => {
   renderClaim(true)
-  expect(await screen.findByText('Downloading 11,12')).toBeInTheDocument()
+  expect(await screen.findByText('Downloading 7 2026-12-11T20:00:00.123456')).toBeInTheDocument()
   expect(redeemClaim).toHaveBeenCalledTimes(1)
 })
 it('waits for visibility before consuming the link', async () => {

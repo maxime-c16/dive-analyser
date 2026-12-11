@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import _origin_allowed, _set_session_cookie, get_current_user
@@ -226,35 +226,37 @@ def _download_clips(db: Session, dives: list[Dive]) -> list[dict]:
     ]
 
 
-class DownloadManifestInput(BaseModel):
-    dive_ids: list[int] = Field(min_length=1, max_length=claim_tokens.CLAIM_PAGE_SIZE)
+CLAIM_MANIFEST_PAGE = 500
 
 
-@router.post("/download-manifest")
-def download_manifest(
-    payload: DownloadManifestInput, user=Depends(get_current_user), db: Session = Depends(get_db),
+@router.post("/claimed-download")
+def claimed_download(
+    diver_id: int = Query(...),
+    claimed_at: datetime = Query(...),
+    offset: int = Query(default=0, ge=0),
+    user=Depends(get_current_user), db: Session = Depends(get_db),
 ):
-    """Download links for clips a claim link just accepted (owner's divers only).
+    """Paginated download links for the clips one claim link accepted (owner only)."""
+    from app.services.user_access import user_has_diver_access
 
-    One page of ids per call; the client pages through larger claims.
-    """
-    from app.services.dive_access import owned_diver_ids
-
-    owned = owned_diver_ids(db, user.id)
-    if not owned:
-        return {"clips": []}
-    with _unscoped(db):
-        dives = (
-            db.query(Dive)
-            .filter(
-                Dive.id.in_(set(payload.dive_ids)),
-                Dive.diver_id.in_(owned),
-                Dive.video_uuid.is_not(None),
-            )
-            .order_by(Dive.id)
-            .all()
+    if not user_has_diver_access(db, user.id, diver_id):
+        raise HTTPException(404, "Batch not found")
+    dives = (
+        db.query(Dive)
+        .filter(
+            Dive.diver_id == diver_id,
+            Dive.accepted_at == claimed_at,
+            Dive.video_uuid.is_not(None),
         )
-    return {"clips": _download_clips(db, dives)}
+        .order_by(Dive.id)
+        .offset(offset)
+        .limit(CLAIM_MANIFEST_PAGE + 1)
+        .all()
+    )
+    return {
+        "clips": _download_clips(db, dives[:CLAIM_MANIFEST_PAGE]),
+        "next_offset": offset + CLAIM_MANIFEST_PAGE if len(dives) > CLAIM_MANIFEST_PAGE else None,
+    }
 
 
 class ReviewEditInput(BaseModel):
@@ -345,9 +347,15 @@ def redeem_claim(
     redeemed = claim_tokens.redeem_claim_token(db, payload.token)
     if redeemed is None:
         raise HTTPException(404, "Link not found")
-    raw_session, _user, claim, accepted = redeemed
+    raw_session, _user, claim, accepted_at, accepted = redeemed
     _set_session_cookie(response, raw_session)
-    return {"batch_id": claim.batch_id, "diver_id": claim.diver_id, "accepted": accepted}
+    return {
+        "batch_id": claim.batch_id,
+        "diver_id": claim.diver_id,
+        "accepted": accepted,
+        # Pages the download manifest of exactly these clips.
+        "claimed_at": accepted_at.isoformat(),
+    }
 
 
 def _require_admin(user) -> None:
@@ -360,71 +368,100 @@ MAX_HELD_LISTING = 200
 
 @router.get("/outbox/held")
 def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_db)):
-    """Batch emails waiting for admin confirmation (auto-ingested clips).
+    """Emails waiting for admin confirmation (auto-ingested clips), one per diver + recipient.
 
-    One row per session batch; rows of the same (diver, recipient) go out as
-    a single email, so the admin screen groups them.
+    Each session queues its own outbox row, but the sender mails a diver once
+    for all their sessions, so the listing aggregates rows per (diver,
+    recipient) in SQL: a card always counts every held session and clip.
     """
     _require_admin(user)
     from app.models.user_auth import AppUser
 
-    with _unscoped(db):
-        rows = (
-            db.query(BatchEmailOutbox)
-            .filter(BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD)
-            .order_by(BatchEmailOutbox.created_at.asc(), BatchEmailOutbox.id.asc())
-            .limit(MAX_HELD_LISTING)
-            .all()
+    held = BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD
+    groups = (
+        db.query(
+            BatchEmailOutbox.diver_id,
+            BatchEmailOutbox.user_id,
+            func.count(BatchEmailOutbox.id),
+            func.min(BatchEmailOutbox.created_at),
         )
-        if not rows:
-            return {"emails": []}
-        batch_ids = {row.batch_id for row in rows}
-        counts = {
-            (batch_id, diver_id): int(count)
-            for batch_id, diver_id, count in db.query(Dive.batch_id, Dive.diver_id, func.count(Dive.id))
-            .filter(Dive.batch_id.in_(batch_ids), Dive.accepted_at.is_(None))
-            .group_by(Dive.batch_id, Dive.diver_id)
-            .all()
-        }
-    diver_names = dict(
-        db.query(Diver.id, Diver.display_name)
-        .filter(Diver.id.in_({row.diver_id for row in rows}))
+        .filter(held)
+        .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
+        .order_by(func.min(BatchEmailOutbox.created_at).asc())
+        .limit(MAX_HELD_LISTING)
         .all()
     )
+    if not groups:
+        return {"groups": []}
+    diver_ids = {diver_id for diver_id, _, _, _ in groups}
+    with _unscoped(db):
+        clip_counts = {
+            (diver_id, user_id): int(count)
+            for diver_id, user_id, count in db.query(
+                BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id, func.count(Dive.id)
+            )
+            .join(
+                Dive,
+                (Dive.batch_id == BatchEmailOutbox.batch_id)
+                & (Dive.diver_id == BatchEmailOutbox.diver_id)
+                & Dive.accepted_at.is_(None),
+            )
+            .filter(held, BatchEmailOutbox.diver_id.in_(diver_ids))
+            .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
+            .all()
+        }
+    diver_names = dict(db.query(Diver.id, Diver.display_name).filter(Diver.id.in_(diver_ids)).all())
     recipients = {
-        user_row.id: user_row
-        for user_row in db.query(AppUser).filter(AppUser.id.in_({row.user_id for row in rows})).all()
+        row.id: row
+        for row in db.query(AppUser).filter(AppUser.id.in_({user_id for _, user_id, _, _ in groups})).all()
     }
     return {
-        "emails": [
+        "groups": [
             {
-                "id": row.id,
-                "batch_id": row.batch_id,
-                "diver_id": row.diver_id,
-                "diver_name": diver_names.get(row.diver_id),
-                "user_id": row.user_id,
-                "recipient_name": recipients[row.user_id].display_name if row.user_id in recipients else None,
-                "recipient_email": recipients[row.user_id].email if row.user_id in recipients else None,
-                "clips": counts.get((row.batch_id, row.diver_id), 0),
-                "queued_at": row.created_at.isoformat() if row.created_at else None,
+                "diver_id": diver_id,
+                "diver_name": diver_names.get(diver_id),
+                "user_id": user_id,
+                "recipient_name": recipients[user_id].display_name if user_id in recipients else None,
+                "recipient_email": recipients[user_id].email if user_id in recipients else None,
+                "sessions": int(sessions),
+                "clips": clip_counts.get((diver_id, user_id), 0),
+                "queued_at": first_queued.isoformat() if first_queued else None,
             }
-            for row in rows
+            for diver_id, user_id, sessions, first_queued in groups
         ]
     }
 
 
+class HeldEmailGroup(BaseModel):
+    diver_id: int
+    user_id: int
+
+
 class HeldEmailAction(BaseModel):
-    # None = every held email; otherwise only these outbox ids.
+    # Neither = every held email. Groups act on every held session of a
+    # (diver, recipient) pair, however many; ids target single outbox rows.
+    groups: Optional[list[HeldEmailGroup]] = Field(default=None, max_length=MAX_HELD_LISTING)
     ids: Optional[list[int]] = Field(default=None, max_length=MAX_HELD_LISTING)
 
 
-def _held_rows(db: Session, ids: Optional[list[int]]) -> list[BatchEmailOutbox]:
+def _held_query(db: Session, payload: HeldEmailAction):
     query = db.query(BatchEmailOutbox).filter(
         BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD
     )
-    if ids is not None:
-        query = query.filter(BatchEmailOutbox.id.in_(ids))
-    return query.limit(MAX_HELD_LISTING).all()
+    if payload.groups is not None:
+        query = query.filter(
+            or_(
+                *[
+                    and_(BatchEmailOutbox.diver_id == group.diver_id, BatchEmailOutbox.user_id == group.user_id)
+                    for group in payload.groups
+                ]
+            )
+            if payload.groups
+            else false()
+        )
+    if payload.ids is not None:
+        query = query.filter(BatchEmailOutbox.id.in_(payload.ids))
+    return query
 
 
 @router.post("/outbox/release")
@@ -433,13 +470,12 @@ def release_held_emails(
 ):
     """One-click confirm: schedule the held emails (the cron sends them)."""
     _require_admin(user)
-    rows = _held_rows(db, payload.ids)
-    now = datetime.utcnow()
-    for row in rows:
-        row.status = BatchEmailOutbox.STATUS_PENDING
-        row.scheduled_for = now
+    released = _held_query(db, payload).update(
+        {BatchEmailOutbox.status: BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.scheduled_for: datetime.utcnow()},
+        synchronize_session=False,
+    )
     db.commit()
-    return {"released": len(rows)}
+    return {"released": released}
 
 
 @router.post("/outbox/discard")
@@ -448,14 +484,16 @@ def discard_held_emails(
 ):
     """Skip held emails for good (terminal, same shape as the sender's skips)."""
     _require_admin(user)
-    rows = _held_rows(db, payload.ids)
-    now = datetime.utcnow()
-    for row in rows:
-        row.status = BatchEmailOutbox.STATUS_SENT
-        row.sent_at = now
-        row.error = "skipped: discarded by admin"
+    discarded = _held_query(db, payload).update(
+        {
+            BatchEmailOutbox.status: BatchEmailOutbox.STATUS_SENT,
+            BatchEmailOutbox.sent_at: datetime.utcnow(),
+            BatchEmailOutbox.error: "skipped: discarded by admin",
+        },
+        synchronize_session=False,
+    )
     db.commit()
-    return {"discarded": len(rows)}
+    return {"discarded": discarded}
 
 
 @router.get("/email-pref")

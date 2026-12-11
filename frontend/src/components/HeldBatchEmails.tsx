@@ -4,49 +4,11 @@ import {
   discardHeldEmails,
   listHeldEmails,
   releaseHeldEmails,
-  type HeldEmail,
+  type HeldEmailGroup,
 } from '../services/depositsApi'
 
 function stamp(value?: string | null) {
   return value ? new Date(`${value}Z`).toLocaleString() : '—'
-}
-
-/** Every held session of one diver for one recipient: they go out as one email. */
-export type HeldEmailGroup = {
-  key: string
-  ids: number[]
-  diverName: string | null
-  recipientName: string | null
-  recipientEmail: string | null
-  clips: number
-  sessions: number
-  firstQueuedAt: string | null
-}
-
-export function groupHeldEmails(emails: HeldEmail[]): HeldEmailGroup[] {
-  const groups = new Map<string, HeldEmailGroup>()
-  for (const email of emails) {
-    const key = `${email.diver_id}:${email.user_id ?? email.recipient_email ?? email.id}`
-    const group = groups.get(key)
-    if (group) {
-      group.ids.push(email.id)
-      group.clips += email.clips
-      group.sessions += 1
-    } else {
-      groups.set(key, {
-        key,
-        ids: [email.id],
-        diverName: email.diver_name,
-        recipientName: email.recipient_name,
-        recipientEmail: email.recipient_email,
-        clips: email.clips,
-        sessions: 1,
-        // Rows arrive oldest first.
-        firstQueuedAt: email.queued_at,
-      })
-    }
-  }
-  return [...groups.values()]
 }
 
 /**
@@ -58,14 +20,14 @@ export function groupHeldEmails(emails: HeldEmail[]): HeldEmailGroup[] {
  * drops it for good. Friends can still opt out in their profile.
  */
 export default function HeldBatchEmails() {
-  const [emails, setEmails] = useState<HeldEmail[] | null>(null)
+  const [groups, setGroups] = useState<HeldEmailGroup[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setEmails(await listHeldEmails())
+      setGroups(await listHeldEmails())
       setError(null)
     } catch {
       setError('Unable to load the held emails.')
@@ -76,15 +38,13 @@ export default function HeldBatchEmails() {
     void load()
   }, [load])
 
-  const groups = emails ? groupHeldEmails(emails) : null
-
   async function act(kind: 'release' | 'discard', target?: HeldEmailGroup) {
     if (!groups) return
     setBusy(true)
     setNotice(null)
     try {
-      const ids = target?.ids
-      await (kind === 'release' ? releaseHeldEmails(ids) : discardHeldEmails(ids))
+      const targets = target ? [target] : undefined
+      await (kind === 'release' ? releaseHeldEmails(targets) : discardHeldEmails(targets))
       const count = target ? 1 : groups.length
       setNotice(
         kind === 'release'
@@ -132,7 +92,7 @@ export default function HeldBatchEmails() {
 
       {error && <div role="alert" className="border border-amber-700/60 bg-amber-950/20 p-4 text-sm text-amber-100">{error}</div>}
       {notice && <div role="status" className="border border-app bg-app-panel p-3 text-sm text-app-text">{notice}</div>}
-      {emails === null && !error && (
+      {groups === null && !error && (
         <div className="flex items-center gap-2 p-6 text-sm text-app-muted"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…</div>
       )}
       {groups && groups.length === 0 && (
@@ -141,16 +101,16 @@ export default function HeldBatchEmails() {
       {groups && groups.length > 0 && (
         <ul className="divide-y divide-[var(--app-border)] border border-app bg-app-panel">
           {groups.map((group) => (
-            <li key={group.key} className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <li key={`${group.diver_id}:${group.user_id}`} className="flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="flex min-w-0 items-center gap-3">
                 <Mail className="h-5 w-5 shrink-0 text-app-accent" aria-hidden />
                 <div className="min-w-0">
                   <div className="font-medium text-app-text">
-                    {group.diverName ?? 'Unknown diver'} · {group.clips} clip{group.clips === 1 ? '' : 's'}
+                    {group.diver_name ?? 'Unknown diver'} · {group.clips} clip{group.clips === 1 ? '' : 's'}
                     {group.sessions > 1 && <span className="text-app-muted"> · {group.sessions} sessions</span>}
                   </div>
                   <div className="truncate text-xs text-app-muted">
-                    To {group.recipientName ?? '—'} ({group.recipientEmail ?? '—'}) · queued {stamp(group.firstQueuedAt)}
+                    To {group.recipient_name ?? '—'} ({group.recipient_email ?? '—'}) · queued {stamp(group.queued_at)}
                   </div>
                 </div>
               </div>

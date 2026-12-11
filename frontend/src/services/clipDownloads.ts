@@ -42,23 +42,20 @@ export function startBrowserDownload(url: string, filename?: string): void {
   link.remove()
 }
 
-/** Server cap on ids per manifest request. */
-export const CLAIM_MANIFEST_PAGE = 500
-
-/** Download links for clips a claim link just accepted, paged for large claims. */
-export async function claimedDownloadClips(diveIds: number[]): Promise<DownloadClip[]> {
+/** Download links for the clips one claim link accepted (paged manifest). */
+export async function claimedDownloadClips(diverId: number, claimedAt: string): Promise<DownloadClip[]> {
   const clips: DownloadClip[] = []
-  for (let start = 0; start < diveIds.length; start += CLAIM_MANIFEST_PAGE) {
-    const response = await fetch('/api/v1/deposits/download-manifest', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dive_ids: diveIds.slice(start, start + CLAIM_MANIFEST_PAGE) }),
+  let offset: number | null = 0
+  do {
+    const query = new URLSearchParams({ diver_id: String(diverId), claimed_at: claimedAt, offset: String(offset) })
+    const response = await fetch(`/api/v1/deposits/claimed-download?${query}`, {
+      method: 'POST', credentials: 'same-origin',
     })
     if (!response.ok) throw new Error('Could not list clips')
-    const data: { clips?: DownloadClip[] } = await response.json()
-    if (Array.isArray(data.clips)) clips.push(...data.clips)
-  }
+    const data: { clips: DownloadClip[]; next_offset: number | null } = await response.json()
+    clips.push(...data.clips)
+    offset = data.next_offset
+  } while (offset !== null)
   return clips
 }
 

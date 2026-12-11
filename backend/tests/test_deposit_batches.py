@@ -488,9 +488,9 @@ def test_held_emails_need_admin_confirmation_and_cron_ignores_them(workspace):
     assert login("alice").post("/api/v1/deposits/outbox/release", json={}).status_code == 403
     held = login("maxime").get("/api/v1/deposits/outbox/held")
     assert held.status_code == 200, held.text
-    emails = held.json()["emails"]
-    assert [(e["diver_name"], e["recipient_email"], e["clips"]) for e in emails] == [
-        ("alice", "alice@example.test", 2)]
+    groups = held.json()["groups"]
+    assert [(g["diver_name"], g["recipient_email"], g["clips"], g["sessions"]) for g in groups] == [
+        ("alice", "alice@example.test", 2, 1)]
     # The sender only picks 'pending' rows: nothing is due while held.
     due = db.query(BatchEmailOutbox).filter(
         BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING).count()
@@ -500,7 +500,7 @@ def test_held_emails_need_admin_confirmation_and_cron_ignores_them(workspace):
     db.expire_all()
     fresh = db.get(BatchEmailOutbox, row_id)
     assert fresh.status == "pending" and fresh.scheduled_for <= datetime.utcnow()
-    assert login("maxime").get("/api/v1/deposits/outbox/held").json()["emails"] == []
+    assert login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"] == []
 
 
 def test_discarding_a_held_email_is_terminal(workspace):
@@ -749,7 +749,8 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     assert peek.status_code == 200 and peek.json()["pending"] == 2
     redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
     assert redeem.status_code == 200, redeem.text
-    assert set(redeem.json()["accepted"]) == claimed_ids
+    assert redeem.json()["accepted"] == len(claimed_ids)
+    claimed_at = redeem.json()["claimed_at"]
     db.expire_all()
     assert all(db.get(Dive, i).accepted_at is not None for i in claimed_ids)
     assert all(db.get(Dive, i).visibility == "private" for i in claimed_ids)
@@ -758,9 +759,15 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     assert db.get(Dive, bob_id).accepted_at is None
     assert all(db.get(Dive, i).accepted_at is None for i in unconfirmed_ids)
     # The claimed clips can be downloaded right away, only by their owner.
-    manifest = anon.post("/api/v1/deposits/download-manifest", json={"dive_ids": [*claimed_ids, bob_id]})
+    manifest = anon.post(
+        "/api/v1/deposits/claimed-download",
+        params={"diver_id": divers["alice"].id, "claimed_at": claimed_at})
     assert manifest.status_code == 200, manifest.text
     assert {c["id"] for c in manifest.json()["clips"]} == claimed_ids
+    assert manifest.json()["next_offset"] is None
+    assert login("bob").post(
+        "/api/v1/deposits/claimed-download",
+        params={"diver_id": divers["alice"].id, "claimed_at": claimed_at}).status_code == 404
     anon.close()
 
 
@@ -771,7 +778,7 @@ def test_claim_link_never_accepts_for_a_non_owner(workspace):
         db, user_id=users["bob"].id, batch_id=claim_tokens.ALL_BATCHES,
         diver_id=divers["alice"].id, created_by_user_id=None, ttl_seconds=3600)
     redeem = TestClient(app).post("/api/v1/deposits/claim/redeem", json={"token": raw})
-    assert redeem.status_code == 200 and redeem.json()["accepted"] == []
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 0
     db.expire_all()
     assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 1
 
@@ -781,7 +788,7 @@ def test_claim_link_accepts_more_than_one_page_of_clips(workspace):
     _sync_batch(machine, [_video("claim-big", "alice")])
     seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
     db.query(BatchEmailOutbox).update({"status": "sent"})
-    for number in range(claim_tokens.CLAIM_PAGE_SIZE):
+    for number in range(500):
         _pending_dive(db, seed, seed.batch_id, f"claim-big-{number}")
     db.commit()
     raw = claim_tokens.mint_claim_token(
@@ -790,7 +797,35 @@ def test_claim_link_accepts_more_than_one_page_of_clips(workspace):
     anon = TestClient(app)
     assert anon.post("/api/v1/deposits/claim/peek", json={"token": raw}).json()["pending"] == 501
     redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
-    assert redeem.status_code == 200 and len(redeem.json()["accepted"]) == 501
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 501
     db.expire_all()
     assert db.query(Dive).filter(Dive.diver_id == divers["alice"].id, Dive.accepted_at.is_(None)).count() == 0
+    path = "/api/v1/deposits/claimed-download"
+    params = {"diver_id": divers["alice"].id, "claimed_at": redeem.json()["claimed_at"]}
+    first = anon.post(path, params=params).json()
+    assert len(first["clips"]) == 500 and first["next_offset"] == 500
+    second = anon.post(path, params={**params, "offset": 500}).json()
+    assert len(second["clips"]) == 1 and second["next_offset"] is None
     anon.close()
+
+
+def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("group-a1", "alice"), _video("group-b1", "bob")])
+    seed = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
+    for number in range(MAX_GROUP_SESSIONS := 250):
+        _pending_dive(db, seed, f"clip-sv-g{number}", f"group-a-{number}")
+        _outbox(db, f"clip-sv-g{number}", users["alice"], divers["alice"], "held")
+    db.commit()
+    groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
+    by_diver = {g["diver_name"]: g for g in groups}
+    assert set(by_diver) == {"alice", "bob"}
+    # Every held session counts, past the 200-row listing cap.
+    assert by_diver["alice"]["sessions"] == MAX_GROUP_SESSIONS + 1
+    assert by_diver["alice"]["clips"] == MAX_GROUP_SESSIONS + 1
+    released = login("maxime").post("/api/v1/deposits/outbox/release", json={
+        "groups": [{"diver_id": divers["alice"].id, "user_id": users["alice"].id}]})
+    assert released.json() == {"released": MAX_GROUP_SESSIONS + 1}
+    db.expire_all()
+    assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 1
+    assert [g["diver_name"] for g in login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]] == ["bob"]

@@ -21,6 +21,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -35,8 +36,6 @@ logger = logging.getLogger(__name__)
 CLAIM_TOKEN_BYTES = 32
 # Token scope marker: every pending clip of the token's diver, not one batch.
 ALL_BATCHES = "*"
-# Acceptance and download manifests work in pages of this many clips.
-CLAIM_PAGE_SIZE = 500
 
 
 def generate_claim_token() -> str:
@@ -104,40 +103,38 @@ def pending_dives_query(db: Session, row: ClaimToken):
     return query
 
 
-def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> list[int]:
-    """Accept the covered clips of divers this user owns (never anyone else's)."""
-    owned = {
-        diver_id
-        for (diver_id,) in db.query(UserDiverAccess.diver_id).filter(
-            UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
-        )
-    }
-    if not owned:
-        return []
+def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[datetime, int]:
+    """Accept every covered clip of divers this user owns (never anyone else's).
+
+    One set-based UPDATE (no cap, nothing materialized). All clips share the
+    returned ``accepted_at`` stamp, which pages the download manifest.
+    """
+    now = datetime.utcnow()
+    owned = select(UserDiverAccess.diver_id).where(
+        UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
+    )
     with unscoped_reads(db):
-        ids = [
-            dive_id
-            for (dive_id,) in pending_dives_query(db, row)
+        covered = (
+            pending_dives_query(db, row)
             .filter(Dive.diver_id.in_(owned))
             .with_entities(Dive.id)
-            .order_by(Dive.id)
-        ]
-    # Every covered clip is accepted (no cap), in bounded UPDATE pages.
-    now = datetime.utcnow()
-    for start in range(0, len(ids), CLAIM_PAGE_SIZE):
-        db.query(Dive).filter(Dive.id.in_(ids[start:start + CLAIM_PAGE_SIZE])).update(
-            {Dive.accepted_at: now}, synchronize_session=False
+            .scalar_subquery()
         )
-    return ids
+        accepted = (
+            db.query(Dive)
+            .filter(Dive.id.in_(covered))
+            .update({Dive.accepted_at: now}, synchronize_session=False)
+        )
+    return now, int(accepted or 0)
 
 
 def redeem_claim_token(
     db: Session, raw_token: Optional[str]
-) -> Optional[tuple[str, AppUser, ClaimToken, list[int]]]:
+) -> Optional[tuple[str, AppUser, ClaimToken, datetime, int]]:
     """Consume a token, mint a session and accept the covered clips.
 
-    Returns (raw_session, user, claim, accepted_dive_ids). Acceptance commits
-    with the consume, so a link either claims everything or nothing.
+    Returns (raw_session, user, claim, accepted_at, accepted_count).
+    Acceptance commits with the consume, so a link claims everything or nothing.
 
     Single-use and expiry enforced; every failure path returns None (the API
     maps misses to 404, no oracle for valid-but-used vs unknown). The consume
@@ -160,7 +157,7 @@ def redeem_claim_token(
         db.rollback()
         return None
     # Accepted in the same transaction as the consume: create_session commits.
-    accepted = _accept_claimed_dives(db, user, row)
+    accepted_at, accepted = _accept_claimed_dives(db, user, row)
     raw_session, _ = sessions.create_session(
         db,
         user_id=user.id,
@@ -169,4 +166,4 @@ def redeem_claim_token(
     )
     db.commit()
     db.refresh(row)
-    return raw_session, user, row, accepted
+    return raw_session, user, row, accepted_at, accepted
