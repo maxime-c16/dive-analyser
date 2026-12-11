@@ -153,7 +153,7 @@ export function TriageDiverSearch({
     const words = searchText(trimmed).split(' ').filter(Boolean)
     const literal = everyone.filter((diver) => words.every((word) => searchText(diver.display_name).includes(word)))
     const matches = trimmed
-      ? Array.from(new Map([...literal, ...rankDivers(trimmed, everyone, 8), ...(remote?.query === trimmed ? remote.items : [])]
+      ? Array.from(new Map([...literal, ...rankDivers(trimmed, everyone, 8), ...(remote?.query === trimmed ? remote.items.filter((diver) => diver.id !== excludeId) : [])]
         .map((diver) => [diver.id, diver])).values()).slice(0, 8)
       : []
     const exact = matches.some((diver) => searchText(diver.display_name) === searchText(trimmed))
