@@ -1,0 +1,8 @@
+{
+  "id": "player-honest-loading",
+  "date": "2026-12-11",
+  "title": "The player shows when a video is loading",
+  "body": "When a dive or session video waits for the network, a loading ring replaces the frozen pause button. The play button only appears when a tap will play, and tapping while a video loads pauses it without starting the download again.",
+  "audience": "all",
+  "components": ["frontend"]
+}

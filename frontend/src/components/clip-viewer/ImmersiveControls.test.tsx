@@ -433,3 +433,205 @@ it('offers WebKit fullscreen once metadata is loaded and handles a rejected pres
   expect(exit).toHaveBeenCalledOnce();
   Reflect.deleteProperty(document, 'fullscreenEnabled');
 });
+
+function mediaElement(init: { paused: boolean; readyState: number }) {
+  const video = document.createElement('video');
+  const state = { ...init, error: null as MediaError | null, currentTime: 0 };
+  Object.defineProperty(video, 'paused', { configurable: true, get: () => state.paused });
+  Object.defineProperty(video, 'readyState', { configurable: true, get: () => state.readyState });
+  Object.defineProperty(video, 'error', { configurable: true, get: () => state.error });
+  Object.defineProperty(video, 'currentTime', { configurable: true, get: () => state.currentTime, set: (v: number) => { state.currentTime = v; } });
+  const load = vi.spyOn(video, 'load');
+  const play = vi.spyOn(video, 'play').mockResolvedValue(undefined);
+  const pause = vi.spyOn(video, 'pause').mockImplementation(() => { state.paused = true; fireEvent(video, new Event('pause')); });
+  return { video, state, load, play, pause, ref: { current: video } };
+}
+
+it('shows a ring, not ⏸ or ▶, while a playing clip waits for data, and a tap only pauses', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  const srcBefore = m.video.getAttribute('src');
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('playing'));
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Pause video' })).toHaveLength(2);
+
+  // Mid-clip stall: the frame freezes while the element still reports playing.
+  m.state.readyState = HTMLMediaElement.HAVE_CURRENT_DATA;
+  fireEvent(m.video, new Event('waiting'));
+  act(() => vi.advanceTimersByTime(100));
+  // A short wait (seek inside the buffer) stays invisible.
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  act(() => vi.advanceTimersByTime(400));
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'buffering');
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  expect(document.querySelector('.clip-hud-wait')).not.toBeNull();
+
+  // Tapping the transport during the wait pauses; the source is never reloaded.
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.pause).toHaveBeenCalledOnce();
+  expect(m.play).not.toHaveBeenCalled();
+  expect(m.load).not.toHaveBeenCalled();
+  expect(m.video.getAttribute('src')).toBe(srcBefore);
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-play-indicator')).not.toBeNull();
+});
+
+it('clears the ring when playback resumes, even without a playing event', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('playing'));
+  fireEvent(m.video, new Event('waiting'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(screen.getByRole('status', { name: 'Loading…' })).toBeVisible();
+  m.state.currentTime = 1.2;
+  fireEvent(m.video, new Event('timeupdate'));
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-pause')).not.toBeNull();
+});
+
+it('marks a first load as loading, and the owner can cover it with its own layer', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_NOTHING });
+  const { rerender } = render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  act(() => vi.advanceTimersByTime(500));
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'loading');
+  rerender(<ImmersiveControls videoRef={m.ref} playbackRate={1} waitCovered />);
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+});
+
+it('never offers ▶ on a failed element', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_NOTHING });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  expect(document.querySelector('.clip-play-indicator')).not.toBeNull();
+  m.state.error = { code: 2 } as MediaError;
+  fireEvent(m.video, new Event('error'));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+});
+
+it('a frozen clock after `playing`, with no `waiting` event, still shows the ring', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_FUTURE_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('playing'));
+  m.state.currentTime = 0.4;
+  fireEvent(m.video, new Event('timeupdate'));
+  expect(document.querySelector('.clip-transport .lucide-pause')).not.toBeNull();
+  // WebKit: the frame freezes, readyState stays HAVE_FUTURE_DATA, no event.
+  act(() => vi.advanceTimersByTime(800));
+  act(() => vi.advanceTimersByTime(450));
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'buffering');
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  // The clock moves again: playing, ring gone.
+  m.state.currentTime = 0.9;
+  act(() => vi.advanceTimersByTime(250));
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-pause')).not.toBeNull();
+});
+
+it('a source reload during recovery never offers ▶, and a tap does nothing', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // load(): paused flips to true with no `pause` event, then emptied/loadstart.
+  m.state.paused = true;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  fireEvent(m.video, new Event('loadstart'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.getByRole('status', { name: 'Loading…' })).toHaveAttribute('data-state', 'loading');
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).not.toHaveBeenCalled();
+  expect(m.pause).not.toHaveBeenCalled();
+});
+
+it('hides both ring and ▶ under the owner\'s recovery layer, keeping a wait icon below', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_NOTHING });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} waitCovered />);
+  fireEvent(m.video, new Event('play'));
+  m.state.paused = true;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+});
+
+it('a cold start shows the small wait icon at once, never a ⏸ flash', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_NOTHING });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  m.state.paused = false;
+  fireEvent(m.video, new Event('play'));
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+});
+
+it('a failed element disables the transport and ignores taps', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_CURRENT_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  m.state.error = { code: 2 } as MediaError;
+  fireEvent(m.video, new Event('error'));
+  const button = document.querySelector('.clip-transport button') as HTMLButtonElement;
+  expect(button).toBeDisabled();
+  expect(document.querySelector('.clip-transport .lucide-pause')).toBeNull();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Play video' })[0]);
+  expect(m.play).not.toHaveBeenCalled();
+  expect(m.pause).not.toHaveBeenCalled();
+});
+
+it('a refused automatic resume after a reload gives ▶ back, and a tap plays', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // Recovery reload: paused flips with no `pause` event.
+  m.state.paused = true;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  // The new source is ready; the owner's play() is refused (NotAllowedError):
+  // no `play` event, the element stays paused.
+  m.state.readyState = HTMLMediaElement.HAVE_ENOUGH_DATA;
+  fireEvent(m.video, new Event('canplay'));
+  // A tap during the grace already plays: the element can play.
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).toHaveBeenCalledOnce();
+  m.play.mockClear();
+  act(() => vi.advanceTimersByTime(1000));
+  expect(document.querySelector('.clip-play-indicator')).not.toBeNull();
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).toHaveBeenCalledOnce();
+});
+
+it('a pause fired by a failed load keeps the play intent through the reload', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // The browser pauses the failing element before the owner's error handler runs.
+  m.state.error = { code: 2 } as MediaError;
+  m.state.paused = true;
+  fireEvent(m.video, new Event('pause'));
+  fireEvent(m.video, new Event('error'));
+  // The owner reloads: error clears, data is gone.
+  m.state.error = null;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.getByRole('status', { name: 'Loading…' })).toBeVisible();
+});
+
+it('under the owner\'s recovery layer a paused clip shows a wait icon, not ▶, and taps wait', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_METADATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} waitCovered />);
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-play')).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).not.toHaveBeenCalled();
+});
