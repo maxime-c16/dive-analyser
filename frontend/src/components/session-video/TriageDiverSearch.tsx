@@ -46,13 +46,21 @@ function groupOf(letter: string) {
   return index < 0 ? GROUPS.length - 1 : index
 }
 
-export function TriageDiverSearch({ disabled, ranked, selectedIds, sessionId, canCreate, onPick, onClose }: {
+export function TriageDiverSearch({
+  disabled, ranked, selectedIds, excludeId, sessionId, canCreate, showRecent, targets, onPick, onClose,
+}: {
   disabled?: boolean
   /** Likely and recent divers, best first: they lead every result list. */
   ranked: TriageDiver[]
   selectedIds: readonly number[]
+  /** A diver that cannot be picked here (the other half of a synchro pair). */
+  excludeId?: number | null
   sessionId: number | null
   canCreate: boolean
+  /** Offer the first recent divers as one-tap pills above the keypad. */
+  showRecent?: boolean
+  /** Which diver of a synchro pair is being changed. */
+  targets?: { label: string; active: boolean; onSelect: () => void }[]
   onPick: (diver: TriageDiver) => void
   onClose: () => void
 }) {
@@ -80,9 +88,10 @@ export function TriageDiverSearch({ disabled, ranked, selectedIds, sessionId, ca
   const everyone = useMemo(() => {
     const rank = new Map(ranked.map((diver, index) => [diver.id, index]))
     const all = Array.from(new Map([...ranked, ...(directory?.items ?? [])].map((diver) => [diver.id, diver])).values())
+      .filter((diver) => diver.id !== excludeId)
     return all.sort((a, b) => (rank.get(a.id) ?? 1e6) - (rank.get(b.id) ?? 1e6)
       || a.display_name.localeCompare(b.display_name, undefined, { sensitivity: 'base' }))
-  }, [ranked, directory])
+  }, [ranked, directory, excludeId])
 
   const counts = useMemo(() => {
     const byGroup = GROUPS.map(() => 0)
@@ -207,10 +216,21 @@ export function TriageDiverSearch({ disabled, ranked, selectedIds, sessionId, ca
   } else if (group == null) {
     head = (
       <div className="triage-stepbar-head">
-        <div className="triage-stepbar-recap">
-          <span className="triage-stepbar-title">
-            {failed ? t('clipTriage.diverSearchError') : t('clipTriage.journey.initial')}
-          </span>
+        <div className="triage-stepbar-recap" data-scroll>
+          {targets?.map((target) => (
+            <button key={target.label} type="button" className="triage-stepbar-pill" data-tone="letter" data-wide
+              aria-pressed={target.active} onClick={target.onSelect}>
+              <span className="truncate">{target.label}</span>
+            </button>
+          ))}
+          {failed ? <span className="triage-stepbar-title">{t('clipTriage.diverSearchError')}</span>
+            : showRecent && !targets ? everyone.slice(0, 4).map((diver) => (
+              <button key={diver.id} type="button" className="triage-stepbar-pill" data-tone="diver"
+                aria-pressed={selectedIds.includes(diver.id)} onClick={() => pick(diver)}>
+                <span className="truncate">{diver.display_name}</span>
+              </button>
+            ))
+              : !targets && <span className="triage-stepbar-title">{t('clipTriage.journey.initial')}</span>}
         </div>
         {close}
       </div>

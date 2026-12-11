@@ -34,6 +34,7 @@ import { PersonalClipSuggestions } from '../components/session-video/PersonalCli
 import { useVideoPinchZoom } from '../components/session-video/useVideoPinchZoom'
 import { TriageJourney, type JourneyCard } from '../components/session-video/TriageJourney'
 import { TriageAssignBar, type AssignMode } from '../components/session-video/TriageAssignBar'
+import { TriageDiverSearch } from '../components/session-video/TriageDiverSearch'
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
@@ -2750,8 +2751,32 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       onReject={() => void commitReject()}
     />
   ) : null
-  const stepBarNode = journeyNode ?? assignBarNode
-  const journeyShown = Boolean(stepBarNode && !diverEditTarget && !showDiverFilter)
+  // Correcting the diver in details stays in the bar: no form, no keyboard.
+  const diverSearchNode = journeyOn && active && draft && diverEditTarget ? (
+    <TriageDiverSearch
+      key={`edit-${active.id}:${diverEditTarget}`}
+      disabled={isCommitting}
+      ranked={quickDivers}
+      selectedIds={[diverEditTarget === 'primary' ? draft.diver_id : partnerId].filter((id): id is number => id != null)}
+      excludeId={diverEditTarget === 'primary' ? partnerId : draft.diver_id}
+      sessionId={active.session_id}
+      canCreate={false}
+      showRecent
+      targets={partnerId != null ? (['primary', 'partner'] as const).map((target) => ({
+        label: (target === 'primary' ? primaryName : partnerName) ?? '',
+        active: diverEditTarget === target,
+        onSelect: () => setDiverEdit({ clipId: active.id, target }),
+      })) : undefined}
+      onPick={(diver) => {
+        rememberDiver(diver)
+        updateDraft(diverEditTarget === 'primary' ? { diver_id: diver.id } : { other_diver_ids: [diver.id] })
+        closeDiverEdit()
+      }}
+      onClose={closeDiverEdit}
+    />
+  ) : null
+  const stepBarNode = diverSearchNode ?? journeyNode ?? assignBarNode
+  const journeyShown = Boolean(stepBarNode && (diverSearchNode || !diverEditTarget) && !showDiverFilter)
   // The step bar shows time within the clip: session time says nothing here.
   const clipClock = (() => {
     if (!draft) return ''
@@ -3171,7 +3196,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
 
         {/* The form scrolls independently of playback. */}
-        <div ref={mobileDockRef} className="triage-mobile-dock" data-diver-edit={Boolean(diverEditTarget)}>
+        <div ref={mobileDockRef} className="triage-mobile-dock" data-diver-edit={Boolean(diverEditTarget && !diverSearchNode)}>
           {trimOpen && !diverEditTarget && (
             <div className="triage-mobile-trim">
               <div className="triage-mobile-trim-side">
