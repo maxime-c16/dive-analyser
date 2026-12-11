@@ -31,6 +31,9 @@ import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavig
 import { framesRendered } from '../components/session-video/playability'
 import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
 import { PersonalClipSuggestions } from '../components/session-video/PersonalClipSuggestions'
+import { useVideoPinchZoom } from '../components/session-video/useVideoPinchZoom'
+import { TriageJourney, type JourneyCard } from '../components/session-video/TriageJourney'
+import { TriageAssignBar, type AssignMode } from '../components/session-video/TriageAssignBar'
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
@@ -135,6 +138,8 @@ function useIsMobileTriage(): boolean {
 type TabKey = 'pending' | 'incomplete' | 'recent'
 /** The first required detail still empty; the keyboard always works on it. */
 type DetailStep = 'code' | 'apparatus' | 'rating' | 'done'
+const JOURNEY_STORAGE_KEY = 'triage.detailsLayout'
+const STEPBAR_STORAGE_KEY = 'triage.stepBar'
 type RatingSlot = 1 | 2
 type Apparatus = { platform_type: ClipApparatus; height: string }
 type UndoEntry = {
@@ -421,6 +426,27 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [expandedPlayer, setExpandedPlayer] = useState(false)
   const [reviewPanelOpen, setReviewPanelOpen] = useState(false)
   const [ratingSlotOverride, setRatingSlotOverride] = useState<RatingSlot | null>(null)
+  // Mobile details as one card at a time (#269). The classic dock stays one tap away.
+  const [journeyPref, setJourneyPref] = useState(() => {
+    try { return window.localStorage.getItem(JOURNEY_STORAGE_KEY) !== 'classic' } catch { return true }
+  })
+  const [journeyCardOverride, setJourneyCardOverride] = useState<JourneyCard | null>(null)
+  const [journeyLayout, setJourneyLayoutState] = useState<'overlay' | 'docked'>(() => {
+    try { return window.localStorage.getItem(STEPBAR_STORAGE_KEY) === 'docked' ? 'docked' : 'overlay' } catch { return 'overlay' }
+  })
+  const [visualEl, setVisualEl] = useState<HTMLDivElement | null>(null)
+  // Same camera across a session: the zoom stays on while moving between clips.
+  const videoCoveredBottom = useCallback(() => {
+    const stage = visualEl?.closest('.triage-mobile-stage')
+    if (!visualEl || !stage) return 0
+    const frameBottom = visualEl.getBoundingClientRect().bottom
+    const tops = ['.triage-mobile-transport', '.triage-mobile-dock']
+      .map((selector) => stage.querySelector(selector)?.getBoundingClientRect().top)
+      .filter((top): top is number => top != null && top < frameBottom)
+    // A little air so the last row of the picture clears the controls.
+    return tops.length ? frameBottom - Math.min(...tops) + 12 : 0
+  }, [visualEl])
+  const { zoom, reset: resetZoom } = useVideoPinchZoom(visualEl, videoCoveredBottom)
   const codeInputRef = useRef<HTMLInputElement>(null)
   const noteInputRef = useRef<HTMLTextAreaElement>(null)
   const codeErrorId = useId()
@@ -443,6 +469,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [showDiverFilter, setShowDiverFilter] = useState(false)
   const [filterDiver, setFilterDiver] = useState<TriageDiver | null>(null)
   const isMobile = useIsMobileTriage()
+  const journeyOn = journeyPref && isMobile && tab === 'incomplete' && !editingRecent
+  const assignBarOn = journeyPref && isMobile && tab === 'pending' && !showDiverSearch && !reviewPanelOpen
+  // Nearly every mobile assignment is one tap on a diver: the bar starts in express mode.
+  const expressDefaultedRef = useRef(false)
+  useEffect(() => {
+    if (!assignBarOn || expressDefaultedRef.current) return
+    expressDefaultedRef.current = true
+    setExpressMode(true)
+  }, [assignBarOn])
   const [triagedByTab, setTriagedByTab] = useState<{ pending: number; incomplete: number }>({ pending: 0, incomplete: 0 })
   const [deferredDraftsInPass, setDeferredDraftsInPass] = useState(0)
   // Exact queue size for the loaded scope, and how many clips were already done then.
@@ -1569,6 +1604,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   }, [active, draft, ownDraft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
     clearCandidateTimer, enqueueCandidateOp, queuePatch, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
+  // A new clip starts on its first missing step.
+  useEffect(() => { setJourneyCardOverride(null) }, [activeId])
+
   const handleDiverChipClick = useCallback((diver: TriageDiver) => {
     if (tab !== 'pending' || !draft || inFlightRemovedRef.current.has(activeIdRef.current ?? -1)) return
     setShowDiverSearch(false)
@@ -2190,7 +2228,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     >
       <span>
         {assignedNames || t('clipTriage.unassigned')}
-        {showMobileFullscreen && saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
+        {/* The step bar autosaves quietly; only a failure is worth the room. */}
+        {showMobileFullscreen && saveState === 'saving' && !journeyOn ? ` · ${t('clipTriage.saving')}` : ''}
         {showMobileFullscreen && saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
       </span>
       <Pencil size={14} aria-hidden />
@@ -2231,6 +2270,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     [...quickDivers, ...selectedPills]
       .map((diver) => [diver.id, diver]),
   ).values())
+  const setAssignmentMode = (mode: AssignMode) => {
+    if (!draft) return
+    // Express only acts in solo, so the bar keeps it on for the next solo clip.
+    if (mode !== 'solo' && !assignBarOn) setExpressMode(false)
+    updateDraft({
+      assignment_mode: mode,
+      other_diver_ids: mode === 'solo' ? [] : draft.other_diver_ids.slice(0, mode === 'synchro' ? 1 : MAX_ASSIGNED_DIVERS - 1),
+    })
+  }
   const assignmentNode = tab === 'pending' && active && draft ? (
     <div className="triage-assignment">
       <div className={showMobileFullscreen ? 'triage-assignment-modes' : 'triage-assignment-modes triage-panel-only'} role="group" aria-label={t('clipTriage.assignmentMode')}>
@@ -2240,13 +2288,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             type="button"
             className="triage-seg-btn"
             aria-pressed={draft.assignment_mode === mode}
-            onClick={() => {
-              if (mode !== 'solo') setExpressMode(false)
-              updateDraft({
-                assignment_mode: mode,
-                other_diver_ids: mode === 'solo' ? [] : draft.other_diver_ids.slice(0, mode === 'synchro' ? 1 : MAX_ASSIGNED_DIVERS - 1),
-              })
-            }}
+            onClick={() => setAssignmentMode(mode)}
           >
             {t(`clipTriage.assignment_${mode}`)}
           </button>
@@ -2465,6 +2507,31 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     </div>
   )
 
+  const depositBarNode = !editingPublished && selectedDiverObj && draft ? (
+        <div className="triage-deposit-bar">
+          {selectedDiverObj.is_own ? (
+            <>
+              <span>{t('clipTriage.ownProfile')}</span>
+              <button
+                type="button"
+                className="font-semibold text-app-accent"
+                onClick={() => {
+                  const nextVis = draft.visibility === 'public' ? 'private' : 'public'
+                  updateDraft({ visibility: nextVis }, { visibility: nextVis })
+                }}
+              >
+                {draft.visibility === 'public' ? t('clipTriage.visibilityPublic') : t('clipTriage.visibilityPrivate')}
+              </button>
+            </>
+          ) : (
+            <>
+              <span>{t('clipTriage.depositFor', { name: selectedDiverObj.display_name })}</span>
+              {selectedDiverObj.has_account && <span className="font-semibold text-app-accent">{t('clipTriage.emailHeld')}</span>}
+            </>
+          )}
+        </div>
+  ) : null
+
   const apparatusShortcut = detailStep === 'apparatus' ? suggestedApparatus : null
 
   const metadataFieldsNode = active && draft ? (
@@ -2584,33 +2651,116 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         onChange={(e) => updateDraft({ notes: e.target.value }, { notes: e.target.value || null })}
       />
 
-      {!editingPublished && selectedDiverObj && (
-        <div className="triage-deposit-bar">
-          {selectedDiverObj.is_own ? (
-            <>
-              <span>{t('clipTriage.ownProfile')}</span>
-              <button
-                type="button"
-                className="font-semibold text-app-accent"
-                onClick={() => {
-                  const nextVis = draft.visibility === 'public' ? 'private' : 'public'
-                  updateDraft({ visibility: nextVis }, { visibility: nextVis })
-                }}
-              >
-                {draft.visibility === 'public' ? t('clipTriage.visibilityPublic') : t('clipTriage.visibilityPrivate')}
-              </button>
-            </>
-          ) : (
-            <>
-              <span>{t('clipTriage.depositFor', { name: selectedDiverObj.display_name })}</span>
-              {selectedDiverObj.has_account && <span className="font-semibold text-app-accent">{t('clipTriage.emailHeld')}</span>}
-            </>
-          )}
-        </div>
-      )}
+      {depositBarNode}
       </>}
     </fieldset>
   ) : null
+
+  const setJourneyLayout = (on: boolean) => {
+    try { window.localStorage.setItem(JOURNEY_STORAGE_KEY, on ? 'cards' : 'classic') } catch { /* Preference only. */ }
+    logTriage('journey_layout', { layout: on ? 'cards' : 'classic' })
+    setJourneyPref(on)
+  }
+  const setStepBarLayout = (layout: 'overlay' | 'docked') => {
+    try { window.localStorage.setItem(STEPBAR_STORAGE_KEY, layout) } catch { /* Preference only. */ }
+    logTriage('journey_layout', { layout })
+    setJourneyLayoutState(layout)
+  }
+  const journeyCard: JourneyCard = journeyCardOverride ?? (detailStep === 'code' || detailStep === 'apparatus' ? detailStep : 'rating')
+  const journeyRecap: { card: JourneyCard; label: string }[] = !draft ? [] : [
+    ...(codeValid && journeyCard !== 'code' ? [{ card: 'code' as const, label: codeClean }] : []),
+    ...(draft.height && draft.platform_type && journeyCard !== 'apparatus'
+      ? [{ card: 'apparatus' as const, label: `${t(`clipTriage.journey.short.${draft.platform_type}`)} ${draft.height}` }] : []),
+    ...(draft.firstRating && journeyCard !== 'rating'
+      ? [{ card: 'rating' as const, label: [draft.firstRating, draft.secondRating].filter(Boolean).join('/') }] : []),
+  ]
+  const journeyRatingTitle = isSynchro
+    ? t('clipTriage.synchroRatingFor', { name: ratingSlot === 1 ? primaryDiverName : partnerDiverName })
+    : t(ratingSlot === 1 ? 'clipTriage.journey.phase1' : 'clipTriage.journey.phase2')
+  const journeyNode = !journeyOn || !active || !draft ? null : (
+    <TriageJourney
+      key={`steps-${active.id}`}
+      card={journeyCard}
+      disabled={isCommitting}
+      recap={journeyRecap}
+      onCard={(card) => {
+        logTriage('journey_card', { card, action: 'revisit' })
+        setJourneyCardOverride(card)
+      }}
+      code={draft.dive_code.toUpperCase()}
+      codeError={invalidCode}
+      codeChoices={recentCodes.slice(0, 3).map((code) => ({ code, suggested: code === suggestedCode }))}
+      onCode={(code) => {
+        applyCode(code)
+        if (CODE_RE.test(code.toUpperCase())) setJourneyCardOverride(null)
+      }}
+      apparatus={draft.height && draft.platform_type ? { platform_type: draft.platform_type, height: draft.height } : null}
+      suggestedApparatus={suggestedApparatus}
+      onApparatus={(value) => {
+        applyApparatus(value)
+        setJourneyCardOverride(null)
+      }}
+      rating={{
+        title: journeyRatingTitle,
+        selected: (ratingSlot === 1 ? draft.firstRating : draft.secondRating) ?? null,
+        complete: hasRequiredRating && codeValid && Boolean(draft.height && draft.platform_type),
+        onLetter: (letter) => {
+          const selected = letter === (ratingSlot === 1 ? draft.firstRating : draft.secondRating)
+          applyRating(ratingSlot, selected ? null : letter)
+          setJourneyCardOverride(null)
+        },
+      }}
+      visibility={!editingPublished && selectedDiverObj?.is_own ? {
+        value: draft.visibility === 'public' ? 'public' : 'private',
+        onToggle: () => {
+          const nextVis = draft.visibility === 'public' ? 'private' : 'public'
+          updateDraft({ visibility: nextVis }, { visibility: nextVis })
+        },
+      } : null}
+      modifiers={{ all: TRIAGE_MODIFIERS, selected: draft.modifiers, onToggle: toggleModifier }}
+      note={{
+        value: draft.notes,
+        onChange: (value) => updateDraft({ notes: value }, { notes: value || null }),
+        onDone: () => undefined,
+      }}
+      onPublish={() => void commitKeep()}
+      onLater={() => void commitKeep()}
+      onReject={() => void commitReject()}
+    />
+  )
+  const assignBarNode = assignBarOn && active && draft ? (
+    <TriageAssignBar
+      key={`assign-${active.id}`}
+      disabled={isCommitting}
+      divers={assignmentPills}
+      likelyId={likelyDiver?.id ?? null}
+      selectedIds={assignedIds}
+      maxSelected={draft.assignment_mode === 'synchro' ? 2 : MAX_ASSIGNED_DIVERS}
+      onDiver={handleDiverChipClick}
+      sessionId={sessionFilter}
+      canCreate={canCreateDiver}
+      mode={draft.assignment_mode}
+      onMode={setAssignmentMode}
+      confirm={!expressMode || draft.assignment_mode !== 'solo' ? {
+        label: t('clipTriage.journey.assign'),
+        disabled: keepDisabled,
+        onConfirm: () => void commitKeep(),
+      } : null}
+      onSkip={() => void commitSkip()}
+      onReject={() => void commitReject()}
+    />
+  ) : null
+  const stepBarNode = journeyNode ?? assignBarNode
+  const journeyShown = Boolean(stepBarNode && !diverEditTarget && !showDiverFilter)
+  // The step bar shows time within the clip: session time says nothing here.
+  const clipClock = (() => {
+    if (!draft) return ''
+    const start = loop?.start ?? draft.trimmed_start_s
+    const length = Math.max(0, (loop?.end ?? draft.trimmed_end_s) - start)
+    const elapsed = Math.min(length, Math.max(0, currentTime - start))
+    const tenths = new Intl.NumberFormat(i18n.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    return `${tenths.format(elapsed)} / ${Math.round(length)} s`
+  })()
 
   const editorActions = (mobile: boolean) => (
     <div className={mobile ? 'triage-mobile-actions' : 'triage-dock'}>
@@ -2637,7 +2787,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           {t('clipTriage.skip')}
         </button>
       )}
-      {mobile && editingDetails && (
+      {mobile && editingDetails && !journeyOn && (
         <button
           type="button"
           className="triage-mobile-btn-note"
@@ -2815,6 +2965,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         data-expanded={expandedPlayer}
         data-panel-open={reviewPanelOpen}
         data-flash={flash?.tone}
+        data-journey={journeyShown ? journeyLayout : undefined}
       >
         <MobileShellActions />
         {platformAnnouncement}
@@ -2868,8 +3019,18 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             {syncChip}
           </div>
 
-          <div className="triage-mobile-visual">
+          <div
+            ref={setVisualEl}
+            className="triage-mobile-visual"
+            data-zoomed={zoom.scale > 1 || undefined}
+            style={{ '--zoom-s': zoom.scale, '--zoom-x': `${zoom.x}px`, '--zoom-y': `${zoom.y}px` } as React.CSSProperties}
+          >
             {videoPlayers}
+            {zoom.scale > 1 && (
+              <button type="button" className="triage-zoom-reset" onClick={resetZoom} aria-label={t('clipTriage.journey.zoomReset')}>
+                {zoom.scale.toFixed(1)}× <RotateCcw size={13} aria-hidden />
+              </button>
+            )}
 
             {halted && source && !unplayable && (
               <button
@@ -2924,7 +3085,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             ) : null}
             {diverNameButton ? (
               <div className="triage-mobile-clip-label">{diverNameButton}</div>
-            ) : !undoEntry ? (
+            ) : !undoEntry && !(journeyShown && !editingDetails) ? (
               <span className="triage-mobile-clip-label" title={active.video_filename}>
                 {editingDetails ? assignedNames || t('clipTriage.unassigned') : active.video_filename}
                 {saveState === 'saving' ? ` · ${t('clipTriage.saving')}` : ''}
@@ -2947,7 +3108,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
               }}
             />
             <span className="triage-mobile-timecode">
-              {formatClipTime(currentTime)} / {formatClipTime(loop?.end ?? draft.trimmed_end_s)}
+              {journeyShown ? clipClock : `${formatClipTime(currentTime)} / ${formatClipTime(loop?.end ?? draft.trimmed_end_s)}`}
             </span>
           </div>
 
@@ -3029,9 +3190,26 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             </div>
           )}
 
-          {assignmentNode}
-          {editingDetails && (
+          {!assignBarNode && assignmentNode}
+          {journeyShown ? stepBarNode : journeyNode && showDiverFilter ? (
             <div className="triage-mobile-details">
+              {reviewControls}
+              <div className="triage-journey-switches">
+                <button type="button" className="triage-journey-switch" onClick={() => setStepBarLayout(journeyLayout === 'overlay' ? 'docked' : 'overlay')}>
+                  {t(journeyLayout === 'overlay' ? 'clipTriage.journey.docked' : 'clipTriage.journey.overlay')}
+                </button>
+                <button type="button" className="triage-journey-switch" onClick={() => setJourneyLayout(false)}>
+                  {t('clipTriage.journey.classic')}
+                </button>
+              </div>
+            </div>
+          ) : editingDetails && (
+            <div className="triage-mobile-details">
+              {tab === 'incomplete' && !editingRecent && !journeyOn && !diverEditTarget && (
+                <button type="button" className="triage-journey-switch" onClick={() => setJourneyLayout(true)}>
+                  {t('clipTriage.journey.tryCards')}
+                </button>
+              )}
               {metadataFieldsNode}
               {!diverEditTarget && reviewControls}
             </div>
@@ -3040,7 +3218,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             <div className="triage-mobile-session triage-panel-only">{sessionControls}</div>
           )}
         </div>
-        <div className="triage-mobile-footer">{editorActions(true)}</div>
+        {!journeyShown && <div className="triage-mobile-footer">{editorActions(true)}</div>}
 
       </div>
     )
