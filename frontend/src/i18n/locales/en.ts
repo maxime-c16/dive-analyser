@@ -384,6 +384,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     personal_best: { title: 'Personal best: {{code}}', narrative: 'New personal best on {{code}} from {{height}}.' },
   },
   clipViewer: {
+    buffering: 'Loading…',
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit fullscreen',
     fullscreenAfterPlay: 'Start playback to use fullscreen',

@@ -165,6 +165,8 @@ it('a deliberate pause holds against scrolling until the user plays again', asyn
     expect(playSpy).not.toHaveBeenCalled()
     // The user plays again: the latch clears and playback resumes.
     Object.defineProperty(video, 'paused', { configurable: true, get: () => true })
+    // A real pause() fires `pause`; the controls follow that event.
+    fireEvent.pause(video)
     fireEvent.click(transportToggle())
     await waitFor(() => expect(playSpy).toHaveBeenCalled())
   } finally {

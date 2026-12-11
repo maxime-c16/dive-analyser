@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Heart, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 
 import { PLAYBACK_RATES } from "./ClipViewerNavigation";
+import { useMediaPlaybackState } from "../../hooks/useMediaPlaybackState";
 
 type FullscreenVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void; webkitExitFullscreen?: () => void; webkitDisplayingFullscreen?: boolean };
 
@@ -35,6 +36,7 @@ export default function ImmersiveControls({
   onUserPlayIntent,
   onUserPauseIntent,
   mediaPresented = true,
+  waitCovered = false,
   onLike,
   onNavigate,
   dragEnabled = false,
@@ -66,6 +68,8 @@ export default function ImmersiveControls({
    * the pager handoff works over the incoming-clip cover.
    */
   mediaPresented?: boolean;
+  /** The owner already shows its own loading layer: no second wait ring. */
+  waitCovered?: boolean;
   onLike?: () => void;
   onNavigate?: (direction: -1 | 1) => void;
   /**
@@ -103,7 +107,6 @@ export default function ImmersiveControls({
   onHudPressChange?: (pressing: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -112,6 +115,22 @@ export default function ImmersiveControls({
   const [holding, setHolding] = useState(false);
   const [heart, setHeart] = useState(false);
   const displayDuration = duration || durationHint;
+  // The icon follows what the element does, not just `paused`: a frozen
+  // frame while data arrives shows a ring, never ⏸, and ▶ only appears when
+  // a tap will play. A tap during a wait pauses; nothing reloads the source.
+  const { state: mediaState, waitVisible } = useMediaPlaybackState(videoRef);
+  const mediaStateRef = useRef(mediaState);
+  mediaStateRef.current = mediaState;
+  const waitCoveredRef = useRef(waitCovered);
+  waitCoveredRef.current = waitCovered;
+  const failed = mediaState === 'failed';
+  const showsPaused = mediaState === 'paused';
+  const showWait = waitVisible && mediaPresented && !waitCovered;
+  const showPlay = showsPaused && mediaPresented && !waitCovered;
+  // The small button reacts at once to a cold start (nothing to show yet)
+  // and while the owner's own loading layer is up; mid-clip waits keep the
+  // short reveal delay.
+  const transportWait = !failed && (waitCovered || (!showsPaused && (mediaState === 'loading' || waitVisible)));
   const controlsRef = useRef<HTMLButtonElement>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout>>();
   const tapTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -188,11 +207,15 @@ export default function ImmersiveControls({
   };
   const toggle = () => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || video.error) return;
+    // The owner is reloading the source to resume: nothing to pause or play
+    // until the element can play. Once it can, a tap always plays.
+    if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
+      && (waitCoveredRef.current || (video.paused && mediaStateRef.current !== 'paused'))) return;
     if (video.paused) {
       onUserPlayIntent?.();
       onPlayRequested?.();
-      void video.play().catch(() => setPaused(true));
+      void video.play().catch(() => { /* The element stays paused; the state follows it. */ });
     } else {
       onUserPauseIntent?.();
       video.pause();
@@ -282,7 +305,6 @@ export default function ImmersiveControls({
     // still-loading or autoplay-blocked element keeps the HUD up.
     let announcedPaused: boolean | null = null;
     const sync = () => {
-      setPaused(video.paused);
       setMuted((soundRef?.current || video).muted);
       setDuration(Number.isFinite(video.duration) ? video.duration : 0);
       setNativeFullscreen(typeof (video as FullscreenVideo).webkitEnterFullscreen !== 'function'
@@ -336,7 +358,7 @@ export default function ImmersiveControls({
         type="button"
         ref={controlsRef}
         className="clip-gesture"
-        aria-label={paused ? t('clipViewer.play') : t('clipViewer.pause')}
+        aria-label={showsPaused || failed ? t('clipViewer.play') : t('clipViewer.pause')}
         onKeyDown={handleKeyboard}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {
@@ -466,9 +488,14 @@ export default function ImmersiveControls({
           if (event.detail === 0) toggle();
         }}
       >
-        {paused && mediaPresented && (
+        {showPlay && (
           <span className="clip-play-indicator">
             <Play size={48} strokeWidth={3} fill="currentColor" />
+          </span>
+        )}
+        {showWait && (
+          <span className="clip-wait-indicator" role="status" aria-label={t('clipViewer.buffering')} data-state={mediaState}>
+            <span className="clip-loading-ring" aria-hidden="true" />
           </span>
         )}
         {heart && (
@@ -481,10 +508,15 @@ export default function ImmersiveControls({
           <button
             type="button"
             className="clip-hud-button"
-            aria-label={paused ? t('clipViewer.resume') : t('clipViewer.pause')}
+            aria-label={(showsPaused || failed) && !transportWait ? t('clipViewer.resume') : t('clipViewer.pause')}
+            disabled={failed}
             onClick={toggle}
           >
-            {paused ? <Play size={18} strokeWidth={3} fill="currentColor" /> : <Pause size={18} strokeWidth={3} fill="currentColor" />}
+            {transportWait
+              ? <span className="clip-hud-wait" aria-hidden="true" />
+              : showsPaused || failed
+                ? <Play size={18} strokeWidth={3} fill="currentColor" />
+                : <Pause size={18} strokeWidth={3} fill="currentColor" />}
           </button>
           <div className="clip-scrub">
             <span className="clip-time">
