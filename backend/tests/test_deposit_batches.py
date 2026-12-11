@@ -568,16 +568,20 @@ def test_machine_ingest_re_holds_a_still_pending_row_for_the_same_batch(workspac
     db.commit()
     db.expire_all()
     assert db.get(BatchEmailOutbox, row_id).status == "held"
-    # Terminal rows are never reopened.
+    # A new clip in a batch whose email already went out reopens it for a new,
+    # confirmed email (the agent-day id is reused all day).
     row = db.get(BatchEmailOutbox, row_id)
     row.status = BatchEmailOutbox.STATUS_SENT
+    row.sent_at = datetime.utcnow()
+    row.error = "skipped: discarded by admin"
     db.commit()
     deposit_batches.queue_batch_email(
         db, batch_id=batch_id, diver_id=divers["alice"].id,
         exclude_user_id=users["maxime"].id, hold=True)
     db.commit()
     db.expire_all()
-    assert db.get(BatchEmailOutbox, row_id).status == "sent"
+    reopened = db.get(BatchEmailOutbox, row_id)
+    assert (reopened.status, reopened.sent_at, reopened.error) == ("held", None, None)
 
 
 def test_sender_only_sends_pending_rows_and_rechecks_before_sending(workspace, monkeypatch):
@@ -912,3 +916,43 @@ def test_sender_sends_one_email_for_a_large_backlog(workspace, monkeypatch):
     assert sent == [150]
     db.expire_all()
     assert db.query(BatchEmailOutbox).filter_by(status="sent").count() == 150
+
+
+def test_clips_added_after_an_email_get_a_new_email_that_claims_them(workspace, monkeypatch):
+    db, login, machine, users, divers = workspace
+
+    def sync_one(suffix, code):
+        # The Mac agent syncs clip by clip into one agent-day batch.
+        response = machine.post("/api/v1/videos/sync", json={**_video(suffix, "alice", code=code), "agent_id": "mac-1"})
+        assert response.status_code == 201, response.text
+
+    sync_one("late-a1", "403B")
+    row = db.query(BatchEmailOutbox).one()
+    stamp = datetime.utcnow()
+    row.status, row.sent_at = "sent", stamp
+    db.commit()
+    # Same agent-day batch, later the same day.
+    sync_one("late-a2", "201C")
+    db.expire_all()
+    row = db.query(BatchEmailOutbox).one()
+    assert row.status == "held"
+    groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
+    assert [(g["diver_name"], g["clips"]) for g in groups] == [("alice", 2)]
+    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json() == {"released": 1}
+    settings = get_settings()
+    prev_url = settings.app_public_url
+    settings.app_public_url = "https://app.test"
+    sender = _load_sender()
+    sent = []
+    monkeypatch.setattr(sender, "SessionLocal", lambda: db)
+    monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
+    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to: sent.append(msg) or (True, None))
+    monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
+    try:
+        assert sender.main() == 0
+    finally:
+        settings.app_public_url = prev_url
+    assert len(sent) == 1
+    raw = sent[0].get_body(("plain",)).get_content().split("#t=")[1].split()[0]
+    redeem = TestClient(app).post("/api/v1/deposits/claim/redeem", json={"token": raw})
+    assert redeem.status_code == 200 and redeem.json()["accepted"] == 2

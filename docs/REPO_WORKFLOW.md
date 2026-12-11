@@ -246,7 +246,9 @@ accepts them. The deploy that ships this feature needs
    recipient** covering every confirmed session. Its link signs the recipient
    in and accepts that diver's pending clips from the sessions confirmed for
    them (never a held or skipped one), deposited up to the email (no SQL
-   migration: the claim token stores `batch_id = '*'`).
+   migration: the claim token stores `batch_id = '*'`). A clip added to a
+   session after its email reopens that session's row (held again), so it
+   gets its own confirmed email.
    Admin browser deposits on behalf of someone are explicit, so they skip the hold.
 1. `~/.config/diveanalyzer/email.env` (mode `600`, same pattern as
    `browser-upload.env`): `INGEST_DEPOSITOR_EMAIL` (operator account credited
