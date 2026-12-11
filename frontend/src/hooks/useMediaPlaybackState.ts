@@ -16,6 +16,12 @@ export const MEDIA_WAIT_REVEAL_MS = 400
 /** A clock that has not moved for this long while asked to play is a stall. */
 export const MEDIA_STALL_MS = 700
 const WATCHDOG_MS = 250
+/**
+ * After a reload the owner resumes on its own. If the element is ready but
+ * still paused this long after, that resume was refused (autoplay policy):
+ * the play intent is dropped so ▶ comes back for the viewer's own tap.
+ */
+export const MEDIA_RESUME_GRACE_MS = 1000
 
 const EVENTS = [
   'loadstart', 'emptied', 'loadeddata', 'canplay', 'canplaythrough', 'play', 'playing', 'pause',
@@ -40,6 +46,8 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
     let lastTime = video.currentTime
     let movedAt = Date.now()
     let watchdog: ReturnType<typeof setInterval> | undefined
+    let resumeGrace: ReturnType<typeof setTimeout> | undefined
+    const clearResumeGrace = () => { if (resumeGrace) { clearTimeout(resumeGrace); resumeGrace = undefined } }
 
     const read = (): MediaPlaybackState => {
       if (video.error) return 'failed'
@@ -57,6 +65,17 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
           waiting = false
           played = true
         }
+      }
+      // Ready, paused, and still "wanting" play: give the owner's resume a
+      // short grace, then hand control back to the viewer.
+      const pendingResume = wantsPlay && video.paused && !video.error && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      if (!pendingResume) clearResumeGrace()
+      else if (!resumeGrace) {
+        resumeGrace = setTimeout(() => {
+          resumeGrace = undefined
+          if (video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) wantsPlay = false
+          update()
+        }, MEDIA_RESUME_GRACE_MS)
       }
       setState(read())
       const running = !video.paused && !video.error
@@ -89,7 +108,9 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
           break
         case 'pause':
         case 'ended':
-          wantsPlay = false
+          // A failed load can fire `pause` before its error is handled; the
+          // owner then reloads and resumes, so that pause is not the viewer's.
+          if (event.type === 'ended' || !video.error) wantsPlay = false
           waiting = false
           break
       }
@@ -99,6 +120,7 @@ export function useMediaPlaybackState(videoRef: RefObject<HTMLVideoElement | nul
     update()
     return () => {
       if (watchdog) clearInterval(watchdog)
+      clearResumeGrace()
       EVENTS.forEach((name) => video.removeEventListener(name, onEvent))
     }
   }, [videoRef])

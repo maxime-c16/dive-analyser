@@ -580,3 +580,58 @@ it('a failed element disables the transport and ignores taps', () => {
   expect(m.play).not.toHaveBeenCalled();
   expect(m.pause).not.toHaveBeenCalled();
 });
+
+it('a refused automatic resume after a reload gives ▶ back, and a tap plays', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // Recovery reload: paused flips with no `pause` event.
+  m.state.paused = true;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  // The new source is ready; the owner's play() is refused (NotAllowedError):
+  // no `play` event, the element stays paused.
+  m.state.readyState = HTMLMediaElement.HAVE_ENOUGH_DATA;
+  fireEvent(m.video, new Event('canplay'));
+  // A tap during the grace already plays: the element can play.
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).toHaveBeenCalledOnce();
+  m.play.mockClear();
+  act(() => vi.advanceTimersByTime(1000));
+  expect(document.querySelector('.clip-play-indicator')).not.toBeNull();
+  expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).toHaveBeenCalledOnce();
+});
+
+it('a pause fired by a failed load keeps the play intent through the reload', () => {
+  const m = mediaElement({ paused: false, readyState: HTMLMediaElement.HAVE_ENOUGH_DATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} />);
+  fireEvent(m.video, new Event('play'));
+  fireEvent(m.video, new Event('playing'));
+  // The browser pauses the failing element before the owner's error handler runs.
+  m.state.error = { code: 2 } as MediaError;
+  m.state.paused = true;
+  fireEvent(m.video, new Event('pause'));
+  fireEvent(m.video, new Event('error'));
+  // The owner reloads: error clears, data is gone.
+  m.state.error = null;
+  m.state.readyState = HTMLMediaElement.HAVE_NOTHING;
+  fireEvent(m.video, new Event('emptied'));
+  act(() => vi.advanceTimersByTime(500));
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(screen.getByRole('status', { name: 'Loading…' })).toBeVisible();
+});
+
+it('under the owner\'s recovery layer a paused clip shows a wait icon, not ▶, and taps wait', () => {
+  const m = mediaElement({ paused: true, readyState: HTMLMediaElement.HAVE_METADATA });
+  render(<ImmersiveControls videoRef={m.ref} playbackRate={1} waitCovered />);
+  expect(document.querySelector('.clip-play-indicator')).toBeNull();
+  expect(document.querySelector('.clip-transport .lucide-play')).toBeNull();
+  expect(document.querySelector('.clip-transport .clip-hud-wait')).not.toBeNull();
+  fireEvent.click(document.querySelector('.clip-transport button')!);
+  expect(m.play).not.toHaveBeenCalled();
+});

@@ -121,6 +121,8 @@ export default function ImmersiveControls({
   const { state: mediaState, waitVisible } = useMediaPlaybackState(videoRef);
   const mediaStateRef = useRef(mediaState);
   mediaStateRef.current = mediaState;
+  const waitCoveredRef = useRef(waitCovered);
+  waitCoveredRef.current = waitCovered;
   const failed = mediaState === 'failed';
   const showsPaused = mediaState === 'paused';
   const showWait = waitVisible && mediaPresented && !waitCovered;
@@ -128,7 +130,7 @@ export default function ImmersiveControls({
   // The small button reacts at once to a cold start (nothing to show yet)
   // and while the owner's own loading layer is up; mid-clip waits keep the
   // short reveal delay.
-  const transportWait = !failed && !showsPaused && (waitCovered || mediaState === 'loading' || waitVisible);
+  const transportWait = !failed && (waitCovered || (!showsPaused && (mediaState === 'loading' || waitVisible)));
   const controlsRef = useRef<HTMLButtonElement>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout>>();
   const tapTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -206,8 +208,10 @@ export default function ImmersiveControls({
   const toggle = () => {
     const video = videoRef.current;
     if (!video || video.error) return;
-    // The owner is reloading the source to resume: nothing to pause or play.
-    if (video.paused && mediaStateRef.current !== 'paused') return;
+    // The owner is reloading the source to resume: nothing to pause or play
+    // until the element can play. Once it can, a tap always plays.
+    if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
+      && (waitCoveredRef.current || (video.paused && mediaStateRef.current !== 'paused'))) return;
     if (video.paused) {
       onUserPlayIntent?.();
       onPlayRequested?.();
@@ -504,14 +508,14 @@ export default function ImmersiveControls({
           <button
             type="button"
             className="clip-hud-button"
-            aria-label={showsPaused || failed ? t('clipViewer.resume') : t('clipViewer.pause')}
+            aria-label={(showsPaused || failed) && !transportWait ? t('clipViewer.resume') : t('clipViewer.pause')}
             disabled={failed}
             onClick={toggle}
           >
-            {showsPaused || failed
-              ? <Play size={18} strokeWidth={3} fill="currentColor" />
-              : transportWait
-                ? <span className="clip-hud-wait" aria-hidden="true" />
+            {transportWait
+              ? <span className="clip-hud-wait" aria-hidden="true" />
+              : showsPaused || failed
+                ? <Play size={18} strokeWidth={3} fill="currentColor" />
                 : <Pause size={18} strokeWidth={3} fill="currentColor" />}
           </button>
           <div className="clip-scrub">
