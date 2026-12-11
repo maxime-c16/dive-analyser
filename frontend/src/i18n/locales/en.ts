@@ -2464,6 +2464,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
       mode: { solo: 'Solo', multiple: 'Several', synchro: 'Synchro' },
       typeName: 'Type a name',
       initial: 'Initial?',
+      phase1Short: 'Ph. 1',
+      phase2Short: 'Ph. 2',
       more: 'More options',
       publish: 'Publish',
       short: { springboard: 'Spr.', platform: 'Plat.' },

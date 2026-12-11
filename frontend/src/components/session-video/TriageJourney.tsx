@@ -41,6 +41,8 @@ export type TriageJourneyProps = {
     selected: string | null
     complete: boolean
     onLetter: (letter: string) => void
+    /** Phase 1 / phase 2 (or each synchro diver): tap one to rate or change it. */
+    slots?: { slot: 1 | 2; label: string; value: string | null; active: boolean; disabled: boolean; onSelect: () => void }[]
   }
   visibility: { value: 'public' | 'private'; onToggle: () => void } | null
   modifiers: { all: readonly ClipModifier[]; selected: readonly ClipModifier[]; onToggle: (code: ClipModifier) => void }
@@ -143,14 +145,15 @@ function Head({ props, title, menuOpen, onMenu, children }: {
   const extras = [...props.modifiers.selected, ...(props.note.value.trim() ? ['✎'] : [])]
   return (
     <div className="triage-stepbar-head">
-      <div className="triage-stepbar-recap">
+      {/* Scrolls rather than hiding a chip under ⋯ on narrow phones. */}
+      <div className="triage-stepbar-recap" data-scroll>
         {props.recap.map(({ card, label }) => (
           <button key={card} type="button" className="triage-stepbar-pill" onClick={() => props.onCard(card)}>{label}</button>
         ))}
         {extras.length > 0 && (
           <button type="button" className="triage-stepbar-pill" data-tone="extra" onClick={onMenu}>{extras.join(' ')}</button>
         )}
-        <span className="triage-stepbar-title">{title}</span>
+        {title && <span className="triage-stepbar-title">{title}</span>}
         {children}
       </div>
       <div className="triage-stepbar-actions">
@@ -282,7 +285,23 @@ function Step(props: TriageJourneyProps & { menuOpen: boolean; onMenu: () => voi
 
   return (
     <>
-      {head(props.rating.title)}
+      {props.rating.slots
+        ? head(null, props.rating.slots.map((slot) => (
+          <button
+            key={slot.slot}
+            type="button"
+            className="triage-stepbar-pill"
+            data-tone="slot"
+            aria-label={slot.value ? `${slot.label} ${slot.value}` : slot.label}
+            aria-pressed={slot.active}
+            disabled={slot.disabled}
+            onClick={slot.onSelect}
+          >
+            <span className="truncate">{slot.label}</span>
+            <strong>{slot.value ?? (slot.slot === 2 ? '+' : '–')}</strong>
+          </button>
+        )))
+        : head(props.rating.title)}
       <div className="triage-stepbar-row">
         {LETTERS.map((letter) => (
           <button

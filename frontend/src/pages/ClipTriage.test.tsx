@@ -2093,10 +2093,16 @@ describe('ClipTriage fast workflow', () => {
       expect(publish).toBeDisabled()
       await user.click(bar().getByRole('button', { name: 'B' }))
       expect(publish).toBeEnabled()
+      // Phase 2 is next, but phase 1 stays one tap away.
+      expect(bar().getByRole('button', { name: 'Ph. 2' })).toHaveAttribute('aria-pressed', 'true')
+      await user.click(bar().getByRole('button', { name: 'Ph. 1 B' }))
+      expect(bar().getByRole('button', { name: 'B' })).toHaveAttribute('aria-pressed', 'true')
+      await user.click(bar().getByRole('button', { name: 'G' }))
+      expect(bar().getByRole('button', { name: 'Ph. 1 G' })).toBeInTheDocument()
       await user.click(publish)
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({
-        dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'B', confirm_publish: true,
+        dive_code: '203C', height: '3m', platform_type: 'springboard', performance: 'G', confirm_publish: true,
       })))
       await expectActiveClip(240)
       expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()

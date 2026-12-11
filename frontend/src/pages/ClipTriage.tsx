@@ -2703,6 +2703,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       }}
       rating={{
         title: journeyRatingTitle,
+        slots: ([1, 2] as const).map((slot) => ({
+          slot,
+          label: isSynchro
+            ? (slot === 1 ? primaryDiverName : partnerDiverName) ?? ''
+            : t(slot === 1 ? 'clipTriage.journey.phase1Short' : 'clipTriage.journey.phase2Short'),
+          value: (slot === 1 ? draft.firstRating : draft.secondRating) ?? null,
+          active: ratingSlot === slot,
+          disabled: slot === 2 && !draft.firstRating,
+          onSelect: () => setRatingSlotOverride(slot),
+        })),
         selected: (ratingSlot === 1 ? draft.firstRating : draft.secondRating) ?? null,
         complete: hasRequiredRating && codeValid && Boolean(draft.height && draft.platform_type),
         onLetter: (letter) => {
