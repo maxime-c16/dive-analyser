@@ -15,6 +15,8 @@ import { TransferMeter, TransferUnavailable, downloadToMemory } from '../service
 
 /** Two clips in flight keep the connection busy; touch devices take one at a time (memory). */
 export const BATCH_CONCURRENCY = 2
+/** Manual download links rendered per page (the automatic queue is not paged). */
+export const LINK_PAGE = 50
 const concurrency = () =>
   typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches ? 1 : BATCH_CONCURRENCY
 
@@ -49,6 +51,8 @@ export default function BatchDownload({ batchId, diverId, claimedAt }: DownloadS
   const [error, setError] = useState(false)
   const [downloadError, setDownloadError] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // The download queue covers every clip; only the manual links are paged.
+  const [shownLinks, setShownLinks] = useState(LINK_PAGE)
   const [running, setRunning] = useState(false)
   const [paused, setPaused] = useState(false)
   const [quality, setQuality] = useState<DownloadQuality | null>(null)
@@ -315,10 +319,19 @@ export default function BatchDownload({ batchId, diverId, claimedAt }: DownloadS
           </button>
         </p>
       )}
-      <div className="mt-4 grid gap-2">{clips.map(clip => {
+      <div className="mt-4 grid gap-2">{clips.slice(0, shownLinks).map(clip => {
         const target = clipForQuality(clip, quality ?? 'original')
         return <a key={clip.id} href={target.url} download={target.name} className="touch-target inline-flex items-center gap-2 border border-app px-3 py-2"><Download size={18} />{target.name}</a>
       })}</div>
+      {clips.length > shownLinks && (
+        <button
+          type="button"
+          onClick={() => setShownLinks(count => count + LINK_PAGE)}
+          className="touch-target mt-2 w-full border border-app px-3 py-2 text-sm text-app-muted"
+        >
+          {t('downloads.moreLinks', { count: clips.length - shownLinks })}
+        </button>
+      )}
     </>}
     <Link to="/dives" className="touch-target mt-5 inline-block text-app-accent">{t('deposits.backToLibrary')}</Link>
   </div>

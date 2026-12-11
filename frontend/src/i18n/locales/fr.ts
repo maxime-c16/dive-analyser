@@ -887,6 +887,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     qualityLight: "Léger (plus rapide)",
     pauseBatch: "Pause",
     resumeBatch: "Reprendre",
+    moreLinks: "Afficher plus de liens (encore {{count}})",
     restartBatch: "Tout retélécharger",
     deviceHint: "Consulte les Téléchargements ou Fichiers de ton appareil. Si rien ne démarre, appuie sur Télécharger à nouveau.",
     preparing: "Préparation de la vidéo…",

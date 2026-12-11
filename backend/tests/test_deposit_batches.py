@@ -600,7 +600,7 @@ def test_sender_only_sends_pending_rows_and_rechecks_before_sending(workspace, m
     sent = []
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
     monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
-    monkeypatch.setattr(sender, "_send_group", lambda _db, rows, _dry: sent.append([r.batch_id for r in rows]) or "sent to a@b (1 clips)")
+    monkeypatch.setattr(sender, "_send_group", lambda _db, group, _dry: sent.append(sorted(b for (b,) in group.batch_ids(_db))) or "sent to a@b (1 clips)")
     monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
     assert sender.main() == 0
     assert sent == [["b-due"]]
@@ -874,10 +874,10 @@ def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(worksp
     sender = _load_sender()
     seen = []
 
-    def deliver(_db, rows, _dry):
+    def deliver(_db, group, _dry):
         # While SMTP runs, an overlapping pass finds nothing due.
         overlapping = db.query(BatchEmailOutbox).filter(*sender._due(datetime.utcnow())).count()
-        seen.append(([r.batch_id for r in rows], overlapping))
+        seen.append((sorted(b for (b,) in group.batch_ids(_db)), overlapping))
         return "sent to a@b (1 clips)"
 
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
@@ -892,23 +892,23 @@ def test_sender_leases_rows_during_delivery_and_keeps_future_rows_waiting(worksp
     assert statuses == {"b-due": "sent", "b-later": "pending"}
 
 
-def test_sender_splits_a_huge_backlog_into_bounded_emails(workspace, monkeypatch):
+def test_sender_sends_one_email_for_a_large_backlog(workspace, monkeypatch):
     db, login, machine, users, divers = workspace
     due = datetime.utcnow() - timedelta(minutes=1)
     db.add_all([
-        BatchEmailOutbox(batch_id=f"b-{n}", diver_id=divers["alice"].id, user_id=users["alice"].id,
+        BatchEmailOutbox(batch_id=f"b-{n:03d}", diver_id=divers["alice"].id, user_id=users["alice"].id,
                          status="pending", scheduled_for=due)
-        for n in range(3)
+        for n in range(150)
     ])
     db.commit()
     sender = _load_sender()
     sent = []
-    monkeypatch.setattr(sender, "MAX_SESSIONS_PER_EMAIL", 2)
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
     monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
-    monkeypatch.setattr(sender, "_send_group", lambda _db, rows, _dry: sent.append([r.batch_id for r in rows]) or "sent to a@b (1 clips)")
+    monkeypatch.setattr(sender, "_send_group", lambda _db, group, _dry: sent.append(group.sessions(_db)) or "sent to a@b (1 clips)")
     monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
     assert sender.main() == 0
-    assert sender.main() == 0
-    # Every session goes out, never more than the cap per email.
-    assert sent == [["b-0", "b-1"], ["b-2"]]
+    # Every confirmed session in one email; rows are leased and settled in SQL.
+    assert sent == [150]
+    db.expire_all()
+    assert db.query(BatchEmailOutbox).filter_by(status="sent").count() == 150

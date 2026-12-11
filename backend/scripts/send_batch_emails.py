@@ -3,9 +3,11 @@
 
 One email per (recipient, diver): every due outbox row of that pair (one per
 session batch) goes out together, so a diver filmed in four sessions gets one
-email listing all their clips, not four (up to MAX_SESSIONS_PER_EMAIL sessions
-per email). The button signs the recipient in and claims the clips of exactly
-those sessions.
+email listing all their clips, not four. The button signs the recipient in and
+claims the clips of exactly those sessions.
+Rows are never loaded: a set-based UPDATE leases the pair's due rows with one
+stamp, and the email, the claim link and the final status all work from that
+stamp in SQL, so a pass stays bounded however large the backlog.
 Run from cron on the app host (see ops/send-batch-emails.sh); safe to run
 often — rows flip pending->sent/failed exactly once per process pass.
 
@@ -20,7 +22,9 @@ Usage (inside the backend container, or any host with DATABASE_URL):
 import argparse
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Optional
 
 # Allow direct script invocation from any CWD/container entrypoint.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,25 +45,62 @@ CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 3600
 SEND_LEASE = timedelta(hours=1)
 # The email lists this many clips; the count and the claim cover them all.
 MAX_LISTED_CLIPS = 50
-# One email covers at most this many sessions (outbox rows) of a pair, so a
-# pass never loads an unbounded backlog. Any rest is still due and goes out in
-# the next email, with its own link scoped to its own sessions.
-MAX_SESSIONS_PER_EMAIL = 100
 
 
-def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
+def _due(now: datetime):
+    """Pending, past its own delay, and not leased by a pass still sending it."""
+    return (
+        BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
+        BatchEmailOutbox.scheduled_for <= now,
+        or_(BatchEmailOutbox.sent_at.is_(None), BatchEmailOutbox.sent_at < now - SEND_LEASE),
+    )
+
+
+@dataclass
+class Group:
+    """The due sessions of one (recipient, diver) pair, addressed in SQL only.
+
+    ``stamp`` is the lease written on its rows (None in a dry run, where the
+    group is simply the pair's due rows).
+    """
+
+    user_id: int
+    diver_id: int
+    now: datetime
+    stamp: Optional[datetime] = None
+
+    def rows(self, db):
+        query = db.query(BatchEmailOutbox).filter(
+            BatchEmailOutbox.user_id == self.user_id,
+            BatchEmailOutbox.diver_id == self.diver_id,
+        )
+        if self.stamp is None:
+            return query.filter(*_due(self.now))
+        return query.filter(
+            BatchEmailOutbox.sent_at == self.stamp,
+            BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
+        )
+
+    def batch_ids(self, db):
+        """Subquery of the group's batch ids (never materialized)."""
+        return self.rows(db).with_entities(BatchEmailOutbox.batch_id)
+
+    def sessions(self, db) -> int:
+        return self.rows(db).count()
+
+
+def _send_group(db, group: Group, dry_run: bool) -> str:
     """One email for every due batch of one (recipient, diver) pair."""
     settings = get_settings()
-    first = rows[0]
-    user = db.get(AppUser, first.user_id)
-    diver = db.get(Diver, first.diver_id)
+    user = db.get(AppUser, group.user_id)
+    diver = db.get(Diver, group.diver_id)
     if user is None or diver is None or not user.is_active:
         return "skipped: recipient gone"
     if not email_service.email_enabled(db, user.id):
         return "skipped: opted out"
     pending = db.query(Dive).filter(
-        Dive.batch_id.in_(sorted({row.batch_id for row in rows})),
-        Dive.diver_id == first.diver_id,
+        Dive.batch_id.in_(group.batch_ids(db)),
+        Dive.diver_id == group.diver_id,
         Dive.accepted_at.is_(None),
     )
     total = pending.with_entities(func.count(Dive.id)).scalar() or 0
@@ -85,18 +126,18 @@ def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
     if not app_url:
         return "skipped: APP_PUBLIC_URL missing"
     if dry_run:
-        print(f"DRY-RUN to={user.email} diver={first.diver_id} batches={len(rows)} clips={total}")
+        print(f"DRY-RUN to={user.email} diver={group.diver_id} batches={group.sessions(db)} clips={total}")
         db.rollback()
         return "dry-run"
     raw_token = claim_tokens.mint_claim_token(
         db,
         user_id=user.id,
         batch_id=claim_tokens.ALL_BATCHES,
-        diver_id=first.diver_id,
+        diver_id=group.diver_id,
         created_by_user_id=depositor_id,
         ttl_seconds=CLAIM_TOKEN_TTL_SECONDS,
         # The lease stamp on these rows: it scopes the link to this email.
-        created_at=first.sent_at,
+        created_at=group.stamp,
     )
     dive_dicts = [
         {
@@ -121,45 +162,12 @@ def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
     ok, error = email_service.send_message(msg, user.email)
     if not ok:
         raise RuntimeError(f"smtp: {error}")
-    return f"sent to {user.email} ({total} clips, {len(rows)} batches)"
+    return f"sent to {user.email} ({total} clips, {group.sessions(db)} batches)"
 
 
-def _due(now: datetime):
-    """Pending, past its own delay, and not leased by a pass still sending it."""
-    return (
-        BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
-        BatchEmailOutbox.scheduled_for <= now,
-        or_(BatchEmailOutbox.sent_at.is_(None), BatchEmailOutbox.sent_at < now - SEND_LEASE),
-    )
-
-
-def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEmailOutbox]:
-    """Lock every still-due row of the pair; rows re-held or skipped meanwhile drop out.
-
-    Only rows whose own ``scheduled_for`` has passed are taken, so a session
-    still inside its delay waits for a later email. At most
-    MAX_SESSIONS_PER_EMAIL rows, oldest first; the rest stay due.
-    """
-    return (
-        db.query(BatchEmailOutbox)
-        .filter(
-            BatchEmailOutbox.user_id == user_id,
-            BatchEmailOutbox.diver_id == diver_id,
-            *_due(now),
-        )
-        .order_by(BatchEmailOutbox.id.asc())
-        .limit(MAX_SESSIONS_PER_EMAIL)
-        .with_for_update()
-        .all()
-    )
-
-
-def _finish(db, ids: list[int], values: dict) -> None:
-    """Settle leased rows that are still pending (an ingest that re-held one wins)."""
-    db.query(BatchEmailOutbox).filter(
-        BatchEmailOutbox.id.in_(ids),
-        BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
-    ).update(values, synchronize_session=False)
+def _finish(db, group: Group, values: dict) -> None:
+    """Settle the leased rows still pending (an ingest that re-held one wins)."""
+    group.rows(db).update(values, synchronize_session=False)
     db.commit()
 
 
@@ -186,55 +194,52 @@ def main() -> int:
         print(f"{len(pairs)} due batch email(s)")
         for user_id, diver_id in pairs:
             label = f"user={user_id} diver={diver_id}"
-            ids: list[int] = []
+            group = Group(user_id=user_id, diver_id=diver_id, now=now)
             try:
-                # Claim under a short row lock and re-check each row is still
-                # pending: an ingest that re-held it (or an admin who skipped
-                # it) after we listed it wins.
-                rows = _claim_group(db, user_id, diver_id, now)
-                if not rows:
-                    db.rollback()
-                    print(f"{label}: skipped: no longer pending")
-                    continue
-                ids = [row.id for row in rows]
-                label = f"{label} batches={','.join(row.batch_id for row in rows)}"
                 if args.dry_run:
                     # A dry run never changes a row, skips included.
-                    outcome = _send_group(db, rows, True)
+                    outcome = _send_group(db, group, True)
                     db.rollback()
                     if outcome != "dry-run":
                         print(f"{label}: {outcome}")
                     continue
-                # Lease: stamp the rows' sent_at (status stays pending) and
-                # commit, so an overlapping run skips them while SMTP runs (no
-                # transaction is held across the network: production kills
-                # idle-in-transaction sessions after 30 s). The same stamp
-                # becomes the claim token's created_at, scoping the link to
-                # exactly these sessions. A crash retries once the lease expires.
+                # Lease every still-due row of the pair in one set-based
+                # UPDATE (nothing loaded): stamp sent_at, status stays pending,
+                # and commit. Rows re-held or skipped since listing no longer
+                # match; an overlapping pass skips leased rows while SMTP runs
+                # (no transaction is held across the network: production kills
+                # idle-in-transaction sessions after 30 s). The stamp becomes
+                # the claim token's created_at, scoping the link to exactly
+                # these sessions. A crash retries once the lease expires.
                 stamp = datetime.utcnow()
-                for row in rows:
-                    row.sent_at = stamp
+                leased = group.rows(db).update(
+                    {BatchEmailOutbox.sent_at: stamp}, synchronize_session=False
+                )
                 db.commit()
-                outcome = _send_group(db, rows, False)
+                if not leased:
+                    print(f"{label}: skipped: no longer pending")
+                    continue
+                group.stamp = stamp
+                outcome = _send_group(db, group, False)
                 if outcome.startswith("skipped: APP_PUBLIC_URL"):
                     # Configuration gap: retry on a later pass once fixed.
                     db.rollback()
-                    _finish(db, ids, {BatchEmailOutbox.sent_at: None})
+                    _finish(db, group, {BatchEmailOutbox.sent_at: None})
                     print(f"{label}: {outcome}")
                     continue
                 # Terminal skips (opt-out, gone, nothing left to claim) are not
                 # errors, and retrying would never help.
                 # sent_at keeps the lease stamp: the link's scope matches on it.
-                _finish(db, ids, {
+                _finish(db, group, {
                     BatchEmailOutbox.status: BatchEmailOutbox.STATUS_SENT,
                     BatchEmailOutbox.error: None if outcome.startswith("sent to") else outcome,
                 })
-                print(f"{label}: {outcome}")
+                print(f"{label} sessions={leased}: {outcome}")
             except Exception as exc:
                 db.rollback()
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                if ids:
-                    _finish(db, ids, {
+                if group.stamp is not None:
+                    _finish(db, group, {
                         BatchEmailOutbox.status: BatchEmailOutbox.STATUS_FAILED,
                         BatchEmailOutbox.error: error,
                     })

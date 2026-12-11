@@ -887,6 +887,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     qualityLight: "Light (faster)",
     pauseBatch: "Pause",
     resumeBatch: "Resume",
+    moreLinks: "Show more links ({{count}} left)",
     restartBatch: "Download all again",
     deviceHint: "Check Downloads or Files on your device. If nothing starts, tap Download again.",
     preparing: "Preparing video…",
