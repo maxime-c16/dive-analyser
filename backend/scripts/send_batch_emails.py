@@ -1,13 +1,16 @@
 #!/usr/bin/env python
 """Send due deposit-batch emails ("Récupérer mes plongeons").
 
-One email per (batch, recipient) outbox row whose scheduled_for has passed.
+One email per (recipient, diver): every due outbox row of that pair (one per
+session batch) goes out together, so a diver filmed in four sessions gets one
+email listing all their clips, not four. The button signs the recipient in
+and claims every clip of that diver deposited up to the email.
 Run from cron on the app host (see ops/send-batch-emails.sh); safe to run
 often — rows flip pending->sent/failed exactly once per process pass.
 
-Skips (row stays pending for the next pass): email not configured
-(SMTP_HOST empty), recipient opted out, APP_PUBLIC_URL missing, or no
-pending clip left in the batch (marked sent: nothing to claim).
+Skips (rows stay pending for the next pass): email not configured
+(SMTP_HOST empty) or APP_PUBLIC_URL missing. Terminal skips (marked sent):
+recipient opted out or gone, or no pending clip left (nothing to claim).
 
 Usage (inside the backend container, or any host with DATABASE_URL):
     python scripts/send_batch_emails.py [--limit 20] [--dry-run]
@@ -21,6 +24,8 @@ from datetime import datetime
 # Allow direct script invocation from any CWD/container entrypoint.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from sqlalchemy import func
+
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models.deposit_batch import BatchEmailOutbox
@@ -30,50 +35,56 @@ from app.models.user_auth import AppUser
 from app.services import claim_tokens, email_service
 
 CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 3600
+# The email lists this many clips; the count and the claim cover them all.
+MAX_LISTED_CLIPS = 50
 
 
-def _send_one(db, row: BatchEmailOutbox, dry_run: bool) -> str:
+def _send_group(db, rows: list[BatchEmailOutbox], dry_run: bool) -> str:
+    """One email for every due batch of one (recipient, diver) pair."""
     settings = get_settings()
-    user = db.get(AppUser, row.user_id)
-    diver = db.get(Diver, row.diver_id)
+    first = rows[0]
+    user = db.get(AppUser, first.user_id)
+    diver = db.get(Diver, first.diver_id)
     if user is None or diver is None or not user.is_active:
         return "skipped: recipient gone"
     if not email_service.email_enabled(db, user.id):
         return "skipped: opted out"
+    pending = db.query(Dive).filter(
+        Dive.batch_id.in_(sorted({row.batch_id for row in rows})),
+        Dive.diver_id == first.diver_id,
+        Dive.accepted_at.is_(None),
+    )
+    total = pending.with_entities(func.count(Dive.id)).scalar() or 0
+    if not total:
+        return "skipped: nothing pending"
     dives = (
-        db.query(Dive)
-        .filter(
-            Dive.batch_id == row.batch_id,
-            Dive.diver_id == row.diver_id,
-            Dive.accepted_at.is_(None),
-        )
-        .order_by(Dive.dive_datetime.desc(), Dive.id.desc())
-        .limit(50)
+        pending.order_by(Dive.dive_datetime.desc(), Dive.id.desc())
+        .limit(MAX_LISTED_CLIPS)
         .all()
     )
-    if not dives:
-        return "skipped: nothing pending"
     depositor_id = dives[0].deposited_by_user_id
     depositor = db.get(AppUser, depositor_id) if depositor_id else None
-    note = None
-    if dives:
-        from app.models.deposit_batch import EvaluatorNote
+    from app.models.deposit_batch import EvaluatorNote
 
-        first_note = (
-            db.query(EvaluatorNote)
-            .filter(EvaluatorNote.dive_id.in_([d.id for d in dives]))
-            .order_by(EvaluatorNote.id.asc())
-            .first()
-        )
-        note = first_note.comment if first_note else None
+    first_note = (
+        db.query(EvaluatorNote)
+        .filter(EvaluatorNote.dive_id.in_([d.id for d in dives]))
+        .order_by(EvaluatorNote.id.asc())
+        .first()
+    )
+    note = first_note.comment if first_note else None
     app_url = settings.app_public_url.strip().rstrip("/")
     if not app_url:
         return "skipped: APP_PUBLIC_URL missing"
+    if dry_run:
+        print(f"DRY-RUN to={user.email} diver={first.diver_id} batches={len(rows)} clips={total}")
+        db.rollback()
+        return "dry-run"
     raw_token = claim_tokens.mint_claim_token(
         db,
         user_id=user.id,
-        batch_id=row.batch_id,
-        diver_id=row.diver_id,
+        batch_id=claim_tokens.ALL_BATCHES,
+        diver_id=first.diver_id,
         created_by_user_id=depositor_id,
         ttl_seconds=CLAIM_TOKEN_TTL_SECONDS,
     )
@@ -90,24 +101,38 @@ def _send_one(db, row: BatchEmailOutbox, dry_run: bool) -> str:
         diver_name=diver.display_name,
         depositor_name=depositor.display_name if depositor else None,
         dives=dive_dicts,
+        total=total,
         evaluator_note=note,
         claim_url=f"{app_url}/claim#t={raw_token}",
-        review_url=f"{app_url}/deposits/{row.batch_id}?diver={row.diver_id}",
+        library_url=f"{app_url}/dives",
+        settings_url=f"{app_url}/account",
         posters=email_service.posters_for_dives(db, dives),
     )
-    if dry_run:
-        print(f"DRY-RUN to={user.email} batch={row.batch_id} clips={len(dives)}")
-        db.rollback()
-        return "dry-run"
     ok, error = email_service.send_message(msg, user.email)
     if not ok:
         raise RuntimeError(f"smtp: {error}")
-    return f"sent to {user.email} ({len(dives)} clips)"
+    return f"sent to {user.email} ({total} clips, {len(rows)} batches)"
+
+
+def _claim_group(db, user_id: int, diver_id: int, now: datetime) -> list[BatchEmailOutbox]:
+    """Lock every still-due row of the pair; rows re-held or skipped meanwhile drop out."""
+    return (
+        db.query(BatchEmailOutbox)
+        .filter(
+            BatchEmailOutbox.user_id == user_id,
+            BatchEmailOutbox.diver_id == diver_id,
+            BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
+            BatchEmailOutbox.scheduled_for <= now,
+        )
+        .order_by(BatchEmailOutbox.id.asc())
+        .with_for_update()
+        .all()
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--limit", type=int, default=20, help="emails (recipient + diver pairs) per pass")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if not email_service.is_email_configured() and not args.dry_run:
@@ -115,62 +140,62 @@ def main() -> int:
         return 0
     db = SessionLocal()
     try:
-        rows = (
-            db.query(BatchEmailOutbox)
+        now = datetime.utcnow()
+        pairs = (
+            db.query(BatchEmailOutbox.user_id, BatchEmailOutbox.diver_id)
             .filter(
                 BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
-                BatchEmailOutbox.scheduled_for <= datetime.utcnow(),
+                BatchEmailOutbox.scheduled_for <= now,
             )
-            .order_by(BatchEmailOutbox.scheduled_for.asc())
+            .group_by(BatchEmailOutbox.user_id, BatchEmailOutbox.diver_id)
+            .order_by(func.min(BatchEmailOutbox.scheduled_for).asc())
             .limit(max(1, args.limit))
             .all()
         )
-        print(f"{len(rows)} due batch email(s)")
-        for row in rows:
+        db.rollback()
+        print(f"{len(pairs)} due batch email(s)")
+        for user_id, diver_id in pairs:
+            label = f"user={user_id} diver={diver_id}"
+            rows: list[BatchEmailOutbox] = []
             try:
-                # Claim: re-read the row under a lock and skip it unless it is
-                # still pending. An ingest that re-held it (or an admin who
-                # skipped it) after we listed it wins; the lock is held until
-                # this row's commit, so the two cannot interleave.
-                if not args.dry_run:
-                    claimed = (
-                        db.query(BatchEmailOutbox)
-                        .filter(
-                            BatchEmailOutbox.id == row.id,
-                            BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
-                        )
-                        .with_for_update()
-                        .first()
-                    )
-                    if claimed is None:
-                        db.rollback()
-                        print(f"batch={row.batch_id} user={row.user_id}: skipped: no longer pending")
-                        continue
-                    row = claimed
-                outcome = _send_one(db, row, args.dry_run)
-                if outcome == "dry-run":
+                # Claim under a lock and re-check each row is still pending:
+                # an ingest that re-held it (or an admin who skipped it) after
+                # we listed it wins.
+                rows = _claim_group(db, user_id, diver_id, now)
+                if not rows:
+                    db.rollback()
+                    print(f"{label}: skipped: no longer pending")
                     continue
-                if outcome.startswith("sent to"):
-                    row.status = BatchEmailOutbox.STATUS_SENT
-                    row.sent_at = datetime.utcnow()
-                    row.error = None
-                elif outcome.startswith("skipped: APP_PUBLIC_URL"):
+                label = f"{label} batches={','.join(row.batch_id for row in rows)}"
+                outcome = _send_group(db, rows, args.dry_run)
+                if args.dry_run:
+                    # A dry run never changes a row, skips included.
+                    db.rollback()
+                    if outcome != "dry-run":
+                        print(f"{label}: {outcome}")
+                    continue
+                if outcome.startswith("skipped: APP_PUBLIC_URL"):
                     # Configuration gap: retry on a later pass once fixed.
                     db.rollback()
-                else:
-                    # Terminal skips (opt-out, gone, nothing left to claim):
-                    # not an error, and retrying would never help.
+                    print(f"{label}: {outcome}")
+                    continue
+                sent_at = datetime.utcnow()
+                for row in rows:
                     row.status = BatchEmailOutbox.STATUS_SENT
-                    row.sent_at = datetime.utcnow()
-                    row.error = outcome
+                    row.sent_at = sent_at
+                    # Terminal skips (opt-out, gone, nothing left to claim) are
+                    # not errors, and retrying would never help.
+                    row.error = None if outcome.startswith("sent to") else outcome
                 db.commit()
-                print(f"batch={row.batch_id} user={row.user_id}: {outcome}")
+                print(f"{label}: {outcome}")
             except Exception as exc:
                 db.rollback()
-                row.status = BatchEmailOutbox.STATUS_FAILED
-                row.error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                for row in rows:
+                    row.status = BatchEmailOutbox.STATUS_FAILED
+                    row.error = error
                 db.commit()
-                print(f"batch={row.batch_id} user={row.user_id}: FAILED {row.error}")
+                print(f"{label}: FAILED {error}")
         return 0
     finally:
         db.close()

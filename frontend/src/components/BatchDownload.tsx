@@ -5,6 +5,7 @@ import { Download, CheckCheck, Pause, Play, RotateCcw } from 'lucide-react'
 import ProgressMeter from './ProgressMeter'
 import {
   batchDelayMs,
+  claimedDownloadClips,
   saveDownloadBatch,
   startClipDownload,
   type DownloadClip,
@@ -39,7 +40,10 @@ function clipForQuality(clip: DownloadClip, quality: DownloadQuality): DownloadC
 type Progress = { done: number; handedOff: number; failed: number; fraction: number; eta: number | null; validUntil: number | null }
 const initialProgress: Progress = { done: 0, handedOff: 0, failed: 0, fraction: 0, eta: null, validUntil: null }
 
-export default function BatchDownload({ batchId, diverId }: { batchId: string; diverId: number | null }) {
+/** Either one batch (saved then downloaded) or clips a claim link already accepted. */
+type DownloadSource = { batchId: string; diverId: number | null; diveIds?: undefined } | { diveIds: number[]; batchId?: undefined; diverId?: undefined }
+
+export default function BatchDownload({ batchId, diverId, diveIds }: DownloadSource) {
   const { t } = useTranslation()
   const [clips, setClips] = useState<DownloadClip[] | null>(null)
   const [error, setError] = useState(false)
@@ -190,10 +194,10 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
     let active = true
     setError(false)
     setDownloadError(false)
-    if (diverId === null) { setError(true); return }
+    if (!diveIds && (batchId === undefined || diverId == null)) { setError(true); return }
     // Share the request across StrictMode's effect replay, and stop transfers
     // on unmount so changing account/page cannot keep downloading in background.
-    operation.current ??= saveDownloadBatch(batchId, diverId)
+    operation.current ??= diveIds ? claimedDownloadClips(diveIds) : saveDownloadBatch(batchId!, diverId!)
     operation.current.then(items => {
       if (!active) return
       setClips(items)
@@ -201,7 +205,7 @@ export default function BatchDownload({ batchId, diverId }: { batchId: string; d
       if (!items.some(clip => clip.light_url)) begin(items, 'original')
     }).catch(() => { if (active) { operation.current = null; setError(true) } })
     return () => { active = false; stop() }
-  }, [batchId, diverId, attempt, begin, stop])
+  }, [batchId, diverId, diveIds, attempt, begin, stop])
 
   const hasLight = Boolean(clips?.some(clip => Boolean(clip.light_url)))
   const total = clips?.length ?? 0

@@ -183,7 +183,6 @@ def save_download_batch(
     explicit so an agent-day batch can never accept another diver's videos.
     """
     from app.services.user_access import user_has_diver_access
-    from app.api.v1.clip_downloads import download_filename
 
     if not user_has_diver_access(db, user.id, diver_id):
         raise HTTPException(404, "Batch not found")
@@ -196,30 +195,63 @@ def save_download_batch(
     db.commit()
     # All clips are accepted together; download manifests are bounded pages.
     dives = query.filter(Dive.video_uuid.is_not(None)).order_by(Dive.id).offset(offset).limit(501).all()
-    page = dives[:500]
-    light_uuids: set[str] = set()
-    if page and get_settings().b2_playback_canary_enabled:
-        from app.services.derivative_read import ready_light_video_uuids
-
-        light_uuids = ready_light_video_uuids(db, [d.video_uuid for d in page if d.video_uuid])
     return {
         "batch_id": batch_id,
         "diver_id": diver_id,
-        "clips": [
-            {
-                "id": d.id,
-                "name": download_filename(d),
-                "url": f"/api/v1/dives/{d.id}/download",
-                **(
-                    {"light_url": f"/api/v1/dives/{d.id}/download?quality=light"}
-                    if d.video_uuid in light_uuids
-                    else {}
-                ),
-            }
-            for d in page
-        ],
+        "clips": _download_clips(db, dives[:500]),
         "next_offset": offset + 500 if len(dives) > 500 else None,
     }
+
+
+def _download_clips(db: Session, dives: list[Dive]) -> list[dict]:
+    from app.api.v1.clip_downloads import download_filename
+
+    light_uuids: set[str] = set()
+    if dives and get_settings().b2_playback_canary_enabled:
+        from app.services.derivative_read import ready_light_video_uuids
+
+        light_uuids = ready_light_video_uuids(db, [d.video_uuid for d in dives if d.video_uuid])
+    return [
+        {
+            "id": d.id,
+            "name": download_filename(d),
+            "url": f"/api/v1/dives/{d.id}/download",
+            **(
+                {"light_url": f"/api/v1/dives/{d.id}/download?quality=light"}
+                if d.video_uuid in light_uuids
+                else {}
+            ),
+        }
+        for d in dives
+    ]
+
+
+class DownloadManifestInput(BaseModel):
+    dive_ids: list[int] = Field(min_length=1, max_length=claim_tokens.MAX_CLAIMED_DIVES)
+
+
+@router.post("/download-manifest")
+def download_manifest(
+    payload: DownloadManifestInput, user=Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Download links for clips a claim link just accepted (owner's divers only)."""
+    from app.services.dive_access import owned_diver_ids
+
+    owned = owned_diver_ids(db, user.id)
+    if not owned:
+        return {"clips": []}
+    with _unscoped(db):
+        dives = (
+            db.query(Dive)
+            .filter(
+                Dive.id.in_(set(payload.dive_ids)),
+                Dive.diver_id.in_(owned),
+                Dive.video_uuid.is_not(None),
+            )
+            .order_by(Dive.id)
+            .all()
+        )
+    return {"clips": _download_clips(db, dives)}
 
 
 class ReviewEditInput(BaseModel):
@@ -286,18 +318,15 @@ def peek_claim(payload: ClaimTokenInput, db: Session = Depends(get_db)):
     row = claim_tokens.peek_claim_token(db, payload.token)
     if row is None or row.used_at is not None or row.expires_at <= datetime.utcnow():
         raise HTTPException(404, "Link not found")
-    pending_query = db.query(Dive.id).filter(
-        Dive.batch_id == row.batch_id, Dive.accepted_at.is_(None)
-    )
-    if row.diver_id is not None:
-        pending_query = pending_query.filter(Dive.diver_id == row.diver_id)
+    with _unscoped(db):
+        pending = claim_tokens.pending_dives_query(db, row).count()
     diver = db.get(Diver, row.diver_id) if row.diver_id is not None else None
     return {
         "valid": True,
         "batch_id": row.batch_id,
         "diver_id": row.diver_id,
         "diver_name": diver.display_name if diver else None,
-        "pending": pending_query.count(),
+        "pending": pending,
     }
 
 
@@ -306,16 +335,16 @@ def redeem_claim(
     payload: ClaimTokenInput, request: Request, response: Response,
     db: Session = Depends(get_db),
 ):
-    """Consume a magic link and sign the recipient in (single-use)."""
+    """Consume a magic link, sign the recipient in and accept the clips it covers."""
     _require_claim_enabled()
     if not _origin_allowed(request):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Origin not allowed")
     redeemed = claim_tokens.redeem_claim_token(db, payload.token)
     if redeemed is None:
         raise HTTPException(404, "Link not found")
-    raw_session, _user, claim = redeemed
+    raw_session, _user, claim, accepted = redeemed
     _set_session_cookie(response, raw_session)
-    return {"batch_id": claim.batch_id, "diver_id": claim.diver_id}
+    return {"batch_id": claim.batch_id, "diver_id": claim.diver_id, "accepted": accepted}
 
 
 def _require_admin(user) -> None:
@@ -328,7 +357,11 @@ MAX_HELD_LISTING = 200
 
 @router.get("/outbox/held")
 def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_db)):
-    """Batch emails waiting for admin confirmation (auto-ingested clips)."""
+    """Batch emails waiting for admin confirmation (auto-ingested clips).
+
+    One row per session batch; rows of the same (diver, recipient) go out as
+    a single email, so the admin screen groups them.
+    """
     _require_admin(user)
     from app.models.user_auth import AppUser
 
@@ -366,6 +399,7 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
                 "batch_id": row.batch_id,
                 "diver_id": row.diver_id,
                 "diver_name": diver_names.get(row.diver_id),
+                "user_id": row.user_id,
                 "recipient_name": recipients[row.user_id].display_name if row.user_id in recipients else None,
                 "recipient_email": recipients[row.user_id].email if row.user_id in recipients else None,
                 "clips": counts.get((row.batch_id, row.diver_id), 0),

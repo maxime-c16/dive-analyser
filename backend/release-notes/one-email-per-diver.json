@@ -1,0 +1,8 @@
+{
+  "id": "one-email-per-diver",
+  "date": "2026-12-11",
+  "title": "One email per diver",
+  "body": "When your dives come from several sessions, you now get a single email for all of them. Opening its link signs you in and adds the dives to your library (private), with no extra step.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

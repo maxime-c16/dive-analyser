@@ -42,6 +42,20 @@ export function startBrowserDownload(url: string, filename?: string): void {
   link.remove()
 }
 
+/** Download links for clips a claim link just accepted. */
+export async function claimedDownloadClips(diveIds: number[]): Promise<DownloadClip[]> {
+  if (diveIds.length === 0) return []
+  const response = await fetch('/api/v1/deposits/download-manifest', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dive_ids: diveIds }),
+  })
+  if (!response.ok) throw new Error('Could not list clips')
+  const data: { clips?: DownloadClip[] } = await response.json()
+  return Array.isArray(data.clips) ? data.clips : []
+}
+
 export async function saveDownloadBatch(batchId: string, diverId: number): Promise<DownloadClip[]> {
   const clips: DownloadClip[] = []
   let offset: number | null = 0

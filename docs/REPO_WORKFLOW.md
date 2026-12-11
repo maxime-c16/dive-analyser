@@ -240,8 +240,12 @@ accepts them. The deploy that ships this feature needs
    Admin confirmation for auto-ingested clips additionally needs
    `backend/migrations/add_batch_email_hold.sql` (same rule: before the deploy).
    With `INGEST_DEPOSITOR_EMAIL` set, every machine-ingested session for another
-   owner parks one email per diver as `held`; an admin confirms it in
-   Administration > Emails (Send / Send all / Skip), and cron then sends it.
+   owner parks one outbox row per diver as `held`; Administration > Emails
+   shows one card per diver and recipient (all their sessions together) with
+   Send / Send all / Skip, and cron then sends **one email per diver and
+   recipient** covering every confirmed session. Its link signs the recipient
+   in and accepts that diver's pending clips deposited up to the email (no
+   SQL migration: the claim token stores `batch_id = '*'`).
    Admin browser deposits on behalf of someone are explicit, so they skip the hold.
 1. `~/.config/diveanalyzer/email.env` (mode `600`, same pattern as
    `browser-upload.env`): `INGEST_DEPOSITOR_EMAIL` (operator account credited

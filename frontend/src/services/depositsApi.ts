@@ -141,7 +141,10 @@ export async function peekClaim(
   return data
 }
 
-export async function redeemClaim(token: string): Promise<{ batch_id: string; diver_id: number | null }> {
+export type RedeemedClaim = { batch_id: string; diver_id: number | null; accepted: number[] }
+
+/** Signs the recipient in and accepts the clips the link covers (the link is the claim). */
+export async function redeemClaim(token: string): Promise<RedeemedClaim> {
   // Like login, redeeming signs the recipient in: serialize with logout so
   // the fresh cookie survives whichever response the browser applies last.
   const data = (await readJson(
@@ -150,8 +153,12 @@ export async function redeemClaim(token: string): Promise<{ batch_id: string; di
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     })),
-  )) as { batch_id: string; diver_id: number | null }
-  return data
+  )) as Partial<RedeemedClaim>
+  return {
+    batch_id: data.batch_id ?? '',
+    diver_id: data.diver_id ?? null,
+    accepted: Array.isArray(data.accepted) ? data.accepted : [],
+  }
 }
 
 export async function getBatchEmailPref(): Promise<boolean> {
@@ -185,6 +192,7 @@ export type HeldEmail = {
   batch_id: string
   diver_id: number
   diver_name: string | null
+  user_id?: number
   recipient_name: string | null
   recipient_email: string | null
   clips: number

@@ -137,29 +137,37 @@ def render_batch_email(
     dives: list[dict],
     evaluator_note: Optional[str],
     claim_url: str,
-    review_url: str,
+    library_url: str,
+    settings_url: str,
     posters: list[tuple[str, bytes, str]],
+    total: Optional[int] = None,
 ) -> EmailMessage:
-    """Build the multipart (text + HTML + CID thumbnails) batch email."""
+    """Build the multipart (text + HTML + CID thumbnails) batch email.
+
+    ``dives`` is the listed sample; ``total`` (default: its length) counts
+    every clip the button claims, across all the diver's sessions.
+    """
     download_url = claim_url + "&action=download"
-    count = len(dives)
+    count = max(total or 0, len(dives))
+    more = count - len(dives)
     title = (
         "Un nouveau plongeon à récupérer"
         if count == 1
         else f"{count} nouveaux plongeons à récupérer"
     )
     clip_lines = "\n".join(f"- {_clip_line(d)}" for d in dives)
+    if more > 0:
+        clip_lines += f"\n- … et {more} autre{'s' if more > 1 else ''}"
     note_block = f'\nNote de {depositor_name or "ton club"} :\n{evaluator_note.strip()}\n' if evaluator_note else ""
     text = (
         f"Salut {recipient_name},\n\n"
         f"{depositor_name or 'Ton club'} t'a déposé {count} plongeon{'s' if count > 1 else ''} "
         f"pour {diver_name} :\n{clip_lines}\n"
         f"{note_block}\n"
-        f"Enregistrer dans ma bibliothèque et télécharger les vidéos :\n{download_url}\n\n"
-        f"Ou les revoir avant de les accepter :\n{claim_url}\n\n"
-        f"Tu pourras les accepter un par un — ou tout accepter — et corriger "
-        f"le code, la hauteur ou ta note perso au passage.\n"
-        f"Lien direct vers la revue : {review_url}\n"
+        f"Récupérer mes plongeons (ajoutés à ta bibliothèque, en privé) :\n{claim_url}\n\n"
+        f"Les récupérer et télécharger les vidéos :\n{download_url}\n\n"
+        f"Tu pourras ensuite corriger le code, la hauteur ou ta note perso "
+        f"depuis ta bibliothèque : {library_url}\n"
     )
 
     cards = ""
@@ -186,6 +194,11 @@ def render_batch_email(
             f" · {html.escape(d.get('height') or '?')}"
             + (f" · {html.escape((d.get('dive_datetime') or '')[:10])}" if d.get("dive_datetime") else "")
             + "</li>"
+        )
+    if more > 0:
+        items += (
+            '<li style="margin:0 0 6px 0;color:#64748b;">'
+            f"… et {more} autre{'s' if more > 1 else ''}</li>"
         )
     note_html = ""
     if evaluator_note:
@@ -227,16 +240,15 @@ def render_batch_email(
         'font-weight:700;padding:13px 26px;border-radius:999px;">'
         "Enregistrer et télécharger tout</a></p>"
         '<p style="margin:10px 0 0 0;font-size:13px;color:#64748b;">'
-        "Ce second bouton accepte tous les clips dans ta bibliothèque et lance "
-        "leur téléchargement sur ton appareil. Ton navigateur peut demander une confirmation.</p>"
+        "Ce second bouton lance aussi le téléchargement des vidéos sur ton appareil. "
+        "Ton navigateur peut demander une confirmation.</p>"
         '<p style="margin:14px 0 0 0;font-size:13px;color:#64748b;">'
-        "Le bouton te connecte automatiquement. Tu pourras accepter les clips "
-        "un par un — ou tout accepter — et corriger le code, la hauteur ou ta "
-        "note perso au passage.</p>"
+        "Les boutons te connectent et ajoutent les plongeons à ta bibliothèque, en privé. "
+        "Tu pourras ensuite corriger le code, la hauteur ou ta note perso.</p>"
         "</div>"
         '<p style="margin:14px 4px 0 4px;font-size:12px;color:#94a3b8;">'
         "Tu reçois cet email car tu suis ce plongeur. "
-        f'Gérer les emails : <a href="{html.escape(review_url)}" '
+        f'Gérer les emails : <a href="{html.escape(settings_url)}" '
         'style="color:#64748b;">mes réglages</a>.</p>'
         "</div></div>"
     )
