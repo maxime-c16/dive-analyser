@@ -14,9 +14,10 @@ local budget caps deb-serv disk, not preview availability: a cold preview
 redirects to a short-lived B2 presigned URL, and the triage UI already falls
 back to the session video when no preview exists at all. There is no database
 state, file presence is the status, and the file name binds the candidate's
-raw window so a changed window never plays stale video. Disk use is capped by
-PREVIEW_DISK_BUDGET_BYTES; previews of triaged-and-finished candidates are
-removed from both tiers by ``cleanup_previews``.
+review window (see ``preview_window``) so a changed window never plays stale
+video. Disk use is capped by PREVIEW_DISK_BUDGET_BYTES; previews of
+triaged-and-finished candidates are removed from both tiers by
+``cleanup_previews``.
 """
 from __future__ import annotations
 
@@ -116,6 +117,39 @@ def _ms(seconds: float) -> int:
     return int(round(float(seconds) * 1000))
 
 
+# A reviewer can move a clip's bounds outside the detected window. The preview
+# then widens to cover the trim, so the clip keeps playing from it instead of
+# range-seeking the session original (GBs of HEVC that phones often cannot
+# start). A trim inside the detected window keeps the same file name.
+PREVIEW_TRIM_PAD_S = 1.0
+PREVIEW_MAX_SPAN_S = 60.0  # The Mac agent renders at most 60 s.
+_WINDOW_SLOP_S = 0.05  # Same tolerance as the triage player.
+
+
+def preview_window(
+    start_s: float,
+    end_s: float,
+    trimmed_start_s: Optional[float] = None,
+    trimmed_end_s: Optional[float] = None,
+) -> tuple[float, float]:
+    """Source seconds a candidate's preview covers: its window plus any trim beyond it."""
+    start, end = float(start_s), float(end_s)
+    if trimmed_start_s is None or trimmed_end_s is None:
+        return start, end
+    trim_start, trim_end = float(trimmed_start_s), float(trimmed_end_s)
+    low = start if trim_start >= start - _WINDOW_SLOP_S else max(0.0, trim_start - PREVIEW_TRIM_PAD_S)
+    high = end if trim_end <= end + _WINDOW_SLOP_S else trim_end + PREVIEW_TRIM_PAD_S
+    if high - low > PREVIEW_MAX_SPAN_S:
+        low, high = max(0.0, trim_start - PREVIEW_TRIM_PAD_S), trim_end + PREVIEW_TRIM_PAD_S
+        if high - low > PREVIEW_MAX_SPAN_S:
+            low, high = trim_start, trim_end
+    return low, high
+
+
+def candidate_window(cand: SessionClipCandidate) -> tuple[float, float]:
+    return preview_window(cand.start_s, cand.end_s, cand.trimmed_start_s, cand.trimmed_end_s)
+
+
 def preview_path(
     candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
 ) -> Path:
@@ -133,11 +167,11 @@ def window_files(candidate_id: int, start_s: float, end_s: float) -> list[Path]:
 
 
 def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
-    """The preview file for the candidate's current raw window, if rendered.
+    """The preview file for the candidate's current window, if rendered.
 
     A legacy-version file serves until the current version replaces it.
     """
-    for path in window_files(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s):
+    for path in window_files(cand.assignment_parent_id or cand.id, *candidate_window(cand)):
         if path.is_file() and not path.is_symlink():
             return path
     return None
@@ -414,7 +448,8 @@ def delete_b2_copy(key: str) -> bool:
 
 
 def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
-    """API fields: the preview covers [start_s, end_s] of the source timeline."""
+    """API fields: the preview covers [preview_start_s, preview_end_s] of the source timeline."""
+    start_s, end_s = candidate_window(cand)
     local = existing_preview(cand)
     if local is not None:
         # The URL names the file's version, so a client that keeps previews by
@@ -422,16 +457,16 @@ def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(local.name)[4]}"
+                f"?w={_ms(start_s)}-{_ms(end_s)}-v{_NAME_RE.match(local.name)[4]}"
             ),
-            "preview_start_s": cand.start_s,
-            "preview_end_s": cand.end_s,
+            "preview_start_s": start_s,
+            "preview_end_s": end_s,
         }
     # Warm tier: the hot file was LRU-evicted but the same bytes are one
     # redirect away. The serve route re-checks authorization and 404s when the
     # copy is gone, in which case triage falls back to the session video.
     warm = (
-        warm_preview_key(cand.assignment_parent_id or cand.id, cand.start_s, cand.end_s)
+        warm_preview_key(cand.assignment_parent_id or cand.id, start_s, end_s)
         if b2_tier_enabled()
         else None
     )
@@ -439,10 +474,10 @@ def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
         return {
             "preview_url": (
                 f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(cand.start_s)}-{_ms(cand.end_s)}-v{_NAME_RE.match(PurePosixPath(warm).name)[4]}"
+                f"?w={_ms(start_s)}-{_ms(end_s)}-v{_NAME_RE.match(PurePosixPath(warm).name)[4]}"
             ),
-            "preview_start_s": cand.start_s,
-            "preview_end_s": cand.end_s,
+            "preview_start_s": start_s,
+            "preview_end_s": end_s,
         }
     return {"preview_url": None, "preview_start_s": None, "preview_end_s": None}
 
@@ -537,6 +572,8 @@ def next_preview_jobs(
             SessionClipCandidate.id,
             SessionClipCandidate.start_s,
             SessionClipCandidate.end_s,
+            SessionClipCandidate.trimmed_start_s,
+            SessionClipCandidate.trimmed_end_s,
             SessionVideo.bucket,
             SessionVideo.object_key,
             SessionVideo.etag,
@@ -579,9 +616,12 @@ def next_preview_jobs(
                     break
                 _scan_offset, wrapped = 0, True
                 continue
-            for row in rows:
+            for raw in rows:
                 if len(jobs) >= limit:
                     break
+                # Review window: the detected window plus any trim beyond it.
+                cid, raw_start, raw_end, trim_start, trim_end, *rest = raw
+                row = (cid, *preview_window(raw_start, raw_end, trim_start, trim_end), *rest)
                 current, *legacy = window_files(row[0], row[1], row[2])
                 warm_current, *warm_legacy = window_b2_keys(row[0], row[1], row[2])
                 if current.is_file() or warm_current in manifest:
@@ -699,7 +739,7 @@ def publish_preview(
     """
     try:
         cand = db.get(SessionClipCandidate, candidate_id)
-        window = (cand.start_s, cand.end_s) if cand is not None else None
+        window = candidate_window(cand) if cand is not None else None
         db.rollback()
         if window is None or _ms(window[0]) != _ms(start_s) or _ms(window[1]) != _ms(end_s):
             raise LookupError("Candidate window changed")
@@ -741,7 +781,7 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
     """Remove previews nobody will review again; bounded per pass. Returns files removed.
 
     Kept: candidates still pending, or kept but not yet published as a dive
-    (the incomplete tab reviews them too), whose raw window still matches.
+    (the incomplete tab reviews them too), whose review window still matches.
 
     When the hot cache is still over budget afterwards, the oldest local
     files are evicted by mtime. A configured warm tier also frees render
@@ -763,9 +803,12 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
     def _flush() -> int:
         ids = list({cid for cid, _ in batch})
         live = {
-            cid: (start_s, end_s)
-            for cid, start_s, end_s in db.execute(
-                select(SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s)
+            cid: preview_window(start_s, end_s, trim_start, trim_end)
+            for cid, start_s, end_s, trim_start, trim_end in db.execute(
+                select(
+                    SessionClipCandidate.id, SessionClipCandidate.start_s, SessionClipCandidate.end_s,
+                    SessionClipCandidate.trimmed_start_s, SessionClipCandidate.trimmed_end_s,
+                )
                 .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
                 .where(
                     SessionClipCandidate.id.in_(ids),
@@ -942,6 +985,8 @@ def backfill_missing_b2_previews(
                     SessionClipCandidate.assignment_parent_id,
                     SessionClipCandidate.start_s,
                     SessionClipCandidate.end_s,
+                    SessionClipCandidate.trimmed_start_s,
+                    SessionClipCandidate.trimmed_end_s,
                 )
                 .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
                 .where(
@@ -966,11 +1011,11 @@ def backfill_missing_b2_previews(
         _backfill_candidate_after = 0
     uploaded = 0
     checked = 0
-    for cand_id, parent_id, start_s, end_s in rows:
+    for cand_id, parent_id, start_s, end_s, trim_start, trim_end in rows:
         if uploaded >= limit or checked >= max_checks:
             break
         pid = parent_id or cand_id
-        path = preview_path(pid, start_s, end_s)
+        path = preview_path(pid, *preview_window(start_s, end_s, trim_start, trim_end))
         if not path.is_file() or path.is_symlink():
             continue
         key = f"{PREVIEW_B2_PREFIX}/{path.parent.name}/{path.name}"

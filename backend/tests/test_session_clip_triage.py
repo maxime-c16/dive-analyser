@@ -2813,6 +2813,87 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     assert clip_previews.existing_preview(row) is None
 
 
+@pytest.mark.parametrize(
+    ("window", "trim", "expected"),
+    [
+        ((500.0, 514.0), None, (500.0, 514.0)),
+        ((500.0, 514.0), (502.0, 510.0), (500.0, 514.0)),  # inside: same file, no re-render
+        ((500.0, 514.0), (499.97, 514.03), (500.0, 514.0)),  # within the player's tolerance
+        ((500.0, 514.0), (493.0, 505.0), (492.0, 514.0)),  # earlier start widens with padding
+        ((500.0, 514.0), (508.0, 520.0), (500.0, 521.0)),
+        ((2.0, 9.0), (0.4, 10.0), (0.0, 11.0)),  # never before the recording
+        ((500.0, 514.0), (540.0, 560.0), (539.0, 561.0)),  # union over 60 s: the trim alone
+    ],
+)
+def test_preview_window_covers_trims_beyond_the_detected_window(window, trim, expected):
+    from app.services import clip_previews
+
+    assert clip_previews.preview_window(*window, *(trim or (None, None))) == pytest.approx(expected)
+
+
+def test_trimmed_clip_gets_a_preview_covering_its_new_bounds(clip_env):
+    from app.services import clip_previews
+
+    clip_previews._claims.clear()
+    video_id = clip_env["video_id"]
+    api_client = TestClient(app)
+    alice = clip_env["as_user"]("alice")
+    worker = {"X-API-Key": WORKER_KEY}
+    api_client.post(
+        f"/api/v1/session-videos/{video_id}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "springboard",
+            "detector_version": "v1",
+            "candidates": [{"start_s": 500.0, "end_s": 514.0, "meta": {"t": 508.0}}],
+        },
+    )
+    cand_id = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]["id"]
+    upload_headers = {**worker, "X-Media-Agent-Id": "mac-media-01", "Content-Type": "video/mp4"}
+    mp4 = _make_real_mp4_bytes(clip_env["tmp_path"], duration_s=2.0, name="preview.mp4")
+    url = f"/api/v1/media/clip-previews/{cand_id}"
+
+    def poll():
+        clip_previews._claims.clear()
+        return [
+            (j["candidate_id"], j["start_s"], j["end_s"])
+            for j in api_client.post(
+                "/api/v1/media/clip-previews/jobs", headers=worker, json={"agent_id": "mac-media-01"}
+            ).json()["jobs"]
+        ]
+
+    assert poll() == [(cand_id, 500.0, 514.0)]
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 204
+
+    def trim(start, end):
+        res = alice.patch(
+            f"/api/v1/clip-triage/candidates/{cand_id}",
+            headers=ORIGIN,
+            json={"trimmed_start_s": start, "trimmed_end_s": end},
+        )
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    # A trim inside the detected window keeps the rendered preview.
+    item = trim(502.0, 510.0)
+    assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)
+    assert poll() == []
+
+    # Moving the start earlier than the preview asks for a wider render
+    # instead of sending the player to the session original.
+    item = trim(493.0, 505.0)
+    assert item["preview_url"] is None
+    assert poll() == [(cand_id, 492.0, 514.0)]
+    # The old window's upload is stale now.
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 409
+    assert api_client.put(url, params={"start_s": 492, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 204
+    item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert item["preview_url"].startswith(f"/api/v1/clip-triage/candidates/{cand_id}/preview?w=492000-514000-v")
+    assert (item["preview_start_s"], item["preview_end_s"]) == (492.0, 514.0)
+    assert alice.get(item["preview_url"], headers={"Range": "bytes=0-99"}).status_code in (200, 206)
+    assert poll() == []
+
+
 def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monkeypatch):
     from app.services import clip_previews
 
