@@ -92,3 +92,63 @@ def test_restricted_step_remains_private(cal):
     path = f"{API}/events/{event['id']}/resources/{step['id']}/completion"
     assert cal["login"]("alice").put(path, json={"completed": True}).status_code == 404
     assert cal["login"]("outsider").put(path, json={"completed": True}).status_code == 200
+
+
+def test_planning_resumes_past_completed_and_duplicate_targets(cal, monkeypatch):
+    place_on(cal, "fed", TODAY + timedelta(days=11))
+    event, step = add_step(cal)
+    interest(cal, "alice", "fed")
+    interest(cal, "bob", "fed")
+    interest(cal, "coach", "fed")
+    r = cal["login"]("coach").put(
+        f"{API}/events/{event['id']}/resources/{step['id']}/completion", json={"completed": True})
+    assert r.status_code == 200, r.text
+    db = cal["db"]
+    _, now, _ = next(steps.moments(db.get(EventResource, step["id"]), event["timezone"]))
+    session_factory = factory(cal)
+    pages = []
+    read_page = steps._recipient_page
+
+    def track_page(*args):
+        rows = read_page(*args)
+        pages.append([tuple(row) for row in rows])
+        return rows
+
+    monkeypatch.setattr(steps, "_recipient_page", track_page)
+
+    def plan(batch=1, commit=True):
+        with session_factory() as session:
+            count = steps.plan(session, now, batch, alerts.REMINDER_GRACE, alerts._new_delivery)
+            if commit:
+                session.commit()
+            return count
+
+    assert plan() == 0  # Coach's completed step still consumes one scan slot.
+    assert plan(commit=False) == 1
+    assert plan() == 1  # Rolling back Alice's delivery rolls back the cursor.
+    assert plan() == 1  # Bob still gets a turn, even though prior rows filled the page.
+    assert plan() == 0  # End of sweep.
+    assert plan() == 0  # Wrap, then read the already-completed first recipient.
+    assert plan() == 0  # Already-planned Alice also consumes only one scan slot.
+    assert all(len(page) <= 1 for page in pages)
+    assert [row.user_id for row in deliveries(cal, kind="step")] == [
+        cal["users"]["alice"].id, cal["users"]["bob"].id]
+
+
+def test_planning_resumes_between_two_simultaneous_phases(cal):
+    place_on(cal, "fed", TODAY + timedelta(days=11))
+    event, first = add_step(cal)
+    db = cal["db"]
+    _, now, _ = next(steps.moments(db.get(EventResource, first["id"]), event["timezone"]))
+    # The opening date and J-7 also happen at the same time for this step.
+    opening = now.isoformat() + "Z"
+    path = f"{API}/events/{event['id']}/resources/{first['id']}"
+    r = cal["login"]("admin").patch(path, json={"expected_version": event["version"], "opens_at": opening})
+    assert r.status_code == 200, r.text
+    interest(cal, "alice", "fed")
+    session_factory = factory(cal)
+    for _ in range(2):
+        with session_factory() as session:
+            assert steps.plan(session, now, 1, alerts.REMINDER_GRACE, alerts._new_delivery) == 1
+            session.commit()
+    assert {row.details["phase"] for row in deliveries(cal, kind="step")} == {"open", "d7"}
