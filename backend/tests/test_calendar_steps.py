@@ -152,3 +152,34 @@ def test_planning_resumes_between_two_simultaneous_phases(cal):
             assert steps.plan(session, now, 1, alerts.REMINDER_GRACE, alerts._new_delivery) == 1
             session.commit()
     assert {row.details["phase"] for row in deliveries(cal, kind="step")} == {"open", "d7"}
+
+
+def test_legacy_registration_field_does_not_duplicate_or_remove_step(cal):
+    event, step = add_step(cal)
+    client = cal["login"]("admin")
+    path = f"{API}/events/{event['id']}"
+    for url in (step["url"], None):
+        result = client.patch(path, json={"expected_version": event["version"], "registration_url": url})
+        assert result.status_code == 200, result.text
+        assert result.json()["version"] == event["version"]
+        assert [row["id"] for row in result.json()["resources"]] == [step["id"]]
+
+    result = client.patch(path, json={"expected_version": event["version"],
+                                      "registration_url": "https://example.test/other"})
+    assert result.status_code == 200, result.text
+    assert len(result.json()["resources"]) == 2
+    result = client.patch(path, json={"expected_version": result.json()["version"], "registration_url": None})
+    assert result.status_code == 200, result.text
+    assert result.json()["resources"] == [step]
+
+
+def test_quick_patch_cannot_edit_cancelled_event(cal):
+    event, step = add_step(cal)
+    client = cal["login"]("admin")
+    path = f"{API}/events/{event['id']}"
+    result = client.post(path + "/cancel", json={"expected_version": event["version"]})
+    assert result.status_code == 200, result.text
+    result = client.patch(f"{path}/resources/{step['id']}",
+                          json={"expected_version": result.json()["version"], "label": "Not editable"})
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "event_cancelled"

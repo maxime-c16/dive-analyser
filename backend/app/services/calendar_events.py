@@ -313,13 +313,19 @@ def update_event(db: Session, user: AppUser, event_id: int, payload) -> Calendar
 def set_registration(db: Session, event: CalendarEvent, url: Optional[str]) -> bool:
     """External registration link (e.g. the organizer's booking page), kept
     as an event resource. It is separate from in-app interest."""
-    row = db.query(EventResource).filter_by(event_id=event.id, kind="registration", deadline_kind=None).order_by(EventResource.id).first()
+    registrations = db.query(EventResource).filter_by(event_id=event.id, kind="registration")
+    row = registrations.filter(EventResource.deadline_kind.is_(None)).order_by(EventResource.id).first()
     if not url:
         if row is None:
             return False
         db.delete(row)
         return True
     if row is None:
+        # Legacy clients may echo the current deadline link when editing an
+        # unrelated field. Don't duplicate it or edit the checklist through
+        # the legacy URL-only field.
+        if registrations.filter(EventResource.deadline_kind.isnot(None), EventResource.url == url).first():
+            return False
         db.add(EventResource(event_id=event.id, kind="registration", label="Registration (external site)", url=url))
         return True
     if row.url == url:
@@ -399,6 +405,8 @@ def check_resource_dates(opens, due) -> None:
 def patch_resource(db: Session, user: AppUser, event_id: int, resource_id: int, payload) -> EventResource:
     event, _calendar = editable_event(db, user, event_id)
     _check_version(event, payload.expected_version, "event")
+    if event.status == "cancelled":
+        fail(409, "event_cancelled", "A cancelled event cannot be edited")
     row = db.query(EventResource).filter_by(id=resource_id, event_id=event.id).one_or_none()
     if row is None:
         fail(404, "not_found", "Resource not found")
