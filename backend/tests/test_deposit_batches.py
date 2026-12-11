@@ -728,6 +728,9 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     db.query(BatchEmailOutbox).update({"status": "sent"})
     other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
     _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent")
+    # Released but not marked sent yet (link opened right after SMTP): claimed.
+    in_flight = _pending_dive(db, seed, "clip-sv-13", "claim-a6")
+    _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending")
     # Not confirmed by an admin, or skipped: never claimed through the link.
     held = _pending_dive(db, seed, "clip-sv-11", "claim-a4")
     _outbox(db, "clip-sv-11", users["alice"], divers["alice"], "held")
@@ -740,13 +743,13 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     later = _pending_dive(db, seed, "clip-sv-10", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
     _outbox(db, "clip-sv-10", users["alice"], divers["alice"], "sent")
     db.commit()
-    claimed_ids = {seed.id, other_session.id}
+    claimed_ids = {seed.id, other_session.id, in_flight.id}
     later_id = later.id
     unconfirmed_ids = {held.id, skipped.id}
     bob_id = db.query(Dive.id).filter(Dive.diver_id == divers["bob"].id).scalar()
     anon = TestClient(app)
     peek = anon.post("/api/v1/deposits/claim/peek", json={"token": raw})
-    assert peek.status_code == 200 and peek.json()["pending"] == 2
+    assert peek.status_code == 200 and peek.json()["pending"] == 3
     redeem = anon.post("/api/v1/deposits/claim/redeem", json={"token": raw})
     assert redeem.status_code == 200, redeem.text
     assert redeem.json()["accepted"] == len(claimed_ids)
@@ -816,10 +819,16 @@ def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
     for number in range(MAX_GROUP_SESSIONS := 250):
         _pending_dive(db, seed, f"clip-sv-g{number}", f"group-a-{number}")
         _outbox(db, f"clip-sv-g{number}", users["alice"], divers["alice"], "held")
+    # More diver-recipient groups than one action may name: all are listed.
+    for number in range(205):
+        extra = Diver(display_name=f"extra{number}", canonical_name=f"extra{number}")
+        db.add(extra)
+        db.flush()
+        _outbox(db, f"clip-sv-x{number}", users["bob"], extra, "held")
     db.commit()
     groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
     by_diver = {g["diver_name"]: g for g in groups}
-    assert set(by_diver) == {"alice", "bob"}
+    assert len(groups) == 207 and {"alice", "bob"} <= set(by_diver)
     # Every held session counts, past the 200-row listing cap.
     assert by_diver["alice"]["sessions"] == MAX_GROUP_SESSIONS + 1
     assert by_diver["alice"]["clips"] == MAX_GROUP_SESSIONS + 1
@@ -827,5 +836,6 @@ def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
         "groups": [{"diver_id": divers["alice"].id, "user_id": users["alice"].id}]})
     assert released.json() == {"released": MAX_GROUP_SESSIONS + 1}
     db.expire_all()
-    assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 1
-    assert [g["diver_name"] for g in login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]] == ["bob"]
+    assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 206
+    remaining = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
+    assert "alice" not in {g["diver_name"] for g in remaining} and len(remaining) == 206

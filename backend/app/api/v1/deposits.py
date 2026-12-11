@@ -363,7 +363,8 @@ def _require_admin(user) -> None:
         raise HTTPException(403, "Administrative access required")
 
 
-MAX_HELD_LISTING = 200
+# Most groups or ids one Send/Skip request may name.
+MAX_HELD_ACTION_ITEMS = 200
 
 
 @router.get("/outbox/held")
@@ -373,6 +374,8 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
     Each session queues its own outbox row, but the sender mails a diver once
     for all their sessions, so the listing aggregates rows per (diver,
     recipient) in SQL: a card always counts every held session and clip.
+    Every group is returned (no page cap): their number is bounded by the
+    club's diver-owner bindings, and each needs its own Send/Skip card.
     """
     _require_admin(user)
     from app.models.user_auth import AppUser
@@ -388,7 +391,6 @@ def list_held_emails(user=Depends(get_current_user), db: Session = Depends(get_d
         .filter(held)
         .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
         .order_by(func.min(BatchEmailOutbox.created_at).asc())
-        .limit(MAX_HELD_LISTING)
         .all()
     )
     if not groups:
@@ -440,8 +442,8 @@ class HeldEmailGroup(BaseModel):
 class HeldEmailAction(BaseModel):
     # Neither = every held email. Groups act on every held session of a
     # (diver, recipient) pair, however many; ids target single outbox rows.
-    groups: Optional[list[HeldEmailGroup]] = Field(default=None, max_length=MAX_HELD_LISTING)
-    ids: Optional[list[int]] = Field(default=None, max_length=MAX_HELD_LISTING)
+    groups: Optional[list[HeldEmailGroup]] = Field(default=None, max_length=MAX_HELD_ACTION_ITEMS)
+    ids: Optional[list[int]] = Field(default=None, max_length=MAX_HELD_ACTION_ITEMS)
 
 
 def _held_query(db: Session, payload: HeldEmailAction):

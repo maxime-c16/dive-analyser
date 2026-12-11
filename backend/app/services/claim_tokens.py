@@ -83,13 +83,18 @@ def pending_dives_query(db: Session, row: ClaimToken):
     """Pending clips a claim token covers (callers add ordering/limits)."""
     query = db.query(Dive).filter(Dive.accepted_at.is_(None), Dive.batch_id.is_not(None))
     if row.batch_id == ALL_BATCHES:
-        # Only batches actually emailed to this recipient: a session still
-        # held for admin confirmation (or skipped by an admin) never rides
-        # along. Clips deposited after the email get their own email.
+        # Only batches confirmed for this recipient: 'pending' (released, or
+        # never held) and 'sent' without a skip reason. A session still held
+        # for admin confirmation, skipped, or failed never rides along.
+        # 'pending' counts so a link opened between SMTP delivery and the
+        # sender's commit still claims its clips. Clips deposited after the
+        # email get their own email.
         emailed = db.query(BatchEmailOutbox.batch_id).filter(
             BatchEmailOutbox.user_id == row.user_id,
             BatchEmailOutbox.diver_id == row.diver_id,
-            BatchEmailOutbox.status == BatchEmailOutbox.STATUS_SENT,
+            BatchEmailOutbox.status.in_(
+                (BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.STATUS_SENT)
+            ),
             BatchEmailOutbox.error.is_(None),
         )
         return query.filter(
