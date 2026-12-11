@@ -384,6 +384,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     personal_best: { title: 'Record personnel : {{code}}', narrative: 'Nouveau record personnel sur {{codeLabel}} depuis {{height}}.' },
   },
   clipViewer: {
+    buffering: 'Chargement…',
     fullscreen: 'Plein écran',
     exitFullscreen: 'Quitter le plein écran',
     fullscreenAfterPlay: 'Lancez la lecture pour passer en plein écran',

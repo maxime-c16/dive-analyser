@@ -96,6 +96,23 @@
   place-items: center;
   filter: drop-shadow(0 2px 8px #0009);
 }
+.clip-wait-indicator {
+  display: grid;
+  place-items: center;
+  filter: drop-shadow(0 2px 8px #0009);
+  pointer-events: none;
+}
+.clip-hud-wait {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: currentColor;
+  animation: clip-loading-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .clip-hud-wait { animation: none; border-color: currentColor; }
+}
 .clip-heart {
   color: var(--app-accent);
   filter: drop-shadow(0 3px 12px #0008);
