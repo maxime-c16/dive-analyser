@@ -2146,6 +2146,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   ) : null
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
+  // An empty queue normally moves on to the next tab (effect above). When that move is held back
+  // (own likely clips to confirm, decisions still sending), say the queue is done instead of spinning.
+  const queueEmpty = tab !== 'recent' && loadedQueueScope === queueScope && !loading && !loadingMore && !hasMore
+    && items.length === 0 && !error && !waitingForPersonal && Boolean(pendingQueueActions || personalPage?.items.length)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
   const mobileViewport = useMobileViewport()
   const keyboardOpen = showMobileFullscreen && mobileViewport.editing && window.innerHeight - mobileViewport.height > 150
@@ -2977,6 +2981,23 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     <span className="sr-only" aria-live="polite">{platformPrefix ? t('clipTriage.kbdPlatformPick') : ''}</span>
   )
 
+  /** One phone tab bar for the clip stage and the list page, so switching tabs never changes its shape. */
+  const mobileTabs = (
+    <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
+      <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
+        <span>{t('clipTriage.tabPendingShort')}</span>
+        <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
+      </button>
+      <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
+        <span>{t('clipTriage.tabIncompleteShort')}</span>
+        <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
+      </button>
+      <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
+        <span>{t('clipTriage.tabRecent')}</span>
+      </button>
+    </div>
+  )
+
   const personalSuggestions = personalPage && personalPage.items.length > 0 && (
     <PersonalClipSuggestions
       key={personalScope}
@@ -3010,19 +3031,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             <header className="triage-mobile-topbar">
               {backButton(true)}
 
-              <div className="triage-mobile-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
-                <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabPending')} aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
-                  <span>{t('clipTriage.tabPendingShort')}</span>
-                  <span className="tabular-nums text-app-accent">{summary?.pending_count ?? 0}</span>
-                </button>
-                <button type="button" role="tab" className="triage-mobile-tab" aria-label={t('clipTriage.tabIncomplete')} aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
-                  <span>{t('clipTriage.tabIncompleteShort')}</span>
-                  <span className="tabular-nums text-amber-300">{summary?.incomplete_count ?? 0}</span>
-                </button>
-                <button type="button" role="tab" className="triage-mobile-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
-                  <span>{t('clipTriage.tabRecent')}</span>
-                </button>
-              </div>
+              {mobileTabs}
 
               {tab === 'pending' ? (
                 <button
@@ -3272,25 +3281,27 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
       <header className="triage-topbar">
         {(showEditor || editingRecent) && backButton(false)}
-        <div className="triage-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
-          <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
-            <span className="triage-tab-inner">
-              {t('clipTriage.tabPending')}
-              <span className="triage-tab-count text-app-accent">{summary?.pending_count ?? 0}</span>
-            </span>
-          </button>
-          <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
-            <span className="triage-tab-inner">
-              {t('clipTriage.tabIncomplete')}
-              <span className="triage-tab-count text-amber-300">{summary?.incomplete_count ?? 0}</span>
-            </span>
-          </button>
-          <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
-            <span className="triage-tab-inner">
-              {t('clipTriage.tabRecent')}
-            </span>
-          </button>
-        </div>
+        {isMobile ? mobileTabs : (
+          <div className="triage-tabs" role="tablist" aria-label={t('clipTriage.tabsAria')}>
+            <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'pending'} onClick={() => setTab('pending')}>
+              <span className="triage-tab-inner">
+                {t('clipTriage.tabPending')}
+                <span className="triage-tab-count text-app-accent">{summary?.pending_count ?? 0}</span>
+              </span>
+            </button>
+            <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'incomplete'} onClick={() => setTab('incomplete')}>
+              <span className="triage-tab-inner">
+                {t('clipTriage.tabIncomplete')}
+                <span className="triage-tab-count text-amber-300">{summary?.incomplete_count ?? 0}</span>
+              </span>
+            </button>
+            <button type="button" role="tab" className="triage-tab" aria-selected={tab === 'recent'} onClick={() => setTab('recent')}>
+              <span className="triage-tab-inner">
+                {t('clipTriage.tabRecent')}
+              </span>
+            </button>
+          </div>
+        )}
 
         <div className="triage-top-controls">
           {/* First so its reserved width sits left of the controls: the row keeps
@@ -3327,8 +3338,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
       </header>
 
-      {personalSuggestions}
-      {!showEditor && !loading && reviewControls}
+      {!queueEmpty && personalSuggestions}
+      {!showEditor && !loading && (!queueEmpty || diverFilter != null) && reviewControls}
 
       {error && <p role="alert" className="border-l-2 border-red-400 bg-app-panel px-3 py-2 text-sm text-red-300">{error}</p>}
 
@@ -3549,6 +3560,15 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
             )}
             {editorActions(false)}
           </aside>
+        </div>
+      ) : queueEmpty ? (
+        <div className="app-panel triage-queue-empty" role="status">
+          <Check size={22} aria-hidden className="text-app-accent" />
+          <p>{t(diverFilter != null ? 'clipTriage.emptyList' : tab === 'pending' ? 'clipTriage.pendingEmpty' : 'clipTriage.incompleteEmpty')}</p>
+          {personalSuggestions}
+          <Link to="/dives" className="touch-target inline-flex items-center justify-center gap-2 rounded-lg border border-app-accent px-4 text-sm font-semibold text-app-accent">
+            {t('clipTriage.finishReview')}
+          </Link>
         </div>
       ) : loading || loadingMore || (tab !== 'recent' && !error) ? (
         <PageLoading />

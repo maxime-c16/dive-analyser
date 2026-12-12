@@ -825,6 +825,35 @@
   padding: 4px 8px;
 }
 
+.triage-queue-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--app-text);
+  font-weight: 600;
+}
+/* With the queue done, the own-clips review is the next thing to do. */
+.triage-queue-empty .triage-personal-open {
+  align-self: center;
+  margin-block: 0;
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: #000;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+@media (max-width: 959px) {
+  /* Phone list page: tabs on their own row, like on the clip stage. */
+  .triage-topbar > .triage-mobile-tabs { flex: 0 1 auto; }
+  .triage-top-controls { width: 100%; }
+  .triage-top-controls > select { flex: 1; min-width: 0; }
+  .triage-save-cue:empty { display: none; }
+}
+
 .triage-queue-list {
   display: flex;
   flex-direction: column;

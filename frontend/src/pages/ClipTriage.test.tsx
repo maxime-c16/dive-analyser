@@ -176,7 +176,12 @@ describe('ClipTriage fast workflow', () => {
     render(<MemoryRouter initialEntries={['/?tab=incomplete']}><ClipTriage /></MemoryRouter>)
 
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: /mes clips probables|likely my clips/i }, { timeout: 5000 }))
+    const open = await screen.findByRole('button', { name: /mes clips probables|likely my clips/i }, { timeout: 5000 })
+    // The empty details queue says it is done instead of spinning, and drops the pointless filters.
+    expect(screen.getByText(/tous les plongeons ont leurs détails|every dive has its details/i)).toBeInTheDocument()
+    expect(screen.queryByText(/chargement de la page|loading page/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /filtrer par plongeur|filter by diver/i })).not.toBeInTheDocument()
+    await user.click(open)
     expect(confirm).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: /confirmer et compléter|confirm and add details/i }))
     expect(confirm).toHaveBeenCalledWith(suggestion)

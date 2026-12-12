@@ -2510,6 +2510,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     undoRejected: 'Rejeté · enregistré comme faux positif (GT)',
     finishReview: 'Terminer le tri',
     emptyList: 'Aucun clip dans cette vue.',
+    pendingEmpty: 'Tous les clips sont attribués.',
+    incompleteEmpty: 'Tous les plongeons ont leurs détails.',
     unassigned: 'Non assigné',
     statusRejected: 'Rejeté',
     statusNeedsCode: 'À coder',
