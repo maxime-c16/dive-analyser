@@ -2508,6 +2508,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     undoRejected: 'Rejected · saved as false positive (GT)',
     finishReview: 'Finish triage',
     emptyList: 'No clips in this view.',
+    pendingEmpty: 'Every clip is assigned.',
+    incompleteEmpty: 'Every dive has its details.',
     unassigned: 'Unassigned',
     statusRejected: 'Rejected',
     statusNeedsCode: 'Needs code',

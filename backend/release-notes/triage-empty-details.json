@@ -1,0 +1,8 @@
+{
+  "id": "triage-empty-details",
+  "date": "2026-12-12",
+  "title": "Dive details no longer loads forever when the queue is empty",
+  "body": "When every dive has its details but some clips are probably yours, the tab now says so and opens your likely clips in one tap. On a phone, the triage tabs keep the same compact bar on every screen.",
+  "audience": "all",
+  "components": ["frontend"]
+}
