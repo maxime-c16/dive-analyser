@@ -1,0 +1,8 @@
+{
+  "id": "clip-loop-no-black-flash",
+  "date": "2026-12-13",
+  "title": "Looping clips no longer flash black",
+  "body": "A clip left looping now goes straight back to its start instead of showing about half a second of black screen between laps, in the library and in clip review.",
+  "audience": "all",
+  "components": ["frontend"]
+}

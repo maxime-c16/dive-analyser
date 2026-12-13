@@ -2894,6 +2894,74 @@ def test_trimmed_clip_gets_a_preview_covering_its_new_bounds(clip_env):
     assert poll() == []
 
 
+def test_preview_url_keeps_serving_the_window_its_seconds_belong_to(clip_env):
+    """A preview URL from before a retrim never plays the new window's bytes.
+
+    The player seeks ``detection_s - preview_start_s`` into the file; serving
+    the re-rendered 492-514 file under the 500-514 URL would put the diver's
+    take-off 8 s away from where the reviewer's queue page thinks it is.
+    """
+    from app.services import clip_previews
+
+    clip_previews._claims.clear()
+    tmp_path = Path(clip_env["tmp_path"])
+    api_client = TestClient(app)
+    alice = clip_env["as_user"]("alice")
+    api_client.post(
+        f"/api/v1/session-videos/{clip_env['video_id']}/clip-runs",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "detector_name": "springboard",
+            "detector_version": "v1",
+            "candidates": [{"start_s": 500.0, "end_s": 514.0, "meta": {"t": 508.0}}],
+        },
+    )
+    cand_id = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]["id"]
+    upload = f"/api/v1/media/clip-previews/{cand_id}"
+    headers = {"X-API-Key": WORKER_KEY, "X-Media-Agent-Id": "mac-media-01", "Content-Type": "video/mp4"}
+    detected = _make_real_mp4_bytes(tmp_path, duration_s=2.0, name="detected.mp4")
+    widened = _make_real_mp4_bytes(tmp_path, duration_s=3.0, name="widened.mp4")
+    assert detected != widened
+
+    def served(url):
+        res = alice.get(url)
+        assert res.status_code == 200, res.status_code
+        accel = res.headers.get("X-Accel-Redirect")
+        if not accel:
+            return res.content
+        # nginx sends the file: read the one the route named.
+        cid, start_ms, end_ms, version = clip_previews._NAME_RE.match(accel.rsplit("/", 1)[-1]).groups()
+        return clip_previews.preview_path(int(cid), int(start_ms) / 1000, int(end_ms) / 1000, int(version)).read_bytes()
+
+    assert api_client.put(upload, params={"start_s": 500, "end_s": 514}, headers=headers, content=detected).status_code == 204
+    before = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    assert (before["detection_s"], before["preview_start_s"]) == (508.0, 500.0)
+    assert served(before["preview_url"]) == detected
+
+    # Another device widens the trim and the Mac renders the new window.
+    assert alice.patch(
+        f"/api/v1/clip-triage/candidates/{cand_id}",
+        headers=ORIGIN,
+        json={"trimmed_start_s": 493.0, "trimmed_end_s": 505.0},
+    ).status_code == 200
+    assert api_client.put(upload, params={"start_s": 492, "end_s": 514}, headers=headers, content=widened).status_code == 204
+    after = alice.get(f"/api/v1/clip-triage/candidates/{cand_id}").json()
+    assert (after["detection_s"], after["preview_start_s"], after["preview_end_s"]) == (508.0, 492.0, 514.0)
+    assert after["preview_url"] != before["preview_url"]
+    assert served(after["preview_url"]) == widened
+
+    # The stale link is gone rather than silently re-timed.
+    assert alice.get(before["preview_url"]).status_code == 404
+    path, _, query = after["preview_url"].partition("?")
+    other_version = query.replace(f"-v{clip_previews.PREVIEW_VERSION}", f"-v{clip_previews.LEGACY_PREVIEW_VERSIONS[0]}")
+    assert alice.get(f"{path}?{other_version}").status_code == 404
+    assert alice.get(f"{path}?w=garbage").status_code == 404
+    # Links without a window (older pages) still play the current preview,
+    # and authorization comes first.
+    assert served(path) == widened
+    assert clip_env["as_user"]("bob").get(after["preview_url"]).status_code == 404
+
+
 def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monkeypatch):
     from app.services import clip_previews
 

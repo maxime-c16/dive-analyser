@@ -11,6 +11,8 @@ export type MediaPreview = {
   ready: boolean;
   originalPlaybackUrl?: string | null;
   previewPlaybackUrl?: string | null;
+  /** Cache rendition of that preview (proxy_720p / proxy_360p): its bitrate. */
+  previewRendition?: string | null;
   playbackResolved?: boolean;
   /** Library hint: the durable Light is ledger-ready (role route may start it). */
   startRole?: 'light' | null;
@@ -185,7 +187,9 @@ export function getPreviewForPlayback(videoUuid: string): Promise<MediaPreview> 
     try {
       const status = await getMediaStatus(videoUuid)
       const playbackUrl = getPlaybackUrlFromStatus(status, true)
-      const result = { ...preview, playbackUrl, originalPlaybackUrl: getOriginalPlaybackUrl(status), previewPlaybackUrl: getPreviewPlaybackUrl(status), playbackResolved: true, ready: Boolean(playbackUrl) }
+      const previewPlaybackUrl = getPreviewPlaybackUrl(status)
+      const previewRendition = status.cache_entries?.find(entry => entry.playback_url === previewPlaybackUrl)?.rendition ?? null
+      const result = { ...preview, playbackUrl, originalPlaybackUrl: getOriginalPlaybackUrl(status), previewPlaybackUrl, previewRendition, playbackResolved: true, ready: Boolean(playbackUrl) }
       if (epoch === previewGeneration) { previewCache.set(videoUuid, result); previewSavedAt.set(videoUuid, Date.now()); }
       return result
     } catch {

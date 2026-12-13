@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type MutableRefObject, type RefObject } from 'react'
 import { clearMediaSource, mediaSourceOf, setMediaSource } from '../utils/hlsPlayback'
+import { installSeamlessLoop } from '../utils/videoLoop'
 import { acquirePlaybackVideo, adoptPlaybackVideo, holdWarmup, releasePlaybackVideo, onPreparedPlaybackReset } from '../utils/preparedPlayback'
 
 /** Replace the hosted element with a prepared one; false if not possible. */
@@ -55,7 +56,12 @@ export default function PreparedVideo(props: Props) {
       video.addEventListener(name, handler)
       return [name, handler] as const
     })
-    return () => handlers.forEach(([name, handler]) => video.removeEventListener(name, handler))
+    // Laps restart on the first frame, not at 0 (a black flash on WebKit).
+    const stopLoop = installSeamlessLoop(video)
+    return () => {
+      stopLoop()
+      handlers.forEach(([name, handler]) => video.removeEventListener(name, handler))
+    }
   }
   const decorate = (video: HTMLVideoElement) => {
     const current = latest.current

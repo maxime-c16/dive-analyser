@@ -1,13 +1,16 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
 let mediaServer: http.Server
 let mediaBase = ''
+// Only the warmed-proxy measurement test slows the proxy down (ms per file).
+let proxyPaceMs = 0
 
-// External, uncommitted test media: an AAC preview and an H.264 original
-// without an audio track. This reproduces the audio handoff failure without
-// depending on production credentials or browser-specific original codecs.
+// External, uncommitted test media, both about 9 s long: a 720p H.264 + AAC
+// proxy (~1.1 Mbps video) and a matching 1080-wide H.264 HQ file with AAC,
+// served as the clip's durable HQ derivative (and its original). The player
+// keeps one element, so sound follows the element on screen.
 const previewPath = process.env.PLAYBACK_PREVIEW_FILE || path.resolve('.codex-playback-fixtures/preview.mp4')
 const originalPath = process.env.PLAYBACK_ORIGINAL_FILE || path.resolve('.codex-playback-fixtures/original.mov')
 test.beforeAll(async () => {
@@ -23,18 +26,44 @@ test.beforeAll(async () => {
     response.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1, 'Cache-Control': 'private, max-age=3600',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
-    response.end(bytes.subarray(start, end + 1))
+    const body = bytes.subarray(start, end + 1)
+    if (!proxyPaceMs || !request.url?.includes('/media/cache/')) return response.end(body)
+    // Spread the proxy file over proxyPaceMs of wall time. The schedule follows
+    // the clock, so a busy host can only make the download slower.
+    const perMs = bytes.length / proxyPaceMs
+    const began = performance.now()
+    let offset = 0
+    const send = () => {
+      if (response.destroyed) return
+      const due = Math.min(body.length, Math.ceil((performance.now() - began) * perMs))
+      if (due > offset) response.write(body.subarray(offset, offset = due))
+      if (offset >= body.length) return response.end()
+      setTimeout(send, 5)
+    }
+    send()
   })
   await new Promise<void>(resolve => mediaServer.listen(0, '127.0.0.1', resolve))
   mediaBase = `http://127.0.0.1:${(mediaServer.address() as { port: number }).port}`
 })
 test.afterAll(async () => { mediaServer.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
+// A 720p proxy (the preview Auto may climb from to HQ; a 360p proxy counts
+// too little to ever justify HQ) and a ready HQ derivative behind the same
+// delayed redirect, as the status API reports them.
 const status = (uuid: string) => ({
-  video_uuid: uuid, status: 'ready', can_request: false, available_renditions: ['proxy_360p'],
+  video_uuid: uuid, status: 'ready', can_request: false, available_renditions: ['proxy_720p'],
   playback_url: `${mediaBase}/api/v1/media/revisions/${uuid}/play`,
-  cache_entries: [{ rendition: 'proxy_360p', playback_url: `${mediaBase}/api/v1/media/cache/${uuid}/play` }],
+  cache_entries: [{ rendition: 'proxy_720p', playback_url: `${mediaBase}/api/v1/media/cache/${uuid}/play` }],
+  derivatives: {
+    transform_version: 'ffmpeg-h264-web-v2',
+    hq: { state: 'ready', playback_url: `${mediaBase}/api/v1/media/revisions/${uuid}-hq/play` },
+    light: { state: 'missing' }, poster: { state: 'missing' },
+  },
 })
 test.beforeEach(async ({ page }) => {
+  proxyPaceMs = 0
+  // Vite serves one module per file: keep every entry so the test can find
+  // the exact playbackPolicy URL the app loaded.
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000))
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const pathname = url.pathname
@@ -49,89 +78,158 @@ test.beforeEach(async ({ page }) => {
   })
   await page.goto('/e2e/fixtures/playback-regression.html')
 })
+// Reads (or calls) an export of the playback policy module instance the app
+// itself loaded: importing the exact URL it fetched (Vite may add ?t= after an
+// edit) yields the same module record, so its state is the player's state.
+const policy = (page: Page, name: string, ...args: unknown[]) => page.evaluate(async ({ name, args }) => {
+  const urls = [...new Set(performance.getEntriesByType('resource').map(entry => entry.name)
+    .filter(url => new URL(url).pathname === '/src/utils/playbackPolicy.ts'))]
+  if (urls.length !== 1) throw new Error(`expected the app's one playbackPolicy module, found ${urls.length}`)
+  const module = await import(/* @vite-ignore */ urls[0])
+  return typeof module[name] === 'function' ? module[name](...args) : module[name]
+}, { name, args })
+// An explicit network input: one prior 60 Mbps sample, as an earlier good
+// download would leave. Loopback transfers are too fast to count (and WebKit
+// reports no media resource timing); the player's Auto still decides HQ.
+const recordGoodNetwork = async (page: Page) => {
+  await policy(page, 'recordThroughput', 60)
+  expect(await policy(page, 'throughputEstimate')).toBe(60)
+}
 const visibleVideo = '[role=dialog] video:not([aria-hidden])'
-test('starts from the prepared preview, upgrades HQ and keeps AAC continuous', async ({ page }) => {
+// Times in the page, from the gesture's own event (capture phase) to the first
+// presented frame of a new visible video whose currentTime exceeds minTime
+// (-1: any frame), so Playwright polling and runner overhead are excluded.
+const armFrameTimer = (page: Page, events: string[], minTime: number) => page.evaluate(({ events, minTime, selector }) => {
+  const previous = document.querySelector(selector)
+  const state = { start: 0, frame: 0 }
+  ;(window as any).__frameTimer = state
+  const listeners = new AbortController()
+  const watched = new WeakSet<HTMLVideoElement>()
+  const begin = () => {
+    listeners.abort()
+    state.start = performance.now()
+    const scan = () => {
+      if (state.frame || performance.now() - state.start > 10_000) return
+      const video = document.querySelector<HTMLVideoElement>(selector)
+      if (video && video !== previous && !watched.has(video)) {
+        watched.add(video)
+        const onFrame = () => {
+          if (state.frame) return
+          if (video.currentTime > minTime && document.querySelector(selector) === video) state.frame = performance.now() - state.start
+          else video.requestVideoFrameCallback(onFrame)
+        }
+        video.requestVideoFrameCallback(onFrame)
+      }
+      requestAnimationFrame(scan)
+    }
+    scan()
+  }
+  for (const type of events) document.addEventListener(type, begin, { capture: true, signal: listeners.signal })
+}, { events, minTime, selector: visibleVideo })
+const measuredFrame = async (page: Page) => {
+  await expect.poll(() => page.evaluate(() => (window as any).__frameTimer.frame)).toBeGreaterThan(0)
+  return page.evaluate(() => (window as any).__frameTimer.frame as number)
+}
+// Desktop clicks the arrow; the mobile layout drags the feed itself.
+const navigate = async (page: Page, mobile: boolean | undefined, direction: 'Next' | 'Previous') => {
+  if (!mobile) {
+    await page.getByRole('button', { name: direction, exact: true }).click()
+    return
+  }
+  const box = await page.locator('.clip-gesture').boundingBox()
+  expect(box).not.toBeNull()
+  const x = box!.x + box!.width / 2
+  const from = box!.y + box!.height * (direction === 'Next' ? 0.7 : 0.3)
+  const to = box!.y + box!.height * (direction === 'Next' ? 0.3 : 0.7)
+  await page.mouse.move(x, from)
+  await page.mouse.down()
+  await page.mouse.move(x, to, { steps: 6 })
+  await page.mouse.up()
+}
+test('starts from the prepared preview, upgrades HQ and keeps sound continuous', async ({ page }) => {
+  await recordGoodNetwork(page)
   await page.getByRole('button', { name: 'Open dive' }).focus()
   await page.waitForTimeout(700)
-  const opened = Date.now()
+  await armFrameTimer(page, ['click'], 0.15)
   await page.getByRole('button', { name: 'Open dive' }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
-  expect(Date.now() - opened).toBeLessThan(1500)
+  expect(await measuredFrame(page)).toBeLessThan(1500)
+  // Auto climbs from the prepared proxy to HQ at a natural boundary.
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(1080)
+  await expect(page.getByRole('button', { name: 'Change video quality' })).toContainText('HQ')
   // Restore browser-blocked startup sound with a genuine control gesture.
   const unmute = page.getByRole('button', { name: 'Unmute video', exact: true })
   if (await unmute.count()) await unmute.click()
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => !v.muted && !v.paused)).toBe(true)
+  // One element carries picture and sound: it plays unmuted, never seeking mid-lap.
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => !v.muted && !v.paused)).toBe(true)
   await page.evaluate(() => {
-    const audio = document.querySelector<HTMLVideoElement>('video[aria-hidden]')!
-    ;(window as any).__audioSeeks = []
-    audio.addEventListener('seeking', () => (window as any).__audioSeeks.push(audio.currentTime))
+    const video = document.querySelector<HTMLVideoElement>('[role=dialog] video:not([aria-hidden])')!
+    ;(window as any).__seeks = []
+    video.addEventListener('seeking', () => (window as any).__seeks.push(video.currentTime))
   })
   await page.waitForTimeout(3000)
-  const seekPositions = await page.evaluate(() => (window as any).__audioSeeks as number[])
+  const seekPositions = await page.evaluate(() => (window as any).__seeks as number[])
   expect(seekPositions.filter(time => time > 0.1)).toHaveLength(0)
   await page.getByRole('button', { name: 'Pause video', exact: true }).last().click()
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
   await page.getByRole('button', { name: 'Play video', exact: true }).last().click()
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
   await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('0.5')
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(0.5)
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(0.5)
   await page.getByRole('button', { name: 'Mute video', exact: true }).click()
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => v.muted)).toBe(true)
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.muted)).toBe(true)
+  await expect(page.locator('[role=dialog] video')).toHaveCount(1)
 })
-test('prepared next and previous dives start without waiting for the original redirect', async ({ page }) => {
+test('prepared next and previous dives start without waiting for the original redirect', async ({ page }, info) => {
+  const mobile = info.project.use.isMobile
+  await recordGoodNetwork(page)
   await page.getByRole('button', { name: 'Open dive' }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2)
   await page.waitForTimeout(1000)
-  for (const direction of ['Next', 'Previous']) {
-    await page.evaluate(() => {
-      const previous = document.querySelector('[role=dialog] video:not([aria-hidden])')
-      const state = { start: 0, frame: 0 }
-      ;(window as any).__navigation = state
-      document.addEventListener('click', () => {
-        state.start = performance.now()
-        const observe = new MutationObserver(() => {
-          const video = document.querySelector<HTMLVideoElement>('[role=dialog] video:not([aria-hidden])')
-          if (!video || video === previous || state.frame) return
-          video.requestVideoFrameCallback(() => { if (!state.frame) state.frame = performance.now() - state.start })
-        })
-        observe.observe(document.querySelector('[role=dialog]')!, { childList: true, subtree: true })
-        setTimeout(() => observe.disconnect(), 2000)
-      }, { once: true, capture: true })
-    })
-    await page.getByRole('button', { name: direction, exact: true }).click()
+  for (const direction of ['Next', 'Previous'] as const) {
+    await armFrameTimer(page, [mobile ? 'pointerup' : 'click'], -1)
+    await navigate(page, mobile, direction)
     await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
-    await expect.poll(() => page.evaluate(() => (window as any).__navigation.frame)).toBeGreaterThan(0)
-    expect(await page.evaluate(() => (window as any).__navigation.frame)).toBeLessThan(1000)
+    expect(await measuredFrame(page)).toBeLessThan(1000)
     await expect(page.getByTestId('clip-cover')).toHaveCount(0)
   }
 })
 
-test('returning to a loaded dive keeps the same HQ element and soundtrack', async ({ page }, info) => {
+test('returning to a loaded dive keeps the same HQ element playing', async ({ page }, info) => {
+  // With a good prior network sample, Auto reaches HQ first.
+  await recordGoodNetwork(page)
+  await page.getByRole('button', { name: 'Open dive' }).focus()
+  await page.waitForTimeout(700)
   await page.getByRole('button', { name: 'Open dive' }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(1080)
   await page.evaluate(() => { (window as any).__loadedHQ = document.querySelector('[role=dialog] video:not([aria-hidden])') })
-  const navigate = async (direction: 'Next' | 'Previous') => {
-    if (!info.project.use.isMobile) {
-      await page.getByRole('button', { name: direction, exact: true }).click()
-      return
-    }
-    // Exercise the feed drag itself on the mobile layout.
-    const box = await page.locator('.clip-gesture').boundingBox()
-    expect(box).not.toBeNull()
-    const x = box!.x + box!.width / 2
-    const from = box!.y + box!.height * (direction === 'Next' ? 0.7 : 0.3)
-    const to = box!.y + box!.height * (direction === 'Next' ? 0.3 : 0.7)
-    await page.mouse.move(x, from)
-    await page.mouse.down()
-    await page.mouse.move(x, to, { steps: 6 })
-    await page.mouse.up()
-  }
-  await navigate('Next')
+  await navigate(page, info.project.use.isMobile, 'Next')
   await expect(page.locator(visibleVideo)).toHaveAttribute('src', /playback-2/)
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
-  await navigate('Previous')
-  await expect.poll(() => page.evaluate(() => document.querySelector('[role=dialog] video:not([aria-hidden])') === (window as any).__loadedHQ)).toBe(true)
-  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => !v.paused && v.videoWidth === 1080)).toBe(true)
-  await expect.poll(() => page.locator('video[aria-hidden]').evaluate((v: HTMLVideoElement) => !v.paused)).toBe(true)
+  await navigate(page, info.project.use.isMobile, 'Previous')
+  await expect(page.locator(visibleVideo)).toHaveAttribute('src', /playback-1/)
+  // The retained HQ element returns as is: no preview reload, no second climb.
+  const returned = await page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => ({ same: v === (window as any).__loadedHQ, width: v.videoWidth }))
+  expect(returned).toEqual({ same: true, width: 1080 })
+  await expect.poll(() => page.evaluate(() => {
+    const video = document.querySelector<HTMLVideoElement>('[role=dialog] video:not([aria-hidden])')!
+    return video === (window as any).__loadedHQ && !video.paused && video.videoWidth === 1080
+  })).toBe(true)
+  await expect(page.getByRole('button', { name: 'Change video quality' })).toContainText('HQ')
+  await expect(page.locator('[role=dialog] video')).toHaveCount(1)
+})
+
+test('a warmed proxy download records a network sample', async ({ page }) => {
+  // Each proxy response takes at least 2 s: far past the 0.3 s cache-hit
+  // cutoff on any host, and under the 4 s partial-sample fallback normally.
+  proxyPaceMs = 2000
+  expect(await policy(page, 'throughputEstimate')).toBeNull()
+  // Focus only warms the clip (no viewer, so no other speed source).
+  await page.getByRole('button', { name: 'Open dive' }).focus()
+  await expect.poll(() => policy(page, 'throughputEstimate'), { timeout: 20_000 }).not.toBeNull()
+  // Buffered media seconds per wall second × the 720p proxy's 1.1 Mbps: about
+  // 9 s over at least 2 s counts no more than ~5 Mbps, short of HQ's headroom.
+  const estimate = await policy(page, 'throughputEstimate') as number
+  expect(estimate).toBeGreaterThan(0)
+  expect(estimate).toBeLessThan(await policy(page, 'HQ_REQUIRED_MBPS') as number)
 })

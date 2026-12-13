@@ -379,6 +379,40 @@ def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_
     assert served.headers["location"].endswith(legacy_key)
 
 
+def test_warm_tier_serves_only_the_window_and_version_the_url_names(clip_env, fake_b2):
+    """An evicted preview redirects to the exact copy its URL names, or 404s."""
+    db = clip_env["db"]
+    alice = clip_env["as_user"]("alice")
+    cand = _pending_candidate(db, clip_env["video_id"], 500.0, 514.0)
+    db.commit()
+    cand_id = cand.id
+    legacy = clip_previews.LEGACY_PREVIEW_VERSIONS[0]
+    clip_previews._root().mkdir(parents=True, exist_ok=True)  # holds the manifest
+    for version in (legacy, clip_previews.PREVIEW_VERSION):
+        clip_previews._tier_manifest_add(clip_previews.preview_b2_key(cand_id, 500.0, 514.0, version))
+    # The 492-514 window was rendered before the reviewer trimmed back inside 500-514.
+    clip_previews._tier_manifest_add(clip_previews.preview_b2_key(cand_id, 492.0, 514.0))
+    item = alice.get(f"/api/v1/clip-triage/candidates/{cand_id}").json()
+    assert item["preview_url"].endswith(f"?w=500000-514000-v{clip_previews.PREVIEW_VERSION}")
+
+    def location(w):
+        served = alice.get(f"/api/v1/clip-triage/candidates/{cand_id}/preview?w={w}", follow_redirects=False)
+        return served.headers.get("location") if served.status_code == 302 else served.status_code
+
+    assert location(f"500000-514000-v{clip_previews.PREVIEW_VERSION}").endswith(
+        clip_previews.preview_b2_key(cand_id, 500.0, 514.0)
+    )
+    # A page that still holds the legacy URL keeps the legacy bytes it cached.
+    assert location(f"500000-514000-v{legacy}").endswith(clip_previews.preview_b2_key(cand_id, 500.0, 514.0, legacy))
+    # Not the candidate's window any more, even though the copy exists.
+    assert location(f"492000-514000-v{clip_previews.PREVIEW_VERSION}") == 404
+    assert location("500000-514000-v99") == 404
+    # No HEAD fallback for a window the URL does not name either.
+    clip_previews._tier_manifest_store({})
+    fake_b2.store[clip_previews.preview_b2_key(cand_id, 492.0, 514.0)] = b"p"
+    assert location(f"492000-514000-v{clip_previews.PREVIEW_VERSION}") == 404
+
+
 def test_heavy_upload_never_shadows_a_light_preview_in_the_warm_tier(clip_env, fake_b2, monkeypatch):
     """A late v2 upload must not hide a v3 preview that was evicted to B2."""
     db = clip_env["db"]

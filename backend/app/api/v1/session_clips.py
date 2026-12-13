@@ -1105,6 +1105,7 @@ async def upload_clip_preview(
 def get_clip_preview(
     candidate_id: int,
     request: Request,
+    w: Optional[str] = Query(None, max_length=64),
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1122,26 +1123,17 @@ def get_clip_preview(
         or not triage.can_manage_video(user, video)
     ):
         raise HTTPException(404, "Preview not found")
-    path = clip_previews.existing_preview(cand)
-    db.rollback()
-    if path is None:
+    # Only the window and rendition named by ``w`` serve: a link from before a
+    # retrim or re-render 404s, and triage fetches the clip's current URL.
+    target = clip_previews.preview_target(cand, w)
+    db.rollback()  # No transaction held across the B2 HEAD below.
+    # A missing copy stays a 404 (triage falls back) rather than a dead B2 redirect.
+    found = clip_previews.find_preview(target, verify_warm=True)
+    if found is None:
+        raise HTTPException(404, "Preview not found")
+    if found.path is None:
         # Warm tier: same bytes from B2 when the hot cache evicted them.
-        # The manifest gates the redirect: without a recorded copy we 404
-        # (triage falls back to the session video) instead of signing a URL
-        # for a key that may not exist. On a manifest miss one HEAD double-
-        # checks B2 (heals a manifest lost out-of-band) before giving up.
-        # Same gate as preview_fields: only advertised (or HEAD-verified)
-        # copies get signed URLs, so a missing warm copy stays a 404 that
-        # triage falls back from instead of a dead B2 redirect. A legacy-
-        # version copy serves until the current version replaces it.
-        window = (cand.assignment_parent_id or cand.id, *clip_previews.candidate_window(cand))
-        key = None
-        if clip_previews.b2_tier_enabled():
-            key = clip_previews.warm_preview_key(*window) or next(
-                (k for k in clip_previews.window_b2_keys(*window) if clip_previews.b2_copy_exists(k) is True),
-                None,
-            )
-        url = clip_previews.presigned_b2_preview(key) if key is not None else None
+        url = clip_previews.presigned_b2_preview(found.b2_key)
         if url is None:
             raise HTTPException(404, "Preview not found")
         # no-cache: every play re-runs this authorization (the signed URL
@@ -1149,4 +1141,4 @@ def get_clip_preview(
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-cache"})
     # no-cache: the browser may keep the bytes but must revalidate, so every
     # play re-runs this authorization (nginx answers 304 when unchanged).
-    return _serve_media_file(path, "video/mp4", request, cache_control="private, no-cache")
+    return _serve_media_file(found.path, "video/mp4", request, cache_control="private, no-cache")

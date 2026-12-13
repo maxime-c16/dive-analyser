@@ -1,6 +1,6 @@
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Claim from './Claim'
 import { peekClaim, redeemClaim } from '../services/depositsApi'
@@ -45,4 +45,43 @@ it('waits for visibility before consuming the link', async () => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
   document.dispatchEvent(new Event('visibilitychange'))
   await waitFor(() => expect(redeemClaim).toHaveBeenCalledTimes(1))
+})
+it('claims a second link opened in the same tab instead of showing the first result', async () => {
+  let navigate: ReturnType<typeof useNavigate> | undefined
+  function Navigator() {
+    navigate = useNavigate()
+    return null
+  }
+  vi.mocked(peekClaim).mockImplementation(async token => (
+    token === 'first'
+      ? { valid: true, batch_id: '*', diver_id: 7, diver_name: 'Alice', pending: 2 }
+      : { valid: true, batch_id: '*', diver_id: 8, diver_name: 'Bruno', pending: 1 }
+  ))
+  vi.mocked(redeemClaim).mockImplementation(async token => (
+    token === 'first'
+      ? { batch_id: '*', diver_id: 7, accepted: 2, claimed_at: '2026-12-11T20:00:00' }
+      : { batch_id: '*', diver_id: 8, accepted: 1, claimed_at: '2026-12-11T21:00:00' }
+  ))
+  render(<React.StrictMode><MemoryRouter initialEntries={['/claim#t=first']}><Navigator /><Routes>
+    <Route path="/claim" element={<Claim />} />
+  </Routes></MemoryRouter></React.StrictMode>)
+  expect(await screen.findByText('2 dives added to your library (private).')).toBeInTheDocument()
+  expect(screen.getByText('Alice')).toBeInTheDocument()
+
+  act(() => navigate?.('/claim#t=second'))
+
+  expect(await screen.findByText('1 dive added to your library (private).')).toBeInTheDocument()
+  expect(screen.getByText('Bruno')).toBeInTheDocument()
+  expect(screen.queryByText('Alice')).not.toBeInTheDocument()
+  expect(vi.mocked(redeemClaim).mock.calls.map(([token]) => token)).toEqual(['first', 'second'])
+  expect(refresh).toHaveBeenCalledTimes(2)
+})
+it('keeps the button to retry when the claim fails', async () => {
+  vi.mocked(redeemClaim).mockRejectedValueOnce(new Error('offline'))
+  renderClaim()
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(refresh).not.toHaveBeenCalled()
+  act(() => screen.getByRole('button', { name: 'Claim my dives' }).click())
+  expect(await screen.findByText('2 dives added to your library (private).')).toBeInTheDocument()
+  expect(redeemClaim).toHaveBeenCalledTimes(2)
 })

@@ -68,6 +68,7 @@ import { performanceScore10 } from '../utils/performanceScoring'
 import { scoreNumber } from '../components/evaluation/scoreFormatting'
 import { estimateReviewSeconds, queueProgress } from './clipTriageProgress'
 import './ClipTriage.css'
+import { atLastFrame, frameStepTracker, loopRestartTime, noteVideoFrame } from '../utils/videoLoop'
 
 const HEIGHTS = ['1m', '3m', '5m', '7.5m', '10m'] as const
 const APPARATUSES = ['springboard', 'platform'] as const
@@ -985,6 +986,16 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   useEffect(() => () => previewRefresh.current?.abort(), [activeCandidateId])
 
+  /** Take the server's current preview for a clip; its URL and seconds always travel together. */
+  const adoptPreview = useCallback((clip: ClipCandidate) => {
+    setItems((previous) => previous.map((item) => item.id === clip.id ? {
+      ...item,
+      preview_url: clip.preview_url,
+      preview_start_s: clip.preview_start_s,
+      preview_end_s: clip.preview_end_s,
+    } : item))
+  }, [])
+
   // A clip without a preview yet picks it up as soon as the Mac renders it.
   const awaitingPreview = activeCandidateId != null && !activePreviewUrl && tab !== 'recent'
   useEffect(() => {
@@ -992,20 +1003,38 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const controller = new AbortController()
     const timer = window.setInterval(() => {
       void getClipTriageCandidate(activeCandidateId, controller.signal).then((clip) => {
-        if (controller.signal.aborted || !clip.preview_url) return
-        setItems((previous) => previous.map((item) => item.id === clip.id ? {
-          ...item,
-          preview_url: clip.preview_url,
-          preview_start_s: clip.preview_start_s,
-          preview_end_s: clip.preview_end_s,
-        } : item))
+        if (!controller.signal.aborted && clip.preview_url) adoptPreview(clip)
       }).catch(() => {})
     }, PREVIEW_POLL_MS)
     return () => {
       window.clearInterval(timer)
       controller.abort()
     }
-  }, [awaitingPreview, activeCandidateId])
+  }, [awaitingPreview, activeCandidateId, adoptPreview])
+
+  // A preview URL names one window and rendition; the server drops it once the
+  // clip is retrimmed elsewhere or re-rendered. Ask once per URL for the
+  // current one rather than streaming the session original on a phone.
+  const missingPreviewUrl = activeEntry?.status === 'missing' ? activePreviewUrl : undefined
+  const checkedMissingPreviews = useRef(new Set<string>())
+  useEffect(() => {
+    if (activeCandidateId == null || !missingPreviewUrl || checkedMissingPreviews.current.has(missingPreviewUrl)) return
+    checkedMissingPreviews.current.add(missingPreviewUrl)
+    const controller = new AbortController()
+    let settled = false
+    void getClipTriageCandidate(activeCandidateId, controller.signal).then((clip) => {
+      settled = true
+      if (!controller.signal.aborted && clip.preview_url !== missingPreviewUrl) adoptPreview(clip)
+    }).catch(() => {
+      settled = true
+      // Offline: try again the next time this clip comes up.
+      checkedMissingPreviews.current.delete(missingPreviewUrl)
+    })
+    return () => {
+      controller.abort()
+      if (!settled) checkedMissingPreviews.current.delete(missingPreviewUrl)
+    }
+  }, [activeCandidateId, missingPreviewUrl, adoptPreview])
 
   const retryVideo = useCallback(() => {
     if (activeCandidateId == null) return
@@ -1034,17 +1063,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         if (controller.signal.aborted || activeIdRef.current !== activeCandidateId || !clip.preview_url) return
         const video = videoRef.current
         if (video && !video.paused && !video.seeking && video.readyState >= 3) return
-        setItems((previous) => previous.map((item) => item.id === clip.id ? {
-          ...item,
-          preview_url: clip.preview_url,
-          preview_start_s: clip.preview_start_s,
-          preview_end_s: clip.preview_end_s,
-        } : item))
+        adoptPreview(clip)
       }).catch(() => {
         // The fresh media request is already in flight.
       })
     }
-  }, [recoveryKey, activeCandidateId, videoRetry, logTriage, loopStart, sourceOffset, playVideo, activePreviewUrl, activeEntry?.status, mediaStore])
+  }, [recoveryKey, activeCandidateId, videoRetry, logTriage, loopStart, sourceOffset, playVideo, activePreviewUrl, activeEntry?.status, mediaStore, adoptPreview])
 
   /**
    * A tap means what it shows: pause what is moving (or buffering), play what
@@ -1134,7 +1158,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     el.playbackRate = SPEEDS[speedIdx]
     const sourceTime = el.currentTime + offsetRef.current
     if (el.readyState >= 1 && loadedMedia.current?.element === el && loadedMedia.current.clip === playbackIdentity && (sourceTime < start - 0.05 || sourceTime >= end)) {
-      el.currentTime = Math.max(0, start - offsetRef.current)
+      el.currentTime = loopRestartTime(el, start - offsetRef.current)
       setCurrentTime(start)
     }
     const onTimeUpdate = () => {
@@ -1142,7 +1166,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       const now = el.currentTime + offsetRef.current
       setCurrentTime(now)
       if (now >= end || now < start - 0.5) {
-        el.currentTime = Math.max(0, start - offsetRef.current)
+        el.currentTime = loopRestartTime(el, start - offsetRef.current)
         watchForStall()
         return
       }
@@ -1152,16 +1176,21 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       }
       lastTime = el.currentTime
     }
+    const frameStep = frameStepTracker()
     const onVideoFrame: VideoFrameRequestCallback = (_, { mediaTime }) => {
       if (!isCurrentPlayback()) return
+      const step = frameStep(mediaTime)
+      noteVideoFrame(el, mediaTime)
       if (loadedMedia.current?.element === el && loadedMedia.current.clip === playbackIdentity && !el.seeking) {
         const now = mediaTime + offsetRef.current
         if (now >= start - 0.05 && now < end) {
           clearStall()
           watchForStall()
         }
-        if (now >= end) {
-          el.currentTime = Math.max(0, start - offsetRef.current)
+        // Wrap on the file's last frame too: waiting for `ended` adds the
+        // end-of-file stop to the restart seek.
+        if (now >= end || (!el.paused && atLastFrame(el, mediaTime, step))) {
+          el.currentTime = loopRestartTime(el, start - offsetRef.current)
           watchForStall()
         }
       }
@@ -1169,7 +1198,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     }
     const onEnded = () => {
       if (!isCurrentPlayback()) return
-      el.currentTime = Math.max(0, start - offsetRef.current)
+      el.currentTime = loopRestartTime(el, start - offsetRef.current)
       if (expectsPlayback()) playVideo(el)
       watchForStall()
     }

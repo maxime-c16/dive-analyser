@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { WARMUP_HOLD_MS, acquirePlaybackVideo, holdWarmup, releasePlaybackVideo, releaseWarmup, preparePlaybackWindow, resetPreparedPlayback } from './preparedPlayback'
+import { WARMUP_HOLD_MS, acquirePlaybackVideo, adoptPlaybackVideo, holdWarmup, releasePlaybackVideo, releaseWarmup, preparePlaybackWindow, resetPreparedPlayback, retainedPlaybackSource } from './preparedPlayback'
 import { getPreviewForPlayback } from './mediaPreview'
 vi.mock('./mediaPreview', () => ({
   getPreviewForPlayback: vi.fn(),
@@ -182,4 +182,57 @@ it('measures a hinted neighbor downloading its durable Light in the background',
   video.dispatchEvent(new Event('progress'))
   now.mockRestore()
   expect(throughputEstimate()).not.toBeNull()
+})
+
+it('measures a prepared proxy download at its rendition bitrate', async () => {
+  const { throughputEstimate, resetPlaybackPolicy, NOMINAL_MBPS } = await import('./playbackPolicy')
+  const prepare = async (rendition: string) => {
+    resetPreparedPlayback()
+    resetPlaybackPolicy()
+    vi.mocked(getPreviewForPlayback).mockResolvedValueOnce({
+      playbackUrl: '/api/v1/media/cache/7/play', previewPlaybackUrl: '/api/v1/media/cache/7/play', previewRendition: rendition,
+      posterUrl: null, videoThumbUrl: null, ready: true, playbackResolved: true,
+    })
+    const create = vi.spyOn(document, 'createElement')
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+    preparePlaybackWindow([`open-${rendition}`])
+    await flush()
+    const video = create.mock.results.map(result => result.value).find((element): element is HTMLVideoElement => element instanceof HTMLVideoElement)!
+    create.mockRestore()
+    Object.defineProperty(video, 'duration', { configurable: true, value: 9 })
+    Object.defineProperty(video, 'buffered', { configurable: true, value: { length: 1, end: () => 9, start: () => 0 } })
+    now.mockReturnValue(400) // the whole proxy arrived in 0.4 s
+    video.dispatchEvent(new Event('progress'))
+    now.mockRestore()
+    return throughputEstimate()
+  }
+  // 9 media seconds in 0.4 s: 22.5× the proxy's own bitrate.
+  expect(await prepare('proxy_720p')).toBeCloseTo(22.5 * NOMINAL_MBPS.preview)
+  expect(await prepare('proxy_360p')).toBeCloseTo(22.5 * NOMINAL_MBPS.preview360)
+})
+
+it('keeps an adopted HQ source when the clip is warmed again as a neighbor', async () => {
+  vi.mocked(getPreviewForPlayback).mockImplementation(async uuid => ({
+    playbackUrl: `/api/v1/media/cache/${uuid}/play`, previewPlaybackUrl: `/api/v1/media/cache/${uuid}/play`,
+    posterUrl: null, videoThumbUrl: null, ready: true, playbackResolved: true,
+  }))
+  const proxy = acquirePlaybackVideo('a')
+  proxy.src = '/api/v1/media/cache/a/play'
+  preparePlaybackWindow(['a', 'b'])
+  await flush()
+  const hq = document.createElement('video')
+  hq.src = '/hq-a.mp4'
+  adoptPlaybackVideo('a', proxy, hq)
+  expect(retainedPlaybackSource('a')).toBe('/hq-a.mp4')
+  // The viewer moves to the next dive; the previous one stays warm.
+  releasePlaybackVideo('a', hq)
+  acquirePlaybackVideo('b')
+  preparePlaybackWindow(['b', 'a'])
+  await flush()
+  expect(hq.getAttribute('src')).toBe('/hq-a.mp4')
+  expect(acquirePlaybackVideo('a')).toBe(hq)
+  expect(retainedPlaybackSource('a')).toBe('/hq-a.mp4')
+  // A source chosen later (manual quality, step-down) is no longer retained.
+  hq.src = '/api/v1/media/cache/a/play'
+  expect(retainedPlaybackSource('a')).toBeNull()
 })

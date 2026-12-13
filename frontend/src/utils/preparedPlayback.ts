@@ -1,7 +1,7 @@
 import { canPrefetch } from '../hooks/useNavigationIntent'
 import { getPreview, getPreviewForPlayback } from './mediaPreview'
 import { clearMediaSource, isHlsUrl, mediaSourceOf, setMediaSource } from './hlsPlayback'
-import { autoStartUrl, lightMbpsForVersion, sampleBuffering } from './playbackPolicy'
+import { NOMINAL_MBPS, autoStartUrl, lightMbpsForVersion, sampleBuffering } from './playbackPolicy'
 
 // Keep the actual media element, not a fetch of its bytes. A revision URL
 // redirects with no-store and the bucket has no CORS: fetch warming cannot
@@ -17,6 +17,8 @@ interface Entry {
   timer: ReturnType<typeof setTimeout> | null
   /** Stops measuring this element's background download, if measured. */
   stopSampling?: () => void
+  /** Source of an adopted background upgrade (kept for a return visit). */
+  upgraded?: string
 }
 const entries = new Map<string, Entry>()
 let desired = new Set<string>()
@@ -89,6 +91,17 @@ export function adoptPlaybackVideo(uuid: string, previous: HTMLVideoElement, nex
   releaseDetached(previous)
   entry.video = next
   entry.active = true
+  entry.upgraded = mediaSourceOf(next) ?? undefined
+}
+
+/**
+ * The upgraded source this clip's pooled element still holds, if any: a
+ * return visit starts on it instead of reloading the preview.
+ */
+export function retainedPlaybackSource(uuid: string): string | null {
+  const entry = entries.get(uuid)
+  if (!entry?.upgraded || entry.video.error || mediaSourceOf(entry.video) !== entry.upgraded) return null
+  return entry.upgraded
 }
 
 /** Stop a media element and abort its transfer (presigned or not). */
@@ -169,11 +182,16 @@ export function warmPlaybackVideo(uuid: string) {
     // Ready previews are small; anticipate bytes as well as metadata.
     // Originals retain conservative metadata-only preloading.
     entry.video.preload = preview.previewPlaybackUrl === preview.playbackUrl || preview.playbackUrl.includes('/play/light') || isHlsUrl(preview.playbackUrl) ? 'auto' : 'metadata'
-    if (mediaSourceOf(entry.video) !== preview.playbackUrl) {
+    // A retained upgrade is already buffered: never downgrade it to warm.
+    if (mediaSourceOf(entry.video) !== preview.playbackUrl && !retainedPlaybackSource(uuid)) {
       // A neighbor's background download of a durable Light is the most
       // frequent B2 transfer the viewer makes: measure it (cross-origin
-      // bytes are not readable, buffered media seconds are).
-      const mbps = (preview as { sampleMbps?: number }).sampleMbps
+      // bytes are not readable, buffered media seconds are). A warmed proxy
+      // is measured too: once shown it is already buffered, and Safari
+      // reports no media resource timing, so this is Auto's only sample.
+      const previewMbps = preview.previewPlaybackUrl === preview.playbackUrl
+        ? (preview.previewRendition === 'proxy_720p' ? NOMINAL_MBPS.preview : NOMINAL_MBPS.preview360) : undefined
+      const mbps = (preview as { sampleMbps?: number }).sampleMbps ?? previewMbps
       entry.stopSampling?.()
       entry.stopSampling = mbps ? sampleBuffering(entry.video, mbps) : undefined
       setMediaSource(entry.video, preview.playbackUrl)

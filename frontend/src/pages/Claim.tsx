@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { CheckCheck } from 'lucide-react'
@@ -19,67 +19,63 @@ import PageLoading from '../components/PageLoading'
  * wait, and the button stays as a fallback.
  */
 export default function Claim() {
-  const { t } = useTranslation()
   const location = useLocation()
   const token = claimTokenFromHash(location.hash)
   const download = new URLSearchParams(location.hash.slice(1)).get('action') === 'download'
-  const started = useRef(false)
+  // A new link opened in the same tab is a new claim: start from scratch.
+  return <ClaimLink key={token} token={token} download={download} />
+}
+
+type ClaimState =
+  | { step: 'loading' }
+  | { step: 'invalid' }
+  | { step: 'ready'; diverName: string; pending: number; busy: boolean; error: boolean }
+  | { step: 'claimed'; diverName: string; result: RedeemedClaim; downloading: boolean }
+
+function ClaimLink({ token, download }: { token: string; download: boolean }) {
+  const { t } = useTranslation()
   const { refresh } = useAuth()
-  const [state, setState] = useState<'loading' | 'ready' | 'invalid'>('loading')
-  const [pending, setPending] = useState(0)
-  const [diverName, setDiverName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
-  const [claimed, setClaimed] = useState<RedeemedClaim | null>(null)
-  const [downloading, setDownloading] = useState(false)
+  const started = useRef(false)
+  const [state, setState] = useState<ClaimState>(() => (token ? { step: 'loading' } : { step: 'invalid' }))
 
   useEffect(() => {
+    if (!token) return
     let live = true
-    if (!token) {
-      setState('invalid')
-      return () => {
-        live = false
-      }
-    }
     peekClaim(token)
       .then((data) => {
-        if (!live) return
-        setDiverName(data.diver_name ?? '')
-        setPending(data.pending)
-        setState('ready')
+        if (live) setState({ step: 'ready', diverName: data.diver_name ?? '', pending: data.pending, busy: false, error: false })
       })
       .catch(() => {
-        if (live) setState('invalid')
+        if (live) setState({ step: 'invalid' })
       })
     return () => {
       live = false
     }
   }, [token])
 
-  const redeem = async () => {
-    setBusy(true)
-    setError(false)
+  const redeem = useCallback(async () => {
+    started.current = true
+    setState((s) => (s.step === 'ready' ? { ...s, busy: true, error: false } : s))
     try {
-      const data = await redeemClaim(token)
+      const result = await redeemClaim(token)
       // Newly accepted clips must show up in a library visited earlier.
       clearLibraryCache()
       clearIntentData()
       await refresh({ sessionChanged: true })
-      setClaimed(data)
-      setDownloading(download && data.accepted > 0)
+      setState((s) => (s.step === 'ready'
+        ? { step: 'claimed', diverName: s.diverName, result, downloading: download && result.accepted > 0 }
+        : s))
     } catch {
-      setError(true)
-    } finally {
-      setBusy(false)
+      setState((s) => (s.step === 'ready' ? { ...s, busy: false, error: true } : s))
     }
-  }
+  }, [token, download, refresh])
 
+  const ready = state.step === 'ready'
   useEffect(() => {
-    if (state !== 'ready' || started.current) return
+    if (!ready || started.current) return
     // Background tabs and browser prerenders must not consume magic links.
     const start = () => {
       if (document.visibilityState !== 'visible' || (document as Document & { prerendering?: boolean }).prerendering || started.current) return
-      started.current = true
       void redeem()
     }
     start()
@@ -89,12 +85,12 @@ export default function Claim() {
       document.removeEventListener('visibilitychange', start)
       document.removeEventListener('prerenderingchange', start)
     }
-  }, [state])
+  }, [ready, redeem])
 
-  if (claimed && downloading && claimed.diver_id !== null && claimed.claimed_at) {
+  if (state.step === 'claimed' && state.downloading && state.result.diver_id !== null && state.result.claimed_at) {
     return (
       <div className="min-h-screen bg-app px-4 py-10">
-        <BatchDownload diverId={claimed.diver_id} claimedAt={claimed.claimed_at} />
+        <BatchDownload diverId={state.result.diver_id} claimedAt={state.result.claimed_at} />
       </div>
     )
   }
@@ -107,8 +103,8 @@ export default function Claim() {
           <span className="text-base font-semibold tracking-tight text-app-text">Dive Analyser</span>
         </div>
         <h1 className="text-2xl font-semibold tracking-tight text-app-text">{t('claim.title')}</h1>
-        {state === 'loading' && <PageLoading message={t('common.loading')} />}
-        {state === 'invalid' && (
+        {state.step === 'loading' && <PageLoading message={t('common.loading')} />}
+        {state.step === 'invalid' && (
           <>
             <p className="mt-2 text-sm leading-6 text-app-muted">{t('claim.invalid')}</p>
             <Link to="/login" className="app-btn-secondary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">
@@ -116,20 +112,20 @@ export default function Claim() {
             </Link>
           </>
         )}
-        {state === 'ready' && claimed && (
+        {state.step === 'claimed' && (
           <>
             <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-app-text" role="status">
               <CheckCheck className="mt-0.5 h-5 w-5 shrink-0 text-app-accent" aria-hidden />
-              {claimed.accepted > 0 ? t('claim.claimed', { count: claimed.accepted }) : t('claim.nothingLeft')}
+              {state.result.accepted > 0 ? t('claim.claimed', { count: state.result.accepted }) : t('claim.nothingLeft')}
             </p>
-            {diverName && <p className="mt-2 text-base font-semibold text-app-text">{diverName}</p>}
+            {state.diverName && <p className="mt-2 text-base font-semibold text-app-text">{state.diverName}</p>}
             <Link to="/dives" className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">
               {t('claim.openLibrary')}
             </Link>
-            {claimed.accepted > 0 && claimed.diver_id !== null && claimed.claimed_at && (
+            {state.result.accepted > 0 && state.result.diver_id !== null && state.result.claimed_at && (
               <button
                 type="button"
-                onClick={() => setDownloading(true)}
+                onClick={() => setState((s) => (s.step === 'claimed' ? { ...s, downloading: true } : s))}
                 className="app-btn-secondary touch-target mt-3 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm"
               >
                 {t('claim.downloadVideos')}
@@ -137,21 +133,21 @@ export default function Claim() {
             )}
           </>
         )}
-        {state === 'ready' && !claimed && (
+        {state.step === 'ready' && (
           <>
             <p className="mt-2 text-sm leading-6 text-app-muted">
-              {t(download ? 'downloads.claimReady' : 'claim.ready', { count: pending })}
+              {t(download ? 'downloads.claimReady' : 'claim.ready', { count: state.pending })}
             </p>
-            {diverName && <p className="mt-2 text-base font-semibold text-app-text">{diverName}</p>}
+            {state.diverName && <p className="mt-2 text-base font-semibold text-app-text">{state.diverName}</p>}
             <button
               type="button"
               onClick={redeem}
-              disabled={busy}
+              disabled={state.busy}
               className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm disabled:opacity-60"
             >
-              {busy ? t('claim.signingIn') : t(download ? 'downloads.saveDownload' : 'claim.cta')}
+              {state.busy ? t('claim.signingIn') : t(download ? 'downloads.saveDownload' : 'claim.cta')}
             </button>
-            {error && <p role="alert" className="mt-3 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">{t('claim.error')}</p>}
+            {state.error && <p role="alert" className="mt-3 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-sm text-red-300">{t('claim.error')}</p>}
           </>
         )}
       </div>
