@@ -31,7 +31,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -150,20 +150,64 @@ def candidate_window(cand: SessionClipCandidate) -> tuple[float, float]:
     return preview_window(cand.start_s, cand.end_s, cand.trimmed_start_s, cand.trimmed_end_s)
 
 
+# Current version first: a legacy rendition serves until the current one replaces it.
+SERVED_VERSIONS = (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
+
+
+def preview_identity(start_s: float, end_s: float, version: int) -> str:
+    """One rendition of one window: the ``w`` of a preview URL and the tail of its file name."""
+    return f"{_ms(start_s)}-{_ms(end_s)}-v{int(version)}"
+
+
+def _preview_name(candidate_id: int, start_s: float, end_s: float, version: int) -> tuple[str, str]:
+    return f"{int(candidate_id) % 256:02x}", f"{int(candidate_id)}-{preview_identity(start_s, end_s, version)}.mp4"
+
+
 def preview_path(
     candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
 ) -> Path:
-    shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
+    shard, name = _preview_name(candidate_id, start_s, end_s, version)
     return _root() / shard / name
 
 
-def window_files(candidate_id: int, start_s: float, end_s: float) -> list[Path]:
+def window_files(
+    candidate_id: int, start_s: float, end_s: float, versions: tuple[int, ...] = SERVED_VERSIONS
+) -> list[Path]:
     """Every acceptable file for a window, current version first."""
-    return [
-        preview_path(candidate_id, start_s, end_s, version)
-        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
-    ]
+    return [preview_path(candidate_id, start_s, end_s, version) for version in versions]
+
+
+class PreviewTarget(NamedTuple):
+    """What a preview request may serve: one window of one file owner, in these versions."""
+
+    candidate_id: int
+    owner_id: int
+    start_s: float
+    end_s: float
+    versions: tuple[int, ...]
+
+
+def preview_target(cand: SessionClipCandidate, w: Optional[str] = None) -> PreviewTarget:
+    """The renditions a request may serve.
+
+    ``w`` (from ``preview_fields``) pins the window and version the client
+    timed its playback against: a URL from before a retrim or a re-render
+    names nothing current and must not serve other bytes under that URL.
+    A request without ``w`` (older links) takes the current window.
+    """
+    start_s, end_s = candidate_window(cand)
+    versions = SERVED_VERSIONS if w is None else tuple(
+        version for version in SERVED_VERSIONS if w == preview_identity(start_s, end_s, version)
+    )
+    return PreviewTarget(cand.id, cand.assignment_parent_id or cand.id, start_s, end_s, versions)
+
+
+def _local_preview(target: PreviewTarget) -> Optional[tuple[int, Path]]:
+    for version in target.versions:
+        path = preview_path(target.owner_id, target.start_s, target.end_s, version)
+        if path.is_file() and not path.is_symlink():
+            return version, path
+    return None
 
 
 def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
@@ -171,10 +215,8 @@ def existing_preview(cand: SessionClipCandidate) -> Optional[Path]:
 
     A legacy-version file serves until the current version replaces it.
     """
-    for path in window_files(cand.assignment_parent_id or cand.id, *candidate_window(cand)):
-        if path.is_file() and not path.is_symlink():
-            return path
-    return None
+    found = _local_preview(preview_target(cand))
+    return found[1] if found else None
 
 
 def _tier_manifest_path() -> Path:
@@ -268,26 +310,26 @@ def preview_b2_key(
     candidate_id: int, start_s: float, end_s: float, version: int = PREVIEW_VERSION
 ) -> str:
     """B2 warm-tier key for a candidate window (same sharding as local)."""
-    shard = f"{int(candidate_id) % 256:02x}"
-    name = f"{int(candidate_id)}-{_ms(start_s)}-{_ms(end_s)}-v{int(version)}.mp4"
+    shard, name = _preview_name(candidate_id, start_s, end_s, version)
     return f"{PREVIEW_B2_PREFIX}/{shard}/{name}"
 
 
-def window_b2_keys(candidate_id: int, start_s: float, end_s: float) -> list[str]:
+def window_b2_keys(
+    candidate_id: int, start_s: float, end_s: float, versions: tuple[int, ...] = SERVED_VERSIONS
+) -> list[str]:
     """Every acceptable warm-tier key for a window, current version first.
 
     A legacy-version copy keeps serving until the current version replaces it.
     """
-    return [
-        preview_b2_key(candidate_id, start_s, end_s, version)
-        for version in (PREVIEW_VERSION, *LEGACY_PREVIEW_VERSIONS)
-    ]
+    return [preview_b2_key(candidate_id, start_s, end_s, version) for version in versions]
 
 
-def warm_preview_key(candidate_id: int, start_s: float, end_s: float) -> Optional[str]:
+def warm_preview_key(
+    candidate_id: int, start_s: float, end_s: float, versions: tuple[int, ...] = SERVED_VERSIONS
+) -> Optional[str]:
     """The recorded warm-tier copy for a window, if any (manifest only, no network)."""
     manifest = _tier_manifest_load()
-    return next((key for key in window_b2_keys(candidate_id, start_s, end_s) if key in manifest), None)
+    return next((key for key in window_b2_keys(candidate_id, start_s, end_s, versions) if key in manifest), None)
 
 
 def _b2_client():
@@ -447,39 +489,56 @@ def delete_b2_copy(key: str) -> bool:
         return False
 
 
-def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
-    """API fields: the preview covers [preview_start_s, preview_end_s] of the source timeline."""
-    start_s, end_s = candidate_window(cand)
-    local = existing_preview(cand)
+class FoundPreview(NamedTuple):
+    version: int
+    path: Optional[Path]  # hot copy on local disk
+    b2_key: Optional[str]  # else the warm-tier copy
+
+
+def find_preview(target: PreviewTarget, *, verify_warm: bool = False) -> Optional[FoundPreview]:
+    """The copy that serves ``target``: the local file, else the warm-tier copy.
+
+    The presence manifest gates the warm tier, so only recorded copies are
+    advertised or signed. ``verify_warm`` adds one HEAD per version on a
+    manifest miss (heals a manifest lost out-of-band). Needs no database.
+    """
+    local = _local_preview(target)
     if local is not None:
-        # The URL names the file's version, so a client that keeps previews by
-        # URL fetches the new rendition once it replaces the old one.
-        return {
-            "preview_url": (
-                f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(start_s)}-{_ms(end_s)}-v{_NAME_RE.match(local.name)[4]}"
-            ),
-            "preview_start_s": start_s,
-            "preview_end_s": end_s,
-        }
-    # Warm tier: the hot file was LRU-evicted but the same bytes are one
-    # redirect away. The serve route re-checks authorization and 404s when the
-    # copy is gone, in which case triage falls back to the session video.
-    warm = (
-        warm_preview_key(cand.assignment_parent_id or cand.id, start_s, end_s)
-        if b2_tier_enabled()
-        else None
+        return FoundPreview(local[0], local[1], None)
+    if not target.versions or not b2_tier_enabled():
+        return None
+    window = (target.owner_id, target.start_s, target.end_s)
+    key = warm_preview_key(*window, target.versions)
+    if key is None and verify_warm:
+        key = next((k for k in window_b2_keys(*window, target.versions) if b2_copy_exists(k) is True), None)
+    if key is None:
+        return None
+    return FoundPreview(int(_NAME_RE.match(PurePosixPath(key).name)[4]), None, key)
+
+
+def preview_url(target: PreviewTarget, version: int) -> str:
+    return (
+        f"/api/v1/clip-triage/candidates/{target.candidate_id}/preview"
+        f"?w={preview_identity(target.start_s, target.end_s, version)}"
     )
-    if warm is not None:
-        return {
-            "preview_url": (
-                f"/api/v1/clip-triage/candidates/{cand.id}/preview"
-                f"?w={_ms(start_s)}-{_ms(end_s)}-v{_NAME_RE.match(PurePosixPath(warm).name)[4]}"
-            ),
-            "preview_start_s": start_s,
-            "preview_end_s": end_s,
-        }
-    return {"preview_url": None, "preview_start_s": None, "preview_end_s": None}
+
+
+def preview_fields(cand: SessionClipCandidate) -> dict[str, Any]:
+    """API fields: the preview covers [preview_start_s, preview_end_s] of the source timeline.
+
+    The URL names the window and rendition it plays, and the serve route
+    answers only for that pair: a client that keeps previews by URL (or a
+    stale queue page) never times a new window's bytes against old seconds.
+    """
+    target = preview_target(cand)
+    found = find_preview(target)
+    if found is None:
+        return {"preview_url": None, "preview_start_s": None, "preview_end_s": None}
+    return {
+        "preview_url": preview_url(target, found.version),
+        "preview_start_s": target.start_s,
+        "preview_end_s": target.end_s,
+    }
 
 
 def _preview_files():

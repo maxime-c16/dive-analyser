@@ -80,6 +80,7 @@ it('starts with the 720p preview while preserving explicit original access', asy
   await vi.advanceTimersByTimeAsync(50)
   const preview = await pending
   expect(preview.playbackUrl).toBe('/hq-preview.mp4')
+  expect(preview.previewRendition).toBe('proxy_720p')
   expect(preview.originalPlaybackUrl).toBe('/api/v1/media/revisions/123/play')
   expect(cachedPreview('hq')).toEqual(preview)
 })
@@ -96,6 +97,7 @@ it('starts with the 360p preview when it and the B2 original exist', async () =>
   await vi.advanceTimersByTimeAsync(50)
   const preview = await pending
   expect(preview.playbackUrl).toBe('/small.mp4')
+  expect(preview.previewRendition).toBe('proxy_360p')
   expect(preview.originalPlaybackUrl).toBe('/api/v1/media/revisions/9/play')
 })
 it('does not let a pre-logout status response repopulate the next account cache', async () => {

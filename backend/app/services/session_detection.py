@@ -27,7 +27,7 @@ DETECTOR_VERSION = "crossing-v1"
 LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 3
 MAX_EVENTS = 10_000
-EVENT_MATCH_S = 0.6
+EVENT_MATCH_MS = 600  # Inclusive; whole milliseconds so +600 ms never misses on float error.
 
 
 def eligible(video: SessionVideo) -> bool:
@@ -553,9 +553,14 @@ def fail(
             notifications.extend(rows)
 
 
+def _ms(seconds: float) -> int:
+    return round(seconds * 1000)
+
+
 def _write_run(db: Session, video: SessionVideo, job: SessionDetectionJob, camera: str, events: list[tuple[float, float]]) -> SessionClipRun:
     duration = video.duration_seconds
-    point_events = [(round(time, 3), score) for time, score in events if 0 <= time < duration]
+    # Rounding can carry a timestamp just below the end onto or past it, so check after rounding.
+    point_events = [(rounded, score) for time, score in events if 0 <= time and (rounded := round(time, 3)) < duration]
     if len(point_events) != len(events) or any(
         first[0] >= second[0] for first, second in zip(point_events, point_events[1:])
     ):
@@ -570,7 +575,7 @@ def _write_run(db: Session, video: SessionVideo, job: SessionDetectionJob, camer
         .limit(triage.MAX_CANDIDATES_PER_VIDEO + 1)
         .all()
     )
-    historical = sorted((t, row.id) for row in prior if (t := triage._detection_time_s(row)) is not None)
+    historical = sorted((_ms(t), row.id) for row in prior if (t := triage._detection_time_s(row)) is not None)
     run = SessionClipRun(
         session_video_id=video.id, detector_name="Depth crossing", detector_version=DETECTOR_VERSION,
         params_json={"camera": camera}, submitted_by_user_id=job.requested_by, submitted_count=len(events),
@@ -583,12 +588,13 @@ def _write_run(db: Session, video: SessionVideo, job: SessionDetectionJob, camer
         start, end = max(0.0, time - 4.0), min(duration, time + 2.0)
         if end - start < triage.MIN_CLIP_SPAN_S:
             start = max(0.0, end - triage.MIN_CLIP_SPAN_S)
-        i = bisect_left(historical, (time, 0))
+        time_ms = _ms(time)
+        i = bisect_left(historical, (time_ms, 0))
         closest = min(
-            ((abs(historical[k][0] - time), k) for k in (i - 1, i) if 0 <= k < len(historical)),
+            ((abs(historical[k][0] - time_ms), k) for k in (i - 1, i) if 0 <= k < len(historical)),
             default=None,
         )
-        if closest and closest[0] <= EVENT_MATCH_S:
+        if closest and closest[0] <= EVENT_MATCH_MS:
             _, candidate_id = historical.pop(closest[1])
             matches.append(SessionClipRunMatch(
                 run_id=run.id, candidate_id=candidate_id, raw_start_s=start, raw_end_s=end, was_new=False,

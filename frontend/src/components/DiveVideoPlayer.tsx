@@ -7,7 +7,7 @@ import ImmersiveControls, { type FeedDragEnd } from './clip-viewer/ImmersiveCont
 import QualityMenu from './clip-viewer/QualityMenu'
 import { useAuth } from '../contexts/AuthContext'
 import { cachedPreview } from '../utils/mediaPreview'
-import { releaseDetached } from '../utils/preparedPlayback'
+import { releaseDetached, retainedPlaybackSource } from '../utils/preparedPlayback'
 import { appleHls, hlsEngineFailed, isHlsUrl, isPlaylistUrl, reloadMediaSource, type HlsMode } from '../utils/hlsPlayback'
 import {
   NOMINAL_MBPS,
@@ -126,6 +126,11 @@ function preparationLabel(state: string) {
   return state.replace(/_/g, ' ')
 }
 
+/** Auto's upgrade of this clip, still loaded from an earlier visit. */
+function retainedUpgrade(videoUuid: string, immersive: boolean): string | null {
+  return immersive && videoUuid && getQualityPreference() === 'auto' ? retainedPlaybackSource(videoUuid) : null
+}
+
 function playbackSeed(videoUuid: string) {
   const seed = videoUuid ? cachedPreview(videoUuid) : undefined
   // A tile's cheap batch does not identify its rendition: either a local
@@ -190,10 +195,13 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const initialSeed = playbackSeed(videoUuid)
   // Auto start: the immersive viewer starts on the durable Light by role
   // (no status round-trip) when the library hinted it is ready.
-  const initialAutoStart = immersive ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
+  const initialRetained = retainedUpgrade(videoUuid, immersive)
+  const initialAutoStart = immersive && !initialRetained ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
   const autoStartRef = useRef<string | null>(initialAutoStart)
   const [phase, setPhase] = useState<Phase>(() =>
-    videoUuid && initialAutoStart
+    initialRetained
+      ? { kind: 'ready', src: initialRetained, originalSrc: initialSeed?.originalPlaybackUrl }
+      : videoUuid && initialAutoStart
       ? { kind: 'ready', src: initialAutoStart, originalSrc: initialSeed?.originalPlaybackUrl }
       : videoUuid && initialSeed?.playbackUrl
       ? { kind: 'ready', src: initialSeed.playbackUrl, originalSrc: initialSeed.originalPlaybackUrl }
@@ -295,7 +303,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     // A manual choice from an earlier clip in this tab still applies.
     const preference = getQualityPreference()
     choiceRef.current = preference === 'auto' ? null : preference
-    presentedSourceRef.current = null
+    // A retained upgrade was presented on the earlier visit: revalidation keeps it.
+    const retained = retainedUpgrade(videoUuid, immersive)
+    presentedSourceRef.current = retained ? { uuid: videoUuid, src: retained } : null
     hlsModeRef.current = seed?.startHls ?? null
     hlsFailedRef.current = null
     setHlsLevel('light')
@@ -308,7 +318,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
     setLightSrc(null)
     setHqSrc(null)
-  }, [videoUuid, cancelBackground])
+  }, [videoUuid, immersive, cancelBackground])
   useEffect(() => cancelBackground, [cancelBackground])
   const failuresRef = useRef(0)
   const preparingSinceRef = useRef<number | null>(null)
@@ -480,9 +490,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const seed = playbackSeed(videoUuid)
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
     if (seed?.posterUrl) setPosterSrc(seed.posterUrl)
-    const autoStart = immersive ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
+    const retained = retainedUpgrade(videoUuid, immersive)
+    const autoStart = immersive && !retained ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
     autoStartRef.current = autoStart
-    if (autoStart) {
+    if (retained) {
+      preparingSinceRef.current = null
+      lastPreparingStateRef.current = null
+      setPhase({ kind: 'ready', src: retained, originalSrc: seed?.originalPlaybackUrl })
+    } else if (autoStart) {
       preparingSinceRef.current = null
       lastPreparingStateRef.current = null
       setPhase({ kind: 'ready', src: autoStart, originalSrc: seed?.originalPlaybackUrl })

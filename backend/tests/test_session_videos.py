@@ -653,3 +653,39 @@ def test_training_detection_progress_includes_later_pages_and_respects_ownership
                        'etaSeconds': pytest.approx(120, abs=2)}
     assert alice.get(f'{root}/detection-progress').json() == {**summary, 'etaSeconds': pytest.approx(120, abs=2)}
     assert login('viewer').get(f'{root}/detection-progress').json() is None
+
+
+def test_detector_rerun_dedups_by_whole_milliseconds(sessions_env):
+    """+600 ms is the same dive even where float subtraction lands just above 0.6 s."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.models.session_clip_triage import SessionClipCandidate
+    from app.services import session_detection
+
+    db, _, _, _, _ = sessions_env
+    video = service.ingest_object(db, KEY)
+    job = SimpleNamespace(requested_by=video.owner_user_id)
+    # Every anchor here fails `abs((t + 0.6) - t) <= 0.6` in binary floats.
+    anchors = [1.0, 3.0, 16.0, 18.0, 20.0]
+    assert all(abs(round(t + 0.6, 3) - t) > 0.6 for t in anchors)
+    first = session_detection._write_run(db, video, job, 'test', [(t, 1.0) for t in anchors + [100.0]])
+    assert first.created_count == 6
+    reviewed = {c.detector_meta['t_s']: c for c in db.query(SessionClipCandidate).filter_by(session_video_id=video.id)}
+    reviewed[1.0].triage_status, reviewed[1.0].reject_reason = 'rejected', 'not_a_dive'
+    reviewed[3.0].triage_status = 'kept'
+    db.flush()
+
+    rerun = session_detection._write_run(
+        db, video, job, 'test', [(t + 0.6, 2.0) for t in anchors] + [(100.601, 2.0)],
+    )
+    assert (rerun.created_count, rerun.deduped_count) == (1, 5)
+    rows = db.query(SessionClipCandidate).filter_by(session_video_id=video.id).all()
+    assert sorted(c.detector_meta['t_s'] for c in rows) == anchors + [100.0, 100.601]
+    assert reviewed[1.0].triage_status == 'rejected' and reviewed[3.0].triage_status == 'kept'
+
+    # A timestamp that only rounds past the end of the video is outside it.
+    with pytest.raises(HTTPException) as exc:
+        session_detection._write_run(db, video, job, 'test', [(video.duration_seconds - 0.0001, 1.0)])
+    assert exc.value.status_code == 422
