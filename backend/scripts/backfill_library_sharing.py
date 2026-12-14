@@ -8,7 +8,7 @@ from os import link
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from sqlalchemy import case, column, exists, func, select, table, update
+from sqlalchemy import case, column, exists, func, select, table, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.database import SessionLocal, engine
@@ -46,7 +46,9 @@ def candidate_status(before):
         (Dive.is_lineup.is_(True), "lineup"),
         (~active_owner_clause(), "no active owner"),
         (~library_sharing_clause(), "owner opted out"),
-        (exists(select(1).where(JOURNAL.c.dive_id == Dive.id)), "already processed"),
+        (exists(select(1).where(
+            JOURNAL.c.dive_id == Dive.id, JOURNAL.c.rolled_back_at.is_(None)
+        ).correlate_except(JOURNAL)), "already processed"),
         else_="candidate",
     )
 
@@ -58,18 +60,20 @@ def plan(before, output):
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         counts = dict(db.execute(select(status, func.count()).select_from(Dive).group_by(status)).all())
         manifest.write(json.dumps({"before": before.isoformat()}) + "\n")
-        last_id = 0
-        while rows := db.execute(
-            select(Dive.id, Dive.diver_id, Dive.video_uuid, Dive.updated_at)
-            .where(Dive.id > last_id, status == "candidate")
-            .order_by(Dive.id).limit(BATCH_SIZE)
-        ).all():
-            for dive_id, diver_id, video_uuid, revision in rows:
+        page = select(Dive.id, Dive.diver_id, Dive.video_uuid, Dive.updated_at, Dive.created_at).where(
+            status == "candidate"
+        ).order_by(Dive.created_at.desc(), Dive.id.desc()).limit(BATCH_SIZE)
+        rows = db.execute(page).all()
+        while rows:
+            for dive_id, diver_id, video_uuid, revision, _ in rows:
                 manifest.write(json.dumps({
                     "id": dive_id, "diver_id": diver_id, "video_uuid": video_uuid,
                     "updated_at": revision.isoformat() if revision else None,
                 }) + "\n")
-            last_id = rows[-1].id
+            last = rows[-1]
+            rows = db.execute(page.where(
+                tuple_(Dive.created_at, Dive.id) < (last.created_at, last.id)
+            )).all()
         manifest.flush()
         # Publish only a complete manifest, and refuse to replace a reviewed file.
         link(manifest.name, output)
@@ -145,7 +149,12 @@ def apply_batch(db, before, batch):
             visibility="public", club_members_only=True, updated_at=now,
         ))
         db.execute(exclusion_upsert_stmt(changes))
-        db.execute(insert(JOURNAL), [{"dive_id": dive_id, "applied_at": now} for dive_id in changes])
+        journal_entry = insert(JOURNAL).on_conflict_do_update(
+            index_elements=[JOURNAL.c.dive_id],
+            set_={"applied_at": now, "rolled_back_at": None},
+            where=JOURNAL.c.rolled_back_at.is_not(None),
+        )
+        db.execute(journal_entry, [{"dive_id": dive_id, "applied_at": now} for dive_id in changes])
         counts["shared"] += len(changes)
     return counts
 

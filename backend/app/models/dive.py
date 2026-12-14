@@ -65,6 +65,7 @@ class Dive(Base):
     # accepted immediately at creation.
     batch_id = Column(String(36), nullable=True, index=True)
     accepted_at = Column(DateTime, nullable=True)
+    share_on_accept = Column(Boolean, nullable=False, default=False, server_default="false")
     deposited_by_user_id = Column(Integer, ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Phase insight (coaching recommendation based on two-phase scores)

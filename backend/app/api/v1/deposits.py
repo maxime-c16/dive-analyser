@@ -95,6 +95,7 @@ def _serialize_dive(
         "video_uuid": dive.video_uuid,
         "notes": dive.notes,
         "visibility": dive.visibility,
+        "share_on_accept": dive.share_on_accept,
         "accepted_at": dive.accepted_at.isoformat() if dive.accepted_at else None,
         "pending_acceptance": dive.accepted_at is None,
         "deposited_by": author.display_name if author else None,
@@ -151,21 +152,20 @@ def accept_batch(
     """Accept pending clips (owner only — never the depositor or an admin).
 
     No dive_ids = accept the whole batch; otherwise accept the subset.
-    Accepted clips keep their visibility; the owner publishes them later.
+    New triage deposits follow the club sharing default on acceptance.
     """
     dives = _batch_permission(db, user, batch_id, diver_id)
     wanted = set(payload.dive_ids or [])
     accepted = []
-    now = datetime.utcnow()
     for dive in dives:
         if wanted and dive.id not in wanted:
             continue
         if not deposit_batches.user_can_accept_dive(db, user, dive):
             raise HTTPException(403, "Only the dive owner can accept")
-        dive.accepted_at = now
         accepted.append(dive.id)
     if not accepted:
         raise HTTPException(404, "Batch not found")
+    deposit_batches.accept_pending(db.query(Dive).filter(Dive.id.in_(accepted)), datetime.utcnow())
     db.commit()
     return {"batch_id": batch_id, "accepted": accepted}
 
@@ -189,9 +189,7 @@ def save_download_batch(
     query = db.query(Dive).filter(Dive.batch_id == batch_id, Dive.diver_id == diver_id)
     if query.limit(1).first() is None:
         raise HTTPException(404, "Batch not found")
-    query.filter(Dive.accepted_at.is_(None)).update(
-        {Dive.accepted_at: datetime.utcnow()}, synchronize_session=False,
-    )
+    deposit_batches.accept_pending(query, datetime.utcnow())
     db.commit()
     # All clips are accepted together; download manifests are bounded pages.
     dives = query.filter(Dive.video_uuid.is_not(None)).order_by(Dive.id).offset(offset).limit(501).all()

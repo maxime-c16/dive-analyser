@@ -226,6 +226,12 @@ function BatchReview({ batchId, diverId }: { batchId: string; diverId: number | 
         </div>
         <p className="mt-1 text-sm text-app-muted">{canAccept ? t('deposits.subtitle') : t('deposits.awaitingOwner', { name: batch.diver_name ?? '' })}</p>
       </header>
+      {canAccept && batch.dives.some((dive) => dive.share_on_accept) && (
+        <p className="mb-4 text-sm text-app-muted">
+          {t('deposits.sharingOnAccept')}{' '}
+          <Link className="underline" to="/account">{t('account.privacy.section')}</Link>
+        </p>
+      )}
       {canAccept && <div className="mb-4 flex flex-wrap gap-2">
         <button
           type="button"

@@ -124,6 +124,18 @@ def finalize_synced_dive(
     return diver_id
 
 
+def accept_pending(query, accepted_at: datetime) -> int:
+    """Accept an authorized selection and apply the sharing default atomically."""
+    return query.filter(Dive.accepted_at.is_(None)).update({
+        Dive.accepted_at: accepted_at,
+        Dive.visibility: case(
+            (Dive.share_on_accept.is_(True) & Dive.club_members_only.is_(True), "public"),
+            else_=Dive.visibility,
+        ),
+        Dive.share_on_accept: False,
+    }, synchronize_session=False)
+
+
 def _create_evaluator_note(
     db: Session,
     dive: Dive,

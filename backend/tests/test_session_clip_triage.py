@@ -910,6 +910,7 @@ def test_worker_auth_fencing_confirm_invalidation_recut_and_guardrails(clip_env,
     assert dive.batch_id.startswith(f"clip-sv-{video_id}-")
     assert dive.visibility == "private"
     assert dive.accepted_at is None
+    assert dive.share_on_accept is True
     assert db.query(EvaluatorNote).filter_by(dive_id=dive.id).one().comment == "Super appel"
     assert db.query(BatchEmailOutbox).filter_by(batch_id=dive.batch_id, diver_id=dive.diver_id).one().status == BatchEmailOutbox.STATUS_HELD
 

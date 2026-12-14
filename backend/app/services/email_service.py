@@ -141,6 +141,7 @@ def render_batch_email(
     settings_url: str,
     posters: list[tuple[str, bytes, str]],
     total: Optional[int] = None,
+    shares_on_accept: bool = False,
 ) -> EmailMessage:
     """Build the multipart (text + HTML + CID thumbnails) batch email.
 
@@ -159,12 +160,18 @@ def render_batch_email(
     if more > 0:
         clip_lines += f"\n- … et {more} autre{'s' if more > 1 else ''}"
     note_block = f'\nNote de {depositor_name or "ton club"} :\n{evaluator_note.strip()}\n' if evaluator_note else ""
+    sharing_notice = (
+        "Les nouveaux extraits de séance sont partagés avec les membres du club "
+        "à leur récupération. Tu peux couper le partage dans Compte → Confidentialité."
+        if shares_on_accept else "Tes plongeons sont ajoutés en privé à ta bibliothèque."
+    )
     text = (
         f"Salut {recipient_name},\n\n"
         f"{depositor_name or 'Ton club'} t'a déposé {count} plongeon{'s' if count > 1 else ''} "
         f"pour {diver_name} :\n{clip_lines}\n"
         f"{note_block}\n"
-        f"Récupérer mes plongeons (ajoutés à ta bibliothèque, en privé) :\n{claim_url}\n\n"
+        f"{sharing_notice}\n"
+        f"Récupérer mes plongeons :\n{claim_url}\n\n"
         f"Les récupérer et télécharger les vidéos :\n{download_url}\n\n"
         f"Tu pourras ensuite corriger le code, la hauteur ou ta note perso "
         f"depuis ta bibliothèque : {library_url}\n"
@@ -243,7 +250,7 @@ def render_batch_email(
         "Ce second bouton lance aussi le téléchargement des vidéos sur ton appareil. "
         "Ton navigateur peut demander une confirmation.</p>"
         '<p style="margin:14px 0 0 0;font-size:13px;color:#64748b;">'
-        "Les boutons te connectent et ajoutent les plongeons à ta bibliothèque, en privé. "
+        f"{html.escape(sharing_notice)} "
         "Tu pourras ensuite corriger le code, la hauteur ou ta note perso.</p>"
         "</div>"
         '<p style="margin:14px 4px 0 4px;font-size:12px;color:#94a3b8;">'

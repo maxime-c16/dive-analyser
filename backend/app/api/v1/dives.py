@@ -771,6 +771,7 @@ def update_dive(
     for field, value in update_data.items():
         setattr(dive, field, value)
     if "visibility" in update_data:
+        dive.share_on_accept = False
         # An explicit choice must advance the revision even if the old upload
         # default already matches it. The historical backfill checks that revision.
         flag_modified(dive, "visibility")
