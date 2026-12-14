@@ -1,0 +1,8 @@
+{
+  "id": "notification-prompt-on-open",
+  "date": "2026-12-14",
+  "title": "Activez les notifications dès l’ouverture",
+  "body": "L’app vous propose d’activer les alertes pour savoir quand les vidéos de vos séances ou de vos plongeons sont disponibles.",
+  "audience": "all",
+  "components": ["frontend"]
+}
