@@ -1,7 +1,8 @@
+import { useRouteRead } from '../hooks/useRouteRead'
 import { fmtNum } from '../utils/formatNumber'
 import { MobileShellActions } from '../navigation/mobileShellActions'
-import React, { useEffect, useState } from 'react'
-import { getNavigationData } from '../services/navigationData'
+import React from 'react'
+import { navigationRead } from '../services/navigationData'
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar,
   PolarGrid, PolarAngleAxis, PolarRadiusAxis, ComposedChart,
@@ -68,34 +69,15 @@ const HEIGHT_COLORS: { [key: string]: string } = {
 
 function Analytics() {
   const { t } = useTranslation()
-  const [monthlyStats, setMonthlyStats] = useState<MonthlyStats[]>([])
-  const [heightStats, setHeightStats] = useState<HeightStats>({})
-  const [directionStats, setDirectionStats] = useState<DirectionStats>({})
-  const [trendingDives, setTrendingDives] = useState<TrendingDive[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true)
-        const [monthlyRes, heightRes, directionRes, trendingRes] = await Promise.all([
-          getNavigationData('/api/v1/analytics/monthly'),
-          getNavigationData('/api/v1/analytics/by-height'),
-          getNavigationData('/api/v1/analytics/by-direction'),
-          getNavigationData('/api/v1/analytics/trending?limit=10'),
-        ])
-        setMonthlyStats(monthlyRes.data)
-        setHeightStats(heightRes.data)
-        setDirectionStats(directionRes.data)
-        setTrendingDives(trendingRes.data)
-      } catch (err) {
-        console.error('Error fetching analytics:', err)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchData()
-  }, [])
+  const monthly = useRouteRead(navigationRead<MonthlyStats[]>('/api/v1/analytics/monthly'))
+  const heights = useRouteRead(navigationRead<HeightStats>('/api/v1/analytics/by-height'))
+  const directions = useRouteRead(navigationRead<DirectionStats>('/api/v1/analytics/by-direction'))
+  const monthlyStats = monthly.data ?? []
+  const heightStats = heights.data ?? {}
+  const directionStats = directions.data ?? {}
+  const trending = useRouteRead(navigationRead<TrendingDive[]>('/api/v1/analytics/trending?limit=10'))
+  const trendingDives = trending.data ?? []
+  const loading = [monthly, heights, directions].some(read => read.loading)
 
   if (loading) {
     return <PageLoading center />
@@ -303,7 +285,8 @@ function Analytics() {
             </div>
           ))}
         </div>
-        {trendingDives.length === 0 && (
+        {trending.loading && <PageLoading />}
+        {!trending.loading && trendingDives.length === 0 && (
           <p className="text-app-muted text-center py-8">{t('analytics.noTrends')}</p>
         )}
       </div>

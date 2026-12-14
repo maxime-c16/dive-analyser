@@ -1,3 +1,4 @@
+import { clearRouteReads } from '../services/routeRead'
 /** Calendar past view (profil 11 C5): the "next three months" empty notice
  * never renders under past sessions the screen actually shows. */
 import React from 'react'
@@ -35,6 +36,7 @@ const occurrence = (localDate: string) => ({ id: 7, event, local_date: localDate
   changes: [], going: { interested: 0, maybe: 0, people: [] } } as never)
 
 beforeEach(() => {
+  clearRouteReads()
   vi.clearAllMocks()
   vi.mocked(calendarApi.me).mockResolvedValue({ clubs: [] } as never)
   vi.mocked(calendarApi.calendars).mockResolvedValue({ items: [] } as never)
@@ -107,4 +109,16 @@ it('handles a failed past window: retries and no empty claim until real data', a
 it('keeps the upcoming notice for the default upcoming view', async () => {
   renderView('')
   expect(await screen.findByText('Nothing scheduled in the next three months.')).toBeInTheDocument()
+})
+
+it('restores a calendar window immediately on a return visit', async () => {
+  const first = renderView('?past=1')
+  await screen.findByText('Plongée champigny')
+  first.unmount()
+  vi.mocked(calendarApi.occurrences).mockClear()
+  const second = renderView('?past=1')
+  expect(screen.getByText('Plongée champigny')).toBeInTheDocument()
+  expect(second.container.querySelector('.page-loading')).toBeNull()
+  expect(calendarApi.occurrences).not.toHaveBeenCalled()
+  second.unmount()
 })

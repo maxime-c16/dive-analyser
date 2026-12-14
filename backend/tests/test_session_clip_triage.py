@@ -3999,3 +3999,42 @@ def test_automatic_personal_queue_retains_and_pages_past_200(clip_env):
     confirmed = alice.post(f'{url}/{oldest["id"]}/confirm', headers=ORIGIN, json={"token": oldest["token"]})
     assert confirmed.status_code == 200 and confirmed.json()["triage_status"] == "kept"
     assert alice.get(url).json()["total"] == 204
+
+
+def test_preview_poll_waits_for_staging_space(clip_env, monkeypatch):
+    from app.services import clip_previews
+
+    db = clip_env["db"]
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    monkeypatch.setattr(clip_previews, "_claims", {})
+    db.add(SessionClipCandidate(session_video_id=clip_env["video_id"], start_s=5, end_s=11))
+    db.commit()
+    with monkeypatch.context() as low_disk:
+        low_disk.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(1000, 999, 1))
+        assert clip_previews.next_preview_jobs(db) == []
+        assert not clip_previews._claims
+    assert len(clip_previews.next_preview_jobs(db)) == 1
+
+
+def test_detector_records_match_log_in_one_batch(clip_env):
+    from sqlalchemy import event
+    from app.models.session_clip_triage import SessionClipRunMatch
+
+    db = clip_env["db"]
+    inserts = []
+
+    def count_inserts(conn, cursor, statement, params, context, executemany):
+        if statement.startswith("INSERT INTO session_clip_run_matches"):
+            inserts.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", count_inserts)
+    try:
+        result = triage_service.submit_clip_run(
+            db, video_id=clip_env["video_id"], detector_name="test", detector_version="v1",
+            candidates=[{"start_s": i, "end_s": i + 6} for i in range(10, 210, 10)],
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count_inserts)
+    assert len(inserts) == 1
+    assert db.query(SessionClipRunMatch).filter_by(run_id=result["run_id"], was_new=True).count() == 20

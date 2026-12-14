@@ -180,6 +180,10 @@ function attach(video: HTMLVideoElement, engine: Engine, HlsClass: typeof Hls) {
     backBufferLength: 120,
     maxBufferLength: 30,
     capLevelToPlayerSize: false,
+    // A fast connection does not guarantee smooth 1080p60 decode.
+    capLevelOnFPSDrop: true,
+    fpsDroppedMonitoringPeriod: 1500,
+    fpsDroppedMonitoringThreshold: 0.10,
     enableWorker: true,
     // Retries are hls.js's own; a refused segment (expired grant, no CORS)
     // then surfaces once as a fatal error and the player reloads or falls

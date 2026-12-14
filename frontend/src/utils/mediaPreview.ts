@@ -67,6 +67,7 @@ type StatusShape = {
   thumbhash?: string | null
   poster_url?: string | null
   playback_url?: string | null
+  preview_rendition?: string | null
   start_role?: string | null
   start_light_version?: string | null
   start_hls?: string | null
@@ -78,7 +79,7 @@ function isGridSafeThumbUrl(url: string | null | undefined): url is string {
   // (/media/revisions/{id}/play) would mint a playback grant plus B2 HEAD /
   // presigned 302 / HEVC range traffic per visible tile and render black
   // where HEVC is unsupported — so it must never become a tile source.
-  return !!url && url.includes('/media/cache/');
+  return !!url && (url.startsWith('/api/v1/media/cache/') || url.startsWith('/media/cache/signed/'));
 }
 
 function previewFromStatus(videoUuid: string, status: StatusShape | undefined): MediaPreview {
@@ -86,6 +87,11 @@ function previewFromStatus(videoUuid: string, status: StatusShape | undefined): 
     return { ...CREATED };
   }
   const playback = status.playback_url || null;
+  // Only an explicitly identified local proxy can start before full status.
+  // Older batches can also carry originals and still need the single lookup.
+  const rendition = status.preview_rendition;
+  const resolved = status.status === 'ready' && isGridSafeThumbUrl(playback)
+    && (rendition === 'proxy_720p' || rendition === 'proxy_360p');
   return {
     posterUrl: status.poster_url || null,
     animatedUrl: status.animated_url || null,
@@ -100,6 +106,7 @@ function previewFromStatus(videoUuid: string, status: StatusShape | undefined): 
     // player without waiting for its own status round-trip.
     videoThumbUrl: isGridSafeThumbUrl(playback) ? playback : null,
     playbackUrl: playback,
+    ...(resolved ? { playbackResolved: true, previewPlaybackUrl: playback, previewRendition: rendition } : {}),
     startRole: status.start_role === 'light' ? 'light' : null,
     startLightVersion: status.start_light_version ?? null,
     startHls: parseHlsMode(status.start_hls),
@@ -174,9 +181,7 @@ async function flushChunk(entries: PendingEntry[], signal: AbortSignal): Promise
   }
 }
 
-// Only the bounded playback window needs this extra lookup. Thumbnail
-// batches stay cheap; they deliberately omit cache-entry details. Resolve
-// the preview-first source; thumbnail batches remain cheap and poster-only.
+// Resolve untyped playback URLs only for the bounded playback window.
 const playbackLookups = new Map<string, Promise<MediaPreview>>()
 export function getPreviewForPlayback(videoUuid: string): Promise<MediaPreview> {
   const pending = playbackLookups.get(videoUuid)

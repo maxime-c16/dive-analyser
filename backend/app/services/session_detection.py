@@ -610,7 +610,7 @@ def _write_run(db: Session, video: SessionVideo, job: SessionDetectionJob, camer
         raise HTTPException(422, "Session clip candidate limit reached")
     db.add_all(new_rows)
     db.flush()
-    db.add_all(matches + [
+    triage.insert_run_matches(db, matches + [
         SessionClipRunMatch(
             run_id=run.id, candidate_id=row.id, raw_start_s=row.start_s, raw_end_s=row.end_s,
             was_new=True, overlap_iou=1.0,

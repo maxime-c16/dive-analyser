@@ -72,6 +72,26 @@ afterEach(() => {
 })
 
 describe('triage media store', () => {
+  it('limits progress notifications without losing bytes or delaying completion', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(10)
+    const fetchImpl = async () => new Response(new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < 100; i++) controller.enqueue(bytes(10))
+        controller.close()
+      },
+    }))
+    const { store } = makeStore({ fetchImpl })
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.want(['/active', '/ahead'])
+    await until(() => store.get('/ahead')?.status === 'ready')
+    for (const url of ['/active', '/ahead']) {
+      expect(store.get(url)).toMatchObject({ status: 'ready', loaded: 1000 })
+    }
+    expect(listener.mock.calls.length).toBeLessThan(10)
+    store.dispose()
+  })
+
   it('downloads wanted clips one at a time, in queue order', async () => {
     const { calls, fetchImpl } = server({ '/a': bytes(100), '/b': bytes(80), '/c': bytes(60) })
     const { store } = makeStore({ fetchImpl })

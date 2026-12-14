@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { fmtNum } from '../utils/formatNumber'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { AlertTriangle, ArrowUpRight } from 'lucide-react'
-import { DDOverview, getDDOverview } from '../services/ddApi'
+import { getDDOverview } from '../services/ddApi'
+import { routeRead } from '../services/routeRead'
+import { useRouteRead } from '../hooks/useRouteRead'
 import { divePositionName } from '../utils/divePosition'
 import PageLoading from './PageLoading'
 import { appLanguage } from '../utils/dateLocale'
@@ -22,19 +24,7 @@ function number(value: number | null) {
 function DDWorkspace({ compact = false }: Props) {
   const { t } = useTranslation()
   const [scope, setScope] = useState<'self' | 'all'>('self')
-  const [data, setData] = useState<DDOverview | null>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    setError(false)
-    getDDOverview(scope).then((result) => {
-      if (!cancelled) setData(result)
-    }).catch(() => {
-      if (!cancelled) setError(true)
-    })
-    return () => { cancelled = true }
-  }, [scope])
+  const { data, failed: error } = useRouteRead(routeRead('dd:' + scope, () => getDDOverview(scope)))
 
   if (!data && !error) {
     return <PageLoading />

@@ -547,3 +547,26 @@ async def test_cut_errors_are_not_deferred(tmp_path, monkeypatch):
     config = SimpleNamespace(media=SimpleNamespace(temp_dir=str(tmp_path / "scratch"), ffmpeg_path="ffmpeg", ffprobe_path="ffprobe"))
     await clip_cut_jobs.process_clip_cut_once(config, sync_client, "mac-media-01")
     assert sync_client.fail_clip_cut.call_args.kwargs["defer"] is False
+
+
+@pytest.mark.asyncio
+async def test_probe_reuses_only_successful_versioned_remote_streams(monkeypatch):
+    from collections import OrderedDict
+
+    cache = OrderedDict()
+    monkeypatch.setattr(clip_cut_jobs, "_probe_cache", cache)
+    read = AsyncMock(side_effect=[RuntimeError("offline"), ("bt709", "0:2"), (None, None),
+                                  ("bt709", None), (None, "0:1"), (None, "0:1")])
+    monkeypatch.setattr(clip_cut_jobs, "_read_clip_streams", read)
+    probe = clip_cut_jobs._probe_clip_source
+    url = "https://media.example/session.mov"
+    with pytest.raises(RuntimeError):
+        await probe("ffprobe", url, "abc")
+    assert await probe("ffprobe", url + "?signature=private", "abc") == ("bt709", "0:2")
+    assert await probe("ffprobe", url + "?signature=fresh", "abc") == ("bt709", "0:2")
+    assert "private" not in repr(cache)
+    assert await probe("ffprobe", url, "def") == (None, None)
+    assert await probe("ffprobe", url + ".other", "def") == ("bt709", None)
+    for _ in range(2):
+        await probe("ffprobe", url, None)
+    assert read.await_count == 6

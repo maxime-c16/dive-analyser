@@ -1,3 +1,5 @@
+import { canPrefetch } from '../hooks/useNavigationIntent'
+import { takeIntentData } from '../services/intentCache'
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -620,14 +622,20 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     ? JSON.stringify([sourceKey, source?.local && currentRecovery ? `${activeMediaUrl}#${videoRetry}-${currentRecovery.cycle}` : activeMediaUrl])
     : null
   // The next clips sit decoded in standby elements so a decision swaps to a moving picture.
-  const standbys = upcoming.slice(0, 2).flatMap((candidate) => {
+  const standbys = upcoming.slice(0, 2).flatMap((candidate, index) => {
     const entry = mediaStore?.get(candidate.preview_url)
-    if (entry?.status !== 'ready' || !entry.objectUrl || candidate.preview_start_s == null || candidate.preview_end_s == null) return []
+    if (candidate.preview_start_s == null || candidate.preview_end_s == null) return []
+    // A redirected preview cannot be read into a Blob. While the active
+    // clip plays locally, let one native video prepare the next preview.
+    // Never compete with active network playback or prefetch an original.
+    const remote = index === 0 && source?.local && entry?.status === 'remote' && canPrefetch()
+    const url = remote ? candidate.preview_url : entry?.status === 'ready' ? entry.objectUrl : null
+    if (!url) return []
     const range = { start: candidate.preview_start_s, end: candidate.preview_end_s }
     const window = clampWindow(playbackWindow(candidate.detection_s, candidate.effective_start_s, candidate.effective_end_s, defaultLoopHalf), range)
     return [{
-      key: JSON.stringify([`local:${candidate.preview_url}`, entry.objectUrl]),
-      url: entry.objectUrl,
+      key: JSON.stringify([remote ? `preview:${candidate.id}` : `local:${candidate.preview_url}`, url]),
+      url,
       poster: candidate.video_poster_url,
       start: Math.max(0, window.start - range.start),
     }]
@@ -761,9 +769,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     setNextCursor(null)
     setError('')
     try {
+      const candidates = () => listClipTriageCandidates({
+        tab, session_id: sessionFilter, diver_id: diverFilter, chronological, group_by_diver: groupByDiver, limit: 50,
+      }, signal)
       const [sum, list] = await Promise.all([
-        getClipTriageSummary(signal),
-        listClipTriageCandidates({ tab, session_id: sessionFilter, diver_id: diverFilter, chronological, group_by_diver: groupByDiver, limit: 50 }, signal),
+        takeIntentData('triage:summary', () => getClipTriageSummary(signal)),
+        tab === 'pending' && sessionFilter == null && requestedClipId == null
+          ? takeIntentData('triage:pending', candidates) : candidates(),
       ])
       if (signal?.aborted || gen !== generation.current) return
       // Decisions still waiting in the outbox already took these clips out of the queue.
@@ -2958,7 +2970,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           const stats = clipStatsRef.current
           if (stats.id === activeCandidateId && !stats.ready) {
             stats.ready = true
-            logTriage('clip_ready', { local: Boolean(source?.local), ready_ahead: readyAhead })
+            logTriage('clip_ready', {
+              local: Boolean(source?.local), ready_ahead: readyAhead,
+              source: source?.local ? 'local' : sourceKey?.startsWith('preview:') ? 'preview' : 'original',
+            })
           }
         }}
         onPause={warmup ? undefined : ({ currentTarget }) => {

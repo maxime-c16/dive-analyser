@@ -541,6 +541,17 @@ def _find_best_db_matches(
     return best_by_idx, matched_rows
 
 
+def insert_run_matches(db: Session, matches: list[SessionClipRunMatch]) -> None:
+    """Insert the match log in one batch. Neither detector needs generated match ids."""
+    if matches:
+        db.execute(SessionClipRunMatch.__table__.insert(), [
+            dict(run_id=m.run_id, candidate_id=m.candidate_id,
+                 raw_start_s=m.raw_start_s, raw_end_s=m.raw_end_s,
+                 confidence=m.confidence, was_new=m.was_new, overlap_iou=m.overlap_iou)
+            for m in matches
+        ])
+
+
 def submit_clip_run(
     db: Session,
     *,
@@ -730,7 +741,7 @@ def submit_clip_run(
     db.flush()
     for candidate, match in matched_in_run.items():
         match.candidate_id = candidate.id
-        db.add(match)
+    insert_run_matches(db, list(matched_in_run.values()))
 
     run.created_count = created_count
     run.deduped_count = deduped_count

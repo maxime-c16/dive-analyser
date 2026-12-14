@@ -1,3 +1,4 @@
+import { clearRouteReads, routeRead } from '../services/routeRead'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MapPin, Plus, Search, Users, X } from "lucide-react";
@@ -25,21 +26,30 @@ const daysBetween = (a: string, b: string) => Math.round((utc(b).getTime() - utc
 const parisTime = (d: Date) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Paris" }).format(d);
 const weekStart = (d: string) => addDays(d, -((utc(d).getUTCDay() + 6) % 7));
 
+const calendarAccess = routeRead('calendar:access', () => Promise.all([calendarApi.me(), calendarApi.calendars()]))
+
 /** Occurrences of one UTC window, refetched on `revision` without blanking what is shown. */
 function useWindow(from: string | null, to: string | null, revision: number): Window | null {
   const [state, setState] = useState<{ key: string; data: Window } | null>(null);
   const key = from && to ? `${from}|${to}` : "";
+  const windowKey = 'calendar:window:' + key
+  const read = (signal?: AbortSignal) => routeRead(windowKey, () => calendarApi.occurrences(from!, to!, signal))
   useEffect(() => {
     if (!from || !to) return;
     const controller = new AbortController();
-    calendarApi.occurrences(from, to, controller.signal)
-      .then((items) => setState({ key, data: items }))
+    const request = read(controller.signal)
+    let pending = true
+    request.load()
+      .then((items) => { if (!controller.signal.aborted) setState({ key, data: items }) })
       .catch((error) => {
         if (!controller.signal.aborted) setState({ key, data: error instanceof CalendarError && error.code === "incomplete_occurrences" ? "incomplete" : "failed" });
-      });
-    return () => controller.abort();
+      }).finally(() => { pending = false })
+    return () => {
+      if (pending) request.invalidate()
+      controller.abort()
+    }
   }, [key, revision]);
-  return state && state.key === key ? state.data : null;
+  return state && state.key === key ? state.data : key ? read().peek() ?? null : null;
 }
 
 export default function Calendar() {
@@ -49,15 +59,15 @@ export default function Calendar() {
   const path = useParams()["*"] || "";
   const [now, setNow] = useState(() => new Date());
   const [revision, setRevision] = useState(0);
-  const [me, setMe] = useState<MyClub[] | null>(null);
-  const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
+  const [me, setMe] = useState<MyClub[] | null>(() => calendarAccess.peek()?.[0].clubs ?? null);
+  const [calendars, setCalendars] = useState<CalendarInfo[]>(() => calendarAccess.peek()?.[1].items ?? []);
   const [searching, setSearching] = useState(false);
   const [answers, setAnswers] = useState<Record<number, boolean>>({});
   const [interestAnswers, setInterestAnswers] = useState<Record<number, "interested" | null>>({});
   const [answerBusy, setAnswerBusy] = useState(false);
   const [answerError, setAnswerError] = useState(false);
   const [monthDirection, setMonthDirection] = useState<"next" | "previous" | null>(null);
-  const refresh = useCallback(() => { setAnswers({}); setInterestAnswers({}); setRevision((r) => r + 1); }, []);
+  const refresh = useCallback(() => { clearRouteReads('calendar:'); setAnswers({}); setInterestAnswers({}); setRevision((r) => r + 1); }, []);
 
   useEffect(() => {
     const tick = () => setNow(new Date());
@@ -69,9 +79,11 @@ export default function Calendar() {
   }, [refresh]);
 
   useEffect(() => {
-    Promise.all([calendarApi.me(), calendarApi.calendars()])
-      .then(([mine, cals]) => { setMe(mine.clubs); setCalendars(cals.items); })
-      .catch(() => setMe((current) => current ?? []));
+    let active = true
+    calendarAccess.load()
+      .then(([mine, cals]) => { if (active) { setMe(mine.clubs); setCalendars(cals.items) } })
+      .catch(() => { if (active) { setMe([]); setCalendars([]) } })
+    return () => { active = false }
   }, [revision]);
 
   const today = parisToday(now);
@@ -88,8 +100,8 @@ export default function Calendar() {
   const pastData = useWindow(showPast ? iso(addDays(today, -HORIZON_DAYS)) : null, showPast ? iso(today) : null, revision);
 
   // Rows pop in once, on the first paint; later changes never replay the entrance.
-  const [intro, setIntro] = useState(true);
   const ready = me !== null && Array.isArray(view === "month" ? monthData : upcomingData);
+  const [intro, setIntro] = useState(!ready);
   useEffect(() => {
     if (!ready || !intro) return;
     const timer = window.setTimeout(() => setIntro(false), 900);

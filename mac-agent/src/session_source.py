@@ -4,12 +4,15 @@ import asyncio
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 RANGE_BYTES = 16 * 1024 * 1024
 PARALLEL_RANGES = 8
 RANGED_MIN_BYTES = 64 * 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 30 * 60
+PREVIEW_SOURCE_TTL_S = 30 * 60
 
 
 class SessionSourceError(RuntimeError):
@@ -107,3 +110,60 @@ async def download_session_source(job: dict, directory: Path) -> Path:
             return path
     except (OSError, TimeoutError) as exc:
         raise SessionSourceError(type(exc).__name__) from None
+
+
+def session_object_key(url: str, etag: str | None) -> tuple[str, str, str] | None:
+    """Identify a pinned original across renewals without retaining signed credentials."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        return None
+    if not re.fullmatch(r"[a-zA-Z0-9-]{1,80}", etag or ""):
+        return None
+    return parts.netloc, parts.path, etag
+
+
+class PreviewSource:
+    """One completed detection download, owned by the media loop for up to 30 minutes."""
+
+    def __init__(self):
+        self._directory = None
+        self._expiry = None
+        self._key = None
+        self._path = None
+        self._size = 0
+
+    def clear(self):
+        if self._expiry is not None:
+            self._expiry.cancel()
+            self._expiry = None
+        self._key = self._path = None
+        if self._directory is not None:
+            self._directory.cleanup()
+            self._directory = None
+
+    def retain(self, job: dict, source: Path, reserve: int) -> None:
+        key = session_object_key(job["source_url"], job["etag"])
+        if key is None or shutil.disk_usage(source.parent).free < reserve:
+            return
+        self.clear()
+        # Rename on the same volume, never copy a multi-GB original.
+        self._directory = tempfile.TemporaryDirectory(
+            prefix="session-preview-", dir=source.parent.parent, ignore_cleanup_errors=True,
+        )
+        self._expiry = asyncio.get_running_loop().call_later(PREVIEW_SOURCE_TTL_S, self.clear)
+        self._path = source.replace(Path(self._directory.name) / "session.mov")
+        self._size = int(job["size_bytes"])
+        self._key = key
+
+    def lookup(self, job: dict) -> Path | None:
+        if self._key is None or self._path is None:
+            return None
+        if session_object_key(job["source_url"], job.get("source_etag")) != self._key:
+            return None
+        try:
+            if self._path.stat().st_size == self._size:
+                return self._path
+        except OSError:
+            pass
+        self.clear()
+        return None

@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -622,6 +623,13 @@ def next_preview_jobs(
 
     global _scan_offset
     limit = max(1, min(int(limit), MAX_JOBS_PER_POLL))
+    # Avoid spending a full render on a file the upload route cannot stage.
+    root = _root()
+    volume = root
+    while not volume.exists() and volume != volume.parent:
+        volume = volume.parent
+    if shutil.disk_usage(volume).free < MIN_FREE_DISK_BYTES:
+        return []
     tier_on = b2_tier_enabled()
     threshold = _render_threshold(_disk_budget(tier_on))
     if disk_bytes(threshold) >= threshold:
@@ -665,6 +673,11 @@ def next_preview_jobs(
     # scanned window lacks a preview altogether.
     upgrades: list[Any] = []
     manifest = _tier_manifest_load() if tier_on else {}
+
+    def available(cid: int, start: float, end: float, version: int) -> bool:
+        shard, name = _preview_name(cid, start, end, version)
+        return f"{PREVIEW_B2_PREFIX}/{shard}/{name}" in manifest or (root / shard / name).is_file()
+
     wrapped = _scan_offset == 0
     try:
         for _ in range(JOB_SCAN_PAGES):
@@ -681,11 +694,9 @@ def next_preview_jobs(
                 # Review window: the detected window plus any trim beyond it.
                 cid, raw_start, raw_end, trim_start, trim_end, *rest = raw
                 row = (cid, *preview_window(raw_start, raw_end, trim_start, trim_end), *rest)
-                current, *legacy = window_files(row[0], row[1], row[2])
-                warm_current, *warm_legacy = window_b2_keys(row[0], row[1], row[2])
-                if current.is_file() or warm_current in manifest:
-                    continue  # served at the current version (local or warm tier)
-                if any(path.is_file() for path in legacy) or any(k in manifest for k in warm_legacy):
+                if available(cid, row[1], row[2], PREVIEW_VERSION):
+                    continue
+                if any(available(cid, row[1], row[2], v) for v in LEGACY_PREVIEW_VERSIONS):
                     # Served by a legacy copy, local or evicted to the warm tier.
                     if renders_current and len(upgrades) < limit:
                         upgrades.append(row)

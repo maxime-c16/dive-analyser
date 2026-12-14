@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import DiveVideoPlayer, {
   INITIAL_STATUS_ATTEMPTS,
   LONG_PREPARATION_MS,
+  LONG_STALL_MS,
   MAX_AUTO_RECOVERIES,
   STATUS_DEFER_MS,
   MAX_POLL_FAILURES,
@@ -689,6 +690,23 @@ async function seedPreviewCache(uuid: string, playbackUrl: string | null, resolv
   await act(async () => { await vi.advanceTimersByTimeAsync(50) })
   return Promise.all(previews)
 }
+
+it('starts a typed library proxy while the active status request is pending', async () => {
+  vi.useFakeTimers()
+  resetMediaPreviews()
+  const url = '/api/v1/media/cache/42/play?v=abcdef'
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ tile: { status: 'ready', playback_url: url, preview_rendition: 'proxy_720p' } }),
+  }))
+  const batch = getPreview('tile')
+  await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+  await batch
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="tile" />)
+  expect(screen.getByLabelText('103B 1m dive video')).toHaveAttribute('src', url)
+  expect(getMediaStatus).toHaveBeenCalledTimes(1)
+})
 
 it('a seeded preview starts playback immediately without waiting for its own status GET', async () => {
   vi.useFakeTimers()
@@ -2118,6 +2136,50 @@ it('no background HQ without measured headroom', async () => {
   }
 })
 
+it('escapes a frozen Light stream before playing resumes and resists a burst after fallback', async () => {
+  recordThroughput(40)
+  vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('frozen'), preview_url: '/proxy.mp4',
+    cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }] })
+  const created = vi.spyOn(document, 'createElement')
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="frozen" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await presentFirstFrame(video)
+    setMediaState(video, { time: 3, paused: false, readyState: 0 })
+    vi.useFakeTimers()
+    fireEvent.waiting(video)
+    await act(async () => { await vi.advanceTimersByTimeAsync(LONG_STALL_MS / 2) })
+    fireEvent.waiting(video)
+    await act(async () => { await vi.advanceTimersByTimeAsync(LONG_STALL_MS / 2) })
+    expect(video).toHaveAttribute('src', '/proxy.mp4')
+    expect(throughputEstimate()).toBeLessThan(4)
+    vi.useRealTimers()
+    setMediaState(video, { time: 0, duration: 12, readyState: 1 })
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(3)
+    await presentFirstFrame(video)
+    act(() => recordThroughput(100))
+    expect(backgroundVideo(created, '/api/v1/media/revisions/3/play')).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+    created.mockRestore()
+  }
+})
+
+it('cancels the stall timer when a viewer pauses', async () => {
+  recordThroughput(12)
+  vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('pause-stall'), preview_url: '/proxy.mp4' })
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="pause-stall" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await presentFirstFrame(video)
+  setMediaState(video, { time: 2, paused: false })
+  vi.useFakeTimers()
+  fireEvent.waiting(video)
+  fireEvent.pause(video)
+  await act(async () => { await vi.advanceTimersByTimeAsync(LONG_STALL_MS + 1) })
+  expect(video).toHaveAttribute('src', '/api/v1/media/revisions/3/play')
+})
+
 it('repeated stalls step Auto down one rendition at the same moment', async () => {
   // A capped (v2) Light: a safe blind start, so the clip begins on Light.
   vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('stalls'), preview_url: '/proxy.mp4', cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }], derivatives: { ...durableChoices('stalls').derivatives!, transform_version: 'ffmpeg-h264-web-v2' } })
@@ -2218,6 +2280,26 @@ it('climbs from the proxy to Light when the network sustains Light but not HQ', 
     rerender(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="climb" immersive />)
     await waitFor(() => expect(backgroundVideo(create, '/api/v1/media/revisions/3/play')).toBeDefined())
     expect(backgroundVideo(create, '/api/v1/media/revisions/2/play')).toBeUndefined()
+  } finally {
+    create.mockRestore()
+  }
+})
+
+it('can prepare HQ directly once the whole proxy is buffered on a fast connection', async () => {
+  recordThroughput(1)
+  vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('direct-hq'), preview_url: '/proxy.mp4',
+    cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }] })
+  const create = vi.spyOn(document, 'createElement')
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="direct-hq" immersive />)
+    const active = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await presentFirstFrame(active)
+    setMediaState(active, { duration: 10, readyState: 4 })
+    Object.defineProperty(active, 'buffered', { configurable: true, value: { length: 1, start: () => 0, end: () => 10 } })
+    act(() => recordThroughput(80))
+    await waitFor(() => expect(backgroundVideo(create, '/api/v1/media/revisions/2/play')).toBeDefined())
+    expect(backgroundVideo(create, '/api/v1/media/revisions/3/play')).toBeUndefined()
+    expect(active).toHaveAttribute('src', '/proxy.mp4')
   } finally {
     create.mockRestore()
   }

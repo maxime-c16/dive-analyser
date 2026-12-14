@@ -590,7 +590,9 @@ async def run_media_job_loop(
     from .clip_cut_jobs import process_clip_cut_once
     from .clip_preview_jobs import process_clip_preview_once
     from .session_detection_jobs import detector_assets, poll_session_detection
+    from .session_source import PreviewSource
 
+    previews = PreviewSource()
     assets = detector_assets()
     detection_task = None
 
@@ -626,7 +628,7 @@ async def run_media_job_loop(
                             await detection_task
                             detection_task = None
                         if detection_task is None:
-                            detection_task = await poll_session_detection(config, sync_client, assets)
+                            detection_task = await poll_session_detection(config, sync_client, assets, previews)
                     # Review previews are lowest priority: only when the cut queue was
                     # polled and empty (a failed or deferred cut still means kept clips wait).
                     if (
@@ -636,7 +638,7 @@ async def run_media_job_loop(
                         and hasattr(sync_client, "next_clip_preview_jobs")
                     ):
                         try:
-                            processed += await process_clip_preview_once(config, sync_client, processor.agent_id)
+                            processed += await process_clip_preview_once(config, sync_client, processor.agent_id, previews)
                         except Exception as exc:
                             logger.warning("Clip preview polling failed: %s", exc)
                 if processed > 0:
@@ -658,3 +660,4 @@ async def run_media_job_loop(
         if detection_task is not None:
             detection_task.cancel()
             await asyncio.gather(detection_task, return_exceptions=True)
+        previews.clear()

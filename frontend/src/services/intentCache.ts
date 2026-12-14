@@ -1,3 +1,4 @@
+import { clearRouteReads } from './routeRead';
 // A short-lived handoff from navigation intent to the destination, not a
 // general response cache. Normal visits/refetches always hit the server.
 const entries = new Map<string, { expires: number; promise: Promise<unknown> }>();
@@ -6,6 +7,7 @@ const MAX_ENTRIES = 12;
 
 export function clearIntentData() {
   entries.clear();
+  clearRouteReads();
 }
 
 export function warmIntentData<T>(key: string, load: () => Promise<T>) {

@@ -1,3 +1,4 @@
+import { communityDirectory } from '../services/navigationData'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -25,9 +26,9 @@ export default function Community() {
   const { user } = useAuth()
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
-  const [directory, setDirectory] = useState<MemberSummary[] | null>(null)
+  const [directory, setDirectory] = useState<MemberSummary[] | null>(() => communityDirectory.peek()?.items ?? null)
   const [directoryMore, setDirectoryMore] = useState<{ after: number | null; hasMore: boolean } | null>(null)
-  const [totals, setTotals] = useState<MemberTotals | null>(null)
+  const [totals, setTotals] = useState<MemberTotals | null>(() => communityDirectory.peek()?.totals ?? null)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
   const [results, setResults] = useState<MemberSummary[] | null>(null)
   const [searchAfter, setSearchAfter] = useState<number | null>(null)
@@ -49,7 +50,8 @@ export default function Community() {
     setDirectoryLoadingMore(false)
     // One bounded page replaces the former up-to-20-request sequential load
     // (discovery 2026-11-01, profil 6). Continuation stays explicit.
-    getMemberDirectory(undefined, controller.signal).then(page => {
+    if (retry || communityDirectory.peek()?.totals === null) communityDirectory.invalidate()
+    communityDirectory.load().then(page => {
       if (controller.signal.aborted) return
       setDirectory(page.items)
       setDirectoryMore({ after: page.next_after ?? null, hasMore: Boolean(page.has_more && page.next_after != null) })

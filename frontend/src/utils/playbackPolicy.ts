@@ -74,6 +74,13 @@ export function recordThroughput(mbps: number) {
   for (const listener of [...estimateListeners]) listener()
 }
 
+// A real underrun outweighs an earlier burst. Keep later samples free to
+// recover on the next clip, even after a network change.
+export function recordUnderrun(mbps: number) {
+  estimateMbps = Math.min(estimateMbps ?? Infinity, mbps * 0.5)
+  for (const listener of [...estimateListeners]) listener()
+}
+
 export function throughputEstimate(): number | null {
   return estimateMbps
 }
@@ -91,17 +98,26 @@ function downlinkHint(): number | null {
  * Returns a cleanup.
  */
 export function sampleBuffering(video: HTMLVideoElement, mbps: number): () => void {
+  // A prepared element can already hold part of the clip. A seek can
+  // also leave a large unbuffered gap before the last range.
+  const bufferedSeconds = () => {
+    const ranges = video.buffered
+    let seconds = 0
+    for (let i = 0; i < ranges.length; i++) seconds += ranges.end(i) - ranges.start(i)
+    return seconds
+  }
+  let initial = bufferedSeconds()
   let started = performance.now()
   let sampled = false
-  const onLoadStart = () => { started = performance.now(); sampled = false }
+  const onLoadStart = () => { started = performance.now(); initial = 0; sampled = false }
   const onProgress = () => {
     if (sampled || !Number.isFinite(video.duration) || video.duration <= 0 || !video.buffered?.length) return
-    const end = video.buffered.end(video.buffered.length - 1)
+    const buffered = bufferedSeconds()
     const wall = (performance.now() - started) / 1000
-    if (end < video.duration - 0.25 && wall < 4) return
+    if (buffered < video.duration - 0.25 && wall < 4) return
     sampled = true
     if (wall < 0.3) return
-    recordThroughput((end / wall) * mbps)
+    recordThroughput(((buffered - initial) / wall) * mbps)
   }
   video.addEventListener('loadstart', onLoadStart)
   video.addEventListener('progress', onProgress)
@@ -117,7 +133,10 @@ export function sampleBuffering(video: HTMLVideoElement, mbps: number): () => vo
  * (dominated by latency) are not network samples.
  */
 export function recordResourceTiming(entry: Pick<PerformanceResourceTiming, 'name' | 'transferSize' | 'encodedBodySize' | 'responseStart' | 'responseEnd'>) {
-  if (!/\/api\/v1\/media\/cache\/\d+\/play/.test(entry.name)) return false
+  const url = new URL(entry.name, location.href)
+  if (url.origin !== location.origin) return false
+  if (!/^\/api\/v1\/media\/cache\/\d+\/play$/.test(url.pathname)
+    && !/^\/media\/cache\/signed\/[a-f0-9]{64}\/proxy_(360|720)p\/.+\.mp4$/.test(url.pathname)) return false
   const seconds = (entry.responseEnd - entry.responseStart) / 1000
   if (!entry.transferSize || entry.encodedBodySize < 200_000 || seconds < 0.05) return false
   recordThroughput((entry.encodedBodySize * 8) / seconds / 1e6)
@@ -219,4 +238,39 @@ export function resetPlaybackPolicy() {
   preference = 'auto'
   estimateMbps = null
   estimateListeners.clear()
+}
+
+/** Progressive playback has no adaptive engine watching decoder pressure.
+ * Require two consecutive bad windows so a single seek or scheduling hiccup
+ * does not force the rest of the clip down a level. */
+export function watchFrameDrops(video: HTMLVideoElement, onOverload: () => void) {
+  if (typeof video.getVideoPlaybackQuality !== 'function') return
+  let baseline = video.getVideoPlaybackQuality()
+  let previousBad = false
+  const reset = () => {
+    baseline = video.getVideoPlaybackQuality()
+    previousBad = false
+  }
+  const check = () => {
+    if (video.paused || video.seeking || document.hidden) return reset()
+    const quality = video.getVideoPlaybackQuality()
+    const total = quality.totalVideoFrames - baseline.totalVideoFrames
+    if (total < 0) return reset()
+    if (total < 30) return
+    const dropped = quality.droppedVideoFrames - baseline.droppedVideoFrames
+    baseline = quality
+    const bad = dropped > total * 0.1
+    if (bad && previousBad) onOverload()
+    previousBad = bad
+  }
+  video.addEventListener('timeupdate', check)
+  video.addEventListener('seeking', reset)
+  video.addEventListener('pause', reset)
+  document.addEventListener('visibilitychange', reset)
+  return () => {
+    video.removeEventListener('timeupdate', check)
+    video.removeEventListener('seeking', reset)
+    video.removeEventListener('pause', reset)
+    document.removeEventListener('visibilitychange', reset)
+  }
 }
