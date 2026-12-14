@@ -180,6 +180,37 @@ class DiveAttempt:
         return names.get(self.phase2_performance, 'Unknown')
 
 
+@dataclass
+class _AttemptHistory:
+    """Prior results for one dive code and height, in chronological order."""
+
+    count: int = 0
+    failures: int = 0
+    failure_streak: int = 0
+    success_streak: int = 0
+    perfect_streak: int = 0
+    has_perfect: bool = False
+    last_date: Optional[datetime] = None
+    last_smack: Optional[datetime] = None
+    last_smack_index: int = 0
+
+    def record(self, attempt: DiveAttempt) -> None:
+        self.count += 1
+        self.last_date = attempt.date
+        if attempt.is_success:
+            self.success_streak += 1
+            self.failure_streak = 0
+        else:
+            self.failures += 1
+            self.failure_streak += 1
+            self.success_streak = 0
+        self.perfect_streak = self.perfect_streak + 1 if attempt.is_perfect else 0
+        self.has_perfect |= attempt.is_perfect
+        if attempt.is_smack:
+            self.last_smack = attempt.date
+            self.last_smack_index = self.count
+
+
 class MilestoneDetector:
     """
     Detects meaningful moments in a diver's journey.
@@ -285,14 +316,16 @@ class MilestoneDetector:
         """
         milestones = []
 
-        # Process each attempt and check for milestones
-        for i, attempt in enumerate(self.attempts):
-            prior_attempts = self.attempts[:i]
-
-            milestones.extend(self._check_first_milestones(attempt, prior_attempts))
-            milestones.extend(self._check_breakthrough_milestones(attempt, prior_attempts))
-            milestones.extend(self._check_streak_milestones(attempt, prior_attempts))
-            milestones.extend(self._check_comeback_milestones(attempt, prior_attempts))
+        histories = defaultdict(_AttemptHistory)
+        seen_heights = set()
+        for attempt in self.attempts:
+            prior = histories[attempt.dive_code, attempt.height]
+            milestones.extend(self._check_first_milestones(attempt, prior, attempt.height not in seen_heights))
+            milestones.extend(self._check_breakthrough_milestones(attempt, prior))
+            milestones.extend(self._check_streak_milestones(attempt, prior))
+            milestones.extend(self._check_comeback_milestones(attempt, prior))
+            prior.record(attempt)
+            seen_heights.add(attempt.height)
 
         # Check for aggregate milestones (consistency, plateau-breaking)
         milestones.extend(self._check_consistency_milestones())
@@ -306,18 +339,14 @@ class MilestoneDetector:
     def _check_first_milestones(
         self,
         attempt: DiveAttempt,
-        prior: List[DiveAttempt]
+        prior: _AttemptHistory,
+        first_from_height: bool
     ) -> List[Milestone]:
         """Check for 'first' type milestones."""
         milestones = []
 
-        # Prior attempts of this specific dive+height
-        prior_same = [a for a in prior
-                      if a.dive_code == attempt.dive_code
-                      and a.height == attempt.height]
-
         # First attempt of this dive at this height
-        if not prior_same:
+        if not prior.count:
             milestones.append(Milestone(
                 type=MilestoneType.FIRST_ATTEMPT,
                 dive_code=attempt.dive_code,
@@ -333,9 +362,8 @@ class MilestoneDetector:
             ))
 
         # First success on this dive+height
-        prior_successes = [a for a in prior_same if a.is_success]
-        if attempt.is_success and not prior_successes:
-            failures_before = len([a for a in prior_same if not a.is_success])
+        if attempt.is_success and prior.failures == prior.count:
+            failures_before = prior.failures
 
             narrative = f"Your first successful {attempt.dive_code} from {attempt.height}!"
             if failures_before > 0:
@@ -360,9 +388,8 @@ class MilestoneDetector:
             ))
 
         # First Perfect on this dive+height
-        prior_perfects = [a for a in prior_same if a.is_perfect]
-        if attempt.is_perfect and not prior_perfects:
-            attempts_before = len(prior_same)
+        if attempt.is_perfect and not prior.has_perfect:
+            attempts_before = prior.count
 
             milestones.append(Milestone(
                 type=MilestoneType.FIRST_PERFECT,
@@ -384,8 +411,7 @@ class MilestoneDetector:
             ))
 
         # First attempt from a new height ever
-        prior_from_height = [a for a in prior if a.height == attempt.height]
-        if not prior_from_height:
+        if first_from_height:
             height_num = int(attempt.height.lower().replace('m', '').replace('p', ''))
             milestones.append(Milestone(
                 type=MilestoneType.FIRST_FROM_HEIGHT,
@@ -409,25 +435,15 @@ class MilestoneDetector:
     def _check_breakthrough_milestones(
         self,
         attempt: DiveAttempt,
-        prior: List[DiveAttempt]
+        prior: _AttemptHistory
     ) -> List[Milestone]:
         """Check for breakthrough/persistence milestones."""
         milestones = []
 
-        prior_same = [a for a in prior
-                      if a.dive_code == attempt.dive_code
-                      and a.height == attempt.height]
-
-        if not prior_same:
+        if not prior.count:
             return milestones
 
-        # Count consecutive failures before this attempt
-        consecutive_failures = 0
-        for a in reversed(prior_same):
-            if not a.is_success:
-                consecutive_failures += 1
-            else:
-                break
+        consecutive_failures = prior.failure_streak
 
         # BREAKTHROUGH: Success after 3+ consecutive failures
         if attempt.is_success and consecutive_failures >= 3:
@@ -450,9 +466,9 @@ class MilestoneDetector:
             ))
 
         # REDEMPTION: Perfect after a smack
-        recent_smacks = [a for a in prior_same[-5:] if a.is_smack]
-        if attempt.is_perfect and recent_smacks:
-            days_since_smack = (attempt.date - recent_smacks[-1].date).days
+        if attempt.is_perfect and prior.last_smack and prior.count - prior.last_smack_index < 5:
+            days_since_smack = (attempt.date - prior.last_smack).days
+
             milestones.append(Milestone(
                 type=MilestoneType.REDEMPTION,
                 dive_code=attempt.dive_code,
@@ -473,25 +489,15 @@ class MilestoneDetector:
     def _check_streak_milestones(
         self,
         attempt: DiveAttempt,
-        prior: List[DiveAttempt]
+        prior: _AttemptHistory
     ) -> List[Milestone]:
         """Check for streak-based milestones."""
         milestones = []
 
-        prior_same = [a for a in prior
-                      if a.dive_code == attempt.dive_code
-                      and a.height == attempt.height]
-
         if not attempt.is_success:
             return milestones
 
-        # Count current success streak
-        streak = 1
-        for a in reversed(prior_same):
-            if a.is_success:
-                streak += 1
-            else:
-                break
+        streak = prior.success_streak + 1
 
         # SUCCESS_STREAK at 3, 5, 10
         if streak in [3, 5, 10]:
@@ -515,12 +521,7 @@ class MilestoneDetector:
 
         # PERFECT_STREAK at 2, 3, 5
         if attempt.is_perfect:
-            perfect_streak = 1
-            for a in reversed(prior_same):
-                if a.is_perfect:
-                    perfect_streak += 1
-                else:
-                    break
+            perfect_streak = prior.perfect_streak + 1
 
             if perfect_streak in [2, 3, 5]:
                 milestones.append(Milestone(
@@ -542,20 +543,15 @@ class MilestoneDetector:
     def _check_comeback_milestones(
         self,
         attempt: DiveAttempt,
-        prior: List[DiveAttempt]
+        prior: _AttemptHistory
     ) -> List[Milestone]:
         """Check for comeback/avoided dive milestones."""
         milestones = []
 
-        prior_same = [a for a in prior
-                      if a.dive_code == attempt.dive_code
-                      and a.height == attempt.height]
-
-        if not prior_same:
+        if prior.last_date is None:
             return milestones
 
-        last_attempt = prior_same[-1]
-        days_gap = (attempt.date - last_attempt.date).days
+        days_gap = (attempt.date - prior.last_date).days
 
         # COMEBACK: Returning after 30+ days
         if days_gap >= 30:
@@ -581,7 +577,7 @@ class MilestoneDetector:
         # AVOIDED_DIVE_ATTEMPTED: If this dive has a history of failures
         # and there was a significant gap
         if days_gap >= 14:
-            failure_rate = len([a for a in prior_same if not a.is_success]) / len(prior_same)
+            failure_rate = prior.failures / prior.count
             if failure_rate >= 0.6:  # 60%+ failure rate = scary dive
                 milestones.append(Milestone(
                     type=MilestoneType.AVOIDED_DIVE_ATTEMPTED,
@@ -593,7 +589,7 @@ class MilestoneDetector:
                              f"After {days_gap} days, you faced it again. "
                              f"{'And conquered it.' if attempt.is_success else 'Showing up is winning.'}",
                     days_since_last=days_gap,
-                    failures_before=len([a for a in prior_same if not a.is_success]),
+                    failures_before=prior.failures,
                     emoji="🦁",
                     significance=4,
                     dive_uuid=attempt.uuid,
@@ -638,11 +634,11 @@ class MilestoneDetector:
         milestones = []
 
         # Analyze monthly averages
-        monthly_avg: Dict[str, float] = {}
+        monthly_avg = defaultdict(list)
+        last_dates = {}
         for month, attempts in sorted(self.by_date.items()):
             month_key = month[:7]  # YYYY-MM
-            if month_key not in monthly_avg:
-                monthly_avg[month_key] = []
+            last_dates[month_key] = attempts[-1].date
             monthly_avg[month_key].extend([a.performance_value for a in attempts])
 
         # Convert to actual averages
@@ -661,23 +657,19 @@ class MilestoneDetector:
             # Plateau: low std in previous months
             # Break: current significantly higher
             if prev_std < 0.3 and current > prev_avg + 0.5:
-                # Find an attempt from this month to attach milestone to
-                month_attempts = [a for a in self.attempts
-                                 if a.date.strftime('%Y-%m') == months[i]]
-                if month_attempts:
-                    milestones.append(Milestone(
-                        type=MilestoneType.PLATEAU_BROKEN,
-                        dive_code=None,
-                        height=None,
-                        date=month_attempts[-1].date,
-                        title="Plateau broken",
-                        narrative=f"After 3 months of steady performance around "
-                                 f"{self._performance_name_from_value(prev_avg)}, "
-                                 f"you broke through to {self._performance_name_from_value(current)} average. "
-                                 f"Growth isn't linear. Keep going.",
-                        emoji="📈",
-                        significance=5,
-                    ))
+                milestones.append(Milestone(
+                    type=MilestoneType.PLATEAU_BROKEN,
+                    dive_code=None,
+                    height=None,
+                    date=last_dates[months[i]],
+                    title="Plateau broken",
+                    narrative=f"After 3 months of steady performance around "
+                             f"{self._performance_name_from_value(prev_avg)}, "
+                             f"you broke through to {self._performance_name_from_value(current)} average. "
+                             f"Growth isn't linear. Keep going.",
+                    emoji="📈",
+                    significance=5,
+                ))
 
         return milestones
 

@@ -3,15 +3,15 @@
 import json
 import os
 import re
+from itertools import groupby
 from datetime import datetime, date
 from typing import Dict, List, Any, Optional
 from pathlib import Path
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 
 from app.models.dive import Dive
 from app.models.session import Session as SessionModel
-from app.services.performance_scoring import ORDINAL_SCORE, dive_score_10, is_success
+from app.services.performance_scoring import ORDINAL_SCORE, attempt_score_10, is_success
 from app.services.phase_validator import PhaseValidator
 from app.services.diver_identity import invalidate_analysis_cache, resolve_diver
 
@@ -239,30 +239,33 @@ class ImportService:
 
     def _update_session_stats(self) -> None:
         """Update computed statistics for all sessions"""
-        sessions = self.db.query(SessionModel).all()
+        # Only read scoring fields. Keep the same per-attempt scoring and rounding
+        # as the rest of the app, including the fallback for incomplete phases.
+        sessions = {session.id: session for session in self.db.query(SessionModel).all()}
+        rows = self.db.query(
+            Dive.session_id, Dive.is_lineup, Dive.performance,
+            Dive.phase1_performance, Dive.phase2_performance,
+        ).order_by(Dive.session_id, Dive.id)
+        for sid, attempts in groupby(rows.yield_per(1000), key=lambda row: row.session_id):
+            session = sessions.pop(sid, None)
+            if session is None:
+                continue
+            total = successes = 0
+            scores = []
+            for _, lineup, grade, first, second in attempts:
+                total += 1
+                if not lineup:
+                    scores.append(attempt_score_10(grade, first, second))
+                    successes += is_success(grade)
+            session.total_dives = total
+            session.total_personal_dives = len(scores)
+            session.avg_performance = round(sum(scores) / len(scores), 2) if scores else None
+            session.success_rate = round(successes / len(scores) * 100, 1) if scores else None
 
-        for session in sessions:
-            # Get all dives for this session
-            dives = self.db.query(Dive).filter(Dive.session_id == session.id).all()
-
-            # Total dives
-            session.total_dives = len(dives)
-
-            # Personal dives (not lineup)
-            personal_dives = [d for d in dives if not d.is_lineup]
-            session.total_personal_dives = len(personal_dives)
-
-            # Average performance (personal dives only)
-            if personal_dives:
-                avg_perf = sum(dive_score_10(d) for d in personal_dives) / len(personal_dives)
-                session.avg_performance = round(avg_perf, 2)
-
-                # Success rate is still categorical: M/G/P are successful.
-                successful = sum(1 for d in personal_dives if is_success(d.performance))
-                session.success_rate = round((successful / len(personal_dives)) * 100, 1)
-            else:
-                session.avg_performance = None
-                session.success_rate = None
+        # Sessions with no dives never appear in the grouped query.
+        for session in sessions.values():
+            session.total_dives = session.total_personal_dives = 0
+            session.avg_performance = session.success_rate = None
 
         self.db.commit()
 

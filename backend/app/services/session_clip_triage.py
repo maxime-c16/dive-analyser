@@ -23,7 +23,7 @@ from statistics import median
 from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import Float, String, and_, case, cast, delete, exists, func, literal, or_, select, union_all
+from sqlalchemy import String, and_, case, cast, delete, exists, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
 
@@ -441,31 +441,6 @@ def discard_clip_staging(folder_name: str) -> None:
         logger.warning("clip triage: staging journal discard failed (%s)", type(exc).__name__)
 
 
-def _sql_max2(a, b):
-    return case((a >= b, a), else_=b)
-
-
-def _sql_min2(a, b):
-    return case((a <= b, a), else_=b)
-
-
-def _sql_interval_match(sub_s, sub_e, cand_s, cand_e):
-    """Exact SQL mirror of `_intervals_match` portable across SQLite and PostgreSQL."""
-    inter = _sql_max2(literal(0.0), _sql_min2(sub_e, cand_e) - _sql_max2(sub_s, cand_s))
-    union = _sql_max2(sub_e, cand_e) - _sql_min2(sub_s, cand_s)
-    iou = case((and_(inter > 0.0, union > 0.0), inter / union), else_=literal(0.0))
-    sub_mid = (sub_s + sub_e) * literal(0.5)
-    cand_mid = (cand_s + cand_e) * literal(0.5)
-    mid_ok = and_(
-        sub_mid >= cand_s - DEDUP_MIDPOINT_PAD_S,
-        sub_mid <= cand_e + DEDUP_MIDPOINT_PAD_S,
-        cand_mid >= sub_s - DEDUP_MIDPOINT_PAD_S,
-        cand_mid <= sub_e + DEDUP_MIDPOINT_PAD_S,
-    )
-    ok = or_(iou >= DEDUP_IOU_MIN, mid_ok)
-    return ok, iou
-
-
 def _group_dedup_windows(valid_items: list[tuple], order: list[int]) -> list[list[int]]:
     """Group start-sorted item indexes only while their search windows overlap.
 
@@ -494,17 +469,11 @@ def _find_best_db_matches(
     video_id: int,
     valid_items: list[tuple[float, float, Optional[float], Optional[str], Optional[dict[str, Any]]]],
 ) -> tuple[dict[int, tuple[float, int]], dict[int, SessionClipCandidate]]:
-    """Match submitted intervals against ALL historical candidates in bounded, resumable batches.
+    """Page through both original and trimmed bounds in overlapping time windows.
 
-    Submitted items are sorted by start and grouped while their search windows overlap
-    (at most `DEDUP_SQL_BATCH_SIZE` per group), so only relevant indexed intervals are
-    scanned. Total work is bounded by `MAX_CANDIDATES_PER_VIDEO` history rows per family.
-    For each chunk and each bound family (original, trimmed), historical candidates in the
-    chunk's time window are paged by keyset `(start, id)` at most `DEDUP_SCAN_PAGE_ROWS`
-    at a time; each page is matched and ranked in SQL (`ROW_NUMBER` over at most
-    chunk x page pairs) and the per-item best is carried across pages in Python with the
-    same `(score DESC, id ASC)` order. No query ranks an unbounded history, and every
-    historical row is still considered, so prior triage decisions are never missed.
+    Each page is sorted by start time. Bisect into it for each submitted clip,
+    then use the same matching rule as intra-run dedup. Keep the highest IoU
+    across pages and both bound families, breaking ties by lowest candidate id.
     """
     if not valid_items:
         return {}, {}
@@ -523,30 +492,14 @@ def _find_best_db_matches(
     )
 
     for chunk_idx in _group_dedup_windows(valid_items, order):
-        sub_selects = [
-            select(
-                literal(i).label("idx"),
-                cast(literal(float(valid_items[i][0])), Float).label("s"),
-                cast(literal(float(valid_items[i][1])), Float).label("e"),
-            )
-            for i in chunk_idx
-        ]
-        submitted_cte = (
-            sub_selects[0].cte("submitted_clips")
-            if len(sub_selects) == 1
-            else union_all(*sub_selects).cte("submitted_clips")
-        )
-        sub_s = submitted_cte.c.s
-        sub_e = submitted_cte.c.e
         lo = min(valid_items[i][0] for i in chunk_idx) - DEDUP_START_LOOKBACK_S
         hi = max(valid_items[i][1] for i in chunk_idx) + DEDUP_WINDOW_PAD_S
         end_floor = min(valid_items[i][0] for i in chunk_idx) - DEDUP_WINDOW_PAD_S
 
         for start_col, end_col in bound_families:
-            ok, iou = _sql_interval_match(sub_s, sub_e, start_col, end_col)
             last_key: Optional[tuple[float, int]] = None
             while True:
-                page_q = db.query(SessionClipCandidate.id, start_col).filter(
+                page_q = db.query(SessionClipCandidate.id, start_col, end_col).filter(
                     SessionClipCandidate.session_video_id == video_id,
                     SessionClipCandidate.assignment_parent_id.is_(None),
                     start_col.is_not(None),
@@ -564,44 +517,20 @@ def _find_best_db_matches(
                 page = page_q.order_by(start_col, SessionClipCandidate.id).limit(DEDUP_SCAN_PAGE_ROWS).all()
                 if not page:
                     break
-                page_ids = [int(cid) for cid, _ in page]
-                matches = (
-                    select(
-                        submitted_cte.c.idx.label("idx"),
-                        SessionClipCandidate.id.label("cid"),
-                        iou.label("score"),
-                    )
-                    .select_from(submitted_cte)
-                    .join(
-                        SessionClipCandidate,
-                        and_(
-                            SessionClipCandidate.id.in_(page_ids),
-                            start_col >= sub_s - DEDUP_START_LOOKBACK_S,
-                            start_col <= sub_e + DEDUP_WINDOW_PAD_S,
-                            end_col >= sub_s - DEDUP_WINDOW_PAD_S,
-                            ok,
-                        ),
-                    )
-                    .subquery("dedup_matches")
-                )
-                ranked = (
-                    select(
-                        matches.c.idx,
-                        matches.c.cid,
-                        matches.c.score,
-                        func.row_number()
-                        .over(partition_by=matches.c.idx, order_by=(matches.c.score.desc(), matches.c.cid.asc()))
-                        .label("rn"),
-                    )
-                    .subquery()
-                )
-                for orig_idx, score, cid in db.execute(
-                    select(ranked.c.idx, ranked.c.score, ranked.c.cid).where(ranked.c.rn == 1)
-                ).all():
-                    _keep_best(int(orig_idx), float(score), int(cid))
+                starts = [row[1] for row in page]
+                for idx in chunk_idx:
+                    start, end = valid_items[idx][:2]
+                    left = bisect.bisect_left(starts, start - DEDUP_START_LOOKBACK_S)
+                    right = bisect.bisect_right(starts, end + DEDUP_WINDOW_PAD_S)
+                    for cid, other_start, other_end in page[left:right]:
+                        if other_end < start - DEDUP_WINDOW_PAD_S:
+                            continue
+                        matches, score = _intervals_match(start, end, other_start, other_end)
+                        if matches:
+                            _keep_best(idx, score, cid)
                 if len(page) < DEDUP_SCAN_PAGE_ROWS:
                     break
-                last_key = (float(page[-1][1]), page_ids[-1])
+                last_key = (starts[-1], page[-1][0])
 
     matched_ids = sorted({cid for _, cid in best_by_idx.values()})
     matched_rows: dict[int, SessionClipCandidate] = {}
@@ -682,7 +611,9 @@ def submit_clip_run(
         .scalar()
         or 0
     )
-    best_db_by_idx, matched_db_rows = _find_best_db_matches(db, video.id, valid_items)
+    best_db_by_idx, matched_db_rows = (
+        _find_best_db_matches(db, video.id, valid_items) if existing_count else ({}, {})
+    )
 
     run = SessionClipRun(
         session_video_id=video.id,
@@ -697,7 +628,7 @@ def submit_clip_run(
     db.add(run)
     db.flush()
 
-    matched_in_run: dict[int, SessionClipRunMatch] = {}
+    matched_in_run: dict[SessionClipCandidate, SessionClipRunMatch] = {}
     created_count = 0
     deduped_count = 0
     preserved_triaged_count = 0
@@ -730,7 +661,7 @@ def submit_clip_run(
         if best_candidate is not None:
             deduped_count += 1
             if best_candidate.triage_status != "pending" or best_candidate.skipped_at is not None:
-                if best_candidate.id not in matched_in_run:
+                if best_candidate not in matched_in_run:
                     preserved_triaged_count += 1
             else:
                 best_candidate.latest_run_id = run.id
@@ -740,19 +671,17 @@ def submit_clip_run(
                     best_candidate.confidence = conf_val
                 best_candidate.updated_at = now
 
-            prev_match = matched_in_run.get(best_candidate.id)
+            prev_match = matched_in_run.get(best_candidate)
             if prev_match is None:
                 match = SessionClipRunMatch(
                     run_id=run.id,
-                    candidate_id=best_candidate.id,
                     raw_start_s=start_s,
                     raw_end_s=end_s,
                     confidence=conf_val,
                     was_new=False,
                     overlap_iou=round(max(0.0, best_iou), 4),
                 )
-                db.add(match)
-                matched_in_run[best_candidate.id] = match
+                matched_in_run[best_candidate] = match
             elif conf_val is not None and (
                 prev_match.confidence is None or conf_val > prev_match.confidence
             ):
@@ -781,7 +710,6 @@ def submit_clip_run(
             updated_at=now,
         )
         db.add(new_cand)
-        db.flush()
         pos = bisect.bisect_left(newly_starts, new_cand.start_s)
         newly_starts.insert(pos, new_cand.start_s)
         newly_created.insert(pos, (new_cand.start_s, new_cand.end_s, new_cand))
@@ -789,15 +717,20 @@ def submit_clip_run(
         created_count += 1
         match = SessionClipRunMatch(
             run_id=run.id,
-            candidate_id=new_cand.id,
             raw_start_s=start_s,
             raw_end_s=end_s,
             confidence=conf_val,
             was_new=True,
             overlap_iou=1.0,
         )
+        matched_in_run[new_cand] = match
+
+    # New rows have no id during intra-run dedup. Flush once, then bind
+    # their matches in submission order, including any confidence upgrades.
+    db.flush()
+    for candidate, match in matched_in_run.items():
+        match.candidate_id = candidate.id
         db.add(match)
-        matched_in_run[new_cand.id] = match
 
     run.created_count = created_count
     run.deduped_count = deduped_count
