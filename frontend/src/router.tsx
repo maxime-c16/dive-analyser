@@ -11,6 +11,7 @@ import {
   NavLink,
   Link,
   useLocation,
+  useMatch,
   useNavigate,
   Navigate,
 } from "react-router-dom";
@@ -29,6 +30,7 @@ import { useAuth } from "./contexts/AuthContext";
 import MemberAvatar from './components/MemberAvatar'
 import { WhatsNewProvider, WhatsNewButton } from "./components/WhatsNew";
 import { NotificationsProvider, NotificationsButton } from "./components/Notifications";
+import PushWelcomePrompt from "./components/PushWelcomePrompt";
 import { MessagesUnreadProvider, MessagesUnreadBadge, useMessagesUnreadAria } from "./components/MessagesUnread";
 import {
   BarChart3,
@@ -488,6 +490,7 @@ function useSkipToMainContent() {
 
 function Layout({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const accountRoute = useMatch("/account");
   const { t } = useTranslation();
   const friend = !user?.is_admin;
   const policy = useMobileNavPolicy();
@@ -496,6 +499,7 @@ function Layout({ children }: { children: React.ReactNode }) {
   const skipToMainContent = useSkipToMainContent();
   return (
     <div className="min-h-screen min-w-0 bg-app text-app-text">
+      {user && !accountRoute && <PushWelcomePrompt key={user.user_id} accountId={user.user_id} />}
       <a href="#main-content" className="skip-link" onClick={skipToMainContent}>
         {t("nav.skipToContent")}
       </a>

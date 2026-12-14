@@ -41,9 +41,8 @@ export default defineConfig({
     // consumes it (no precacheAndRoute, no fetch handler, no runtime
     // caching) — caching/offline behaviour is unchanged by design.
     // `injectRegister: false` because registration is manual and lazy (see
-    // pushSubscription.ts): the SW registers only when the user opens
-    // notification settings, and permission is requested only on explicit
-    // opt-in click — never at login or first render. The existing
+    // pushSubscription.ts): the explicit opt-in click requests permission,
+    // then registers the worker after permission is granted. The existing
     // public/manifest.webmanifest is kept as-is (`manifest: false`).
     VitePWA({
       strategies: 'injectManifest',
