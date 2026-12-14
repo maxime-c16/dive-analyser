@@ -8,5 +8,9 @@ Type=oneshot
 User=root
 EnvironmentFile=-/etc/dive-funnel-watchdog.env
 ExecStart=/home/mcauchy/dive-analyser/ops/funnel-watchdog.sh
-TimeoutStartSec=120
+# Worst case: probe 20 s + internet check 10 s + three Telegram sends 15 s
+# each + restart 70 s + 20 s pause + two Funnel commands 70 s each = 305 s
+# (each tailscale call: 60 s limit + 10 s kill grace). 420 s leaves margin;
+# the repair is recorded before it runs, so even a kill does not lose it.
+TimeoutStartSec=420
 Nice=10
