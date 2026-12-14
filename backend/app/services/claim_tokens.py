@@ -28,7 +28,7 @@ from app.config import get_settings
 from app.models.deposit_batch import BatchEmailOutbox, ClaimToken
 from app.models.dive import Dive
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services import sessions
+from app.services import deposit_batches, sessions
 from app.services.dive_access import unscoped_reads
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,10 @@ def pending_dives_query(db: Session, row: ClaimToken):
             Dive.created_at <= row.created_at,
             Dive.batch_id.in_(emailed),
         )
-    query = query.filter(Dive.batch_id == row.batch_id)
+    query = query.filter(
+        Dive.batch_id == row.batch_id,
+        (~Dive.share_on_accept) | (Dive.created_at <= row.created_at),
+    )
     if row.diver_id is not None:
         query = query.filter(Dive.diver_id == row.diver_id)
     return query
@@ -133,11 +136,7 @@ def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[
             .with_entities(Dive.id)
             .scalar_subquery()
         )
-        accepted = (
-            db.query(Dive)
-            .filter(Dive.id.in_(covered))
-            .update({Dive.accepted_at: now}, synchronize_session=False)
-        )
+        accepted = deposit_batches.accept_pending(db.query(Dive).filter(Dive.id.in_(covered)), now)
     return now, int(accepted or 0)
 
 

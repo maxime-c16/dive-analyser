@@ -2314,6 +2314,7 @@ def maybe_publish_candidate(
             raw_caption=cand.notes,
         )
         if pending_diver is not None:
+            dive.share_on_accept = cand.visibility == "public" and not dive.is_lineup
             _queue_batch_email_safe(
                 db,
                 batch_id=batch_id,

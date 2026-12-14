@@ -938,6 +938,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     title: 'Récupérer mes plongeons',
     titleBatch_one: '{{name}} — {{count}} extrait à passer en revue',
     titleBatch_other: '{{name}} — {{count}} extraits à passer en revue',
+    sharingOnAccept: 'Les nouveaux extraits de séance sont partagés avec les membres du club à leur récupération. Vous pouvez couper le partage dans les réglages.',
     subtitle: 'Acceptez les extraits un par un — ou tous d’un coup — et corrigez le code, la hauteur ou votre note personnelle au passage.',
     empty: 'Rien à récupérer. Les nouveaux extraits déposés apparaîtront ici.',
     batchRow_one: '{{name}} — {{count}} extrait',

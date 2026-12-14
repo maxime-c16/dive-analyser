@@ -938,6 +938,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     title: 'Pick up your dives',
     titleBatch_one: '{{name}} — {{count}} clip to review',
     titleBatch_other: '{{name}} — {{count}} clips to review',
+    sharingOnAccept: 'New session clips are shared with club members when you claim them. You can turn sharing off in settings.',
     subtitle: 'Accept clips one by one — or all at once — and fix the code, height or your personal note along the way.',
     empty: 'Nothing to pick up. New deposited clips will appear here.',
     batchRow_one: '{{name}} — {{count}} clip',

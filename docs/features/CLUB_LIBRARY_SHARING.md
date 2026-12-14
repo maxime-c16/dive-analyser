@@ -13,6 +13,12 @@ members; existing candidates keep their stored choice. Dives published this
 way and by the backfill stay out of guest-capable judging rooms
 and are excluded from automatic reviews by default. Owners can opt into
 automatic reviews separately. Pending third-party deposits remain private.
+New session cuts deposited for another member follow the club-sharing
+default when accepted, as announced in the deposit email and review page.
+Deposits made before this update keep their stored visibility.
+
+Apply `backend/migrations/add_deposit_share_on_accept.sql` before shipping
+the backend that introduces sharing on acceptance.
 
 ## Rollout
 

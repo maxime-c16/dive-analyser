@@ -737,6 +737,10 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": stamp})
     other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
     _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent", sent_at=stamp)
+    other_session.club_members_only = True
+    other_session.share_on_accept = True
+    alice_id = users["alice"].id
+    db.get(AppUser, alice_id).library_sharing_enabled = False
     # Leased but not marked sent yet (link opened right after SMTP): claimed.
     in_flight = _pending_dive(db, seed, "clip-sv-13", "claim-a6")
     _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending", sent_at=stamp)
@@ -758,7 +762,8 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     # Deposited after the email into a batch of the same email: not listed, not claimed.
     later = _pending_dive(db, seed, "clip-sv-9", "claim-a3", created_at=datetime.utcnow() + timedelta(minutes=5))
     db.commit()
-    claimed_ids = {seed.id, other_session.id, in_flight.id}
+    shared_id = other_session.id
+    claimed_ids = {seed.id, shared_id, in_flight.id}
     later_id = later.id
     unconfirmed_ids = {held.id, skipped.id, waiting.id, other_email.id}
     bob_id = db.query(Dive.id).filter(Dive.diver_id == divers["bob"].id).scalar()
@@ -771,7 +776,14 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     claimed_at = redeem.json()["claimed_at"]
     db.expire_all()
     assert all(db.get(Dive, i).accepted_at is not None for i in claimed_ids)
-    assert all(db.get(Dive, i).visibility == "private" for i in claimed_ids)
+    shared = db.get(Dive, shared_id)
+    assert shared.visibility == "public" and shared.club_members_only
+    assert not shared.share_on_accept
+    assert all(db.get(Dive, i).visibility == "private" for i in claimed_ids - {shared_id})
+    assert login("bob").get(f"/api/v1/dives/{shared_id}").status_code == 404
+    db.get(AppUser, alice_id).library_sharing_enabled = True
+    db.commit()
+    assert login("bob").get(f"/api/v1/dives/{shared_id}").status_code == 200
     # Clips deposited after the email, and other divers' clips, stay pending.
     assert db.get(Dive, later_id).accepted_at is None
     assert db.get(Dive, bob_id).accepted_at is None

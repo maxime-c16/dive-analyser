@@ -1,0 +1,8 @@
+{
+  "id": "claim-session-club-sharing",
+  "date": "2026-12-14",
+  "title": "Share session clips when you claim them",
+  "body": "New clips cut for you during session review join the club library once you claim them. You can turn sharing off in Account → Privacy.",
+  "audience": "all",
+  "components": ["backend", "frontend"]
+}

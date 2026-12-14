@@ -298,3 +298,26 @@ def test_apply_and_unbind_interleaved_never_leaves_ownerless_public_dive(pg_sche
                 f"ownerless public dive {dive_id}: the backfill/unbind race leaked it")
         finally:
             check.close()
+
+
+def test_plan_orders_newest_first_and_can_reapply_rolled_back_dives(pg_schema, tmp_path, monkeypatch):
+    engine, _ = pg_schema
+    module = _load_script()
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(module, "SessionLocal", factory)
+    monkeypatch.setattr(module, "BATCH_SIZE", 1)
+    with factory() as db:
+        _, _, recent, _ = _seed_candidate(db, "recent", 6)
+        _, _, older, _ = _seed_candidate(db, "older", 5)
+
+    before = datetime(2026, 1, 1)
+    first = tmp_path / "first.jsonl"
+    assert module.plan(before, first)["candidate"] == 2
+    assert [json.loads(row)["id"] for row in first.read_text().splitlines()[1:]] == [recent, older]
+    assert module.apply(first)["shared"] == 2
+    assert module.rollback()["restored"] == 2
+
+    revised = tmp_path / "revised.jsonl"
+    assert module.plan(before, revised)["candidate"] == 2
+    assert module.apply(revised)["shared"] == 2
+    assert module.rollback()["restored"] == 2
