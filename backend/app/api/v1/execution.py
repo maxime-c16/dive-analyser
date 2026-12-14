@@ -1,5 +1,6 @@
 """API endpoints for execution analysis and fault detection"""
 
+from itertools import groupby
 from typing import List, Dict, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
@@ -178,37 +179,28 @@ def analyze_session_execution(
         if not session:
             raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
 
-        # Get all dives in session
-        dives = db.query(Dive).filter(Dive.session_id == session_id).all()
-
-        if not dives:
-            return {
-                "session_id": session_id,
-                "total_dives": 0,
-                "total_faults": 0,
-                "total_points_deducted": 0.0,
-                "average_faults_per_dive": 0.0,
-                "fault_distribution": {},
-                "severity_distribution": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
-                "common_faults": [],
-                "systematic_issues": [],
-            }
-
-        detector = ExecutionFaultDetector(db)
+        total_dives = 0
         total_faults = 0
         total_points = 0.0
         fault_counts = {}
         severity_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
 
-        # Analyze each dive
-        for dive in dives:
-            faults = db.query(ExecutionFault).filter(ExecutionFault.dive_id == dive.id).all()
-
-            for fault in faults:
+        # Keep dives without faults in the denominator, even in an all-clean session.
+        rows = (
+            db.query(Dive.id, ExecutionFault.fault_code, ExecutionFault.severity, ExecutionFault.points_deducted)
+            .outerjoin(ExecutionFault, ExecutionFault.dive_id == Dive.id)
+            .filter(Dive.session_id == session_id)
+            .order_by(Dive.id, ExecutionFault.id)
+        )
+        for _, faults in groupby(rows, key=lambda row: row.id):
+            total_dives += 1
+            for _, code, severity, points in faults:
+                if code is None:
+                    continue
                 total_faults += 1
-                total_points += float(fault.points_deducted or 0)
-                fault_counts[fault.fault_code] = fault_counts.get(fault.fault_code, 0) + 1
-                severity_counts[fault.severity] += 1
+                total_points += float(points or 0)
+                fault_counts[code] = fault_counts.get(code, 0) + 1
+                severity_counts[severity] += 1
 
         # Find common faults
         common_faults = sorted(
@@ -219,8 +211,8 @@ def analyze_session_execution(
 
         # Detect systematic issues
         systematic_issues = []
+        avg_faults = total_faults / total_dives if total_dives else 0.0
         if total_faults > 0:
-            avg_faults = total_faults / len(dives)
             if avg_faults >= 2:
                 systematic_issues.append("High fault frequency (2+ per dive)")
             if severity_counts["HIGH"] / total_faults > 0.3:
@@ -230,10 +222,10 @@ def analyze_session_execution(
 
         return {
             "session_id": session_id,
-            "total_dives": len(dives),
+            "total_dives": total_dives,
             "total_faults": total_faults,
             "total_points_deducted": total_points,
-            "average_faults_per_dive": total_faults / len(dives) if dives else 0.0,
+            "average_faults_per_dive": avg_faults,
             "fault_distribution": fault_counts,
             "severity_distribution": severity_counts,
             "common_faults": common_faults,
@@ -319,13 +311,14 @@ def analyze_session_patterns(
         if not session:
             raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
 
-        # Get all faults for session
-        dives = db.query(Dive).filter(Dive.session_id == session_id).all()
-        all_faults = []
-
-        for dive in dives:
-            faults = db.query(ExecutionFault).filter(ExecutionFault.dive_id == dive.id).all()
-            all_faults.extend(faults)
+        # Keep each dive's faults together for the sequence pass below.
+        all_faults = (
+            db.query(ExecutionFault)
+            .join(Dive, Dive.id == ExecutionFault.dive_id)
+            .filter(Dive.session_id == session_id)
+            .order_by(Dive.id, ExecutionFault.id)
+            .all()
+        )
 
         # Analyze patterns
         detector = ExecutionFaultDetector(db)
@@ -336,11 +329,9 @@ def analyze_session_patterns(
         phase_2_faults = sum(1 for f in all_faults if f.phase == 2)
 
         fault_sequences = {}
-        for dive in dives:
-            faults = db.query(ExecutionFault).filter(ExecutionFault.dive_id == dive.id).all()
-            if faults:
-                sequence = tuple(sorted([f.fault_code for f in faults]))
-                fault_sequences[sequence] = fault_sequences.get(sequence, 0) + 1
+        for _, faults in groupby(all_faults, key=lambda fault: fault.dive_id):
+            sequence = tuple(sorted(f.fault_code for f in faults))
+            fault_sequences[sequence] = fault_sequences.get(sequence, 0) + 1
 
         # Find most common sequence
         most_common_sequence = max(fault_sequences.items(), key=lambda x: x[1])[0] if fault_sequences else None

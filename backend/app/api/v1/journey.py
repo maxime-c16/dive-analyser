@@ -54,8 +54,7 @@ def get_dd_progression(db: Session) -> dict:
 def _detected_milestones(db: Session, attempts: List[DiveAttempt]) -> List:
     """Dataset-revision-cached full detection.
 
-    MilestoneDetector is quadratic in history size and the journey page
-    invokes it from several endpoints; the dataset revision (count + max id
+    Several journey endpoints share the same history scan; the dataset revision (count + max id
     + max updated_at) invalidates on import, edit and delete alike, so the
     detection runs once per dataset state instead of once per request.
     """

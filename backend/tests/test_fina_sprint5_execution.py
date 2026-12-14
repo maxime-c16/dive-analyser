@@ -14,7 +14,7 @@ Covers:
 
 import pytest
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
@@ -723,3 +723,52 @@ class TestFINAFaultCompliance:
             assert category is not None
             assert len(category) > 0
             assert "FINA" in category or "Deduction" in category
+
+
+def test_session_analysis_batches_faults(test_db, api_client, sample_session, sample_dive):
+    from sqlalchemy import event
+    from app.api.v1.execution import analyze_session_execution, analyze_session_patterns
+
+    session_id = sample_session.id
+    other = SessionModel(date=sample_session.date - timedelta(days=1))
+    test_db.add(other)
+    test_db.flush()
+    # Leave sample_dive fault-free. The last dive belongs to another session.
+    dives = [
+        Dive(session_id=sid, dive_code="101B", performance="G", performance_numeric=3,
+             height="5m", dive_datetime=datetime.now())
+        for sid in (session_id, session_id, session_id, other.id)
+    ]
+    test_db.add_all(dives)
+    test_db.flush()
+    for dive, codes in zip(dives, [("UR", "LE"), ("LE", "UR"), ("UR",), ("OR",)]):
+        for phase, code in enumerate(codes, 1):
+            test_db.add(ExecutionFault(dive_id=dive.id, fault_code=code, phase=phase,
+                                       severity="HIGH", points_deducted=1.5))
+    test_db.commit()
+
+    queries = []
+
+    def record_query(conn, cursor, statement, *args):
+        queries.append(statement)
+
+    engine = test_db.get_bind()
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        summary = analyze_session_execution(session_id, test_db)
+        assert len(queries) <= 2
+        queries.clear()
+        patterns = analyze_session_patterns(session_id, test_db)
+        assert len(queries) <= 2
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+    assert summary["total_dives"] == 4
+    assert summary["average_faults_per_dive"] == 1.25
+    assert summary["total_points_deducted"] == 7.5
+    assert summary["fault_distribution"] == {"UR": 3, "LE": 2}
+    assert patterns["phase_distribution"] == {"phase_1_faults": 3, "phase_2_faults": 2}
+    assert patterns["fault_sequences"] == {("LE", "UR"): 2, ("UR",): 1}
+    assert api_client.post(f"/api/v1/execution/analyze-session/{session_id}").json() == summary
+    response = api_client.post(f"/api/v1/execution/pattern-analysis/{session_id}")
+    assert response.json()["most_common_sequence"] == ["LE", "UR"]

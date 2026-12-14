@@ -1,9 +1,10 @@
 """Durable read-only Photos catalog and bounded rolling population planning."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
@@ -153,6 +154,71 @@ def _is_straight_jump(code: str | None) -> bool:
     return bool(code and len(code) in {4, 5} and code[:-1] in {"100", "200", "300", "400"})
 
 
+def _catalog_assets(db: Session, agent_id: str, records: list[dict]):
+    """Resolve a request (at most 250 records), preferring this Mac's local identity."""
+    local_ids = {record["agent_local_uuid"].upper() for record in records}
+    local = dict(db.execute(
+        select(PhotosAssetAgentIdentity.local_uuid, PhotosAsset)
+        .join(PhotosAsset, PhotosAsset.id == PhotosAssetAgentIdentity.photos_asset_id)
+        .where(PhotosAssetAgentIdentity.agent_id == agent_id,
+               PhotosAssetAgentIdentity.local_uuid.in_(local_ids))
+    ).all())
+    missing_clouds = {
+        record["cloud_fingerprint"] for record in records
+        if record.get("cloud_fingerprint") and record["agent_local_uuid"].upper() not in local
+    }
+    by_cloud = defaultdict(list)
+    if missing_clouds:
+        for asset in db.scalars(select(PhotosAsset).where(PhotosAsset.cloud_guid.in_(missing_clouds))):
+            by_cloud[asset.cloud_guid].append(asset)
+    existing = {
+        item.agent_local_uuid: item for item in db.scalars(select(CaptionedMediaCatalog).where(
+            CaptionedMediaCatalog.agent_id == agent_id,
+            CaptionedMediaCatalog.agent_local_uuid.in_(local_ids),
+        ))
+    }
+    return local, by_cloud, existing
+
+
+def _catalog_media(db: Session, agent_id: str, asset_ids: set[int]):
+    """Read the first linked dive, current media state and active role once per asset."""
+    dives = {}
+    errors = {}
+    sources = set()
+    roles = {}
+    if asset_ids:
+        for dive in db.execute(select(Dive.photos_asset_id, Dive.id, Dive.dive_code).where(
+            Dive.photos_asset_id.in_(asset_ids)
+        ).order_by(Dive.id)):
+            dives.setdefault(dive.photos_asset_id, dive)
+
+        latest_error = select(MediaJob.last_error).where(
+            MediaJob.photos_asset_id == PhotosAsset.id, MediaJob.last_error.is_not(None),
+        ).order_by(MediaJob.updated_at.desc()).limit(1).scalar_subquery()
+        has_source = select(RecalledMediaSource.id).where(
+            RecalledMediaSource.video_uuid == PhotosAsset.video_uuid,
+            RecalledMediaSource.agent_id == agent_id,
+            RecalledMediaSource.active.is_(True),
+        ).exists()
+        for asset_id, error, active in db.execute(
+            select(PhotosAsset.id, latest_error, has_source).where(PhotosAsset.id.in_(asset_ids))
+        ):
+            errors[asset_id] = _error_code(error)
+            if active:
+                sources.add(asset_id)
+
+        for dive_id, role in db.execute(select(
+            RepresentativeMediaSelection.dive_id, RepresentativeMediaSelection.selection_role,
+        ).where(
+            RepresentativeMediaSelection.dive_id.in_([d.id for d in dives.values()]),
+            RepresentativeMediaSelection.active.is_(True),
+        )):
+            if dive_id in roles:
+                raise MultipleResultsFound("Multiple active representative roles for one dive")
+            roles[dive_id] = role
+    return dives, errors, sources, roles, _live_ready_map(db, asset_ids)
+
+
 def ingest_catalog_chunk(db: Session, run: MediaCatalogRun, records: list[dict], checkpoint: int) -> dict:
     if run.status != "cataloging":
         raise ValueError("catalog_run_not_active")
@@ -160,17 +226,17 @@ def ingest_catalog_chunk(db: Session, run: MediaCatalogRun, records: list[dict],
         return {"accepted": 0, "eligible": 0, "excluded": 0, "checkpoint": run.checkpoint, "replayed": True}
     now = datetime.utcnow()
     eligible = excluded = 0
+    local, by_cloud, existing = _catalog_assets(db, run.agent_id, records)
+    asset_ids = {asset.id for asset in local.values()}
+    asset_ids.update(matches[0].id for matches in by_cloud.values() if len(matches) == 1)
+    dives, errors, sources, roles, readiness = _catalog_media(db, run.agent_id, asset_ids)
     for record in records:
         local_uuid = record["agent_local_uuid"].upper()
         cloud = record.get("cloud_fingerprint") or None
-        identity = db.execute(select(PhotosAssetAgentIdentity).where(
-            PhotosAssetAgentIdentity.agent_id == run.agent_id,
-            PhotosAssetAgentIdentity.local_uuid == local_uuid,
-        )).scalar_one_or_none()
-        asset = identity.asset if identity else None
+        asset = local.get(local_uuid)
         exclusion = None
         if not asset and cloud:
-            matches = db.execute(select(PhotosAsset).where(PhotosAsset.cloud_guid == cloud)).scalars().all()
+            matches = by_cloud[cloud]
             if len(matches) == 1:
                 asset = matches[0]
             elif len(matches) > 1:
@@ -180,8 +246,7 @@ def ingest_catalog_chunk(db: Session, run: MediaCatalogRun, records: list[dict],
 
         dive = None
         if asset:
-            dives = db.execute(select(Dive).where(Dive.photos_asset_id == asset.id).order_by(Dive.id)).scalars().all()
-            dive = dives[0] if dives else None
+            dive = dives.get(asset.id)
             if not dive:
                 exclusion = exclusion or "missing_dive_mapping"
 
@@ -196,32 +261,10 @@ def ingest_catalog_chunk(db: Session, run: MediaCatalogRun, records: list[dict],
         if record.get("is_hidden"):
             exclusion = exclusion or "hidden_asset"
 
-        ready = set()
-        jobs = []
-        source = None
-        role = None
-        if asset:
-            ready = set(db.execute(select(MediaCacheEntry.rendition).where(
-                MediaCacheEntry.photos_asset_id == asset.id,
-                MediaCacheEntry.status == "ready",
-                MediaCacheEntry.rendition.in_({"poster", "proxy_720p", "proxy_360p"}),
-            )).scalars())
-            jobs = db.execute(select(MediaJob).where(
-                MediaJob.photos_asset_id == asset.id,
-                MediaJob.last_error.is_not(None),
-            ).order_by(MediaJob.updated_at.desc()).limit(5)).scalars().all()
-            source = db.execute(select(RecalledMediaSource).where(
-                RecalledMediaSource.video_uuid == asset.video_uuid,
-                RecalledMediaSource.agent_id == run.agent_id,
-                RecalledMediaSource.active.is_(True),
-            ).order_by(RecalledMediaSource.validated_at.desc())).scalars().first()
-        if dive:
-            role = db.execute(select(RepresentativeMediaSelection.selection_role).where(
-                RepresentativeMediaSelection.dive_id == dive.id,
-                RepresentativeMediaSelection.active.is_(True),
-            )).scalar_one_or_none()
-
-        last_error = _error_code(jobs[0].last_error) if jobs else None
+        ready = readiness.get(asset.id, set()) if asset else set()
+        source = asset and asset.id in sources
+        role = roles.get(dive.id) if dive else None
+        last_error = errors.get(asset.id) if asset else None
         poster_state = "ready" if "poster" in ready else "unavailable" if last_error else "missing"
         # Lot B: 720p is the production proxy; a legacy 360p keeps the clip
         # playable until its 720p upgrade lands. proxy_state reports that
@@ -232,10 +275,10 @@ def ingest_catalog_chunk(db: Session, run: MediaCatalogRun, records: list[dict],
         media_state = "ready" if ("poster" in ready and "proxy_720p" in ready) else "partial" if ready else "unavailable" if last_error else "missing"
         local_state = "local" if record.get("local_available") else "icloud" if record.get("in_cloud") else "missing" if record.get("is_missing") else "unknown"
 
-        item = db.execute(select(CaptionedMediaCatalog).where(
-            CaptionedMediaCatalog.agent_id == run.agent_id,
-            CaptionedMediaCatalog.agent_local_uuid == local_uuid,
-        )).scalar_one_or_none() or CaptionedMediaCatalog(agent_id=run.agent_id, agent_local_uuid=local_uuid)
+        item = existing.get(local_uuid)
+        if item is None:
+            item = CaptionedMediaCatalog(agent_id=run.agent_id, agent_local_uuid=local_uuid)
+            existing[local_uuid] = item
         item.canonical_video_uuid = asset.video_uuid if asset else None
         item.cloud_fingerprint = cloud
         item.photos_asset_id = asset.id if asset else None

@@ -374,3 +374,31 @@ class TestMilestonePhaseIntegration:
                 # Should have insight
                 insight = PhaseInsightGenerator.generate_insight("B", "P")
                 assert insight is not None
+
+
+def test_milestone_history_is_per_code_and_height_and_resets_each_run():
+    start = datetime(2026, 1, 1)
+    attempts = []
+    for i, grade in enumerate("FFFBFPP"):
+        day = start + timedelta(days=i if i < 5 else i + 30)
+        attempt = create_dive(str(i), "101B", grade, day)
+        attempt.is_smack = i == 0
+        attempts.extend([
+            attempt,
+            create_dive(f"other-{i}", "103B", "P", day),
+            create_dive(f"high-{i}", "101B", "P", day, height="3m"),
+        ])
+
+    detector = MilestoneDetector(attempts)
+    results = detector.detect_all()
+    assert detector.detect_all() == results
+    first = {m.type: m for m in results if m.dive_uuid == "5"}
+    assert first[MilestoneType.FIRST_SUCCESS].failures_before == 5
+    assert first[MilestoneType.BREAKTHROUGH].failures_before == 5
+    assert first[MilestoneType.FIRST_PERFECT].attempts_before == 5
+    assert first[MilestoneType.COMEBACK].days_since_last == 31
+    assert first[MilestoneType.REDEMPTION].days_since_last == 35
+    second = {m.type: m for m in results if m.dive_uuid == "6"}
+    assert MilestoneType.REDEMPTION not in second
+    assert second[MilestoneType.PERFECT_STREAK].streak_length == 2
+    assert sum(m.type == MilestoneType.FIRST_FROM_HEIGHT for m in results) == 2

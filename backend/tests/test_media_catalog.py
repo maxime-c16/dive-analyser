@@ -101,3 +101,36 @@ def test_catalog_api_refresh_and_plan_create_no_media_jobs(api_client, test_db):
     assert started.status_code == 200
     assert summary.status_code == 200
     assert test_db.query(MediaJob).count() == before
+
+
+def test_catalog_chunk_batches_lookups_and_preserves_identity_precedence(test_db):
+    from sqlalchemy import event
+
+    agent = _seed_agent(test_db)
+    asset, dive, local_uuid = _seed_linked_dive(test_db)
+    run = start_catalog_run(test_db, agent.id)
+    run.status = "cataloging"
+    test_db.add_all([
+        PhotosAsset(video_uuid=f"duplicate-{i}", cloud_guid="ambiguous") for i in range(2)
+    ])
+    test_db.flush()
+    records = [_record(local_uuid, cloud="ambiguous"), _record("unknown", cloud="ambiguous")]
+    records.extend(_record(f"fallback-{i}") for i in range(20))
+    reads = []
+
+    def count_reads(conn, cursor, statement, *args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    engine = test_db.get_bind()
+    event.listen(engine, "before_cursor_execute", count_reads)
+    try:
+        result = ingest_catalog_chunk(test_db, run, records, 1)
+    finally:
+        event.remove(engine, "before_cursor_execute", count_reads)
+    assert len(reads) <= 7
+    assert result["eligible"] == 21
+    items = {item.agent_local_uuid: item for item in test_db.query(CaptionedMediaCatalog)}
+    assert items[local_uuid].photos_asset_id == asset.id
+    assert items["UNKNOWN"].exclusion_code == "ambiguous_cloud_fingerprint"
+    assert items["FALLBACK-19"].dive_id == dive.id

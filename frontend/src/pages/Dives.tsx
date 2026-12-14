@@ -51,6 +51,13 @@ type Diver = { id: number; display_name: string; is_primary_user: boolean };
 type Scope = "self" | "all";
 type View = "grid" | "list" | "codes" | "progress";
 
+function appendLibraryPage(current: Dive[], items: Dive[]): Dive[] {
+  const loaded = new Set(current.map(dive => dive.id));
+  // An individually opened clip may already be pinned outside the page order.
+  return [...current, ...items.filter(item => !loaded.has(item.id))]
+    .sort((a, b) => Date.parse(b.dive_datetime) - Date.parse(a.dive_datetime) || b.id - a.id);
+}
+
 function normalizedHeight(value: string) {
   return value.replace(/\s/g, "").toLowerCase();
 }
@@ -610,8 +617,7 @@ function DiveLibrary() {
       const response = await api.get('/api/v1/dives/library', { params: { ...pageParams, cursor: nextCursor } });
       if (epoch !== pageGeneration.current) return;
       const items: Dive[] = response.data.items;
-      setDives(current => [...current, ...items.filter(item => !current.some(dive => dive.id === item.id))]
-        .sort((a, b) => Date.parse(b.dive_datetime) - Date.parse(a.dive_datetime) || b.id - a.id));
+      setDives(current => appendLibraryPage(current, items));
       setNextCursor(response.data.next_cursor);
       setShown(count => count + 100);
       pagesHostedRef.current += 1;
@@ -639,8 +645,7 @@ function DiveLibrary() {
     let anchorReached = depth.anchor === null;
 
     const hostPage = (items: Dive[]) => {
-      setDives(current => [...current, ...items.filter(item => !current.some(dive => dive.id === item.id))]
-        .sort((a, b) => Date.parse(b.dive_datetime) - Date.parse(a.dive_datetime) || b.id - a.id));
+      setDives(current => appendLibraryPage(current, items));
       setShown(count => count + 100);
       pagesHostedRef.current += 1;
     };
