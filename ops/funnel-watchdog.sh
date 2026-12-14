@@ -88,8 +88,8 @@ internet_up() {
 }
 
 reannounce_funnel() {
-    timeout "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --https=443 off >/dev/null 2>&1 || true
-    timeout "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --bg --yes --https=443 "$FUNNEL_TARGET" >/dev/null ||
+    timeout --kill-after=10 "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --https=443 off >/dev/null 2>&1 || true
+    timeout --kill-after=10 "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --bg --yes --https=443 "$FUNNEL_TARGET" >/dev/null ||
         log "funnel re-announce did not finish"
 }
 
@@ -144,7 +144,7 @@ case "$repairs" in
 1)
     record_repair
     notify "Dive Analyzer still down after Funnel re-announce (~${down_min} min). Restarting tailscaled."
-    timeout "$TAILSCALE_CMD_TIMEOUT" systemctl restart tailscaled || log "tailscaled restart did not finish"
+    timeout --kill-after=10 "$TAILSCALE_CMD_TIMEOUT" systemctl restart tailscaled || log "tailscaled restart did not finish"
     sleep 20
     reannounce_funnel
     ;;
