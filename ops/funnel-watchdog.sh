@@ -12,8 +12,13 @@
 # are escalating and rate-limited, then the watchdog gives up and only waits
 # for recovery:
 #   2 consecutive failures -> re-announce Funnel
-#   still down 15 min later -> restart tailscaled, re-announce Funnel
+#   still down 5 min later -> restart tailscaled, re-announce Funnel
 #   still down 15 min later -> stop repairing, notify once
+# Each repair is recorded and announced before it runs, and every tailscale
+# call has its own time limit: on 1.106 the Funnel commands can take 1-2 min,
+# and a run killed by systemd mid-repair used to lose the repair, so the next
+# run waited another 15 min and repeated it (2026-12-14: two ~40 min outages,
+# each ended by a tailscaled restart).
 # Nothing is repaired while the server has no internet at all. Telegram is
 # unreachable then too: the outage is recorded and reported, with any message
 # that failed to send, on the first run after the connection returns.
@@ -24,7 +29,11 @@ FUNNEL_TARGET="${FUNNEL_TARGET:-http://127.0.0.1:6091}"
 DOH_URL="${DOH_URL:-https://1.1.1.1/dns-query}"
 STATE_DIR="${STATE_DIR:-/var/lib/dive-funnel-watchdog}"
 FAILS_BEFORE_REPAIR=2
-REPAIR_SETTLE_SECONDS=900
+# Wait after the Funnel re-announce before restarting tailscaled, then after
+# the restart before giving up.
+REANNOUNCE_SETTLE_SECONDS=300
+RESTART_SETTLE_SECONDS=900
+TAILSCALE_CMD_TIMEOUT=60
 
 mkdir -p "$STATE_DIR"
 exec 9>"$STATE_DIR/lock"
@@ -79,8 +88,15 @@ internet_up() {
 }
 
 reannounce_funnel() {
-    tailscale funnel --https=443 off >/dev/null 2>&1 || true
-    tailscale funnel --bg --yes --https=443 "$FUNNEL_TARGET" >/dev/null
+    timeout "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --https=443 off >/dev/null 2>&1 || true
+    timeout "$TAILSCALE_CMD_TIMEOUT" tailscale funnel --bg --yes --https=443 "$FUNNEL_TARGET" >/dev/null ||
+        log "funnel re-announce did not finish"
+}
+
+# Saved before the slow repair starts, so a run that is killed still counts it.
+record_repair() {
+    write_state repairs $((repairs + 1))
+    write_state last_repair "$now"
 }
 
 now=$(date +%s)
@@ -111,26 +127,32 @@ write_state fails "$fails"
 log "public URL probe failed ($fails in a row)"
 
 ((fails < FAILS_BEFORE_REPAIR)) && exit 0
-((now - last_repair < REPAIR_SETTLE_SECONDS)) && exit 0
+case "$repairs" in
+0) settle=0 ;;
+1) settle=$REANNOUNCE_SETTLE_SECONDS ;;
+*) settle=$RESTART_SETTLE_SECONDS ;;
+esac
+((now - last_repair < settle)) && exit 0
 
 down_min=$(((now - down_since) / 60))
 case "$repairs" in
 0)
+    record_repair
+    notify "Dive Analyzer public URL down ~${down_min} min. Re-announcing Tailscale Funnel."
     reannounce_funnel
-    notify "Dive Analyzer public URL down ~${down_min} min. Re-announced Tailscale Funnel."
     ;;
 1)
-    systemctl restart tailscaled
+    record_repair
+    notify "Dive Analyzer still down after Funnel re-announce (~${down_min} min). Restarting tailscaled."
+    timeout "$TAILSCALE_CMD_TIMEOUT" systemctl restart tailscaled || log "tailscaled restart did not finish"
     sleep 20
     reannounce_funnel
-    notify "Dive Analyzer still down after Funnel re-announce (~${down_min} min). Restarted tailscaled."
     ;;
 2)
+    record_repair
     notify "Dive Analyzer still down after restarting tailscaled (~${down_min} min). Watchdog stopped repairing; check: sudo tailscale funnel status, docker ps."
     ;;
 *)
     exit 0
     ;;
 esac
-write_state repairs $((repairs + 1))
-write_state last_repair "$now"
