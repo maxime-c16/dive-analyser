@@ -69,13 +69,8 @@ public Funnel ingress can stay dead until Funnel is re-announced
 from `ops/systemd/dive-funnel-watchdog.timer`: one request to the static
 `/login` page, resolved through public DoH so it takes the real internet path
 (a MagicDNS lookup from the server itself is not a valid public test). After
-2 failures in a row it re-announces Funnel; 5 minutes later, if still down,
-it restarts tailscaled; 15 minutes after that it stops repairing. Each repair
-is recorded and sent to Telegram before it runs, and each tailscale command
-has a 60 s limit, so a slow Funnel command cannot make systemd kill the run
-and lose the repair (2026-12-14). After changing the `.service` file, copy it
-again and run `systemctl daemon-reload`: the server deploy only updates the
-script. It never
+2 failures in a row it re-announces Funnel; 15 minutes later, if still down,
+it restarts tailscaled; 15 minutes after that it stops repairing. It never
 repairs while the server has no internet. Every repair, the give-up and the
 recovery are sent to Telegram through the server alerts bot. Telegram is
 unreachable while the internet is down, so the internet outage itself and
