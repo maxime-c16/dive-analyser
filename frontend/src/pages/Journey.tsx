@@ -1,12 +1,12 @@
 import { fmtNum } from '../utils/formatNumber'
-import React, { useEffect, useState } from "react";
-import { api } from "../services/api";
+import React, { useCallback, useState } from "react";
+import { navigationRead } from '../services/navigationData'
+import { useRouteRead } from '../hooks/useRouteRead'
 import JourneyTimeline from "../components/JourneyTimeline";
 import AvoidedDives from "../components/AvoidedDives";
 import JourneyNarrative from "../components/JourneyNarrative";
 import JourneyWithSync from "../components/JourneyWithSync";
 import MentalBlockIndicator from "../components/MentalBlockIndicator";
-import { useSyncStatus } from "../hooks/useSyncStatus";
 import DDWorkspace from "../components/DDWorkspace";
 import PageLoading from "../components/PageLoading";
 import { AlertTriangle, Brain } from "lucide-react";
@@ -66,13 +66,6 @@ interface Milestone {
 
 function Journey() {
   const { t } = useTranslation();
-  const { currentSync } = useSyncStatus();
-  const [journeyData, setJourneyData] = useState<JourneyData | null>(null);
-  const [milestones, setMilestones] = useState<Milestone[]>([]);
-  const [phaseData, setPhaseData] = useState<any>(null);
-  const [psychData, setPsychData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
     | "timeline"
     | "narrative"
@@ -83,41 +76,20 @@ function Journey() {
   >("timeline");
   const [minSignificance, setMinSignificance] = useState(1);
 
-  useEffect(() => {
-    fetchJourneyData();
-  }, []);
-
-  const fetchJourneyData = async () => {
-    try {
-      setLoading(true);
-      const [journeyRes, milestonesRes, phaseRes, fearRes] = await Promise.all([
-        api.get("/api/v1/journey"),
-        api.get("/api/v1/journey/milestones", {
-          params: { min_significance: minSignificance },
-        }),
-        api.get("/api/v1/journey/phase-analysis"),
-        api
-          .get("/api/v1/psychology/fear-analysis")
-          .catch(() => ({ data: null })),
-      ]);
-      setJourneyData(journeyRes.data);
-      setMilestones(milestonesRes.data.milestones || []);
-      setPhaseData(phaseRes.data);
-      setPsychData(fearRes.data);
-      setError(null);
-    } catch (err) {
-      console.error("Error fetching journey data:", err);
-      setError("journey.errorLoad");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === "timeline") {
-      fetchJourneyData();
-    }
-  }, [minSignificance]);
+  const [revision, setRevision] = useState(0)
+  const refresh = useCallback(() => {
+    setRevision(value => value + 1)
+  }, [])
+  const overview = useRouteRead(navigationRead<JourneyData>('/api/v1/journey'), revision)
+  const timeline = useRouteRead(navigationRead<{ milestones: Milestone[] }>(
+    '/api/v1/journey/milestones', { min_significance: minSignificance },
+  ), revision)
+  const phases = useRouteRead(navigationRead<any>('/api/v1/journey/phase-analysis'), revision, activeTab === 'phases')
+  const journeyData = overview.data
+  const milestones = timeline.data?.milestones ?? []
+  const phaseData = phases.data
+  const loading = overview.loading
+  const error = overview.failed ? 'journey.errorLoad' : null
 
   if (loading) {
     return <PageLoading />;
@@ -288,7 +260,7 @@ function Journey() {
 
       {/* Content Area */}
       <div className="w-full">
-        <JourneyWithSync onSyncComplete={() => fetchJourneyData()}>
+        <JourneyWithSync onSyncComplete={refresh}>
           {activeTab === "narrative" && journeyData && (
             <JourneyNarrative data={journeyData} />
           )}
@@ -314,10 +286,13 @@ function Journey() {
                   </select>
                 </div>
               </div>
-              <JourneyTimeline milestones={milestones} />
+              {timeline.loading ? <PageLoading /> : timeline.failed ? <p role="alert">{t("journey.errorLoad")}</p> :
+                <JourneyTimeline milestones={milestones} />}
             </>
           )}
 
+          {activeTab === "phases" && phases.loading && <PageLoading />}
+          {activeTab === "phases" && phases.failed && <p role="alert">{t("journey.errorLoad")}</p>}
           {activeTab === "phases" && phaseData && (
             <div className="space-y-6">
               <div className="app-panel p-4 sm:p-6">

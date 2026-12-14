@@ -86,6 +86,7 @@ def test_batch_status_answers_every_uuid_with_playback_and_poster(api_client, te
     assert set(body) == {"clip-1", "clip-absent", "clip-unknown"}
     ready = body["clip-1"]
     assert ready["status"] == "ready"
+    assert ready["preview_rendition"] == "proxy_360p"
     assert ready["poster_url"] and ready["poster_url"].startswith("/api/v1/media/cache/")
     assert ready["poster_url"] != ready["playback_url"]
     assert ready["playback_url"].startswith("/api/v1/media/cache/")

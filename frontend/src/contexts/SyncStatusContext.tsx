@@ -1,3 +1,4 @@
+import { clearIntentData } from '../services/intentCache'
 import React, { createContext, useState, useCallback, useEffect } from 'react'
 
 export type SyncEventType =
@@ -144,6 +145,7 @@ export const SyncStatusProvider: React.FC<{ children: React.ReactNode }> = ({
               break
 
             case 'sync_complete':
+              clearIntentData()
               setCurrentSync((prev) =>
                 prev && prev.sync_id === message.sync_id
                   ? {

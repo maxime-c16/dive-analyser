@@ -12,10 +12,12 @@ import logging
 import math
 import re
 import shutil
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .session_source import session_object_key
 from .sync_client import SyncClient
 
 logger = logging.getLogger(__name__)
@@ -239,7 +241,35 @@ async def _terminate_proc(proc: asyncio.subprocess.Process) -> None:
         await proc.wait()
 
 
+# Preview and cut jobs share the same immutable session original. Keep only
+# stream metadata, never the signed query string or a failed probe.
+_PROBE_CACHE_SIZE = 32
+_probe_cache: OrderedDict[tuple[str, ...], tuple[str | None, str | None]] = OrderedDict()
+
+
 async def _probe_clip_source(
+    ffprobe_path: str,
+    source_url: str,
+    source_etag: str | None = None,
+) -> tuple[str | None, str | None]:
+    identity = session_object_key(source_url, source_etag)
+    if identity is None:
+        return await _read_clip_streams(ffprobe_path, source_url, source_etag)
+
+    # A new signature does not change the object. FFmpeg still uses the
+    # fresh URL and If-Match for every read, including cache hits.
+    key = (ffprobe_path, *identity)
+    if key in _probe_cache:
+        _probe_cache.move_to_end(key)
+        return _probe_cache[key]
+    streams = await _read_clip_streams(ffprobe_path, source_url, source_etag)
+    _probe_cache[key] = streams
+    if len(_probe_cache) > _PROBE_CACHE_SIZE:
+        _probe_cache.popitem(last=False)
+    return streams
+
+
+async def _read_clip_streams(
     ffprobe_path: str,
     source_url: str,
     source_etag: str | None = None,

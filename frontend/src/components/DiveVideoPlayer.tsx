@@ -21,7 +21,8 @@ import {
   sampleBuffering,
   subscribeThroughput,
   getQualityPreference,
-  recordThroughput,
+  recordUnderrun,
+  watchFrameDrops,
   roleOfUrl,
   roleUrl,
   setQualityPreference,
@@ -133,8 +134,8 @@ function retainedUpgrade(videoUuid: string, immersive: boolean): string | null {
 
 function playbackSeed(videoUuid: string) {
   const seed = videoUuid ? cachedPreview(videoUuid) : undefined
-  // A tile's cheap batch does not identify its rendition: either a local
-  // cache URL or a cloud URL may be an original. Resolve before playback.
+  // Older tile batches did not identify the rendition. Never start an
+  // untyped URL before status distinguishes a proxy from an original.
   return seed?.playbackUrl && !seed.playbackResolved
     ? { ...seed, playbackUrl: null } : seed
 }
@@ -227,6 +228,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // Adaptive HLS for this clip: the server's mode (null = none), and whether
   // it already failed here (the clip then stays on its progressive files).
   const hlsModeRef = useRef<HlsMode | null>(null)
+  // A fallback stays put through the rest of this clip. A download burst
+  // from a neighboring video must not immediately reverse it.
+  const steppedDown = useRef(false)
   const hlsFailedRef = useRef<string | null>(null)
   // Rendition the adaptive stream currently shows (from the frame size).
   const [hlsLevel, setHlsLevel] = useState<'light' | 'hq'>('light')
@@ -308,6 +312,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     presentedSourceRef.current = retained ? { uuid: videoUuid, src: retained } : null
     hlsModeRef.current = seed?.startHls ?? null
     hlsFailedRef.current = null
+    steppedDown.current = false
     setHlsLevel('light')
     cancelBackground()
     resumeRef.current = null
@@ -1064,6 +1069,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   /** Switch rendition where the viewer is: same moment, same play state. */
   const selectQuality = (key: string) => {
     if (key === 'auto') {
+      steppedDown.current = false
       choiceRef.current = null
       setQualityPreference('auto')
       bumpPolicy()
@@ -1144,11 +1150,16 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const upgradeTarget = (() => {
     if (!(immersive && autoQuality && phase.kind === 'ready' && framePresented && !decodeError && !recovering)) return null
     // The adaptive stream switches renditions itself.
-    if (isHlsUrl(phase.src)) return null
+    if (isHlsUrl(phase.src) || steppedDown.current) return null
     const distinctHq = hqSrc && hqSrc !== lightSrc ? hqSrc : null
     if (currentQuality === 'light') return distinctHq && canAffordHq() ? distinctHq : null
     if (currentQuality !== 'preview') return null
-    // From the proxy, Light comes first; HQ only when there is no Light.
+    // With the proxy already fully downloaded, HQ need not compete
+    // with playback. Skip the intermediate file and a second loop switch.
+    const active = videoRef.current
+    if (distinctHq && canAffordHq() && active && active.buffered.length === 1
+      && active.buffered.start(0) < 0.05 && active.buffered.end(0) >= active.duration - 0.05) return distinctHq
+    // While the proxy is still loading, keep the smaller upgrade first.
     if (lightSrc && lightSrc !== phase.src) return canAffordRate(lightMbpsRef.current) ? lightSrc : null
     return distinctHq && canAffordHq() ? distinctHq : null
   })()
@@ -1274,14 +1285,19 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // Auto steps down one rendition after repeated or long stalls, at the
   // same moment and play state (continuity), and lowers the estimate so it
   // does not climb straight back.
-  const stepDownRef = useRef<() => void>(() => {})
-  stepDownRef.current = () => {
-    if (!autoQuality || phase.kind !== 'ready' || isHlsUrl(phase.src)) return
-    const lower = currentQuality === 'hq' || currentQuality === 'original'
-      ? lightSrc ?? previewSrc
+  const stepDownRef = useRef<(reason?: 'decode') => void>(() => {})
+  stepDownRef.current = (reason) => {
+    if (!autoQuality || phase.kind !== 'ready') return
+    const adaptive = isHlsUrl(phase.src)
+    // Give adaptive playback its own recovery window before leaving the
+    // stream. Only a separate local proxy can rescue a stalled master.
+    const lower = adaptive ? previewSrc
+      : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
       : currentQuality === 'light' ? previewSrc : null
-    if (!lower || lower === phase.src) return
-    recordThroughput((currentQuality === 'light' ? lightMbpsRef.current : currentQuality === 'preview' ? previewMbpsRef.current : NOMINAL_MBPS[currentQuality]) * 0.5)
+    if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
+    if (adaptive) hlsFailedRef.current = videoUuid
+    steppedDown.current = true
+    if (reason !== 'decode') recordUnderrun(currentQuality === 'light' ? lightMbpsRef.current : NOMINAL_MBPS[currentQuality])
     cancelBackground()
     autoStartRef.current = null
     resumeRef.current = continuity()
@@ -1291,25 +1307,44 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   useEffect(() => {
     const video = videoRef.current
     if (!immersive || !gateKey || !video) return
+    const stopWatching = isHlsUrl(gateKey) ? undefined : watchFrameDrops(video, () => {
+      if (presentedSourceRef.current?.src === gateKey) stepDownRef.current('decode')
+    })
     const stalls: number[] = []
-    let stallAt = 0
+    let timer: number | undefined
+    const cancel = () => {
+      window.clearTimeout(timer)
+      timer = undefined
+    }
     const onWaiting = () => {
-      if (!video.seeking && presentedSourceRef.current?.src === gateKey) stallAt = performance.now()
+      if (timer !== undefined || video.paused || video.seeking || presentedSourceRef.current?.src !== gateKey) return
+      const position = video.currentTime
+      timer = window.setTimeout(() => {
+        cancel()
+        if (!video.paused && !video.seeking && !document.hidden && video.currentTime === position
+          && presentedSourceRef.current?.src === gateKey) stepDownRef.current()
+      }, isHlsUrl(gateKey) ? 2 * LONG_STALL_MS : LONG_STALL_MS)
     }
     const onPlaying = () => {
-      if (!stallAt) return
+      if (timer === undefined) return
+      cancel()
+      if (isHlsUrl(gateKey)) return
       const now = performance.now()
-      const duration = now - stallAt
-      stallAt = 0
       while (stalls.length && now - stalls[0] > STALL_WINDOW_MS) stalls.shift()
       stalls.push(now)
-      if (duration > LONG_STALL_MS || stalls.length >= 2) stepDownRef.current()
+      if (stalls.length >= 2) stepDownRef.current()
     }
     video.addEventListener('waiting', onWaiting)
     video.addEventListener('playing', onPlaying)
+    video.addEventListener('pause', cancel)
+    video.addEventListener('seeking', cancel)
     return () => {
+      cancel()
+      stopWatching?.()
       video.removeEventListener('waiting', onWaiting)
       video.removeEventListener('playing', onPlaying)
+      video.removeEventListener('pause', cancel)
+      video.removeEventListener('seeking', cancel)
     }
   }, [immersive, gateKey, videoEpoch])
 

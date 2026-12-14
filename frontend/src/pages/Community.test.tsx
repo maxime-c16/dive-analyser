@@ -1,3 +1,4 @@
+import { clearRouteReads } from '../services/routeRead'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -10,7 +11,7 @@ vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { user_id: 1
 const fanny = { user_id: 2, display_name: 'Fanny', handle: 'fanny_dive', bio: 'Training for the next meet', avatar_url: null }
 function response(data: unknown, ok = true) { return Promise.resolve({ ok, status: ok ? 200 : 500, json: async () => data } as Response) }
 function renderPage() { return render(<I18nProvider><MemoryRouter><Community /></MemoryRouter></I18nProvider>) }
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => { clearRouteReads(); vi.restoreAllMocks() })
 const board = { period: 'week', start: '', end: '', members: [] }
 /** Routes the directory, and the leaderboard to an empty board unless given. */
 function api(directory: (url: string) => unknown, leaderboard: unknown = board) {

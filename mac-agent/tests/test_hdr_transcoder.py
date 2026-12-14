@@ -23,8 +23,12 @@ def test_proxy_converts_hdr_and_preserves_source(tmp_path, transfer, rendition, 
         pytest.skip('HDR conversion requires an ffmpeg build with zscale')
     source = tmp_path / 'source.mov'
     colors = ['-color_primaries', 'bt2020', '-color_trc', transfer, '-colorspace', 'bt2020nc'] if transfer else []
-    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=64x64:r=25:d=0.2',
-                    '-vf', 'format=yuv420p10le', '-c:v', 'libx265', '-threads', '1',
+    # FFmpeg 9 takes the HEVC transfer from frame metadata.
+    filters = 'format=yuv420p10le'
+    if transfer:
+        filters += f',setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'smptebars=s=320x180:r=25:d=0.2',
+                    '-vf', filters, '-c:v', 'libx265', '-threads', '1',
                     '-x265-params', 'pools=1:frame-threads=1:log-level=error', '-tag:v', 'hvc1',
                     *colors, str(source)], check=True, capture_output=True, timeout=30)
     before = hashlib.sha256(source.read_bytes()).digest()
@@ -43,13 +47,15 @@ def test_proxy_converts_hdr_and_preserves_source(tmp_path, transfer, rendition, 
     # Decode actual pixels. Relabeling the HDR source alone must differ from
     # the tone-mapped output, even when both carry the same SDR output tags.
     if transfer:
-        def luma(path, filters):
+        def pixels(path, filters):
             raw = subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(path), '-vf', filters,
-                                           '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])
-            return sum(raw) / len(raw)
-        mapped = luma(artifact.path, 'scale=16:16')
-        relabeled = luma(source, 'scale=16:16,format=yuv420p')
-        assert abs(mapped - relabeled) > 5
+                                           '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+            return raw
+        mapped = pixels(artifact.path, 'scale=16:16')
+        relabeled = pixels(source, 'scale=16:16,format=yuv420p')
+        # Compare individual color samples. Averaging luma first can
+        # cancel simultaneous shifts in the highlights and shadows.
+        assert sum(abs(a - b) for a, b in zip(mapped, relabeled)) / len(mapped) > 5
     assert hashlib.sha256(source.read_bytes()).digest() == before
     artifact.cleanup()
 

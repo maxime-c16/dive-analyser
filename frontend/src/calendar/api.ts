@@ -1,3 +1,4 @@
+import { clearRouteReads } from '../services/routeRead'
 // Calendar API client (server authority: backend/app/api/v1/calendar.py).
 // Every response is account-scoped and served with Cache-Control: no-store;
 // nothing here is cached across accounts.
@@ -158,10 +159,13 @@ export class CalendarError extends Error {
 const BASE = '/api/v1/calendar'
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const write = init.method && init.method !== 'GET'
+  if (write) clearRouteReads('calendar:')
   const response = await fetch(BASE + path, {
     credentials: 'same-origin', cache: 'no-store', ...init,
     headers: { ...(typeof init.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(init.headers || {}) },
   })
+  if (write || response.status === 401 || response.status === 403) clearRouteReads('calendar:')
   if (response.status === 204) return undefined as T
   const data = await response.json().catch(() => null)
   if (!response.ok) {

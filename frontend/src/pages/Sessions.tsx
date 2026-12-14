@@ -1,6 +1,7 @@
+import { useRouteRead } from '../hooks/useRouteRead'
 import { fmtNum } from '../utils/formatNumber'
-import React, { useEffect, useState } from "react";
-import { getNavigationData } from "../services/navigationData";
+import React, { useState } from "react";
+import { navigationRead } from "../services/navigationData";
 import { format, parseISO, isToday, isYesterday, isThisWeek } from "date-fns";
 import {
   CalendarDays,
@@ -38,9 +39,6 @@ interface Session {
 function Sessions() {
   const { t } = useTranslation();
   const { user } = useAuth();
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(50);
   // Friends see everyone's dives by default (no diver bindings held).
   const [diverScope, setDiverScope] = useState<"self" | "all">(
@@ -48,23 +46,10 @@ function Sessions() {
   );
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
 
-  useEffect(() => {
-    fetchSessions();
-  }, [limit, diverScope]);
-
-  const fetchSessions = async () => {
-    try {
-      setLoading(true);
-      const response = await getNavigationData("/api/v1/sessions", { limit, diver_scope: diverScope });
-      setSessions(response.data);
-      setError(null);
-    } catch (err) {
-      console.error("Error fetching sessions:", err);
-      setError("sessions.errorLoad");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: sessions = [], loading, failed } = useRouteRead(
+    navigationRead<Session[]>('/api/v1/sessions', { limit, diver_scope: diverScope }),
+  )
+  const error = failed ? 'sessions.errorLoad' : null
 
   // Group sessions by month
   const groupedSessions = sessions.reduce(

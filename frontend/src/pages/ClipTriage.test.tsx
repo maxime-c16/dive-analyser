@@ -1,3 +1,5 @@
+import { warmNavigationData } from '../services/navigationData'
+import { clearIntentData } from '../services/intentCache'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -144,6 +146,19 @@ describe('ClipTriage fast workflow', () => {
       next_offset: null,
       divers: sampleDivers,
     })
+  })
+
+  it('uses the warmed pending queue once, then fetches fresh candidates on return', async () => {
+    onTestFinished(clearIntentData)
+    warmNavigationData('/triage', 'all')
+    const first = render(<MemoryRouter><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+    expect(triageApi.listClipTriageCandidates).toHaveBeenCalledTimes(1)
+    expect(triageApi.getClipTriageSummary).toHaveBeenCalledTimes(1)
+    first.unmount()
+    render(<MemoryRouter><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(120)
+    expect(triageApi.listClipTriageCandidates).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the second tab open for suggestions and opens details after confirmation', async () => {
@@ -1368,6 +1383,29 @@ describe('ClipTriage fast workflow', () => {
       [11, { skip: true }],
     ])
     expect(container.querySelectorAll('video')).toHaveLength(2)
+  })
+
+  it('prepares just the next remote preview during local playback and reuses its video on skip', async () => {
+    const items = [10, 11, 12].map((id, i) => {
+      const start = (i + 1) * 120
+      return makeCandidate(id, start, { detection_s: start + 5, preview_url: `/preview/${id}`,
+        preview_start_s: start, preview_end_s: start + 12 })
+    })
+    media.status.set('/preview/11', 'remote')
+    media.status.set('/preview/12', 'remote')
+    vi.mocked(triageApi.listClipTriageCandidates).mockResolvedValue({
+      items, has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(items[0])
+    const { container } = render(<MemoryRouter><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(124)
+    const standby = container.querySelector('video[aria-hidden="true"]')
+    expect(standby).toHaveAttribute('src', '/preview/11')
+    expect(container.querySelectorAll('video')).toHaveLength(2)
+    fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight' })
+    await expectActiveClip(244)
+    expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standby)
+    expect(container.querySelector('video[aria-hidden="true"]')).toBeNull()
   })
 
   it('loops desktop assignment ±1s around the detection and shows the whole clip while trimming', async () => {

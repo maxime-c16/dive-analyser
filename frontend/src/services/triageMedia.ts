@@ -380,6 +380,9 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
         entry.chunks.push(buffer)
         entry.loaded += buffer.length
       } else {
+        // The entire triage page subscribes to this store. Keep byte counts
+        // exact, but only repaint progress for the active clip at most 10 Hz.
+        let nextProgressAt = 0
         for (;;) {
           const { done, value } = await reader.read()
           if (done) break
@@ -387,7 +390,12 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
           alive()
           entry.chunks.push(value)
           entry.loaded += value.length
-          touch(entry)
+          entry.snapshot = null
+          const now = performance.now()
+          if (entry.url === wanted[0] && now >= nextProgressAt) {
+            nextProgressAt = now + 100
+            notify()
+          }
         }
       }
       if (entry.total != null && entry.loaded < entry.total) throw new Error('short read')

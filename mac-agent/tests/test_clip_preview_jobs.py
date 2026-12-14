@@ -69,7 +69,7 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 @pytest.mark.parametrize("size,expected,fps", [
-    ("1920x1080", (960, 540), 30), ("1080x1920", (540, 960), 60),
+    ("1920x1080", (960, 540), 30), ("1080x1920", (540, 960), 60), ("1280x720", (960, 540), 120),
 ])
 async def test_render_preview_real_ffmpeg_preserves_cadence_and_adds_keyframes(tmp_path, size, expected, fps):
     source = tmp_path / "source.mp4"
@@ -87,7 +87,7 @@ async def test_render_preview_real_ffmpeg_preserves_cadence_and_adds_keyframes(t
          "stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)],
         capture_output=True, check=True,
     ).stdout)["streams"][0]
-    assert (probe["codec_name"], probe["width"], probe["height"], probe["r_frame_rate"]) == ("h264", *expected, f"{fps}/1")
+    assert (probe["codec_name"], probe["width"], probe["height"], probe["r_frame_rate"]) == ("h264", *expected, f"{min(fps, 60)}/1")
     keyframes = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
          "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(path)],
@@ -112,7 +112,7 @@ async def test_media_loop_renders_previews_only_when_cut_queue_is_empty(monkeypa
         stats["leased"] = leased
         return cuts_done
 
-    async def fake_preview_once(cfg, client, agent_id):
+    async def fake_preview_once(cfg, client, agent_id, previews):
         nonlocal preview_calls
         preview_calls += 1
         stop.set()
@@ -132,3 +132,85 @@ async def test_media_loop_renders_previews_only_when_cut_queue_is_empty(monkeypa
     asyncio.get_running_loop().call_later(0.3, stop.set)
     await asyncio.wait_for(media_jobs.run_media_job_loop(config, client, stop), timeout=2)
     assert (preview_calls > 0) is expect_preview
+
+
+@pytest.mark.asyncio
+async def test_detection_download_feeds_preview_and_falls_back_on_expiry(tmp_path, monkeypatch):
+    from src import session_detection_jobs as detection
+    from src.session_source import PreviewSource
+
+    previews = PreviewSource()
+    cfg = _config(tmp_path)
+    cfg.agent = SimpleNamespace(id="mac")
+    cfg.media.source_vault = SimpleNamespace(internal_stop_free_bytes=0)
+    (tmp_path / "tmp").mkdir()
+    url = "https://store.example/movie"
+    lease = {"video_id": 1, "source_url": url, "etag": "v1", "size_bytes": 3, "lease_token": "lease"}
+    job = {"source_url": url + "?new", "source_etag": "v1", "candidate_id": 4, "start_s": 1, "end_s": 7}
+    client = SimpleNamespace(
+        session_detection_request=AsyncMock(return_value={}),
+        next_clip_preview_jobs=AsyncMock(return_value=[job]),
+        upload_clip_preview=AsyncMock(),
+    )
+
+    async def download(job, work):
+        path = work / "session.mov"
+        path.write_bytes(b"mov")
+        return path
+
+    monkeypatch.setattr(detection, "download_session_source", download)
+    monkeypatch.setattr(detection, "_scan", AsyncMock(return_value={"events": [[5, 1]], "camera": "test"}))
+    await detection.run_session_detection(cfg, client, tmp_path, lease, previews)
+    local = previews.lookup(job)
+    assert local.read_bytes() == b"mov"
+    seen = []
+
+    async def render(*, job, out_dir, **kwargs):
+        seen.append((job["source_url"], job["source_etag"]))
+        if len(seen) == 2:
+            raise RuntimeError("local source expired")
+        path = out_dir / "preview.mp4"
+        path.write_bytes(b"mp4")
+        return path
+
+    monkeypatch.setattr(clip_preview_jobs, "render_preview", render)
+    for _ in range(2):
+        assert await clip_preview_jobs.process_clip_preview_once(cfg, client, "mac", previews) == 1
+    assert seen == [(str(local), None), (str(local), None), (url + "?new", "v1")]
+    assert not local.exists()
+    assert client.upload_clip_preview.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transfer", ["smpte2084", "arib-std-b67"])
+async def test_hdr_preview_tone_maps_pixels_after_downscaling(tmp_path, transfer):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe required")
+    if b"zscale" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"], stderr=subprocess.DEVNULL):
+        pytest.skip("zscale required")
+    source = tmp_path / "hdr.mov"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=1080x1920:r=30:d=1",
+        "-vf", f"format=yuv420p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc",
+        "-c:v", "libx265", "-preset", "ultrafast",
+        "-x265-params", "pools=1:frame-threads=1:log-level=error", "-tag:v", "hvc1",
+        "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc", str(source),
+    ], check=True, timeout=30)
+    path = await clip_preview_jobs.render_preview(
+        ffmpeg_path="ffmpeg", out_dir=tmp_path,
+        job={"candidate_id": 1, "source_url": str(source), "start_s": 0, "end_s": 1},
+    )
+    stream = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path),
+    ]))["streams"][0]
+    assert (stream["width"], stream["height"]) == (540, 960)
+    assert stream["color_transfer"] == stream["color_space"] == stream["color_primaries"] == "bt709"
+
+    def luma(file):
+        pixels = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", str(file), "-vf", "scale=16:16", "-frames:v", "1",
+            "-f", "rawvideo", "-pix_fmt", "gray", "-",
+        ])
+        return sum(pixels) / len(pixels)
+
+    assert abs(luma(path) - luma(source)) > 5

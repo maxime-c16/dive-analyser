@@ -9,8 +9,8 @@ and triage plays it from a local copy. Rendered with VideoToolbox decoding. Prev
 are disposable (the backend keeps no state for them), so failures are only
 logged and the job comes back on a later poll.
 
-HLG sources are not tone-mapped: HLG is SDR-compatible by design and a full
-zscale/tonemap pass would triple the render time for a review-only file.
+Resize HDR at source precision before the same SDR conversion as published
+clips. This keeps the floating-point tone map at preview resolution.
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from .clip_cut_jobs import (
     validate_cut_window,
 )
 from .config import Config
+from .package_encoder import HDR_TRANSFERS, SETPARAMS_BT709, TONEMAP_FILTERS
+from .session_source import PreviewSource
 from .sync_client import SyncClient, SyncHTTPError
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,7 @@ def build_preview_ffmpeg_command(
     source_etag: str | None = None,
     audio_stream: str | None = "0:a:0?",
     hwaccel: bool = True,
+    color_transfer: str | None = None,
 ) -> list[str]:
     start, end = validate_cut_window(start_s, end_s)
     header_args: list[str] = []
@@ -62,8 +65,13 @@ def build_preview_ffmpeg_command(
     scale = (
         f"scale='if(gt(iw,ih),min({PREVIEW_LONG_SIDE},iw),-2)'"
         f":'if(gt(iw,ih),-2,min({PREVIEW_LONG_SIDE},ih))'"
-        f":out_color_matrix=bt709:out_range=tv"
     )
+    filters = [f"fps='min(source_fps,{PREVIEW_MAX_FPS})'"]
+    if color_transfer in HDR_TRANSFERS:
+        filters.extend([scale, "format=yuv420p10le", *TONEMAP_FILTERS])
+    else:
+        filters.append(scale + ":out_color_matrix=bt709:out_range=tv")
+    filters.extend(["format=yuv420p", SETPARAMS_BT709])
     return [
         ffmpeg_path,
         "-y",
@@ -86,7 +94,7 @@ def build_preview_ffmpeg_command(
         "-map_chapters",
         "-1",
         "-vf",
-        f"{scale},fps='min(source_fps,{PREVIEW_MAX_FPS})',format=yuv420p",
+        ",".join(filters),
         "-c:v",
         "libx264",
         "-profile:v",
@@ -145,7 +153,7 @@ async def render_preview(
 ) -> Path:
     source_url = str(job["source_url"])
     out_path = out_dir / "preview.mp4"
-    _, audio_stream = await _probe_clip_source(ffprobe_path, source_url, job.get("source_etag"))
+    transfer, audio_stream = await _probe_clip_source(ffprobe_path, source_url, job.get("source_etag"))
     common = dict(
         ffmpeg_path=ffmpeg_path,
         source_url=source_url,
@@ -154,6 +162,7 @@ async def render_preview(
         out_path=out_path,
         source_etag=job.get("source_etag"),
         audio_stream=audio_stream,
+        color_transfer=transfer,
     )
     try:
         await _render(build_preview_ffmpeg_command(**common, hwaccel=True), out_path, source_url)
@@ -167,7 +176,9 @@ async def render_preview(
     return out_path
 
 
-async def process_clip_preview_once(config: Config, sync_client: SyncClient, agent_id: str) -> int:
+async def process_clip_preview_once(
+    config: Config, sync_client: SyncClient, agent_id: str, previews: PreviewSource | None = None,
+) -> int:
     """Render and upload at most one preview. Returns 1 when one was published."""
     from .personal_clip_jobs import (
         PersonalQueueFull,
@@ -190,12 +201,22 @@ async def process_clip_preview_once(config: Config, sync_client: SyncClient, age
         shutil.rmtree(out_dir, ignore_errors=True)
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
-            path = await render_preview(
-                ffmpeg_path=config.media.ffmpeg_path,
-                ffprobe_path=config.media.ffprobe_path,
-                job=job,
-                out_dir=out_dir,
-            )
+            local = previews.lookup(job) if previews else None
+            render_job = dict(job, source_url=str(local), source_etag=None) if local else job
+            try:
+                path = await render_preview(
+                    ffmpeg_path=config.media.ffmpeg_path, ffprobe_path=config.media.ffprobe_path,
+                    job=render_job, out_dir=out_dir,
+                )
+            except (OSError, RuntimeError):
+                if not local:
+                    raise
+                # A timer can reclaim the file between the probe and FFmpeg.
+                previews.clear()
+                path = await render_preview(
+                    ffmpeg_path=config.media.ffmpeg_path, ffprobe_path=config.media.ffprobe_path,
+                    job=job, out_dir=out_dir,
+                )
             await observe_personal_preview(config.media.ffmpeg_path, path, job)
             await sync_client.upload_clip_preview(
                 candidate_id=candidate_id,

@@ -290,9 +290,6 @@ def _x_accel_uri_for(path: Path) -> str | None:
 
 def _serve_media_file(path: Path, content_type: str, request: Request, head_only: bool = False,
                       *, cache_control: str = "private, no-cache"):
-    file_size = path.stat().st_size
-    headers = _media_headers(path, content_type, file_size)
-    headers["Cache-Control"] = cache_control
     redirect_uri = None if head_only else _x_accel_uri_for(path)
 
     if redirect_uri is not None:
@@ -300,11 +297,19 @@ def _serve_media_file(path: Path, content_type: str, request: Request, head_only
         # must NOT carry Content-Length (its real body is empty): a declared
         # length made uvicorn/h11 abort every accelerated response with
         # "Response content shorter than Content-Length" in production, even
-        # with the default 0. A streamed body sets no length; nginx sets
-        # length and ranges itself from the file; identity headers stay.
-        headers.pop("Content-Length", None)
+        # with the default 0. Strip Starlette's automatic length and let
+        # nginx stat the file and serve ranges. An empty sync iterator
+        # would dispatch a thread-pool job just to signal end of body.
+        headers = _media_headers(path, content_type, 0)
+        headers["Cache-Control"] = cache_control
         headers["X-Accel-Redirect"] = redirect_uri
-        return StreamingResponse(iter(()), status_code=status.HTTP_200_OK, headers=headers)
+        response = Response(headers=headers)
+        del response.headers["content-length"]
+        return response
+
+    file_size = path.stat().st_size
+    headers = _media_headers(path, content_type, file_size)
+    headers["Cache-Control"] = cache_control
 
     range_header = request.headers.get("range")
 
@@ -1126,6 +1131,7 @@ def _thumbnail_status_for_entries(
         "thumb_url": thumb_url(poster),
         "animated_url": playback_url(animated) if animated else None,
         "playback_url": playback,
+        "preview_rendition": preview.rendition if preview else None,
     }
 
 
@@ -1157,13 +1163,12 @@ def get_media_status_batch(
         seen = [video_uuid for video_uuid in seen if video_uuid in allowed]
 
     entries_by_asset: dict[int, list] = defaultdict(list)
-    uuid_by_asset: dict[int, str] = {}
+    asset_by_uuid: dict[str, int] = {}
     if seen:
-        assets = db.execute(
-            select(PhotosAsset).where(PhotosAsset.video_uuid.in_(seen))
-        ).scalars().all()
-        asset_ids = [asset.id for asset in assets]
-        uuid_by_asset = {asset.id: asset.video_uuid for asset in assets}
+        asset_by_uuid = dict(db.execute(
+            select(PhotosAsset.video_uuid, PhotosAsset.id).where(PhotosAsset.video_uuid.in_(seen))
+        ).all())
+        asset_ids = list(asset_by_uuid.values())
         if asset_ids:
             # Only four renditions can contribute to a tile. Rank generations
             # in SQL so refresh history cannot grow the ORM result unbounded.
@@ -1190,7 +1195,7 @@ def get_media_status_batch(
     # from a grid scroll. Unknown uuids still answer (missing), never 404.
     result: dict[str, dict] = {}
     for video_uuid in seen:
-        asset_id = next((aid for aid, uid in uuid_by_asset.items() if uid == video_uuid), None)
+        asset_id = asset_by_uuid.get(video_uuid)
         entries = entries_by_asset.get(asset_id, []) if asset_id else []
         result[video_uuid] = _thumbnail_status_for_entries(db, video_uuid, entries, None)
     _add_start_role_hints(db, result, seen)

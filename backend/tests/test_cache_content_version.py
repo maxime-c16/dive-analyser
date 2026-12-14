@@ -39,6 +39,8 @@ def test_only_current_content_version_is_immutable(api_client, test_db, tmp_path
         assert response.headers['cache-control'] == 'private, no-cache'
     if xaccel and method == 'GET':
         assert response.headers['x-accel-redirect'].startswith('/internal-media-cache/')
+        assert "content-length" not in response.headers
+        assert response.content == b""
 
 
 def test_version_helper_preserves_quality_query_and_fails_closed():

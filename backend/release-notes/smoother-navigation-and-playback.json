@@ -1,0 +1,8 @@
+{
+  "id": "smoother-navigation-and-playback",
+  "date": "2026-12-14",
+  "title": "Faster return visits and smoother video playback",
+  "body": "Recently visited pages can show content immediately while refreshing in the background. The clip player adjusts quality when playback stalls or frames drop, and triage can prepare the next preview while you review a clip.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

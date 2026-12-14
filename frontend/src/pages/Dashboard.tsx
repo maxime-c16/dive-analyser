@@ -1,7 +1,8 @@
+import { useRouteRead } from '../hooks/useRouteRead'
 import { fmtNum } from '../utils/formatNumber'
 import { performanceColor } from '../utils/performanceScoring'
-import React, { useEffect, useState } from "react";
-import { getNavigationData } from "../services/navigationData";
+import React from "react";
+import { navigationRead } from "../services/navigationData";
 import { useSyncStatus } from "../hooks/useSyncStatus";
 import SyncStatus from "../components/SyncStatus";
 import DDProgressionChart from "../components/DDProgressionChart";
@@ -36,10 +37,8 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import {
-  getRecentPersonalDiveValues,
-  type PersonalDiveValue,
-} from "../services/personalDiveValueApi";
+import { routeRead } from '../services/routeRead'
+import { getRecentPersonalDiveValues } from "../services/personalDiveValueApi";
 import PageLoading from "../components/PageLoading";
 import { MobileShellActions } from "../navigation/mobileShellActions";
 
@@ -102,55 +101,22 @@ const COLORS = {
 function Dashboard() {
   const { t } = useTranslation();
   const { currentSync, isConnected } = useSyncStatus();
-  const [stats, setStats] = useState<OverallStats | null>(null);
-  const [monthlyStats, setMonthlyStats] = useState<MonthlyStats[]>([]);
-  const [heightStats, setHeightStats] = useState<HeightStats>({});
-  const [directionStats, setDirectionStats] = useState<DirectionStats>({});
-  const [recentSessions, setRecentSessions] = useState<RecentSession[]>([]);
-  const [personalValues, setPersonalValues] = useState<
-    Array<PersonalDiveValue & { dive_code: string; dive_datetime: string }>
-  >([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const [
-          overallRes,
-          monthlyRes,
-          heightRes,
-          directionRes,
-          sessionsRes,
-          personalResult,
-        ] = await Promise.all([
-          getNavigationData("/api/v1/analytics/overall"),
-          getNavigationData("/api/v1/analytics/monthly"),
-          getNavigationData("/api/v1/analytics/by-height"),
-          getNavigationData("/api/v1/analytics/by-direction"),
-          getNavigationData("/api/v1/sessions?limit=100"),
-          getRecentPersonalDiveValues(60).catch(() => ({
-            version: "v1",
-            values: [],
-          })),
-        ]);
-        setStats(overallRes.data);
-        setMonthlyStats(monthlyRes.data);
-        setHeightStats(heightRes.data);
-        setDirectionStats(directionRes.data);
-        setRecentSessions(sessionsRes.data);
-        setPersonalValues(personalResult.values);
-        setError(null);
-      } catch (err) {
-        console.error("Error fetching data:", err);
-        setError("dashboard.errorLoad");
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
+  const monthly = useRouteRead(navigationRead<MonthlyStats[]>('/api/v1/analytics/monthly'))
+  const heights = useRouteRead(navigationRead<HeightStats>('/api/v1/analytics/by-height'))
+  const directions = useRouteRead(navigationRead<DirectionStats>('/api/v1/analytics/by-direction'))
+  const monthlyStats = monthly.data ?? []
+  const heightStats = heights.data ?? {}
+  const directionStats = directions.data ?? {}
+  const overall = useRouteRead(navigationRead<OverallStats>('/api/v1/analytics/overall'))
+  const recent = useRouteRead(navigationRead<RecentSession[]>('/api/v1/sessions?limit=100'))
+  const personal = useRouteRead(routeRead('personal:recent:60', () => getRecentPersonalDiveValues(60)))
+  const stats = overall.data
+  const recentSessions = recent.data ?? []
+  const personalValues = personal.data?.values ?? []
+  const required = [monthly, heights, directions, overall, recent]
+  const updatedAt = Math.min(...required.map(read => read.savedAt ?? Date.now()))
+  const loading = required.some(read => read.loading)
+  const error = required.some(read => read.failed) ? 'dashboard.errorLoad' : null
 
   if (loading) {
     return <PageLoading center message={t("common.loading")} />;
@@ -217,7 +183,7 @@ function Dashboard() {
           <MobileShellActions />
         </div>
         <div className="flex flex-col items-start md:items-end gap-2 text-xs md:text-sm text-app-muted">
-          <div>{t("dashboard.lastUpdated")} : {format(new Date(), "PPp", { locale: appLocale() })}</div>
+          <div>{t("dashboard.lastUpdated")} : {format(new Date(updatedAt), "PPp", { locale: appLocale() })}</div>
           {currentSync && (
             <div className="text-app-accent">
               {t("dashboard.syncProgress")} : {currentSync.progress_percent}%

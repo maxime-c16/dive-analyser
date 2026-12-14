@@ -122,6 +122,7 @@ def test_thumbnail_never_returns_original_or_backbone_url(test_db: Session, back
         test_db, original_only.video_uuid,
         test_db.query(MediaCacheEntry).filter_by(photos_asset_id=original_only.id).all(),
     )
+    assert tile["preview_rendition"] is None
     assert tile["playback_url"] is None
     assert tile["poster_url"] is None
     assert tile["status"] == "missing"
@@ -137,6 +138,7 @@ def test_thumbnail_never_returns_original_or_backbone_url(test_db: Session, back
     # Ready web preview wins the tile; the original is never selected.
     ready = _asset(test_db, f"bounded-ready-{uuid4().hex}")
     _ready_entry(test_db, ready, "original")
+    _ready_entry(test_db, ready, "proxy_360p")
     preview = _ready_entry(test_db, ready, "proxy_720p")
     poster = _ready_entry(test_db, ready, "poster")
     add_revision(test_db, ready.video_uuid, uuid4().hex)
@@ -146,6 +148,7 @@ def test_thumbnail_never_returns_original_or_backbone_url(test_db: Session, back
         test_db.query(MediaCacheEntry).filter_by(photos_asset_id=ready.id).all(),
     )
     assert tile["status"] == "ready"
+    assert tile["preview_rendition"] == "proxy_720p"
     assert tile["playback_url"] == media.playback_url(preview)
     assert tile["poster_url"] == media.playback_url(poster)
 
@@ -157,5 +160,6 @@ def test_batch_status_never_returns_original_urls(api_client, test_db):
     response = api_client.post("/api/v1/media/status/batch", json={"video_uuids": [asset.video_uuid]})
     assert response.status_code == 200
     tile = response.json()[asset.video_uuid]
+    assert tile["preview_rendition"] is None
     assert tile["playback_url"] is None
     assert tile["status"] == "missing"

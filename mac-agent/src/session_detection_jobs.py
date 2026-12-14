@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from .session_source import download_session_source
+from .session_source import PreviewSource, download_session_source
 from .sync_client import SyncHTTPError
 
 logger = logging.getLogger(__name__)
@@ -131,7 +131,7 @@ async def _publish(request, result: dict | None) -> None:
         await asyncio.sleep(2**attempt)
 
 
-async def run_session_detection(config, sync_client, assets: Path, job: dict) -> None:
+async def run_session_detection(config, sync_client, assets: Path, job: dict, previews: PreviewSource) -> None:
     video_id = job["video_id"]
 
     async def request(action, **options):
@@ -152,7 +152,12 @@ async def run_session_detection(config, sync_client, assets: Path, job: dict) ->
             downloaded = time.monotonic()
             state["progress"] = DOWNLOAD_SHARE
             result = await _scan(config, source, assets, scan_progress)
-        await _publish(request, result)
+            await _publish(request, result)
+            if result and result["events"]:
+                try:
+                    previews.retain(job, source, config.media.source_vault.internal_stop_free_bytes)
+                except OSError:
+                    logger.warning("Cannot retain detection source; previews will use remote reads")
         logger.info(
             "Session detection %s: %s in %.1fs (download %.1fs)",
             video_id, "unsupported camera" if result is None else f"{len(result['events'])} proposals",
@@ -182,7 +187,10 @@ async def run_session_detection(config, sync_client, assets: Path, job: dict) ->
         await asyncio.gather(scan_task, heartbeat_task, return_exceptions=True)
 
 
-async def poll_session_detection(config, sync_client, assets: Path) -> asyncio.Task | None:
+async def poll_session_detection(config, sync_client, assets: Path, previews: PreviewSource) -> asyncio.Task | None:
     lease = await sync_client.session_detection_request("lease", config.agent.id)
     job = lease.get("job")
-    return asyncio.create_task(run_session_detection(config, sync_client, assets, job)) if job else None
+    if not job:
+        return None
+    previews.clear()  # reclaim the previous recording before admitting another download
+    return asyncio.create_task(run_session_detection(config, sync_client, assets, job, previews))

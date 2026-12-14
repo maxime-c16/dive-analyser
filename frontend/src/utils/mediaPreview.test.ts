@@ -182,3 +182,34 @@ it('bounds a stalled batch and allows a fresh attempt after the deadline', async
   expect(await retry).toMatchObject({ ready: true, posterUrl: '/poster' })
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
+
+it.each([
+  ['proxy_720p', '/media/cache/signed/checksum/path.mp4?expires=123&sig=test'],
+  ['proxy_360p', '/api/v1/media/cache/42/play?v=abc'],
+])('resolves %s from one tile batch without per-clip status requests', async (rendition, url) => {
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    clip: { status: 'ready', playback_url: url, preview_rendition: rendition },
+  }) })
+  vi.stubGlobal('fetch', fetcher)
+  const { getPreviewForPlayback } = await import('./mediaPreview')
+  const pending = getPreviewForPlayback('clip')
+  await vi.advanceTimersByTimeAsync(50)
+  expect(await pending).toMatchObject({
+    playbackResolved: true, previewPlaybackUrl: url, previewRendition: rendition,
+  })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['original', '/api/v1/media/cache/42/play'],
+  ['proxy_720p', '/api/v1/media/revisions/42/play'],
+  ['proxy_360p', 'https://other.example/media/cache/signed/file.mp4'],
+])('keeps untrusted %s playback unresolved for %s', async (rendition, url) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    clip: { status: 'ready', playback_url: url, preview_rendition: rendition },
+  }) }))
+  const { getPreview } = await import('./mediaPreview')
+  const pending = getPreview('clip')
+  await vi.advanceTimersByTimeAsync(50)
+  expect((await pending).playbackResolved).toBeFalsy()
+})
