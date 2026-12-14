@@ -1,14 +1,12 @@
 import { api } from './api'
 import { routeRead } from './routeRead'
-import { getMemberDirectory } from './communityApi'
+import { communityDirectory } from './communityApi'
 import { warmIntentData } from './intentCache'
 
 export function navigationRead<T>(url: string, params?: Record<string, string | number>) {
   const key = JSON.stringify([url, Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b))])
   return routeRead(key, async () => (await api.get<T>(url, params ? { params } : undefined)).data)
 }
-
-export const communityDirectory = routeRead('community:directory', () => getMemberDirectory())
 
 export function warmNavigationData(path: string, diverScope: 'self' | 'all') {
   if (path === '/journey') {

@@ -1,3 +1,4 @@
+import { routeRead } from './routeRead'
 import type { MemberProfile } from './activityApi'
 import type { AvatarHud } from '../components/MemberAvatar'
 import type { CodeSummaries } from './codeSummariesApi'
@@ -14,12 +15,16 @@ export type ProfileDive = { id: number; dive_code: string; height: string; dive_
 export type DivePage = { items: ProfileDive[]; next_before: string | null }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const writesIdentity = options?.method === 'PUT' || options?.method === 'DELETE'
+  if (writesIdentity) communityDirectory.invalidate()
   const response = await fetch(`/api/v1/users${path}`, { credentials: 'same-origin', ...options })
   if (!response.ok) {
     const error = new Error(`Request failed: ${response.status}`) as Error & { status: number }
     error.status = response.status
     throw error
   }
+  // A directory fetch may have started while the write was in flight.
+  if (writesIdentity) communityDirectory.invalidate()
   return response.status === 204 ? undefined as T : response.json()
 }
 
@@ -47,6 +52,8 @@ export function getMemberDirectory(after?: number, signal?: AbortSignal): Promis
   if (after) params.set('after', String(after))
   return request(`/directory?${params}`, { signal })
 }
+export const communityDirectory = routeRead('community:directory', () => getMemberDirectory())
+
 export function getProfileDives(id: number, before?: string): Promise<DivePage> {
   return request(`/${id}/dives${before ? `?before=${encodeURIComponent(before)}` : ''}`)
 }
