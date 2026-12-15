@@ -182,9 +182,6 @@ __all__ = [
     "MeetResultDive",
     "MeetPersonLink",
     "DiveSeries",
-    "JudgeRoomResult",
-    "JudgeRoomRating",
-    "JudgeShadowPreference",
     "SessionVideo",
     "SessionVideoShare",
     "SessionVideoGuestAccess",
@@ -237,8 +234,6 @@ from app.models.calendar import (
 from app.models.meet_results import MeetResult, MeetResultEvent, MeetResultEntry, MeetResultDive, MeetPersonLink
 
 from app.models.dive_series import DiveSeries
-
-from app.models.judge_room import JudgeRoomResult, JudgeRoomRating, JudgeShadowPreference
 
 from app.models.session_video import SessionVideo, SessionVideoShare, SessionVideoGuestAccess, SessionVideoPlaybackIssue
 from app.models.session_clip_triage import (

@@ -566,6 +566,22 @@ That table also marks the migration as done: running it again changes nothing.
 The backout statement at the top of the file only restores dives nobody has
 edited since the migration.
 
+### Judge Room retired
+
+Deploy the backend and frontend without the Judge Room first. Then dump its
+three tables and drop them:
+
+```sh
+docker exec dive-analyser-postgres-1 pg_dump -U diving -d diving_analyzer_db \
+  -t judge_room_ratings -t judge_room_results -t judge_shadow_preferences \
+  > ~/backups/judge_rooms_$(date +%F).sql
+docker exec -i dive-analyser-postgres-1 psql -U diving -d diving_analyzer_db \
+  -v ON_ERROR_STOP=1 < backend/migrations/drop_judge_rooms.sql
+```
+
+To roll the code back, deploy the previous images. On startup they recreate
+the tables empty. The dump restores the old data if anyone needs it.
+
 ### Automatic personal clip suggestions
 
 Apply `backend/migrations/add_personal_clip_suggestions.sql` before merging the
