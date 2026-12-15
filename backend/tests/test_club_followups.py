@@ -10,7 +10,7 @@ from app.models.user_auth import AppUser
 from app.services import club_followups, dive_reactions
 from app.services.dive_access import unscoped_reads
 from tests.test_dive_reactions import _photo
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 APP = 'https://app.test'
 
