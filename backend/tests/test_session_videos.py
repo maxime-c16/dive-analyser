@@ -634,6 +634,9 @@ def test_training_detection_progress_includes_later_pages_and_respects_ownership
     ])
     db.flush()
     last = db.query(SessionVideo).order_by(SessionVideo.id.desc()).first()
+    # Log in before stamping the jobs: the ETA shrinks by every second between
+    # `now` and the request, and password hashing is slow on a loaded runner.
+    alice = login('alice')
     now = datetime.utcnow()
     db.add_all([
         SessionDetectionJob(session_video_id=first_id, source_etag=first.etag, status='complete'),
@@ -644,7 +647,6 @@ def test_training_detection_progress_includes_later_pages_and_respects_ownership
     last_id = last.id
     db.commit()
     root = f'/api/v1/shared-sessions/{session_id}'
-    alice = login('alice')
     result = alice.get(root).json()
     assert len(result['videos']) == 100
     assert all(v['id'] != last_id for v in result['videos'])
