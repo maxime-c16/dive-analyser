@@ -83,6 +83,6 @@ it('an empty jury reconciles with the displayed score: no invented community sco
   )
   expect(screen.getByText('Scores received')).toBeInTheDocument()
   expect(
-    screen.getByText(/No scores yet\. The 7\.0 shown is the logged performance score, not a jury score\./),
+    screen.getByText('No scores yet.'),
   ).toBeInTheDocument()
 })

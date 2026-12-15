@@ -29,6 +29,7 @@ def test_prefs_defaults_and_unknown_type_rejected(workspace):
         "video_ready": True,
         "new_comment": True,
         "comment_reply": True,
+        "dive_reaction": True,
         "direct_message": True,
         "milestone": True,
         "sync_error": True,
@@ -192,7 +193,7 @@ def test_disabled_pref_blocks_service_and_comment_hook(workspace):
     assert _items(login("alice"))["items"] == []
 
 
-def test_comment_emits_but_like_emits_nothing(workspace):
+def test_comment_and_like_each_tell_the_owner_once(workspace):
     _, login, dives, _, _ = workspace
     url = f"/api/v1/dives/{dives['alice-public']}"
     assert login("bob").post(url + "/comments", json={"body": "Nice!"}).status_code == 201
@@ -206,8 +207,13 @@ def test_comment_emits_but_like_emits_nothing(workspace):
         item["type"] == "new_comment" for item in _items(login("bob"))["items"]
     )
     before = len(_items(login("alice"))["items"])
-    assert login("bob").put(url + "/like", json={"liked": True}).status_code == 200
-    assert len(_items(login("alice"))["items"]) == before
+    for liked in (True, False, True):
+        assert login("bob").put(url + "/like", json={"liked": liked}).status_code == 200
+    after = _items(login("alice"))["items"]
+    assert len(after) == before + 1
+    assert [(item["title"], item["body"]) for item in after if item["type"] == "dive_reaction"] == [
+        ("bob a réagi à ton 101B", "👏 Bravo")
+    ]
 
 
 def test_reply_notifies_parent_author(workspace):
