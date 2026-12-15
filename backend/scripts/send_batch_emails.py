@@ -153,9 +153,6 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
         depositor_name=depositor.display_name if depositor else None,
         dives=dive_dicts,
         total=total,
-        shares_on_accept=db.query(
-            pending.filter(Dive.share_on_accept.is_(True)).exists()
-        ).scalar(),
         evaluator_note=note,
         claim_url=f"{app_url}/claim#t={raw_token}",
         library_url=f"{app_url}/dives",

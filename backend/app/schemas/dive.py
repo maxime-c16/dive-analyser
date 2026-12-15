@@ -70,7 +70,7 @@ class BrowserUploadReservation(BaseModel):
     performance: str = Field(..., pattern=r'^[FBMGP]$')
     dive_datetime: datetime
     diver_id: int = Field(..., ge=1)
-    visibility: str = Field('private', pattern=r'^(public|private)$')
+    visibility: str = Field('public', pattern=r'^(public|private)$')
     notes: str = Field('', max_length=2000)
     evaluation_requested: bool = False
     evaluation_prompt: str = Field('', max_length=1000)

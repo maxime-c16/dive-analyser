@@ -398,8 +398,7 @@ def test_bind_unbind_diver_idempotent(admin_client, db):
 
     removed = admin_client.delete(
         f"/api/v1/admin/users/{target.id}/divers/{diver_id}")
-    assert removed.json() == {"ok": True, "bound": False, "noop": False,
-                              "privatized_dives": 0}
+    assert removed.json() == {"ok": True, "bound": False, "noop": False}
     assert admin_client.delete(
         f"/api/v1/admin/users/{target.id}/divers/{diver_id}").json()["noop"] is True
 
@@ -407,7 +406,7 @@ def test_bind_unbind_diver_idempotent(admin_client, db):
     assert {"ownership_granted", "ownership_revoked"} <= types
 
 
-def test_unbind_last_owner_privatizes_public_dives(admin_client, db):
+def test_unbind_last_owner_keeps_public_dives_public(admin_client, db):
     training = SessionModel(date=datetime.now().date(), notes="privatize check")
     db.add(training)
     db.flush()
@@ -426,15 +425,14 @@ def test_unbind_last_owner_privatizes_public_dives(admin_client, db):
         json={"diver_id": _diver_id(db)}).json()["noop"] is False
     removed = admin_client.delete(
         f"/api/v1/admin/users/{diver_user.id}/divers/{_diver_id(db)}")
-    assert removed.json()["privatized_dives"] == 0
+    assert removed.json()["noop"] is False
     assert db.get(Dive, dive.id).visibility == "public"
 
-    # Last OWNER gone: the public dive is privatized, never left ownerless.
+    # Last OWNER gone: an unclaimed diver's dives stay visible to the club.
     removed = admin_client.delete(
         f"/api/v1/admin/users/{admin.id}/divers/{_diver_id(db)}")
-    assert removed.json() == {"ok": True, "bound": False, "noop": False,
-                              "privatized_dives": 1}
-    assert db.get(Dive, dive.id).visibility == "private"
+    assert removed.json() == {"ok": True, "bound": False, "noop": False}
+    assert db.get(Dive, dive.id).visibility == "public"
 
 
 def test_admin_diver_directory_lists_all_divers(admin_client, db, flags):

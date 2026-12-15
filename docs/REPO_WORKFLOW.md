@@ -553,6 +553,17 @@ Apply `backend/migrations/add_library_sharing.sql` before deploying the
 backend. The historical publication is a separate operator action after
 members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
 
+### Dives public by default
+
+Every dive with a diver is visible to signed-in members unless its diver made
+it private. There is no account-level opt-out any more, and pending deposits
+and dives of divers without an account follow the same rule. Deploy the
+backend and frontend, then apply
+`backend/migrations/dives_public_by_default.sql` once. It turns every private
+dive public, because the old default and a diver's own choice were stored the
+same way, and keeps the flipped ids in `dives_visibility_backfill_2026_12`.
+The backout statement is at the top of the file.
+
 ### Automatic personal clip suggestions
 
 Apply `backend/migrations/add_personal_clip_suggestions.sql` before merging the
@@ -645,4 +656,4 @@ already satisfied operation is a no-op. After an asynchronous repair, poll the
 corresponding GET until the job settles. Use the existing club administration
 API for group changes. Browser imports whose staged bytes have been removed
 must be resubmitted by the uploader. A stale local cache record may need
-storage recovery. Sharing respects owner opt-outs and pending acceptance.
+storage recovery. Sharing never publishes a deposit its owner has not accepted.

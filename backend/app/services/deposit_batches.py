@@ -7,10 +7,11 @@ INGEST_DEPOSITOR_EMAIL; browser uploads credit the session user.
 Rules (applied at creation only, never on later caption edits):
 - depositor owns the diver (or no depositor configured, or the diver has no
   owner yet): legacy behaviour — dive stays as ingested, accepted immediately.
-- otherwise: dive is forced private + pending (accepted_at NULL) until the
-  owner accepts it. The depositor keeps access to their own deposits, admins
-  see every pending batch for triage, and one batch email per diver goes out
-  through batch_email_outbox.
+- otherwise: dive is pending (accepted_at NULL) until the owner accepts it.
+  Pending is about attribution, not privacy: the dive keeps its visibility
+  (public unless someone made it private). The depositor keeps edit rights
+  on their own pending deposits, admins see every pending batch for triage,
+  and one batch email per diver goes out through batch_email_outbox.
 """
 
 import hashlib
@@ -116,8 +117,8 @@ def finalize_synced_dive(
         # Owner-less diver: legacy triage flow (admin quarantine), not pending.
         dive.accepted_at = datetime.utcnow()
         return None
-    # Third-party deposit: private + pending until the owner accepts.
-    dive.visibility = "private"
+    # Third-party deposit: pending until the owner accepts (attribution only;
+    # it stays visible to the club like any other dive).
     dive.accepted_at = None
     db.flush()
     _create_evaluator_note(db, dive, depositor, raw_caption)

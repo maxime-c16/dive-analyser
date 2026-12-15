@@ -1,0 +1,22 @@
+-- Apply after deploying the backend that ships it. Idempotent.
+-- Every dive is visible to signed-in users unless its diver made it private.
+-- Until now 'private' was also a default (third-party deposits, dives of
+-- divers without an account, deposits accepted without sharing), and no
+-- column tells those apart from a diver's own choice: all of them go public.
+-- The flipped ids are kept in dives_visibility_backfill_2026_12 for backout:
+--   UPDATE dives SET visibility = 'private', updated_at = now()
+--   WHERE id IN (SELECT dive_id FROM dives_visibility_backfill_2026_12);
+BEGIN;
+CREATE TABLE IF NOT EXISTS dives_visibility_backfill_2026_12 (
+    dive_id integer PRIMARY KEY,
+    flipped_at timestamp NOT NULL DEFAULT now()
+);
+INSERT INTO dives_visibility_backfill_2026_12 (dive_id)
+SELECT id FROM dives WHERE visibility = 'private'
+ON CONFLICT DO NOTHING;
+-- updated_at moves the dataset revision, so cached aggregates refresh.
+UPDATE dives SET visibility = 'public', share_on_accept = false, updated_at = now()
+WHERE visibility = 'private';
+-- The account-level opt-out is gone; nobody had it off, keep the column true.
+UPDATE app_users SET library_sharing_enabled = true WHERE library_sharing_enabled IS FALSE;
+COMMIT;

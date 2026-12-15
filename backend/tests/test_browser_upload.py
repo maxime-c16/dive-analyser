@@ -43,8 +43,7 @@ def test_browser_upload_ownership_privacy_and_retry(workspace, monkeypatch, tmp_
         return folder, 4
     monkeypatch.setattr(browser_upload, 'prepare_video', prepare)
     fields = dict(dive_code=code, height=height, performance='G', dive_datetime='2026-10-05T12:00:00', diver_id=str(owner), upload_id='12345678-1234-1234-1234-123456789012')
-    if visibility == 'public':
-        fields['visibility'] = visibility
+    fields['visibility'] = visibility
     client = login('bob')
     response = publish_upload(db, client, data=fields, files={'file': ('clip.mov', b'video', 'video/quicktime')})
     assert response.status_code == 200, response.text
