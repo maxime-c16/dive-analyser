@@ -89,9 +89,7 @@ STAGING_MAX_AGE_S = 3600
 CLEANUP_BATCH = 100
 
 _NAME_RE = re.compile(r"^(\d+)-(\d+)-(\d+)-v(\d+)\.mp4$")
-_claims: dict[int, float] = {}
 _scan_offset = 0
-_claims_lock = threading.Lock()
 _b2_upload_client = None
 _b2_upload_fingerprint = None
 _b2_client_lock = threading.Lock()
@@ -577,19 +575,33 @@ def disk_bytes(cap: Optional[int] = None) -> int:
     return total
 
 
+def _claims_dir() -> Path:
+    return _root() / ".claims"  # dot-prefixed: never swept as a preview shard
+
+
 def _claim(candidate_id: int, now: float) -> bool:
-    with _claims_lock:
-        for cid in [cid for cid, until in _claims.items() if until <= now]:
-            del _claims[cid]
-        if candidate_id in _claims:
-            return False
-        _claims[candidate_id] = now + JOB_CLAIM_TTL_S
+    """Lease one window's render for JOB_CLAIM_TTL_S (wall-clock ``now``).
+
+    Leases are files on the volume both uvicorn workers share, taken under
+    one flock, so a poll served by either worker sees the other's lease.
+    """
+    claims = _claims_dir()
+    claims.mkdir(parents=True, exist_ok=True)
+    path = claims / str(int(candidate_id))
+    with open(_root() / ".claims.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if path.stat().st_mtime + JOB_CLAIM_TTL_S > now:
+                return False
+        except FileNotFoundError:
+            pass
+        path.touch()
+        os.utime(path, (now, now))
         return True
 
 
 def _release(candidate_id: int) -> None:
-    with _claims_lock:
-        _claims.pop(candidate_id, None)
+    (_claims_dir() / str(int(candidate_id))).unlink(missing_ok=True)
 
 
 def _needs_review_preview(candidate):
@@ -865,6 +877,14 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
         for entry in os.scandir(staging):
             try:
                 if entry.is_file(follow_symlinks=False) and now - entry.stat().st_mtime > STAGING_MAX_AGE_S:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                pass
+    claims = _claims_dir()  # leases a crashed render never released
+    if claims.is_dir() and not claims.is_symlink():
+        for entry in os.scandir(claims):
+            try:
+                if entry.is_file(follow_symlinks=False) and now - entry.stat().st_mtime > JOB_CLAIM_TTL_S:
                     os.unlink(entry.path)
             except FileNotFoundError:
                 pass

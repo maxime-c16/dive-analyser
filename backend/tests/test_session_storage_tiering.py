@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import shutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -187,7 +188,6 @@ def test_legacy_preview_serves_until_the_lighter_rendition_replaces_it(clip_env,
     old.parent.mkdir(parents=True, exist_ok=True)
     old.write_bytes(b"old")
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
-    monkeypatch.setattr(clip_previews, "_claims", {})
 
     # Reviewers keep the old file meanwhile; its URL names its version.
     assert clip_previews.existing_preview(legacy) == old
@@ -223,7 +223,6 @@ def test_local_preview_cache_admits_work_above_the_hot_tier_budget(clip_env, mon
     monkeypatch.setattr(clip_previews, "PREVIEW_DISK_BUDGET_BYTES", 1000)
     monkeypatch.setattr(clip_previews, "LOCAL_PREVIEW_DISK_BUDGET_BYTES", 4000)
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
-    monkeypatch.setattr(clip_previews, "_claims", {})
     assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db)] == [waiting_id]
     assert clip_previews._evict_over_budget_lru(1) == 0
 
@@ -337,7 +336,6 @@ def test_evicted_preview_stays_advertised_and_servable(clip_env, fake_b2, monkey
 
 def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_b2, monkeypatch):
     """A v2 preview evicted to B2 stays advertised, servable and un-re-rendered."""
-    clip_previews._claims.clear()
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
     db = clip_env["db"]
     alice = clip_env["as_user"]("alice")
@@ -364,7 +362,7 @@ def test_evicted_legacy_preview_keeps_serving_from_the_warm_tier(clip_env, fake_
     assert clip_previews.next_preview_jobs(db, limit=4) == []
     jobs = clip_previews.next_preview_jobs(db, limit=4, renders_current=True)
     assert [j["candidate_id"] for j in jobs] == [cand_id]
-    clip_previews._claims.clear()
+    shutil.rmtree(clip_previews._claims_dir(), ignore_errors=True)
     # Once the current version sits in the warm tier, nothing is left to render.
     clip_previews._tier_manifest_add(clip_previews.preview_b2_key(cand_id, 500.0, 514.0))
     assert clip_previews.next_preview_jobs(db, limit=4, renders_current=True) == []
@@ -419,7 +417,6 @@ def test_heavy_upload_never_shadows_a_light_preview_in_the_warm_tier(clip_env, f
     cand = _pending_candidate(db, clip_env["video_id"], 500.0, 514.0)
     db.commit()
     cand_id = cand.id
-    monkeypatch.setattr(clip_previews, "_claims", {})
     monkeypatch.setattr(clip_previews, "_probe_h264", lambda path: 1280)
     staged = clip_previews.staging_dir() / "heavy.mp4"
     staged.write_bytes(b"h" * 2048)
@@ -436,7 +433,6 @@ def test_heavy_upload_never_shadows_a_light_preview_in_the_warm_tier(clip_env, f
 
 def test_evicted_preview_is_not_re_rendered(clip_env, fake_b2, monkeypatch):
     """A warm-tier preview suppresses Mac re-render jobs (no churn)."""
-    clip_previews._claims.clear()
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
     db = clip_env["db"]
     video_id = clip_env["video_id"]
@@ -879,7 +875,6 @@ def test_upload_is_named_by_its_rendition(clip_env, monkeypatch):
     cand = _pending_candidate(db, clip_env["video_id"], 100.0, 110.0)
     db.commit()
     cand_id = cand.id
-    monkeypatch.setattr(clip_previews, "_claims", {})
 
     def upload(size):
         staged = clip_previews.staging_dir() / f"{size}.mp4"
