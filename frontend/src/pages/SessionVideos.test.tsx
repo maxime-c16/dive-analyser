@@ -219,3 +219,17 @@ it('reports the late failure in the gallery when the download started in the vie
  fail(new Response('{}',{status:503}))
  expect(await screen.findByRole('alert')).toHaveTextContent('This file could not be downloaded')
 })
+
+it('keeps the calendar return link when a recording is unavailable', async () => {
+  vi.mocked(api.get).mockRejectedValue(new Error('unavailable'))
+  const entry = { pathname: '/sessions/shared/9', state: { fromCalendar: true, calendarDay: '2026-10-17', mediaFilter: 'outside' } }
+  render(<MemoryRouter initialEntries={[entry]}><Routes><Route path="/sessions/shared/:sessionId" element={<SessionVideoPage />} /></Routes></MemoryRouter>)
+  expect(await screen.findByRole('link', {name: 'Back to calendar'})).toHaveAttribute('href', '/calendar?view=month&date=2026-10-17&media=outside')
+})
+
+it('restores the original calendar search and source when returning from media', async () => {
+  vi.mocked(api.get).mockRejectedValue(new Error('unavailable'))
+  const entry = { pathname: '/sessions/shared/9', state: { fromCalendar: true, calendarDay: '2026-10-17', mediaFilter: '1', source: 'group', q: 'A & B' } }
+  render(<MemoryRouter initialEntries={[entry]}><Routes><Route path="/sessions/shared/:sessionId" element={<SessionVideoPage />} /></Routes></MemoryRouter>)
+  expect(await screen.findByRole('link', {name: 'Back to calendar'})).toHaveAttribute('href', '/calendar?view=month&date=2026-10-17&media=1&source=group&q=A+%26+B')
+})

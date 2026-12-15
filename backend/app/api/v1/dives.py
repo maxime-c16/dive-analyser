@@ -260,6 +260,7 @@ def _library_visuals(db: Session, uuids: list[str]) -> dict[str, dict]:
 def library_page(
     request: Request, db: Session = Depends(get_db),
     limit: int = Query(100, ge=1, le=100), cursor: Optional[str] = None,
+    session_id: Optional[int] = None,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
     height: str = "", performance: str = "", code_prefix: str = "",
     dive_code: str = Query("", max_length=16),
@@ -272,7 +273,7 @@ def library_page(
 ):
     """A bounded, filtered Library page; cursor ties include id for stable order."""
     from app.services.library_query import encode_cursor
-    rows = list_dives(request=request, db=db, session_id=None,
+    rows = list_dives(request=request, db=db, session_id=session_id,
         dive_code=dive_code or None,
         height=height, performance=performance, date_from=date_from, date_to=date_to,
         exclude_lineup=True, exclude_personal=False, diver_scope=diver_scope,
@@ -291,7 +292,11 @@ def library_page(
             for row in rows:
                 if row["id"] in dates:
                     row["history_occurred_at"] = dates[row["id"]]
-    # One bounded join after list_dives has applied the existing access scope.
+    # Resolve session days in one batch after the access-scoped page is known.
+    day = SessionModel.__table__.c
+    days = dict(db.query(day.id, day.date).filter(day.id.in_({row["session_id"] for row in rows})).all()) if rows else {}
+    for row in rows:
+        row["session_date"] = days.get(row["session_id"])
     visuals = _library_visuals(db, [row["video_uuid"] for row in rows if row.get("video_uuid")])
     for row in rows:
         row.update(visuals.get(row.get("video_uuid"), {}))
@@ -301,6 +306,7 @@ def library_page(
 @router.get("/library/codes")
 def library_codes(
     request: Request, db: Session = Depends(get_db),
+    session_id: Optional[int] = None,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
     height: str = "", performance: str = "", code_prefix: str = "",
     search_text: str = Query("", max_length=200), position_filter: str = "",
@@ -311,7 +317,7 @@ def library_codes(
     """Per-code summaries and recent activity over the whole filtered Library scope."""
     from app.services.code_summaries import summarize_library_query
     query = _filtered_dive_query(
-        request, db, diver_scope=diver_scope, height=height, performance=performance,
+        request, db, session_id=session_id, diver_scope=diver_scope, height=height, performance=performance,
         exclude_lineup=True, date_from=date_from, date_to=date_to, code_prefix=code_prefix,
         search_text=search_text, position_filter=position_filter, sync_filter=sync_filter,
         modifier_filter=modifier_filter, code_filter=code_filter,
@@ -322,6 +328,7 @@ def library_codes(
 @router.get("/library/facets")
 def library_facets(
     request: Request, db: Session = Depends(get_db),
+    session_id: Optional[int] = None,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
     performance: str = "", code_prefix: str = "",
     search_text: str = Query("", max_length=200), position_filter: str = "",
@@ -345,7 +352,7 @@ def library_facets(
     flag and an `after` keyset on the last returned height, so a facet stays
     complete-by-continuation instead of silently truncating."""
     query = _filtered_dive_query(
-        request, db, diver_scope=diver_scope, height=None, performance=performance,
+        request, db, session_id=session_id, diver_scope=diver_scope, height=None, performance=performance,
         exclude_lineup=True, date_from=date_from, date_to=date_to, code_prefix=code_prefix,
         search_text=search_text, position_filter=position_filter, sync_filter=sync_filter,
         modifier_filter=modifier_filter, code_filter=code_filter,

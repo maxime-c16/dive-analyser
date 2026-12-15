@@ -49,3 +49,13 @@ it('purges recovery data on sign out or confirmed expired session, keeping unrel
   clearNavigationSession(1);expect(sessionStorage.getItem('message-draft:v1:1:3')).toBeNull();expect(sessionStorage.getItem('mobile-nav:v1:2:dives')).toBe('context')
   clearNavigationSession();expect(sessionStorage.getItem('mobile-nav:v1:2:dives')).toBeNull();expect(sessionStorage.getItem('preference')).toBe('dark')
 })
+
+it('preserves the regular Library tab across a calendar session visit', () => {
+  const saved = { url: '/dives?height=3m', scroll: 350 }
+  const drillDown = { url: '/dives?scope=all&session=8&day=2026-10-17', scroll: 45 }
+  saveTabContext(1, 'dives', saved)
+  saveTabContext(1, 'dives', drillDown)
+  expect(readTabContext(1, 'dives')).toEqual(saved)
+  sessionStorage.setItem('mobile-nav:v1:1:dives', JSON.stringify(drillDown))
+  expect(readTabContext(1, 'dives')).toBeNull()
+})

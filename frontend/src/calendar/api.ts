@@ -14,6 +14,7 @@ export interface EventSummary {
   audience: Audience; status: 'draft' | 'published' | 'cancelled'; title: string; timezone: string; version: number
   calendar_name: string | null; training_group_id: number | null
 }
+export type SessionMedia = { standalone?: boolean; session_id: number; date: string; clips: number; recordings: number }
 export interface Occurrence {
   shared_session_id?: number | null
   id: number; occurrence_key: string; status: 'scheduled' | 'cancelled'; is_all_day: boolean
@@ -180,6 +181,8 @@ const json = (method: string, body?: unknown): RequestInit => ({ method, body: b
 const pdf = (method: string, file: Blob): RequestInit => ({ method, body: file, headers: { 'Content-Type': 'application/pdf' } })
 
 export const calendarApi = {
+  media: (start: string, end: string, signal?: AbortSignal, sessionId?: number) =>
+    request<{ items: SessionMedia[] }>(sessionId ? `/media?session_id=${sessionId}` : `/media?start=${start}&end=${end}`, { signal }),
   me: () => request<{ clubs: MyClub[] }>('/me'),
   calendars: () => request<{ items: CalendarInfo[] }>('/calendars'),
   async occurrences(from: string, to: string, signal?: AbortSignal): Promise<Occurrence[]> {

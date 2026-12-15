@@ -7,7 +7,7 @@ import { batchDelayMs, clipDownloadUrl, startClipDownload } from "../services/cl
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { format, parseISO } from "date-fns";
-import { Check, Download, Share2, X } from "lucide-react";
+import { CalendarDays, Check, Download, Share2, X } from "lucide-react";
 import { appLocale } from "../utils/dateLocale";
 import DiveThumbnail from "./DiveThumbnail";
 import { diveCodeName } from "../i18n/diveNames";
@@ -37,13 +37,13 @@ const RATING_BADGE: Record<string, string> = {
 function groupByDay(attempts: Attempt[]) {
   const byDay = new Map<string, { key: string; label: string; items: Attempt[] }>();
   for (const attempt of attempts) {
-    const key = attempt.dive_datetime.slice(0, 10);
+    const key = attempt.session_date || attempt.dive_datetime.slice(0, 10);
     const existing = byDay.get(key);
     if (existing) existing.items.push(attempt);
     else
       byDay.set(key, {
         key,
-        label: format(parseISO(attempt.dive_datetime), "EEEE d MMMM yyyy", { locale: appLocale() }),
+        label: format(parseISO(key), "EEEE d MMMM yyyy", { locale: appLocale() }),
         items: [attempt],
       });
   }
@@ -223,7 +223,7 @@ export function DateGroupActions({ sessions, dives }: { sessions: SharedTraining
     }
   };
   return (
-    <div className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-2">
+    <div className="flex shrink-0 items-center gap-1">
       <button
         type="button"
         className={buttonHalo}
@@ -268,8 +268,10 @@ export function LibraryCardGrid({
   onOpen,
   showDiver = false,
   thumbnail,
+  calendar = false,
   sessions = [],
 }: {
+  calendar?: boolean;
   sessions?: SharedTrainingSession[];
   attempts: Attempt[];
   onOpen: (attempt: Attempt) => void;
@@ -282,7 +284,7 @@ export function LibraryCardGrid({
   const groups = useMemo(() => {
     const days = groupByDay(attempts);
     for (const session of sessions) if (!days.some(d=>d.key===session.date)) days.push({key:session.date,label:format(parseISO(session.date), "EEEE d MMMM yyyy", {locale:appLocale()}),items:[]});
-    return sessions.length ? days.sort((a,b)=>b.key.localeCompare(a.key)) : days;
+    return days.sort((a, b) => b.key.localeCompare(a.key));
   }, [attempts, sessions]);
   return (
     <div>
@@ -292,10 +294,14 @@ export function LibraryCardGrid({
         const daySessions = sessions.filter((session) => session.date === group.key);
         return (
           <section key={group.key} className="mt-7 first:mt-0" aria-label={group.label}>
-            <div className="relative mb-2 flex items-baseline gap-3">
+            <div className="mb-2 flex items-center gap-1.5 sm:gap-3">
               <h2 className="text-sm font-semibold text-app-text first-letter:uppercase">{group.label}</h2>
               <span className="text-xs tabular-nums text-app-muted">{group.items.length + daySessions.length}</span>
               <span className="h-px flex-1 self-center bg-app-border" aria-hidden="true" />
+              {calendar && <Link className="inline-flex min-h-11 min-w-11 items-center justify-center text-app-accent"
+                aria-label={`${t("nav.calendar")} · ${group.label}`} state={{ revealDay: true }} to={`/calendar?view=month&date=${group.key}`}>
+                <CalendarDays size={18} aria-hidden />
+              </Link>}
               <DateGroupActions sessions={daySessions} dives={group.items} />
             </div>
             <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

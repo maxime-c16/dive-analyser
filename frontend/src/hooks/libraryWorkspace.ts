@@ -34,7 +34,7 @@ export const MAX_RESUME_PAGES = 6;
 
 /** True when the URL carries none of the Library's own working state. */
 export function isBareLibraryUrl(params: URLSearchParams): boolean {
-  return LIBRARY_VIEW_KEYS.every((key) => !params.has(key));
+  return !params.has("session") && LIBRARY_VIEW_KEYS.every((key) => !params.has(key));
 }
 
 /** The library-owned subset of a URL (foreign keys and clips stay out). */

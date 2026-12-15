@@ -1,14 +1,15 @@
 import { Link } from "react-router-dom";
 import { ChevronRight, MapPin } from "lucide-react";
-import type { Occurrence } from "./api";
+import { MediaLinks } from "./SessionMedia";
+import type { Occurrence, SessionMedia } from "./api";
 import { lastDay, sourceOf, spanDays } from "./model";
 import { useCalendarStrings } from "./useStrings";
 
 const utc = (d: string) => new Date(`${d}T12:00:00Z`);
 
 /** One occurrence in a list: colour rail by source, title, time and place, my answer. */
-export default function EventRow({ o, today, search, selected = false, pop = false, index = 0 }: {
-  o: Occurrence; today: string; search: string; selected?: boolean; pop?: boolean; index?: number
+export default function EventRow({ o, today, search, media, selected = false, pop = false, index = 0 }: {
+  media?: SessionMedia; o: Occurrence; today: string; search: string; selected?: boolean; pop?: boolean; index?: number
 }) {
   const { t, lang } = useCalendarStrings();
   const cancelled = o.status === "cancelled" || o.event.status === "cancelled";
@@ -23,6 +24,7 @@ export default function EventRow({ o, today, search, selected = false, pop = fal
     && !o.event.title.toLocaleLowerCase().includes(o.event.calendar_name.toLocaleLowerCase())
     ? o.event.calendar_name : null;
   return (
+    <>
     <Link to={`/calendar/o/${o.id}${search}`} aria-current={selected ? "page" : undefined}
       className={`cal-ev cal-src-${sourceOf(o)}${isOpen ? " is-open" : ""}${isJoined ? " is-joined" : ""}${multi ? " is-multi" : ""}${lastDay(o) < today ? " is-past" : ""}${cancelled ? " is-cancelled" : ""}${pop ? " ca-pop" : ""}`}
       style={pop ? { ["--i" as string]: Math.min(index, 12) } : undefined}>
@@ -43,5 +45,7 @@ export default function EventRow({ o, today, search, selected = false, pop = fal
       </div>
       <ChevronRight className="cal-ev-go" size={18} aria-hidden="true" />
     </Link>
+    {media && <MediaLinks media={media} />}
+    </>
   );
 }

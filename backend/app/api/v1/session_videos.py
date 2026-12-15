@@ -19,7 +19,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -363,15 +363,17 @@ def session_payload(db, session_id, *, user=None, guest_base=None, after=0):
     raise HTTPException(404, UNAVAILABLE)
 
 
+def video_visibility(user):
+    if user and user.is_admin:
+        return []
+    if user:
+        return [or_(SessionVideo.hidden.is_(False), SessionVideo.owner_user_id == user.id)]
+    return [SessionVideo.hidden.is_(False)]
+
+
 def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     from app.models.session import Session as TrainingSession
-    from sqlalchemy import or_
-    if user and user.is_admin:
-        visibility = []
-    elif user:
-        visibility = [or_(SessionVideo.hidden.is_(False), SessionVideo.owner_user_id == user.id)]
-    else:
-        visibility = [SessionVideo.hidden.is_(False)]
+    visibility = video_visibility(user)
     visible = [SessionVideo.status == 'ready', SessionVideo.deleted_at.is_(None), SessionVideo.session_id.in_(ids)] + visibility
     ranked = db.query(SessionVideo.id, func.row_number().over(partition_by=SessionVideo.session_id,
         order_by=SessionVideo.id).label('rank')).filter(*visible, SessionVideo.id > after).subquery()

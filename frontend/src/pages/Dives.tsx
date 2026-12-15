@@ -38,7 +38,9 @@ import ProgressHub from "../components/code-analysis/ProgressHub";
 import { getCodeSummaries, peekCodeSummaries, type CodeSummaries } from "../services/codeSummariesApi";
 import { LibraryCardGrid } from "../components/LibraryCards";
 import { Link } from "react-router-dom";
-import { Gift } from "lucide-react";
+import { calendarDayUrl, validDate } from "../calendar/model";
+import { useCalendarStrings } from "../calendar/useStrings";
+import { CalendarDays, X, Gift } from "lucide-react";
 import { canAcceptDeposits, listPendingBatches } from "../services/depositsApi";
 import { getClipTriageSummary } from "../services/clipTriageApi";
 import PageLoading from "../components/PageLoading";
@@ -94,7 +96,7 @@ function mergeSessionsAndDives(sessions: SharedTrainingSession[], dives: Dive[])
   let s = 0;
   let emittedDay = "";
   for (const dive of dives) {
-    const day = dive.dive_datetime.slice(0, 10);
+    const day = dive.session_date || dive.dive_datetime.slice(0, 10);
     while (s < sessionsDesc.length && sessionsDesc[s].date > day) {
       entries.push({ kind: "session", session: sessionsDesc[s] });
       emittedDay = sessionsDesc[s].date;
@@ -302,6 +304,11 @@ function DiveLibrary() {
   const [sharedSessions, setSharedSessions] = useState<SharedTrainingSession[]>([]);
   const [sessionsCursor, setSessionsCursor] = useState<number|null>(null);
   useEffect(()=>{let live=true; if(user?.features?.shared_sessions) trainingSessions().then(d=>{if(live){setSharedSessions(d.items);setSessionsCursor(d.next_cursor)}}).catch(()=>{}); return()=>{live=false}},[user?.user_id,user?.features?.shared_sessions]);
+  const calendar = useCalendarStrings();
+  const sessionParam = searchParams.get("session") || "";
+  const sessionId = /^[1-9]\d{0,9}$/.test(sessionParam) ? Number(sessionParam) : undefined;
+  const day = searchParams.get("day") || "";
+  const selectionLabel = searchParams.get("dayOnly") === "1" ? calendar.t.dayClips : t("libraryUX.sessionBadge");
   const query = searchParams.get("q") || "";
   const deferredQuery = useDeferredValue(query);
   const scope = (searchParams.get("scope") || ((!user || user.is_admin) ? "self" : "all")) as Scope;
@@ -318,7 +325,7 @@ function DiveLibrary() {
   // Content-type filter: the feed mixes "Séance" bundles (shared session
   // recordings) with individual dives. `content` narrows it to one kind;
   // anything else (including legacy foreign values) means both.
-  const contentParam = searchParams.get("content") || "";
+  const contentParam = sessionId ? "dives" : searchParams.get("content") || "";
   const contentType =
     contentParam === "sessions" || contentParam === "dives" ? contentParam : "";
   const periodFrom = useMemo(() => {
@@ -338,6 +345,7 @@ function DiveLibrary() {
   const nameMatch = useMemo(() => nameSearchCodes(parsed.text), [parsed.text]);
   const pageParams = {
     limit: 100, diver_scope: scope,
+    ...(sessionId ? { session_id: sessionId } : {}),
     height: heightFilter || parsed.height.toLowerCase(),
     performance: performanceFilter || parsed.performance,
     code_prefix: parsed.code, search_text: parsed.text, position_filter: parsed.position,
@@ -400,7 +408,7 @@ function DiveLibrary() {
     return () => {
       // Leaving the Library saves the working state for this tab + account,
       // plus the bounded reprise hint (anchor row + pages already loaded).
-      if (workspaceParamsRef.current && user !== undefined) {
+      if (workspaceParamsRef.current && !workspaceParamsRef.current.has("session") && user !== undefined) {
         const anchor = divesMirrorRef.current.length ? divesMirrorRef.current[divesMirrorRef.current.length - 1].id : null;
         saveLibraryWorkspace(user, workspaceParamsRef.current, window.scrollY ?? 0,
           pagesHostedRef.current > 1 ? { anchor, pages: pagesHostedRef.current } : null);
@@ -431,9 +439,9 @@ function DiveLibrary() {
   // always matches what the view displays. An explicit ?content= deep link
   // normalizes the same way.
   useEffect(() => {
-    if (aggregated && contentType) update({ content: null });
+    if (aggregated && contentType && !sessionId) update({ content: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aggregated, contentType]);
+  }, [aggregated, contentType, sessionId]);
 
   useEffect(() => {
     let active = true;
@@ -718,7 +726,8 @@ function DiveLibrary() {
       dives.filter((dive) => {
         // Sessions-only view: every dive entry leaves the feed (AND
         // composition — the other filters keep applying to what remains).
-        if (contentType === "sessions") return false;
+        if (contentType === "sessions" || dive.is_lineup) return false;
+        if (sessionId && dive.session_id !== sessionId) return false;
         if (scope === "self") {
           if (user && !user.divers.some(binding => binding.access_kind === 'OWNER' && binding.diver_id === dive.diver_id)) return false;
           if (!user && primaryId && dive.diver_id !== primaryId) return false;
@@ -783,6 +792,7 @@ function DiveLibrary() {
       }),
     [
       dives,
+      sessionId,
       scope,
       primaryId,
       user,
@@ -800,6 +810,7 @@ function DiveLibrary() {
     setShown(48);
   }, [
     deferredQuery,
+    sessionId,
     scope,
     heightFilter,
     contextFilter,
@@ -961,7 +972,9 @@ function DiveLibrary() {
   }, [facetParamsKey, reloadKey, accessKey]);
   const heights = useMemo(
     () => {
-      const fromRows = [...new Set(dives.map((dive) => dive.height))].sort(
+      const fromRows = [...new Set(dives
+        .filter(dive => !dive.is_lineup && (!sessionId || dive.session_id === sessionId))
+        .map(dive => dive.height))].sort(
         (a, b) => Number(a) - Number(b),
       );
       // Full-scope heights stay in the list even while one height is active;
@@ -972,7 +985,7 @@ function DiveLibrary() {
       if (heightFilter && !options.includes(heightFilter)) options.push(heightFilter);
       return options.sort((a, b) => Number(a) - Number(b));
     },
-    [dives, heightFacets, facetParamsKey, heightFilter],
+    [dives, heightFacets, facetParamsKey, heightFilter, sessionId],
   );
   const activeFilters = [
     heightFilter,
@@ -981,7 +994,7 @@ function DiveLibrary() {
     ...modifiers,
     deferredQuery,
     period,
-    contentType,
+    sessionId ? "" : contentType,
   ].filter(Boolean).length;
   // Full recordings have no dive code, height or performance metadata.
   // They belong in the browsing timeline, but cannot match a dive search:
@@ -990,7 +1003,7 @@ function DiveLibrary() {
   // content type hides them too; asking for sessions only never resurrects
   // them under a dive-specific filter (they cannot match it).
   const sessionsHiddenBySearch = Boolean(
-    query.trim() || heightFilter || contextFilter || performanceFilter || modifiers.length,
+    sessionId || query.trim() || heightFilter || contextFilter || performanceFilter || modifiers.length,
   );
   const visibleSessions = useMemo(() => {
     if (sessionsHiddenBySearch || contentType === "dives") return [];
@@ -1054,6 +1067,16 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
+      {sessionId && <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-app bg-app-panel px-3 text-sm">
+        {validDate(day) && user?.features?.calendar
+          ? <Link className="inline-flex min-h-11 items-center gap-2 text-app-accent" state={{ revealDay: true }} to={calendarDayUrl(day, location.state)}>
+              <CalendarDays size={17} aria-hidden />{selectionLabel} · {format(parseISO(day), "d MMM yyyy", { locale: appLocale() })}
+            </Link>
+          : <span>{selectionLabel}</span>}
+        <button type="button" className="inline-flex min-h-11 items-center gap-2" onClick={() => update({ session: null, day: null, dayOnly: null })}>
+          {calendar.t.allShort}<X size={16} aria-hidden />
+        </button>
+      </div>}
       <section className="library-tools mt-4 space-y-2.5" aria-label={t("dives.filtersAria")}>
         <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto]">
           <div className={`${filtersOpen ? "flex" : "hidden"} order-last w-full gap-1 rounded-xl border border-app bg-app-panel p-1 sm:order-none sm:flex sm:h-11 sm:w-auto sm:shrink-0`}>
@@ -1179,9 +1202,9 @@ function DiveLibrary() {
             aria-label={t("libraryUX.contentTypeFilter")}
             value={contentType}
             onChange={(event) => update({ content: event.target.value || null })}
-            disabled={aggregated}
+            disabled={aggregated || !!sessionId}
             title={aggregated ? t("libraryUX.contentTypeAggregated") : undefined}
-            className={`app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm${aggregated ? " opacity-50" : ""}`}
+            className={`app-input library-type-filter h-11 min-w-0 w-full truncate py-0 text-sm${aggregated || sessionId ? " opacity-50" : ""}`}
           >
             <option value="">{t("libraryUX.contentTypeAll")}</option>
             <option value="sessions">{t("libraryUX.contentTypeSessions")}</option>
@@ -1300,7 +1323,7 @@ function DiveLibrary() {
             ) : (
               <>
                 {view === "grid" ? (
-                  <LibraryCardGrid sessions={visibleSessions} attempts={visible} onOpen={openClip} showDiver={scope === "all"} />
+                  <LibraryCardGrid calendar={user?.features?.calendar && !sessionId} sessions={visibleSessions} attempts={visible} onOpen={openClip} showDiver={scope === "all"} />
                 ) : (
                   <div className="border border-app bg-app-panel">
                     {mergeSessionsAndDives(visibleSessions, visible).map((entry) => (

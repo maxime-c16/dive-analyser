@@ -702,3 +702,36 @@ it('the mobile view toggle marks only the active view (clips vs codes)', async (
   expect(clipsTab).toHaveAttribute('aria-pressed', 'true')
   expect(codesTab).toHaveAttribute('aria-pressed', 'false')
 })
+
+it('scopes calendar arrivals, including height options, and returns to the selected day', async () => {
+  mockUser = { ...mockUser, features: { calendar: true } }
+  renderAt('/dives?session=1&scope=all&day=2026-07-01')
+  await screen.findAllByRole('button', { name: /Open .* attempt/ })
+  for (const path of ['/api/v1/dives/library', '/api/v1/dives/library/facets']) {
+    expect(api.get).toHaveBeenCalledWith(path, expect.objectContaining({
+      params: expect.objectContaining({ session_id: 1, diver_scope: 'all' }),
+    }))
+  }
+  expect(screen.getByRole('link', { name: /Session ·/ })).toHaveAttribute('href', '/calendar?view=month&date=2026-07-01')
+})
+
+it('rejects a directly resolved clip from a different session', async () => {
+  vi.mocked(api.get).mockImplementation(async (url: string) => {
+    if (url === '/api/v1/divers') return { data: divers }
+    if (url === '/api/v1/dives/123') return { data: { ...dive(123, '103B', 1), session_id: 9 } }
+    return { data: { items: [], next_cursor: null } }
+  })
+  renderAt('/dives?scope=all&session=8&clip=123')
+  await waitFor(() => expect(window.location.search).toBe('?scope=all&session=8'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Open 103B attempt/ })).toBeNull()
+})
+
+it('resets search filters without leaving the calendar selection', async () => {
+  renderAt('/dives?session=1&day=2026-07-01&dayOnly=1&height=1m')
+  await screen.findAllByRole('button', { name: /Open .* attempt/ })
+  const reset = screen.getAllByText('Reset filters')[0].closest('button')!
+  fireEvent.click(reset)
+  expect(window.location.search).toBe('?session=1&day=2026-07-01&dayOnly=1')
+  expect(reset).toBeDisabled()
+})

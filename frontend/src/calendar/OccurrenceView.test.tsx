@@ -5,7 +5,7 @@ import OccurrenceView from './OccurrenceView'
 import { calendarApi } from './api'
 
 vi.mock('./api', async (original) => ({...await original<typeof import('./api')>(), calendarApi: {
-  occurrence: vi.fn(), event: vi.fn(), setAbsence: vi.fn(), setInterest: vi.fn(), setStepCompleted: vi.fn(), dives: vi.fn(),
+  media: vi.fn(), occurrence: vi.fn(), event: vi.fn(), setAbsence: vi.fn(), setInterest: vi.fn(), setStepCompleted: vi.fn(), dives: vi.fn(),
   results: vi.fn(), eventTrainingOpenings: vi.fn(), createTrainingOpening: vi.fn(), deleteTrainingOpening: vi.fn(),
 }}))
 vi.mock('./useStrings', async original => {
@@ -19,6 +19,9 @@ const event = {id: 2, title: 'Entraînement', status: 'published', event_type: '
 let absent = false
 beforeEach(() => {
   vi.clearAllMocks(); absent = false
+  vi.mocked(calendarApi.media).mockResolvedValue({ items: [
+    { session_id: 9, date: '2026-10-17', clips: 4, recordings: 2 },
+  ] })
   vi.mocked(calendarApi.event).mockResolvedValue(event as never)
   vi.mocked(calendarApi.dives).mockResolvedValue({items: []})
   vi.mocked(calendarApi.occurrence).mockImplementation(async () => ({id: 7, event, local_date: '2026-10-17',
@@ -36,7 +39,8 @@ it('offers only absence and cancellation, preserving the filmed session link', a
   await waitFor(() => expect(calendarApi.setAbsence).toHaveBeenLastCalledWith(7, false))
   expect(await screen.findByRole('button', {name: 'Je ne viens pas'})).toHaveAttribute('aria-pressed', 'false')
   expect(screen.getByRole('button', {name: 'J’y vais'})).toHaveAttribute('aria-pressed', 'true')
-  expect(screen.getByRole('link', {name: 'Voir la séance'})).toHaveAttribute('href', '/sessions/shared/9')
+  expect(screen.getByRole('link', {name: '4 clips'})).toHaveAttribute('href', '/dives?scope=all&session=9&day=2026-10-17')
+  expect(screen.getByRole('link', {name: '2 vidéos de séance'})).toHaveAttribute('href', '/sessions/shared/9')
   expect(screen.queryByRole('button', {name: /peut-être|intéressé/i})).toBeNull()
 })
 
@@ -131,4 +135,11 @@ it('shows a deadline and marks a competition step independently of attendance', 
   await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'))
   expect(calendarApi.setStepCompleted).toHaveBeenCalledWith(20, 42, true)
   expect(calendarApi.setInterest).not.toHaveBeenCalled()
+})
+
+it('resolves a moved event by session ID even across months', async () => {
+  vi.mocked(calendarApi.media).mockResolvedValue({items: [{ session_id: 9, date: '2026-09-30', clips: 4, recordings: 2 }]})
+  render(<MemoryRouter><OccurrenceView occurrenceId={7} ctx={{me: [], calendars: [], refresh: vi.fn()}}/></MemoryRouter>)
+  expect(await screen.findByRole('link', {name: '4 clips'})).toHaveAttribute('href', '/dives?scope=all&session=9&day=2026-10-17')
+  expect(calendarApi.media).toHaveBeenCalledWith('', '', expect.anything(), 9)
 })

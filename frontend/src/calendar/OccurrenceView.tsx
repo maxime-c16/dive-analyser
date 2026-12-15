@@ -8,13 +8,27 @@ import {
   CalendarError, calendarApi, type EventDetail, type EventTrainingOpenings, type Invitation, type LinkableDive,
   type OccurrenceDetail,
 } from "./api";
-import { lastDay, parisToday, sourceOf, spanDays } from "./model";
+import { MediaLinks, useSessionMedia } from "./SessionMedia";
+import { calendarMediaState, lastDay, parisToday, sourceOf, spanDays } from "./model";
 import { searchMembers } from "../services/communityApi";
 import { keepFocusOnPress, useCalendarStrings, type CalendarContext } from "./useStrings";
 import PageLoading from "../components/PageLoading";
 import MemberAvatar from "../components/MemberAvatar";
 import { attemptScore, ratingShort, type Attempt } from "../utils/attemptPresentation";
 import { fmtScore, scoreBand } from "../utils/codeStats";
+
+function FilmedSession({ date, id }: { date: string; id: number }) {
+  const { t } = useCalendarStrings();
+  const location = useLocation();
+  const result = useSessionMedia("", "", 0, id);
+  const media = result?.items.find(item => item.session_id === id);
+  if (media) return <MediaLinks media={media} calendarDay={date} />;
+  // Keep the existing gallery shortcut when the calendar summary is unavailable.
+  if (result?.failed) return <Link className="cal-series" state={calendarMediaState(date, new URLSearchParams(location.search))} to={`/sessions/shared/${id}`}>
+    {t.openSharedSession}<ChevronRight size={18} aria-hidden="true" />
+  </Link>;
+  return null;
+}
 
 type State = { status: "loading" } | { status: "missing" } | { status: "failed" } |
   { status: "ready"; occ: OccurrenceDetail; event: EventDetail };
@@ -165,9 +179,7 @@ export default function OccurrenceView({ ctx, occurrenceId }: { ctx: CalendarCon
         </div>
       )}
 
-      {occ.shared_session_id && <Link className="cal-series" to={`/sessions/shared/${occ.shared_session_id}`}>
-        {t.openSharedSession}<ChevronRight size={18} aria-hidden="true" />
-      </Link>}
+      {occ.shared_session_id && <FilmedSession date={occ.local_date} id={occ.shared_session_id} />}
 
       {event.event_type === "competition" && <ResultsLink eventId={event.id} search={search} />}
 
