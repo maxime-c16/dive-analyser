@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from app.models.dive_social import DiveLike, DiveReaction, EmailActionToken
 from app.models.notification import Notification
 from app.services import dive_reactions
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 
 def _notifications(db, user):
