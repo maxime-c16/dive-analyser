@@ -46,6 +46,27 @@ PER_WORKER_STATE = {
     "app.services.session_images:_scan_cursor": "rotating scan cursor",
     "app.services.session_videos:_reconcile_start_after": "rotating scan cursor",
     "app.services.upload_queue:_last_cleanup": "throttle; cleanup may run once per worker",
+    # Locks guard one process's own threads, so each worker needs its own.
+    # Every lock below protects a per-worker entry declared above or below.
+    "app.api.v1.media:_backbone_id_cache_lock": "guards _backbone_id_cache",
+    "app.api.v1.media_playback:_granted_pairs_lock": "guards _granted_pairs",
+    "app.services.b2_presign:_credential_proof_lock": "guards _credential_proof",
+    "app.services.b2_presign:_credentials_client_lock": "guards the B2 client build",
+    "app.services.b2_presign:_head_ok_lock": "guards _head_ok_cache",
+    "app.services.b2_presign:_playback_reuse_lock": "guards _playback_reuse",
+    "app.services.clip_previews:_b2_client_lock": "guards the B2 upload client build",
+    "app.services.dataset_cache:_lock": "guards _store",
+    "app.services.hls_index:_cache_lock": "guards the fragment index cache",
+    "app.services.personal_dive_value:_recent_values_cache_lock": "guards _recent_values_cache",
+    "app.services.session_images:_retry_lock": "guards _retry_cursor",
+    "app.services.session_videos:_client_lock": "guards the B2 client build",
+    "app.api.v1.judge_rooms:lock": "guards rooms (BROKEN across workers, see below)",
+    # Concurrency caps on CPU or bandwidth heavy work. Each worker enforces
+    # its own cap, so the machine-wide ceiling is twice the number written.
+    "app.api.v1.meet_results:_parse_slots": "caps concurrent meet result imports per worker",
+    "app.services.session_images:_slots": "caps concurrent frame extractions per worker",
+    "app.services.session_videos:_download_checks": "caps concurrent download URL checks per worker",
+    "app.services.session_videos:_probe_slots": "caps concurrent ffprobe runs per worker",
     # Per-worker diagnostics, reported as such.
     "app.api.v1.media_playback:_granted_pairs": "feeds the per-worker grant_refreshes metric",
     "app.services.xray:loop_lag": "measures this worker's event loop",

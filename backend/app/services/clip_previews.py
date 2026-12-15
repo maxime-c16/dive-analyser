@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional
 
@@ -579,8 +580,16 @@ def _claims_dir() -> Path:
     return _root() / ".claims"  # dot-prefixed: never swept as a preview shard
 
 
+@contextmanager
+def _claims_locked():
+    """Every read-modify-write of a lease happens under this one flock."""
+    with open(_root() / ".claims.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def _claim(candidate_id: int, now: float) -> bool:
-    """Lease one window's render for JOB_CLAIM_TTL_S (wall-clock ``now``).
+    """Lease one window's render for JOB_CLAIM_TTL_S (wall-clock now).
 
     Leases are files on the volume both uvicorn workers share, taken under
     one flock, so a poll served by either worker sees the other's lease.
@@ -588,8 +597,7 @@ def _claim(candidate_id: int, now: float) -> bool:
     claims = _claims_dir()
     claims.mkdir(parents=True, exist_ok=True)
     path = claims / str(int(candidate_id))
-    with open(_root() / ".claims.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _claims_locked():
         try:
             if path.stat().st_mtime + JOB_CLAIM_TTL_S > now:
                 return False
@@ -601,7 +609,12 @@ def _claim(candidate_id: int, now: float) -> bool:
 
 
 def _release(candidate_id: int) -> None:
-    (_claims_dir() / str(int(candidate_id))).unlink(missing_ok=True)
+    """Drop the lease. Best effort: a lease that stays simply expires."""
+    try:
+        with _claims_locked():
+            (_claims_dir() / str(int(candidate_id))).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Preview lease %s not released; it expires on its own", candidate_id)
 
 
 def _needs_review_preview(candidate):
@@ -885,7 +898,11 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
         for entry in os.scandir(claims):
             try:
                 if entry.is_file(follow_symlinks=False) and now - entry.stat().st_mtime > JOB_CLAIM_TTL_S:
-                    os.unlink(entry.path)
+                    with _claims_locked():
+                        # Re-read under the lock: another worker may have taken
+                        # the lease over since the scan, and its lease must stay.
+                        if now - os.stat(entry.path).st_mtime > JOB_CLAIM_TTL_S:
+                            os.unlink(entry.path)
             except FileNotFoundError:
                 pass
     batch: list[tuple[int, Path]] = []

@@ -13,6 +13,10 @@ from app.per_worker import PER_WORKER_STATE
 APP = Path(__file__).resolve().parents[1] / "app"
 MUTABLE_CALLS = {"dict", "set", "list", "defaultdict", "OrderedDict", "deque", "Counter",
                  "WeakValueDictionary", "WeakKeyDictionary"}
+# A lock, event or thread-local only coordinates inside its own process, so a
+# module-level one is per-worker state too (threading.* and asyncio.*).
+SYNC_CALLS = {"Lock", "RLock", "Semaphore", "BoundedSemaphore", "Condition", "Event", "Barrier",
+              "local"}
 
 
 def _module(path: Path) -> str:
@@ -38,7 +42,7 @@ def _module_state():
                 continue
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             mutable = isinstance(node.value, (ast.Dict, ast.Set, ast.List)) or (
-                isinstance(node.value, ast.Call) and _callee(node.value) in MUTABLE_CALLS | app_classes)
+                isinstance(node.value, ast.Call) and _callee(node.value) in MUTABLE_CALLS | SYNC_CALLS | app_classes)
             for target in targets:
                 if isinstance(target, ast.Name) and mutable and not target.id.isupper() \
                         and not target.id.startswith("__"):

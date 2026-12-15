@@ -3,10 +3,13 @@
 Production runs two workers. A lease kept in one process's memory let a
 poll served by the other worker hand the same window to a second render.
 """
+import fcntl
 import os
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.config import get_settings
@@ -57,3 +60,34 @@ def test_cleanup_drops_leases_a_crashed_render_left(tmp_path, monkeypatch, test_
     assert clip_previews._claim(1, stale) and clip_previews._claim(2, live)
     clip_previews.cleanup_previews(test_db)
     assert sorted(p.name for p in clip_previews._claims_dir().iterdir()) == ["2"]
+
+
+def test_cleanup_keeps_a_lease_another_worker_took_over_after_the_scan(tmp_path, monkeypatch, test_db):
+    monkeypatch.setattr(get_settings(), "media_cache_root", str(tmp_path))
+    assert clip_previews._claim(3, time.time() - clip_previews.JOB_CLAIM_TTL_S - 5)
+    lease = clip_previews._claims_dir() / "3"
+    real_lock = clip_previews._claims_locked
+
+    @contextmanager
+    def takeover_before_lock():
+        os.utime(lease, None)  # the other worker leases it between scan and lock
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(clip_previews, "_claims_locked", takeover_before_lock)
+    clip_previews.cleanup_previews(test_db)
+    assert lease.exists()
+
+
+def test_releasing_a_lease_waits_for_the_lease_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "media_cache_root", str(tmp_path))
+    assert clip_previews._claim(5, time.time())
+    lease = clip_previews._claims_dir() / "5"
+    with open(clip_previews._root() / ".claims.lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # another worker is mid claim
+        releaser = threading.Thread(target=clip_previews._release, args=(5,))
+        releaser.start()
+        releaser.join(0.3)
+        assert releaser.is_alive() and lease.exists()
+    releaser.join(5)
+    assert not releaser.is_alive() and not lease.exists()
