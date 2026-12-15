@@ -4,6 +4,7 @@ Always resolve the dive first: private IDs return 404 for other members,
 including mutations. A reaction never grants ownership or changes the dive.
 """
 import logging
+from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -12,14 +13,20 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.dive import Dive
 from app.models.dive_social import DiveComment, DiveLike, DiveCommentLike, DiveGuestCommentLike
+from app.services.reaction_catalog import KINDS as REACTION_KINDS
+from app.models.diver import Diver
 from app.models.user_auth import AppUser
 from app.models.dive_share import DiveGuest, DiveGuestLike
-from app.services import achievements
+from app.services import achievements, club_followups, dive_reactions, notification_service
+from app.services.dive_access import unscoped_reads
 from app.services.write_guard import optional_session_user
 from app.services.mentions import MentionInput, validate_mentions
 from app.services.member_avatar import avatar_identity
 
 router = APIRouter(prefix='/dives')
+# Actions taken straight from an email link: no browser session involved.
+email_router = APIRouter(prefix='/email-actions')
+VOTE = 'vote'  # plongeon du jour: stored in session_votes, not as a reaction
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +82,83 @@ def social(dive_id: int, user=Depends(visible_dive), db: Session = Depends(get_d
         liked=db.query(DiveLike).filter_by(dive_id=dive_id, user_id=user.id).first() is not None,
         like_count=db.query(func.count(DiveLike.user_id)).filter_by(dive_id=dive_id).scalar() + db.query(func.count(DiveGuestLike.guest_id)).filter_by(dive_id=dive_id).scalar(),
         comment_count=db.query(func.count(DiveComment.id)).filter_by(dive_id=dive_id).scalar(),
+        reactions=dive_reactions.summary(db, dive_id, user.id),
     )
 
 
+class ReactionInput(BaseModel):
+    on: bool = True
+
+
+@router.put('/{dive_id}/reactions/{kind}')
+def react(dive_id: int, kind: str, payload: ReactionInput, background_tasks: BackgroundTasks,
+          user=Depends(visible_dive), db: Session = Depends(get_db)):
+    """One-tap reaction from the club's catalog ("✨ Propre"). Idempotent; never on your own plongeon."""
+    if kind not in REACTION_KINDS:
+        raise HTTPException(404, 'Unknown reaction')
+    dive = db.query(Dive).filter(Dive.id == dive_id).first()
+    if payload.on and dive_reactions.is_own(db, user, dive):
+        raise HTTPException(409, 'You cannot react to your own dive')
+    rows = dive_reactions.set_reaction(db, user=user, dive=dive, kind=kind, on=payload.on)
+    notification_service.schedule_push(background_tasks, rows)
+    return social(dive_id, user, db)
+
+
+class EmailReactionInput(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+    dive_id: int = Field(gt=0)
+    kind: str = Field(min_length=1, max_length=16)
+
+
+@email_router.post('/reaction')
+def react_from_email(payload: EmailReactionInput, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Record the reaction of an email's recipient. Never signs anyone in.
+
+    The token names the recipient; the dive must be one they can already
+    see. Every miss is the same 404 (no oracle on tokens or private dives).
+    POST only: mail scanners that prefetch links must not react for people.
+    """
+    user = dive_reactions.user_for_email_token(db, payload.token)
+    dive = dive_reactions.visible_to(db, user, payload.dive_id) if user else None
+    if dive is None or payload.kind not in (*dive_reactions.EMAIL_KINDS, VOTE):
+        raise HTTPException(404, 'Link not found')
+    if dive_reactions.is_own(db, user, dive):
+        raise HTTPException(409, 'You cannot react to your own dive')
+    rows = []
+    with unscoped_reads(db):
+        if payload.kind == VOTE:
+            club_followups.cast_vote(db, user, dive)
+        else:
+            rows = dive_reactions.set_reaction(db, user=user, dive=dive, kind=payload.kind, source='email')
+        diver = db.get(Diver, dive.diver_id) if dive.diver_id else None
+    notification_service.schedule_push(background_tasks, rows)
+    label = 'A voté' if payload.kind == VOTE else dive_reactions.LABELS[payload.kind]
+    return dict(kind=payload.kind, label=label, dive_code=dive.dive_code,
+                diver_name=diver.display_name if diver else None)
+
+
+class EmailInterestInput(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+    occurrence_id: int = Field(gt=0)
+    state: Literal['interested', 'declined']
+
+
+@email_router.post('/interest')
+def answer_from_email(payload: EmailInterestInput, db: Session = Depends(get_db)):
+    """"J'y serai" / "Pas cette fois" from the next-session email. Never signs anyone in.
+
+    Same rules as the calendar itself: the recipient must be able to see the
+    session and it must still take answers. Every miss is the same 404.
+    """
+    user = dive_reactions.user_for_email_token(db, payload.token)
+    answer = club_followups.answer_occurrence(db, user, payload.occurrence_id, payload.state) if user else None
+    if answer is None:
+        raise HTTPException(404, 'Link not found')
+    return answer
+
+
 @router.put('/{dive_id}/like')
-def like(dive_id: int, payload: LikeInput, user=Depends(visible_dive), db: Session = Depends(get_db)):
+def like(dive_id: int, payload: LikeInput, background_tasks: BackgroundTasks, user=Depends(visible_dive), db: Session = Depends(get_db)):
     existing = db.query(DiveLike).filter_by(dive_id=dive_id, user_id=user.id).first()
     if payload.liked and existing is None:
         db.add(DiveLike(dive_id=dive_id, user_id=user.id))
@@ -94,6 +173,11 @@ def like(dive_id: int, payload: LikeInput, user=Depends(visible_dive), db: Sessi
     if payload.liked and not isinstance(user, DiveGuest):
         achievements.award(db, user.id, achievements.LIKE)
         achievements.award_dive_owners(db, dive_id, user.id, achievements.LIKE)
+        if existing is None:
+            dive = db.query(Dive).filter(Dive.id == dive_id).first()
+            if dive is not None:
+                notification_service.schedule_push(
+                    background_tasks, dive_reactions.notify_owner(db, actor=user, dive=dive, kind=dive_reactions.LIKE))
     return social(dive_id, user, db)
 
 

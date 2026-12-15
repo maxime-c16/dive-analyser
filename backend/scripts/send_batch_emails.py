@@ -37,7 +37,7 @@ from app.models.deposit_batch import BatchEmailOutbox
 from app.models.dive import Dive
 from app.models.diver import Diver
 from app.models.user_auth import AppUser
-from app.services import claim_tokens, email_service
+from app.services import claim_tokens, club_emails, club_followups, dive_reactions, email_service, session_email
 
 CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 3600
 # While one pass sends a pair's email, its rows stay leased (skipped by other
@@ -147,6 +147,19 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
         }
         for d in dives
     ]
+    if settings.session_email_enabled:
+        msg = _session_email(db, user, diver, depositor, dives, total, app_url, raw_token)
+        ok, error = email_service.send_message(msg, user.email)
+        if not ok:
+            raise RuntimeError(f"smtp: {error}")
+        # The follow-ups (vote, result, ...) start from this delivery.
+        try:
+            for session_id in sorted({d.session_id for d in dives}):
+                club_followups.log(db, user.id, "session", session_id)
+        except Exception as exc:  # the email went out: never report it as failed
+            db.rollback()
+            print(f"user={user.id}: follow-up log failed ({type(exc).__name__})")
+        return f"sent to {user.email} ({total} clips, {group.sessions(db)} batches)"
     msg = email_service.render_batch_email(
         recipient_name=user.display_name or user.email.split("@")[0],
         diver_name=diver.display_name,
@@ -163,6 +176,39 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
     if not ok:
         raise RuntimeError(f"smtp: {error}")
     return f"sent to {user.email} ({total} clips, {group.sessions(db)} batches)"
+
+
+def _session_email(db, user, diver, depositor, dives, total, app_url, raw_token):
+    """Session recap for one recipient (see services/session_email.py)."""
+    digest = session_email.build(db, user, dives)
+    shown = dives[: email_service.MAX_THUMBNAILS]
+    others = [o.dive for o in digest.others]
+    if digest.moment and digest.moment.dive not in others:
+        others.append(digest.moment.dive)
+    posters = email_service.posters_for_dives(db, shown) + email_service.posters_for_dives(db, others, limit=len(others))
+
+    def item(other):
+        return {"id": other.dive.id, "dive_code": other.dive.dive_code,
+                "height": other.dive.height, "diver_name": other.diver_name}
+
+    return club_emails.render_session_email(
+        recipient_name=user.display_name or user.email.split("@")[0],
+        diver_name=diver.display_name,
+        depositor_name=depositor.display_name if depositor else None,
+        session_label=session_email.sessions_label(digest.session_dates),
+        session_day=digest.session_dates[-1].day if len(digest.session_dates) == 1 else 0,
+        divers=digest.divers,
+        total=digest.total,
+        own=[{"id": d.id, "dive_code": d.dive_code, "height": d.height, "performance": d.performance} for d in shown],
+        own_total=total,
+        others=[item(o) for o in digest.others],
+        moment={**item(digest.moment), "headline": digest.moment_headline, "kind": digest.moment_kind}
+        if digest.moment else None,
+        claim_url=f"{app_url}/claim#t={raw_token}",
+        react_url=f"{app_url}/react#t={dive_reactions.mint_email_token(db, user.id)}",
+        settings_url=f"{app_url}/account",
+        photos={int(cid.rpartition("-")[2]): data for cid, data, _subtype in posters},
+    )
 
 
 def _finish(db, group: Group, values: dict) -> None:

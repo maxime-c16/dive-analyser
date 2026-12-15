@@ -6,7 +6,11 @@ export type Social = {
   liked: boolean;
   like_count: number;
   comment_count: number;
+  /** The club's reactions this plongeon has (no zeros); absent on shared-link pages. */
+  reactions?: Partial<Record<ReactionKind, { count: number; mine: boolean }>>;
 };
+export type { ReactionKind } from "./reactionCatalog";
+import type { ReactionKind } from "./reactionCatalog";
 export type Comment = {
   id: number;
   body: string;
@@ -69,10 +73,30 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
     },
     [id, basePath, social, t],
   );
+  const react = useCallback(
+    async (kind: ReactionKind) => {
+      if (!social?.reactions || pending.current) return;
+      const current = social.reactions[kind] ?? { count: 0, mine: false };
+      pending.current = true;
+      setBusy(true);
+      setError("");
+      try {
+        const { data } = await api.put<Social>(`${basePath}/reactions/${kind}`, { on: !current.mine });
+        if (activeId.current === id) setSocial(data);
+      } catch {
+        if (activeId.current === id) setError(t("clipViewer.likeFailed"));
+      } finally {
+        pending.current = false;
+        setBusy(false);
+      }
+    },
+    [id, basePath, social, t],
+  );
   return {
     social,
     setSocial,
     like,
+    react,
     error,
     busy,
     retry: () => setEpoch((value) => value + 1),

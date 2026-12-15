@@ -233,3 +233,46 @@ async function heldAction(action: 'release' | 'discard', groups?: HeldEmailGroup
 /** No groups = every held email; a group covers all its held sessions. */
 export const releaseHeldEmails = (groups?: HeldEmailGroup[]) => heldAction('release', groups)
 export const discardHeldEmails = (groups?: HeldEmailGroup[]) => heldAction('discard', groups)
+
+/** What a reaction link of a session email carries: `/react#t=…&d=<dive>&k=<kind>`. */
+export type EmailLink =
+  | { token: string; diveId: number; kind: string }
+  | { token: string; occurrenceId: number; state: 'interested' | 'declined' }
+
+/** What an email pill asks for: a reaction or vote on a plongeon, or an answer for a session. */
+export function reactionLinkFromHash(hash: string): EmailLink | null {
+  const params = new URLSearchParams((hash || '').replace(/^#/, ''))
+  const token = params.get('t') || '', kind = params.get('k') || ''
+  const diveId = Number(params.get('d')), occurrenceId = Number(params.get('o'))
+  if (!token || !kind) return null
+  if (params.has('o')) {
+    return Number.isInteger(occurrenceId) && occurrenceId > 0 && (kind === 'interested' || kind === 'declined')
+      ? { token, occurrenceId, state: kind } : null
+  }
+  return Number.isInteger(diveId) && diveId > 0 ? { token, diveId, kind } : null
+}
+
+export type EmailReaction = { kind: string; label: string; dive_code: string; diver_name: string | null }
+export type EmailAnswer = { state: 'interested' | 'declined'; title: string; starts_at: string | null }
+
+/** Records "I'll be there" / "not this time" for a session. It never signs anyone in. */
+export async function answerFromEmail(link: { token: string; occurrenceId: number; state: string }): Promise<EmailAnswer> {
+  return (await readJson(
+    await fetch('/api/v1/email-actions/interest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: link.token, occurrence_id: link.occurrenceId, state: link.state }),
+    }),
+  )) as EmailAnswer
+}
+
+/** Records the email recipient's reaction. It never signs anyone in. */
+export async function reactFromEmail(link: { token: string; diveId: number; kind: string }): Promise<EmailReaction> {
+  return (await readJson(
+    await fetch('/api/v1/email-actions/reaction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: link.token, dive_id: link.diveId, kind: link.kind }),
+    }),
+  )) as EmailReaction
+}

@@ -22,7 +22,10 @@ fi
 # Inside the backend container when available, else any host with DATABASE_URL.
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^dive-analyser-backend-1$'; then
   docker exec -i dive-analyser-backend-1 python scripts/send_batch_emails.py --limit 20
+  # Follow-ups (reactions, vote, next session...): a no-op unless SESSION_EMAIL_ENABLED.
+  docker exec -i dive-analyser-backend-1 python scripts/send_club_emails.py --limit 20
 else
   cd "$LIVE/backend"
   python3 scripts/send_batch_emails.py --limit 20
+  python3 scripts/send_club_emails.py --limit 20
 fi
