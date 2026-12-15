@@ -129,6 +129,29 @@ def _clip_line(dive: dict) -> str:
     return " · ".join(parts)
 
 
+def _assemble(subject: str, text: str, html_body: str, posters: list[tuple[str, bytes, str]]) -> EmailMessage:
+    """Multipart message (text + HTML + CID thumbnails); the sender fills To."""
+    msg = EmailMessage()
+    settings = get_settings()
+    msg["Subject"] = subject
+    msg["From"] = settings.email_from.strip()
+    sender = _sender_address(settings.email_from)
+    if sender:
+        # Replies reach the real mailbox instead of a no-reply black hole.
+        msg["Reply-To"] = sender
+    msg["To"] = ""  # filled by the sender (per-recipient envelope)
+    msg["Date"] = formatdate(localtime=True)
+    msg.set_content(text)
+    msg.add_alternative(html_body, subtype="html")
+    for cid, data, subtype in posters:
+        msg.get_payload()[1].add_related(data, maintype="image", subtype=subtype, cid=cid)
+    # Stable References anchor for threading follow-ups per batch. The domain
+    # must be a real, dotted one (the sender's): a dot-less Message-ID domain
+    # is a classic spam-filter signal.
+    msg["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] if "@" in sender else None)
+    return msg
+
+
 def render_batch_email(
     *,
     recipient_name: str,
@@ -258,25 +281,7 @@ def render_batch_email(
         "</div></div>"
     )
 
-    msg = EmailMessage()
-    settings = get_settings()
-    msg["Subject"] = f"[Dive Analyser] {title} — {diver_name}"
-    msg["From"] = settings.email_from.strip()
-    sender = _sender_address(settings.email_from)
-    if sender:
-        # Replies reach the real mailbox instead of a no-reply black hole.
-        msg["Reply-To"] = sender
-    msg["To"] = ""  # filled by the sender (per-recipient envelope)
-    msg["Date"] = formatdate(localtime=True)
-    msg.set_content(text)
-    msg.add_alternative(html_body, subtype="html")
-    for cid, data, subtype in posters:
-        msg.get_payload()[1].add_related(data, maintype="image", subtype=subtype, cid=cid)
-    # Stable References anchor for threading follow-ups per batch. The domain
-    # must be a real, dotted one (the sender's): a dot-less Message-ID domain
-    # is a classic spam-filter signal.
-    msg["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] if "@" in sender else None)
-    return msg
+    return _assemble(f"[Dive Analyser] {title} — {diver_name}", text, html_body, posters)
 
 
 def render_invite_email(

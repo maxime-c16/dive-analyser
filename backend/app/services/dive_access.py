@@ -212,6 +212,9 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
             or path.startswith("/api/v1/shared-dives/")
             or path == "/api/v1/rooms" or path.startswith("/api/v1/rooms/")
             or path.startswith("/api/v1/deposits/claim/")
+            # Answer links of the club emails: each route checks its own token
+            # and what that recipient may see (never signs anyone in).
+            or path in ("/api/v1/email-actions/reaction", "/api/v1/email-actions/interest")
             # Backblaze event hook: no session, HMAC-signed body checked by the route.
             or path == "/api/v1/session-videos/b2-events"
             # This exact route validates its own send-only bearer credential.

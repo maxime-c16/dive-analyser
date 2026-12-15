@@ -2533,3 +2533,53 @@
 .clip-switch:disabled > span {
   border-style: dashed;
 }
+
+/* One-tap reactions in diving words. */
+.clip-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 2px;
+  pointer-events: auto;
+}
+.clip-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.28));
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+  background: rgba(0, 0, 0, 0.35);
+}
+.clip-reaction b { font-variant-numeric: tabular-nums; opacity: 0.8; }
+.clip-reaction[aria-pressed="true"] {
+  border-color: var(--app-accent);
+  color: var(--app-accent);
+}
+.clip-reaction-add { color: var(--app-accent); border-style: dashed; }
+.clip-reaction-picker {
+  margin: 6px 0 4px;
+  padding: 10px 12px 4px;
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.28));
+  border-radius: 16px;
+  background: rgba(8, 12, 14, 0.92);
+  pointer-events: auto;
+}
+.clip-reaction-group h3 {
+  margin: 4px 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--app-muted);
+}
+.clip-reaction-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.clip-viewer.is-studio .clip-panel .clip-reactions-wrap { padding: 12px 22px 4px; }
+.clip-viewer.is-studio .clip-panel .clip-reactions { margin: 0; }
+.clip-viewer.is-studio .clip-panel .clip-reaction { background: transparent; }

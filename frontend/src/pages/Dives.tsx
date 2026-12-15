@@ -1,4 +1,3 @@
-import { scoreNumber } from '../components/evaluation/scoreFormatting'
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -24,8 +23,9 @@ import {
   MODIFIERS,
   PERFORMANCE,
   modifiersFor,
-  attemptScore,
   attemptSummary,
+  ratingPhases,
+  ratingText,
   performanceClass,
   performanceLabel,
   type Attempt,
@@ -76,7 +76,7 @@ function ScoreBadge({ dive }: { dive: Dive }) {
   // /10 scale and where the logged score actually sits on it.
   return (
     <span
-      title={t("dives.scoreChipTitle", { score: scoreNumber(attemptScore(dive), i18n.language), letter: performanceLabel(dive.performance) || dive.performance })}
+      title={ratingText(dive)}
       className={`inline-flex border px-2 py-1 text-xs font-medium ${performanceClass[dive.performance] || performanceClass.M}`}
     >
       {performanceLabel(dive.performance) || dive.performance}
@@ -141,7 +141,6 @@ function SessionRow({ session }: { session: SharedTrainingSession }) {
 }
 
 function AttemptRow({ dive, onOpen, showDiver = false }: { dive: Dive; onOpen: () => void; showDiver?: boolean }) {  const { t, i18n } = useTranslation();
-  const score = attemptScore(dive);
   return (
     <button
       type="button"
@@ -171,7 +170,7 @@ function AttemptRow({ dive, onOpen, showDiver = false }: { dive: Dive; onOpen: (
         </p>
       </div>
       <div className="hidden text-sm font-semibold text-app-text sm:block">
-        {scoreNumber(score, i18n.language)} / 10
+        {ratingPhases(dive) ?? performanceLabel(dive.performance)}
       </div>
       <div className="hidden text-right text-xs text-app-muted sm:block">
         {format(parseISO(dive.dive_datetime), "d MMM yyyy", { locale: appLocale() })}

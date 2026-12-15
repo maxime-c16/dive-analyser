@@ -66,8 +66,7 @@ import {
   type TriageDiver,
 } from '../services/clipTriageApi'
 import { performanceLabel } from '../utils/attemptPresentation'
-import { performanceScore10 } from '../utils/performanceScoring'
-import { scoreNumber } from '../components/evaluation/scoreFormatting'
+import { gradeForScore, performanceScore10 } from '../utils/performanceScoring'
 import { estimateReviewSeconds, queueProgress } from './clipTriageProgress'
 import './ClipTriage.css'
 import { atLastFrame, frameStepTracker, loopRestartTime, noteVideoFrame } from '../utils/videoLoop'
@@ -2680,8 +2679,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
         {previewScore != null && (
           <p className="text-xs text-app-muted">
-            <strong className="text-app-text">{scoreNumber(previewScore, i18n.language)}</strong> / 10
-            {!draft.secondRating && draft.firstRating && ` · ${performanceLabel(draft.firstRating)}`}
+            <strong className="text-app-text">{performanceLabel(gradeForScore(previewScore))}</strong>
           </p>
         )}
       </div>

@@ -1,5 +1,6 @@
 import { fmtRate } from '../../utils/formatNumber'
 import { scoreNumber } from '../evaluation/scoreFormatting'
+import ReactionChips from "./ReactionChips";
 import { preparePlaybackWindow } from '../../utils/preparedPlayback'
 import { useTranslation } from 'react-i18next'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -18,7 +19,7 @@ import { Link, useLocation } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
 import {
   attemptDate,
-  attemptScore,
+  ratingPhases,
   modifiersFor,
   performanceLabel,
   platformTypeName,
@@ -297,6 +298,7 @@ export default function ClipViewer({
     social,
     setSocial,
     like,
+    react,
     error: socialError,
     busy: socialBusy,
     retry,
@@ -1019,8 +1021,8 @@ export default function ClipViewer({
             </div>
             <div className="clip-caption">
               <div className="clip-caption-score">
-                <span className={`clip-score is-${attempt.performance}`}>{scoreNumber(attemptScore(attempt), i18n.language)}</span>
-                <span>{performanceLabel(attempt.performance)}</span>
+                <span className={`clip-score is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
+                {ratingPhases(attempt) && <span>{ratingPhases(attempt)}</span>}
                 {attempt.visibility === "private" && (
                   <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                 )}
@@ -1032,6 +1034,7 @@ export default function ClipViewer({
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}
               </h2>
+              <ReactionChips social={social} own={Boolean(attempt.can_manage)} busy={socialBusy} onReact={(kind) => void react(kind)} />
               <button
                 ref={detailsButtonRef}
                 type="button"
@@ -1128,7 +1131,7 @@ export default function ClipViewer({
                 <div className="clip-panel-summary">
                   <div className="clip-panel-title">
                     <h2 id="clip-viewer-title">{attempt.dive_code}</h2>
-                    <span className="clip-panel-score">{scoreNumber(attemptScore(attempt), i18n.language)}</span>
+                    <span className="clip-panel-score">{performanceLabel(attempt.performance)}</span>
                   </div>
                   {diveName && <p className="clip-panel-name">{diveName}</p>}
                   {/* Diver attribution: shown only when the data carries a
@@ -1155,6 +1158,7 @@ export default function ClipViewer({
                   {downloadButton}
                   {analysisLink}
                 </div>
+                <ReactionChips social={social} own={Boolean(attempt.can_manage)} busy={socialBusy} onReact={(kind) => void react(kind)} />
                 {socialError && (
                   <p className="clip-social-error" role="alert">
                     {socialError} <button onClick={retry}>{t("common.retry")}</button>

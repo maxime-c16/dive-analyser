@@ -1,0 +1,155 @@
+"""One-tap reactions on a plongeon (the club's catalog), from the app or from an email link.
+
+A reaction never changes the dive and never grants access: callers resolve
+the dive through the member read scope (app) or ``visible_to`` (email link).
+The owner is told once per (member, dive) a day, so a burst of taps is one
+inbox row.
+"""
+import logging
+import secrets
+from datetime import datetime, timedelta
+from typing import Optional
+
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models.dive import Dive
+from app.models.dive_social import DiveLike, DiveReaction, EmailActionToken
+from app.models.notification import Notification
+from app.models.user_auth import AppUser, UserDiverAccess
+from app.services import notification_service, reaction_catalog, sessions
+from app.services.dive_access import owned_diver_ids, unscoped_reads, visible_dive_clause
+
+logger = logging.getLogger(__name__)
+
+LIKE = "like"
+REACTION_KINDS = reaction_catalog.KINDS
+# What an email link may record: the heart plus every reaction of the catalog.
+EMAIL_KINDS = (LIKE, *REACTION_KINDS)
+EMAIL_TOKEN_TTL = timedelta(days=14)
+NOTIFY_WINDOW = timedelta(hours=24)
+# Notifications and emails say these ("👏 Bravo", "✨ Propre").
+LABELS = {LIKE: "👏 Bravo", **{kind: reaction_catalog.label(kind) for kind in REACTION_KINDS}}
+
+
+def summary(db: Session, dive_id: int, user_id: Optional[int]) -> dict:
+    """{kind: {count, mine}} for the reactions this plongeon has, in catalog order (no zeros)."""
+    counts = dict(
+        db.query(DiveReaction.kind, func.count())
+        .filter(DiveReaction.dive_id == dive_id)
+        .group_by(DiveReaction.kind)
+        .all()
+    )
+    mine = set()
+    if user_id is not None:
+        mine = {
+            kind for (kind,) in db.query(DiveReaction.kind).filter_by(dive_id=dive_id, user_id=user_id)
+        }
+    return {kind: {"count": int(counts.get(kind, 0)), "mine": kind in mine}
+            for kind in REACTION_KINDS if counts.get(kind) or kind in mine}
+
+
+def set_reaction(
+    db: Session, *, user: AppUser, dive: Dive, kind: str, on: bool = True, source: str = "app"
+) -> list[Notification]:
+    """Idempotently add or remove one reaction.
+
+    Returns the owner notifications a new reaction created (push deferred:
+    request callers hand them to notification_service.schedule_push).
+    """
+    model = DiveLike if kind == LIKE else DiveReaction
+    if kind != LIKE and kind not in REACTION_KINDS:
+        raise ValueError(f"Unknown reaction: {kind}")
+    key = dict(dive_id=dive.id, user_id=user.id) if kind == LIKE else dict(dive_id=dive.id, user_id=user.id, kind=kind)
+    existing = db.query(model).filter_by(**key).first()
+    if on == (existing is not None):
+        return []
+    if not on:
+        db.delete(existing)
+        db.commit()
+        return []
+    db.add(model(**key) if kind == LIKE else model(**key, source=source))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # A concurrent identical tap already stored it.
+        return []
+    return notify_owner(db, actor=user, dive=dive, kind=kind)
+
+
+def notify_owner(db: Session, *, actor: AppUser, dive: Dive, kind: str) -> list[Notification]:
+    """Tell the plongeur's accounts, at most once per (actor, dive) a day."""
+    if dive.diver_id is None:
+        return []
+    try:
+        name = actor.display_name or actor.email.split("@")[0]
+        title = f"{name} a réagi à ton {dive.dive_code}"
+        recent = (
+            db.query(Notification.id)
+            .filter(
+                Notification.type == "dive_reaction",
+                Notification.dive_id == dive.id,
+                Notification.title == title,
+                Notification.created_at >= datetime.utcnow() - NOTIFY_WINDOW,
+            )
+            .first()
+        )
+        if recent is not None:
+            return []
+        return notification_service.notify_owners_for_diver(
+            db,
+            diver_id=dive.diver_id,
+            exclude_user_id=actor.id,
+            type="dive_reaction",
+            title=title,
+            body=LABELS[kind],
+            dive_id=dive.id,
+            defer_push=True,
+        )
+    except Exception:
+        logger.exception("reaction notification failed for dive %s", dive.id)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return []
+
+
+def visible_to(db: Session, user: AppUser, dive_id: int) -> Optional[Dive]:
+    """The dive if this member may see it, resolved without a browser session."""
+    with unscoped_reads(db):
+        clause = visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin), user.id)
+        return db.query(Dive).filter(Dive.id == dive_id, clause).first()
+
+
+def is_own(db: Session, user: AppUser, dive: Dive) -> bool:
+    if dive.diver_id is None:
+        return False
+    return db.query(UserDiverAccess.id).filter_by(user_id=user.id, diver_id=dive.diver_id).first() is not None
+
+
+def mint_email_token(db: Session, user_id: int) -> str:
+    """Raw token for one email's reaction links (returned once, hash stored).
+
+    Flushed, not committed: the sender commits it with the send (a dry run
+    rolls it back).
+    """
+    raw = secrets.token_urlsafe(32)
+    db.add(EmailActionToken(
+        user_id=user_id,
+        token_hash=sessions.hash_session_token(raw),
+        expires_at=datetime.utcnow() + EMAIL_TOKEN_TTL,
+    ))
+    db.flush()
+    return raw
+
+
+def user_for_email_token(db: Session, raw: Optional[str]) -> Optional[AppUser]:
+    if not raw or len(raw) > 512:
+        return None
+    row = db.query(EmailActionToken).filter_by(token_hash=sessions.hash_session_token(raw)).one_or_none()
+    if row is None or row.expires_at <= datetime.utcnow():
+        return None
+    user = db.get(AppUser, row.user_id)
+    return user if user is not None and user.is_active else None
