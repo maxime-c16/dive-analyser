@@ -1,7 +1,6 @@
 """Pydantic schemas for DD (Difficulty Degree) calculations"""
 
 from pydantic import BaseModel, Field
-from decimal import Decimal
 from typing import Optional, List, Dict
 from datetime import datetime
 

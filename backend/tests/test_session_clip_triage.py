@@ -26,7 +26,7 @@ from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import browser_upload, session_detection, session_videos as sv_service
 from app.models.matchmaking import ReviewExclusion
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 API_KEY = "test-api-key-1234567890abcdef"
 WORKER_KEY = "test-media-worker-key-abcdef123456"
@@ -824,7 +824,6 @@ def test_worker_auth_fencing_confirm_invalidation_recut_and_guardrails(clip_env,
 
     # Verify old staging folder exists, then trim to trigger re-cut -> replaces cache & removes old dir!
     db.expire_all()
-    cand_row = db.get(SessionClipCandidate, cand["id"])
     old_entry = db.query(MediaCacheEntry).filter_by(rendition="original").one()
     old_dir = Path(old_entry.storage_path).parent
     assert old_dir.is_dir()

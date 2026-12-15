@@ -153,7 +153,7 @@ def test_sessions_page_loads_dives_once(api_client_with_ttl, test_db):
     assert len(response.json()) == 5
     dive_selects = [
         s for s in statements
-        if s.startswith("SELECT") and f" FROM dives" in s
+        if s.startswith("SELECT") and " FROM dives" in s
     ]
     assert len(dive_selects) <= 1, f"expected the batched dive query only, saw {len(dive_selects)}"
     first = response.json()[0]

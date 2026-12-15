@@ -17,7 +17,7 @@ from app.services import calendar_access as access
 from app.services import calendar_tokens as tokens
 from app.services import sessions as sessions_authority
 from scripts import manage_calendar_tokens as token_cli
-from tests.test_calendar_domain import TODAY, cal, flags  # noqa: F401
+from tests.test_calendar_domain import TODAY, cal, flags
 
 API = "/api/v1/calendar"
 DAY = (TODAY + timedelta(days=10)).isoformat()
@@ -329,7 +329,7 @@ def test_event_resources_crud_verification_idempotency_and_guards(cal):
 # --- Bounded Event Search API ------------------------------------------------------
 
 def test_event_search_visibility_wildcards_pagination_and_no_n_plus_1(cal, monkeypatch):
-    db, u, cals = cal["db"], cal["users"], cal["cals"]
+    _db, _u, cals = cal["db"], cal["users"], cal["cals"]
     manager = cal["login"]("manager")
     for title, venue in [
         ("Eindhoven 100% Cup", "De Tongelreep"),

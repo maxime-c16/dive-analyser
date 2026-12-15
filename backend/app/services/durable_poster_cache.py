@@ -234,7 +234,7 @@ def materialize_durable_posters(db, limit: int = BATCH) -> dict[str, int]:
             break
         try:
             size = _download(item, tmp)
-        except Exception:  # noqa: BLE001 - provider/IO/verify failure: retry next pass
+        except Exception:  # provider/IO/verify failure: retry next pass
             tmp.unlink(missing_ok=True)
             counts["failed"] += 1
             continue
@@ -278,7 +278,7 @@ def materialize_durable_posters(db, limit: int = BATCH) -> dict[str, int]:
             db.flush()
             entry_id = entry.id
             db.commit()
-        except Exception:  # noqa: BLE001 - unique race lost: keep the winner
+        except Exception:  # unique race lost: keep the winner
             db.rollback()
             # Remove our file unless the winning row uses the same path.
             if db.execute(select(MediaCacheEntry.id).where(

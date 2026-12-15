@@ -356,7 +356,7 @@ def test_barrier_stale_claim_mid_b2_network_rejected(scope, creds, tmp_path, mon
                     transform_version=transform, claimed_transform_version=transform)
                 results.append(publish_derivative(s, ctx, artifact, s3_client=fake,
                                                   pre_commit_hook=guard))
-            except Exception as exc:  # noqa: BLE001 — asserted below
+            except Exception as exc:  # asserted below
                 errors.append(exc)
             finally:
                 s.close()
@@ -450,7 +450,7 @@ def test_concurrent_two_slots_same_job_no_lost_update(scope, creds, tmp_path, mo
                     transform_version=tv, claimed_transform_version=tv)
                 out.append(publish_derivative(s, ctx, path, s3_client=FakeS3(),
                                               pre_commit_hook=guard))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errs.append(exc)
             finally:
                 s.close()
@@ -482,10 +482,10 @@ def test_concurrent_two_slots_same_job_no_lost_update(scope, creds, tmp_path, mo
             import app.services.web_packages as wp2
 
             poster_path = _slot_bytes(b"poster")
-            ctx = build_publication_context(s, video_uuid=video_uuid, role="poster")
+            build_publication_context(s, video_uuid=video_uuid, role="poster")
             # NOTE: same session already holds job state; the guard re-reads
             # row-locked, so no stale identity-map issue on PG.
-            guard = wp2.make_slot_guard(
+            wp2.make_slot_guard(
                 job_id=job_id, agent_id=agent_id, lease_token=token,
                 claimed_source_sha256=sha, slot="poster",
                 applicable=["hq", "light", "poster"], hq_aliased_to=None,
@@ -528,7 +528,6 @@ def test_global_one_package_serialized(scope, creds):
     """Two concurrent package leases: at most one mints (advisory lock)."""
     engine = _engine()
     Session = sessionmaker(bind=engine, expire_on_commit=False)
-    factory = Session
     try:
         _, _, agent_a, _, _ = _seed_agent_asset_job(engine, scope, "g1", b"pg-d3b2-g1", agent_suffix="a")
         _, _, agent_b, _, _ = _seed_agent_asset_job(engine, scope, "g2", b"pg-d3b2-g2", agent_suffix="b")
@@ -560,7 +559,7 @@ def test_global_one_package_serialized(scope, creds):
                     minted.append([j.job_id for j in leased if j.rendition == "web_package"])
                 finally:
                     _bp.presign_get = _orig
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errs.append(exc)
             finally:
                 s.close()

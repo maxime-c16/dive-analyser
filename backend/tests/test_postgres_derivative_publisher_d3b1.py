@@ -58,7 +58,7 @@ def _engine():
 
 def _make_tables(engine):
     from app.database import Base
-    from app.models.media_backbone import (  # noqa: F401 — mapper registration
+    from app.models.media_backbone import (  # mapper registration
         CaptionRevision,
         IngestObjectState,
         MediaBlob,
@@ -229,7 +229,7 @@ def _run_workers(n, target):
             out = target(*args)
             with lock:
                 results.append(out)
-        except Exception as exc:  # noqa: BLE001 — recorded, asserted below
+        except Exception as exc:  # recorded, asserted below
             with lock:
                 errors.append(exc)
 
@@ -371,7 +371,6 @@ def test_row_lock_serializes_concurrent_publisher(tmp_path, scope, creds):
         assert first["status"] == "ready"
         seed.close()
 
-        holder = Session()
         locked = threading.Event()
         release = threading.Event()
         done: list = []
@@ -389,7 +388,7 @@ def test_row_lock_serializes_concurrent_publisher(tmp_path, scope, creds):
                     s.commit()
                 finally:
                     s.close()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 holder_errors.append(exc)
                 locked.set()
 

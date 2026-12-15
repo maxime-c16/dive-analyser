@@ -21,8 +21,8 @@ from app.models.photos_asset import PhotosAsset
 from app.models.session_clip_triage import SessionClipCandidate
 from app.services import browser_upload, clip_previews
 from app.services import session_clip_triage as triage_service
-from tests.test_member_dive_visibility import workspace  # noqa: F401
-from tests.test_session_clip_triage import clip_env  # noqa: F401
+from tests.test_member_dive_visibility import workspace
+from tests.test_session_clip_triage import clip_env
 
 
 class _FakeB2ClientError(Exception):

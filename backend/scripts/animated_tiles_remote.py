@@ -21,6 +21,7 @@ Server subcommands (inside the backend container):
     publish                  read a tar of rendered tiles from stdin and register them
     retime-sessions          re-time existing session-video tiles to FRAME_MS (no re-extraction)
 """
+import importlib
 import argparse
 import io
 import json
@@ -43,7 +44,7 @@ MAX_MANIFEST_BYTES = 1024**2
 # ---------------------------------------------------------------- server side
 
 def _server():
-    import app.models  # noqa: F401  (register every mapped table)
+    importlib.import_module("app.models")  # register every mapped table
     from app.config import get_settings
     from app.database import SessionLocal
     return SessionLocal, Path(get_settings().media_cache_root).resolve()
@@ -176,7 +177,7 @@ def _render(path):
 def _render_safe(path):
     try:
         return _render(path)
-    except Exception as exc:  # noqa: BLE001 - one bad proxy must not stop the batch
+    except Exception as exc:  # one bad proxy must not stop the batch
         return None, type(exc).__name__
 
 

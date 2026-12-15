@@ -52,7 +52,7 @@ def test_manifest_selects_low_median_high_by_exact_canonical_code(test_db):
     median = _dive(test_db, session, code="103B", performance="M", uuid="manifest-103b-median", days=2)
     high = _dive(test_db, session, code="103B", performance="P", uuid="manifest-103b-high", days=3)
     tuck = _dive(test_db, session, code="103C", performance="B", uuid="manifest-103c-low", days=4)
-    straight = _dive(test_db, session, code="100B", performance="G", uuid="manifest-straight", days=5)
+    _dive(test_db, session, code="100B", performance="G", uuid="manifest-straight", days=5)
     test_db.add(
         MediaCacheEntry(
             photos_asset_id=high.photos_asset_id,
@@ -270,7 +270,7 @@ def test_ready_media_remap_only_promotes_fully_cached_same_code_candidates(test_
     session = SessionModel(date=datetime(2026, 1, 1).date())
     test_db.add(session)
     test_db.flush()
-    low = _dive(test_db, session, code="103B", performance="B", uuid="remap-low", days=1)
+    _dive(test_db, session, code="103B", performance="B", uuid="remap-low", days=1)
     original = _dive(test_db, session, code="103B", performance="M", uuid="remap-original", days=2)
     ready = _dive(test_db, session, code="103B", performance="M", uuid="remap-ready", days=3)
     _dive(test_db, session, code="103B", performance="P", uuid="remap-high", days=4)

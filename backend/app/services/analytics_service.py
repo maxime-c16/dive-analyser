@@ -1,13 +1,10 @@
 """Analytics service for computing dive statistics"""
 
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 
 from app.config import get_settings
 from app.models.dive import Dive
-from app.models.session import Session as SessionModel
 from app.services.dataset_cache import cache_key, diver_dataset_revision, revision_cached
 from app.services.dive_access import apply_self_scope
 from app.services.diver_identity import get_primary_diver

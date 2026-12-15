@@ -10,6 +10,7 @@ request can never smuggle an unbounded probe.
 from datetime import datetime, timedelta
 
 import pytest
+from fastapi import HTTPException
 
 from app.models.dive import Dive
 from app.models.session import Session as TrainingSession
@@ -119,9 +120,9 @@ def test_code_filter_validation_is_rejecting_not_truncating(api_client, test_db,
 def test_sanitize_unit_bounds():
     assert sanitize_code_filter("") == []
     assert sanitize_code_filter("103C, 5231d") == ["103C", "5231D"]
-    with pytest.raises(Exception):
+    with pytest.raises(HTTPException):
         sanitize_code_filter(",".join(["101A"] * (CODE_FILTER_MAX + 2)))
-    with pytest.raises(Exception):
+    with pytest.raises(HTTPException):
         sanitize_code_filter("invalid-code")
 
 

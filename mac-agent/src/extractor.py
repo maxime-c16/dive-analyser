@@ -3,17 +3,16 @@
 import asyncio
 import hashlib
 import logging
-from datetime import datetime, timedelta
-from typing import List, Dict, Any, Optional, Set
+from datetime import datetime
+from typing import List, Dict, Any
 from pathlib import Path
 import json
 
 from .photos_reader import PhotosReader
-from .metadata import parse_dive_caption, parse_video_label, DiveMetadata
+from .metadata import parse_dive_caption, parse_video_label
 from .config import Config
 from .error_recovery import (
     ErrorRecoveryManager,
-    CaptionParseError,
     RetryConfig,
 )
 

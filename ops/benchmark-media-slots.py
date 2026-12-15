@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="dive-slots-benchmark-") as temporary:
          "-threads", "2", "-preset", "ultrafast", "-crf", "22", str(source)])
     results = []
     for round_index, slots in enumerate([1, 2, 2, 1]):
-        def convert(index):
+        def convert(index, round_index=round_index):
             output = root / f"{round_index}-{index}.mp4"
             started = time.monotonic()
             run([args.ffmpeg, "-v", "error", "-threads", "2", "-i", str(source),

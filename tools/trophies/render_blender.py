@@ -296,7 +296,6 @@ def main():
         per_row = 5
         sx, sy = 0.105, 0.11
         objs = []
-        rows = math.ceil(len(dirs) / per_row)
         for i, d in enumerate(dirs):
             row, col = divmod(i, per_row)
             n_in_row = min(per_row, len(dirs) - row * per_row)

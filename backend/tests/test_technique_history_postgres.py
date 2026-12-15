@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from app.services.technique_history_sql import RESOLVED, comparison_sql
 
@@ -70,7 +71,7 @@ def test_mutations_preserve_upcoming_boundary_and_reject_stale_revision(pg,monke
         return api.Change(code='103',scope='103',apparatus='springboard',height='3',position='B',revision=rev,start_at=datetime(2026,1,day),label=label)
     with Session(pg) as db:
         first=api.change(1,1,body(0,1,'A'),None,db)
-        second=api.change(1,1,body(1,20,'B'),None,db)
+        api.change(1,1,body(1,20,'B'),None,db)
         middle=api.change(1,1,body(2,10,'C'),None,db)
         assert middle['episode']['end_at']=='2026-01-20T00:00:00'
         assert db.scalar(text('SELECT end_at FROM technique_episodes WHERE id=:id'),{'id':first['episode']['id']})==datetime(2026,1,10)
@@ -623,7 +624,7 @@ def test_independent_adjustments_overlap_replace_one_and_preserve_legacy(pg,monk
         delete.commit=True;api.remove(1,delete,None,db)
         assert db.scalar(text('SELECT deleted FROM technique_episodes WHERE id=:id'),{'id':delete.episode_id})
         assert db.scalar(text('SELECT end_at FROM technique_episodes WHERE id=:id'),{'id':b['id']}) is None
-        with pytest.raises(Exception):api.save(1,body,None,db)
+        with pytest.raises(HTTPException):api.save(1,body,None,db)
         db.rollback()
 
 def test_independent_batch_replacement_and_atomic_rollback(pg,monkeypatch):

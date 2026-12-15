@@ -19,7 +19,6 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_users import require_admin
 from app.api.v1.auth import _auth_enabled, _origin_allowed, get_current_user
-from app.config import get_settings
 from app.services.calendar_launch import enabled as calendar_enabled
 from app.database import get_db
 from app.models.calendar import (

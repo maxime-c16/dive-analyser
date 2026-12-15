@@ -1744,7 +1744,6 @@ async def publish_package_slot(
     """
     from app.services.media_jobs import WEB_PACKAGE_RENDITION
     from app.services.web_packages import (
-        applicable_slots,
         check_small_source_alias,
         get_finalized_state,
         make_slot_guard,
@@ -1877,13 +1876,8 @@ async def publish_package_slot(
 
     def _publish_and_commit():
         from app.services.derivative_publisher import (
-            DerivativeIdentityConflict,
-            DerivativePublishError,
-            DirtySessionError,
             MissingCredentials,
             MissingSourceError,
-            StaleSourceError,
-            VerificationFailed,
             build_publication_context,
             publish_derivative,
         )

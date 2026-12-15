@@ -172,9 +172,7 @@ class TestMacAgentSingleVideoSync:
             "date": "2026-01-31T12:00:00",
         }
 
-        before_sync = datetime.utcnow()
         response = client.post("/api/v1/videos/sync", json=request_data)
-        after_sync = datetime.utcnow()
 
         assert response.status_code == 201
         # In real test, would query database to verify synced_at is set
@@ -421,9 +419,7 @@ class TestSyncTimestampTracking:
             "date": "2026-01-31T12:00:00",
         }
 
-        before = datetime.utcnow()
         response = client.post("/api/v1/videos/sync", json=request_data)
-        after = datetime.utcnow()
 
         assert response.status_code == 201
         # Would query database to verify synced_at timestamp is set

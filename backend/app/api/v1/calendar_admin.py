@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, inspect, or_
+from sqlalchemy import inspect, or_
 from sqlalchemy.orm import Session
 
 from app.api.v1.admin_users import require_admin

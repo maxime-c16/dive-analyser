@@ -660,7 +660,7 @@ def expand_outbox(factory: Callable[[], Session], owner: str, now: datetime, bat
                 row.lease_owner = row.lease_until = None
                 db.commit()
                 stats["outbox_done"] += 1
-            except Exception as exc:  # noqa: BLE001 - recorded with type only, retried with backoff
+            except Exception as exc:  # recorded with type only, retried with backoff
                 _record_failure(db, CalendarAlertOutbox, row_id, owner, now, exc)
                 stats["outbox_failed"] += 1
     return stats
@@ -947,11 +947,11 @@ def _push(db: Session, delivery_id: int, owner: str, sender, now: datetime, budg
     try:
         if notification is not None and sender(db, notification, payload):
             state = "sent"
-    except Exception as exc:  # noqa: BLE001 - push is best-effort
+    except Exception as exc:  # push is best-effort
         logger.error("calendar push failed for user %s (%s)", d.user_id, type(exc).__name__)
         try:
             db.rollback()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     db.query(CalendarAlertDelivery).filter(CalendarAlertDelivery.id == delivery_id,
                                            CalendarAlertDelivery.lease_owner == owner).update(
@@ -1004,7 +1004,7 @@ def dispatch(factory: Callable[[], Session], owner: str, now: datetime, batch: i
                     continue
                 db.commit()
                 stats["delivered"] += 1
-            except Exception as exc:  # noqa: BLE001 - recorded with type only, retried with backoff
+            except Exception as exc:  # recorded with type only, retried with backoff
                 _record_failure(db, CalendarAlertDelivery, row_id, owner, now, exc)
                 stats["delivery_failed"] += 1
                 continue

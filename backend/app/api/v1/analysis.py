@@ -17,9 +17,8 @@ Routes:
 
 import logging
 from typing import Optional
-from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,7 +26,6 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.analysis import (
     AnalysisRun,
-    AnalysisJob,
     AnalysisLandmark,
     AnalysisPhase,
     AnalysisMetric,
@@ -41,7 +39,6 @@ from app.services.analysis_jobs import (
     heartbeat_analysis_job,
     succeed_analysis_job,
     fail_analysis_job,
-    compute_spec_fingerprint,
 )
 from app.services.metric_registry import get_registry
 

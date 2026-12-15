@@ -38,7 +38,6 @@ from pathlib import Path
 import yaml
 
 from .caption import (
-    CaptionResult,
     CurrentStableCaptionProvider,
     PhotosDbCaptionProviderShadow,
     compare_caption_providers,
@@ -848,7 +847,7 @@ def mode_presign_test(args) -> int:
         body = resp.read()
         full_status = resp.status
         full_len = len(body)
-    range_request = urllib.request.Request(url, headers={"Range": f"bytes=0-1023"})
+    range_request = urllib.request.Request(url, headers={"Range": "bytes=0-1023"})
     with urllib.request.urlopen(range_request, timeout=60) as resp:
         ranged = resp.read()
         range_status = resp.status

@@ -1,8 +1,7 @@
 """FINA Dive Code model with official FINA structure"""
 
 from datetime import datetime
-from typing import Optional
-from sqlalchemy import Column, String, Text, Integer, DateTime, CheckConstraint, Index, Numeric
+from sqlalchemy import Column, String, Text, Integer, DateTime, Index, Numeric
 from sqlalchemy.orm import relationship
 
 from app.database import Base

@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.database import init_db, get_db
+from app.database import init_db
 from app.api.v1 import v1_router
 
 # Configure logging

@@ -3,7 +3,6 @@
 import osxphotos
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from pathlib import Path
 import logging
 import asyncio
 

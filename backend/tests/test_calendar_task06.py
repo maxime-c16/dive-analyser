@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from app.models.calendar import CalendarEvent, EventOccurrence, EventInvitation
 from app.services.calendar_ics import render
-from tests.test_calendar_domain import cal, flags  # noqa: F401
+from tests.test_calendar_domain import cal, flags
 
 API = "/api/v1/calendar"
 

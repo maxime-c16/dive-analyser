@@ -194,6 +194,27 @@ ci_agent_python() {
     CI_AGENT_PYTHON="$venv/bin/python"
 }
 
+# Pinned ruff in its own cached venv: the same version on laptops, hosted CI
+# and the deploy host, with no global install.
+CI_RUFF=""
+ci_ruff() {
+    local root cache venv stamp reqhash
+    root="$(ci_repo_root)"
+    cache="$(ci_cache_dir)"
+    reqhash="$(ci_python_env_hash "$root/ci/requirements-lint.txt")"
+    venv="$cache/venv-lint-$reqhash"
+    stamp="$venv/.requirements.sha256"
+    mkdir -p "$cache"
+    [ -x "$venv/bin/python" ] || python3 -m venv "$venv" || { ci_err "lint venv creation failed"; return 1; }
+
+    if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$reqhash" ]; then
+        ci_run lint-dependencies "$venv/bin/pip" install --quiet --disable-pip-version-check \
+            -r "$root/ci/requirements-lint.txt" || { ci_err "lint dependencies failed"; return 1; }
+        printf '%s' "$reqhash" >"$stamp"
+    fi
+    CI_RUFF="$venv/bin/ruff"
+}
+
 ci_frontend_hash() {
     { sha256sum "$1/frontend/package-lock.json" "$1/frontend/package.json"; node --version; } | sha256sum | cut -d' ' -f1
 }

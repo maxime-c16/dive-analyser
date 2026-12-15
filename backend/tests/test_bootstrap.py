@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.api.v1 import messages
 from app.main import app
 from app.services import notification_service
-from tests.test_member_dive_visibility import workspace  # noqa: F401 (fixture reuse)
+from tests.test_member_dive_visibility import workspace  # fixture reuse
 
 SECTIONS = {
     "me": "/api/v1/auth/me",

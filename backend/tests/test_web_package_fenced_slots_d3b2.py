@@ -305,7 +305,7 @@ def test_three_slots_job_ready_atomic_and_idempotent_retry(test_db, monkeypatch,
     for slot, data, dims in (("hq", hq_bytes, (1280, 720)), ("light", light_bytes, (640, 360))):
         import app.services.web_packages as wp
         monkeypatch.setattr(wp, "validate_slot_artifact",
-                            lambda **kw: {"width": dims[0], "height": dims[1]})
+                            lambda _dims=dims, **kw: {"width": _dims[0], "height": _dims[1]})
         path = _slot_file(tmp_path, f"{slot}.bin", data)
         from app.services.derivative_publisher import build_publication_context, publish_derivative
         from app.services.media_keys import get_derivative_transform_version as _vtv
@@ -386,7 +386,7 @@ def test_expired_and_reclaimed_same_agent_rejected(test_db, monkeypatch, _presig
     # Stale attempt with the old token is rejected (nothing promoted).
     import app.services.web_packages as wp
     monkeypatch.setattr(wp, "validate_slot_artifact", lambda **kw: {"width": 1280, "height": 720})
-    from app.services.derivative_publisher import StaleSourceError, build_publication_context, publish_derivative
+    from app.services.derivative_publisher import FencedSlotConflict, StaleSourceError, build_publication_context, publish_derivative
     from app.services.media_keys import get_derivative_transform_version as _vtv3
 
     ctx = build_publication_context(test_db, video_uuid=asset.video_uuid, role="hq")
@@ -396,7 +396,7 @@ def test_expired_and_reclaimed_same_agent_rejected(test_db, monkeypatch, _presig
         claimed_source_sha256=sha, slot="hq", applicable=["hq", "light", "poster"],
         hq_aliased_to=None, transform_version=_tv3, claimed_transform_version=_tv3)
     path = _slot_file(tmp_path, "hq.bin", _TINY_JPEG + b"hq")
-    with pytest.raises(Exception):
+    with pytest.raises(FencedSlotConflict):
         publish_derivative(test_db, ctx, path, s3_client=FakeS3(), pre_commit_hook=stale_guard)
     test_db.refresh(job)
     assert job.status != "ready"

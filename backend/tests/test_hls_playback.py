@@ -15,7 +15,7 @@ from app.models.user_auth import MediaPlaybackGrant
 from app.services import hls_index
 
 # Shared world: owner user-a, stranger user-b, a full clip with HQ/Light/poster.
-from tests.test_derivative_read_d5 import (  # noqa: F401  (pytest fixtures)
+from tests.test_derivative_read_d5 import (  # pytest fixtures
     PRESIGN_MARKER,
     UUID_FULL,
     UUID_SMALL,

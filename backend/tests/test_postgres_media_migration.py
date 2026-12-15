@@ -27,7 +27,7 @@ GIB = 1024**3
 @pytest.fixture
 def pg(monkeypatch):
     from app.database import Base
-    import app.models  # noqa: F401
+    import app.models
     from app.config import get_settings
     from app.services import automatic_packages as ap
 
@@ -110,7 +110,7 @@ def _run_threads(n, target):
         try:
             gate.wait(timeout=10)
             results.append(target(i))
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]

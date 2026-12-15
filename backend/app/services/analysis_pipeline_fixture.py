@@ -13,12 +13,10 @@ entry and emits deterministic test metrics and a diagnostic JSON artifact.
 
 import json
 import logging
-from pathlib import Path
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.models.analysis import AnalysisRun
 from app.models.media import MediaCacheEntry
 from app.services.analysis_artifacts import (

@@ -47,7 +47,6 @@ def canary_workspace(tmp_path, monkeypatch):
 
     renditions = ["original", "proxy_720p", "proxy_360p", "poster", "animated"]
     base = datetime(2024, 1, 1)
-    revisions = []
     # Deep refresh histories: 40 generations per clip mixing renditions,
     # statuses, empty paths and missing files.
     for clip in range(3):

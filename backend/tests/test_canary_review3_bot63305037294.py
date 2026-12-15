@@ -55,14 +55,14 @@ def test_url_expiry_authoritative_rejects_manual_conflict():
     got2 = mod._parse_expiry_moment(iso_close, {"Expires": "1000000000"}, raw_query=past_url_qs)
     assert got2 == past_moment
     # Conflict beyond tolerance refuses (future URL + past manual shape).
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._parse_expiry_moment(
             "2020-01-01T00:00:00+00:00",
             {"Expires": "4102444800"},
             raw_query="Expires=4102444800",
         )
     # Past URL + future manual also refuses.
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._parse_expiry_moment(
             "2035-01-01T00:00:00+00:00",
             {"Expires": "1000000000"},
@@ -89,12 +89,12 @@ def test_explicit_only_when_url_has_no_parseable_expiry():
 
 def test_duplicate_and_mixed_params_fail_closed():
     mod = _load(COLLECT, "cpc_expiry3")
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._parse_url_expiry("Expires=1000000000&Expires=2000000000")
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._parse_url_expiry("X-Amz-Expires=3600&X-Amz-Expires=7200&X-Amz-Date=20200101T000000Z")
     # Real-S3 ambiguity: SigV2 Expires mixed with SigV4 pair.
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._parse_url_expiry("Expires=1000000000&X-Amz-Date=20200101T000000Z&X-Amz-Expires=3600")
     # Identical repeats are not a conflict (idempotent URL copy).
     m = mod._parse_url_expiry("Expires=1000000000&Expires=1000000000")
@@ -256,7 +256,7 @@ def test_bounded_allows_exact_cap_refuses_plus_one(monkeypatch):
     assert body.unbounded is False and body.closed is True
     big = _TrackResp(b"x" * (cap + 1), 200, {})
     _patch_opener(monkeypatch, resp=big)
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._get_once("https://b2.example.test/f", headers={}, timeout=5)
     assert big.unbounded is False and big.closed is True
 
@@ -267,7 +267,7 @@ def test_http_error_large_body_closed_without_unbounded(monkeypatch):
     fp = _TrackBody(b"e" * (cap + 512))
     exc = urllib.error.HTTPError("https://b2.example.test/f", 403, "denied", {}, fp)
     _patch_opener(monkeypatch, exc=exc)
-    with pytest.raises(Exception):
+    with pytest.raises(mod._Refused):
         mod._get_once("https://b2.example.test/f", headers={}, timeout=5)
     assert fp.unbounded is False
     assert fp.closed is True or getattr(exc, "closed", False) in (True, False)

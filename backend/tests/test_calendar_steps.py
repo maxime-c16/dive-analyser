@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from app.models.calendar import EventResource
 from app.services import calendar_alerts as alerts, calendar_steps as steps
-from tests.test_calendar_domain import TODAY, cal, flags  # noqa: F401
+from tests.test_calendar_domain import TODAY, cal, flags
 from tests.test_calendar_task05 import API, deliveries, factory, inbox, interest, place_on, run
 
 
