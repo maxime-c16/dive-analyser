@@ -14,7 +14,7 @@ from app.models.session_clip_triage import SessionClipCandidate, SessionDetectio
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.services.media_keys import build_media_key
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 
 ROOT = "/api/v1/admin/support"

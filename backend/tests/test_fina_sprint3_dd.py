@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.main import app
 from app.models import FINADiveCode, DDLookup
 from app.services.dd_calculator import DDCalculator
-from app.services.dd_lookup_manager import DDLookupManager
+from app.services.dd_lookup_manager import DDLookupError, DDLookupManager
 from app.services.dd_auto_assign import DDAutoAssigner
 
 
@@ -185,7 +185,7 @@ class TestDDLookupManager:
         """Test adding DD for non-existent dive"""
         manager = DDLookupManager(test_db)
 
-        with pytest.raises(Exception):
+        with pytest.raises(DDLookupError):
             manager.add_dd_entry("999Z", "1m", Decimal("1.3"))
 
     def test_batch_add_dd_entries(self, test_db: Session, setup_fina_dive):

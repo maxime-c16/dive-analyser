@@ -7,8 +7,8 @@ import pytest
 from app.models.dive import Dive
 from app.models.photos_mirror import PhotosMirrorImport
 from app.services.photos_mirror_edits import parse_caption
-from tests.test_member_dive_visibility import workspace  # noqa: F401
-from tests.test_photos_mirror import AGENT, LOCAL_UUID, mirror_env  # noqa: F401
+from tests.test_member_dive_visibility import workspace
+from tests.test_photos_mirror import AGENT, LOCAL_UUID, mirror_env
 
 EDITS = "/api/v1/media/photos-mirror/caption-edits"
 SOLO_CAPTION = "101B G/M 3m\nEnvol G · Entrée M"

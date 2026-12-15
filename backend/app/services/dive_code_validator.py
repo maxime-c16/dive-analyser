@@ -4,7 +4,7 @@ from typing import List, Tuple, Optional
 from sqlalchemy.orm import Session
 
 from app.models import FINADiveCode
-from app.services.fina_validator import FINAValidator, FINAValidationError
+from app.services.fina_validator import FINAValidator
 from app.services.dive_code_parser import DiveCodeParser, DiveCodeData
 
 
@@ -124,9 +124,6 @@ class DiveCodeValidator:
             )
             return False, errors
 
-        # Get platform type for this height
-        platform_type = DiveCodeParser.HEIGHT_PLATFORM_MAPPING.get(height, "springboard")
-
         # For now, most dives can be done at any height/platform
         # Add specific constraints here if needed
         # For example: 6031B (armstand) only on platform, etc.
@@ -225,7 +222,7 @@ class DiveCodeValidator:
 
         # If invalid position, suggest valid ones
         if dive_code[-1] not in ("A", "B", "C", "D"):
-            suggestions.append(f"Position must be A (Straight), B (Pike), C (Tuck), or D (Free)")
+            suggestions.append("Position must be A (Straight), B (Pike), C (Tuck), or D (Free)")
             suggestions.append(f"Did you mean: {dive_code[:-1]}A/B/C/D?")
             return suggestions
 

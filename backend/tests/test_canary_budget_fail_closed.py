@@ -22,6 +22,7 @@ import hashlib
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.services.canary_budget import (
     CanaryBudgetExceeded,
@@ -77,13 +78,13 @@ def test_reserved_bytes_query_error_raises_no_false_zero(test_db, monkeypatch):
         raise RuntimeError("injected query failure")
 
     monkeypatch.setattr(test_db, "query", _boom)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         canary_reserved_bytes(test_db)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         canary_accounted_bytes(test_db)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         check_publish_budget(test_db, 10)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         reserve_canary_upload(test_db, **_reserve_kwargs(_sha(b"q1"), 10, tag="q1"))
     # No new charge row may have been committed by the failed reserve.
     # (query is broken so count itself is unverifiable; restore first.)
@@ -110,7 +111,7 @@ def test_missing_ledger_table_fails_without_put(test_db):
     with pytest.raises(CanaryBudgetExceeded):
         reserve_canary_upload(test_db, **_reserve_kwargs(sha, 10, tag="miss"))
     # Still missing: no row could have been charged.
-    with pytest.raises(Exception):
+    with pytest.raises(DBAPIError):
         test_db.execute(text("SELECT COUNT(*) FROM canary_slot_reservations")).scalar()
 
 
@@ -306,7 +307,7 @@ def test_scope_lookup_error_raises_not_false(test_db, monkeypatch):
         raise RuntimeError("scope db down")
 
     monkeypatch.setattr(test_db, "get", _boom)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         canary_scope_for_job_id(test_db, 1)
 
 
@@ -315,7 +316,7 @@ def test_cohort_query_error_raises_not_empty(test_db, monkeypatch):
         raise RuntimeError("cohort db down")
 
     monkeypatch.setattr(test_db, "query", _boom)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         db_admitted_uuids(test_db)
 
 
@@ -350,7 +351,7 @@ def _pg_engine():
 
 def _pg_make_tables(engine):
     from app.database import Base
-    from app.models.media_backbone import (  # noqa: F401
+    from app.models.media_backbone import (
         MediaBlob,
         MediaBlobLocation,
         MediaDerivative,

@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.models.media import MediaCacheEntry
 from app.services import b2_presign
 from app.services import durable_poster_cache as dpc
-from backend.tests.test_media_migration import _clip, _ledger, env  # noqa: F401  (fixture)
+from backend.tests.test_media_migration import _clip, _ledger, env  # fixture
 
 GIB = 1024**3
 
@@ -106,7 +106,8 @@ def test_copy_never_targets_the_legacy_poster_path(cache):
 
 def test_unservable_candidates_do_not_wall_off_the_backlog(cache, monkeypatch):
     good = _durable_clip(cache, 1)
-    bad = [_durable_clip(cache, n) for n in range(2, 6)]
+    for n in range(2, 6):
+        _durable_clip(cache, n)
     from app.services import derivative_read
 
     original = derivative_read.safe_resolve_clip_derivatives

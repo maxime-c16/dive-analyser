@@ -76,7 +76,7 @@ def _apply_sql_file(engine, path):
 
 
 def _ensure_tables(engine):
-    from app.main import app  # noqa: F401  register the complete mapper set
+    from app.main import app  # register the complete mapper set
     from app.database import Base
 
     seed = {"photos_assets", "media_cache_entries", "media_resolution_upgrade_items"}
@@ -395,7 +395,7 @@ def test_old_writer_reprise_survives_both_passes(pg):
     """No trigger, no pin: old-runtime rows survive the REAL cleanup."""
     from app.services.media_cache import cleanup_cache
 
-    engine, session, prefix, tmp_path = pg[0], pg[2], pg[3], pg[4]
+    _engine, session, prefix, tmp_path = pg[0], pg[2], pg[3], pg[4]
     asset = _asset(session, prefix)
 
     sole = [
@@ -849,7 +849,7 @@ def test_file_gate_reports_missing_sole_file(pg):
     """The pre-UPDATE gate on real PG: dead sole file reported, live clean."""
     from app.services.media_cache import find_missing_sole_copy_files
 
-    engine, session, prefix, tmp_path = pg[0], pg[2], pg[3], pg[4]
+    _engine, session, prefix, tmp_path = pg[0], pg[2], pg[3], pg[4]
     asset = _asset(session, prefix)
     asset360 = _asset(session, prefix + "-360")
     alive = _insert(session, tmp_path, asset, "proxy_720p", key=f"{prefix}-alive")

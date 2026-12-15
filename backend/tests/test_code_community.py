@@ -3,7 +3,7 @@ import random
 from datetime import datetime, timedelta
 from statistics import quantiles
 
-from tests.test_member_dive_visibility import workspace  # noqa: F401 (fixture)
+from tests.test_member_dive_visibility import workspace  # fixture
 from app.models.dive import Dive
 from app.models.diver import Diver
 from app.services.code_community import _quantile

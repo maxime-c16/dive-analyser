@@ -1,6 +1,6 @@
 """Execution Analyzer service - analyzes dive execution quality from video"""
 
-from typing import Optional, Dict, List, Tuple
+from typing import Dict, List, Tuple
 from decimal import Decimal
 from dataclasses import dataclass
 

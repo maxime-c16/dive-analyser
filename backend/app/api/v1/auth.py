@@ -60,7 +60,6 @@ from app.models.user_auth import (
 from app.services.passwords import ALGORITHM_LABEL, hash_password, verify_password
 from app.services import sessions
 from app.services import auth_metrics, security_audit_log
-from app.services.user_access import user_has_diver_access
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 

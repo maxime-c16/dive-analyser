@@ -257,14 +257,14 @@ def test_apply_and_unbind_interleaved_never_leaves_ownerless_public_dive(pg_sche
         barrier = threading.Barrier(2)
         errors: list = []
 
-        def run_apply():
+        def run_apply(barrier=barrier, manifest=manifest, errors=errors):
             try:
                 barrier.wait(timeout=30)
                 module.apply(manifest)
-            except Exception as exc:  # noqa: BLE001 - re-raised below
+            except Exception as exc:  # re-raised below
                 errors.append(exc)
 
-        def run_unbind():
+        def run_unbind(barrier=barrier, errors=errors, owner_id=owner_id, diver_id=diver_id, maker=maker):
             session = maker()
             try:
                 barrier.wait(timeout=30)
@@ -274,7 +274,7 @@ def test_apply_and_unbind_interleaved_never_leaves_ownerless_public_dive(pg_sche
                 session.flush()
                 privatize_diver_public_dives_on_last_owner_removed(session, diver_id)
                 session.commit()
-            except Exception as exc:  # noqa: BLE001 - re-raised below
+            except Exception as exc:  # re-raised below
                 session.rollback()
                 errors.append(exc)
             finally:

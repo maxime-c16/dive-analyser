@@ -4,7 +4,7 @@ import json
 
 from sqlalchemy.orm import sessionmaker
 
-from tests.test_calendar_domain import cal, flags  # noqa: F401
+from tests.test_calendar_domain import cal, flags
 from app.models.calendar import CalendarLaunchControl, ClubMembership
 from app.models.security_audit_log import SecurityAuditEvent
 from app.services import calendar_launch, calendar_alerts
@@ -83,7 +83,7 @@ def test_activation_is_gated_pause_is_immediate_and_shared_with_auth(cal, flags)
     cid, db = cal["clubs"]["k"].id, cal["db"]
     c = cal["login"]("admin")
     checks = dict(sources_reviewed=True, roles_reviewed=True, device_tested=True, retention_reviewed=True, timer_verified=True)
-    row = control(cal, enabled=False)
+    control(cal, enabled=False)
     assert c.put(f"{API}/{cid}/activation", json={"enabled": True, **checks}).status_code == 409
     assert c.put(f"{API}/{cid}/group-assignment", json={"user_id": cal["users"]["una"].id, "group_id": cal["groups"]["a"].id}).status_code == 200
     control(cal, probe_count=2, last_probe_at=datetime.utcnow())

@@ -19,7 +19,6 @@ Modes:
 """
 
 import argparse
-import json
 import sys
 from datetime import datetime
 
@@ -27,7 +26,6 @@ from datetime import datetime
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.services.migration_service import MigrationService
 from app.services.data_integrity_validator import DataIntegrityValidator

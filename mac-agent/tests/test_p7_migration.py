@@ -605,3 +605,27 @@ def test_min_free_disk_recorded(tmp_path):
     it.classification = MigrationClassification.DEV_ONLY
     engine.drive_item(it)
     assert engine.metrics["min_free_disk_bytes"] == 5_000_000_000
+
+
+@pytest.mark.parametrize("build", [
+    migration_module.build_http_commit_fn,
+    pytest.param("src.ingest.migration_full.build_http_commit_fn", id="migration_full"),
+])
+def test_commit_transport_falls_back_to_default_endpoint(build, monkeypatch):
+    """A YAML key left empty (`commit_endpoint_path:`) loads as None."""
+    if isinstance(build, str):
+        module, name = build.rsplit(".", 1)
+        build = getattr(__import__(module, fromlist=[name]), name)
+    posted = []
+
+    def fake_post(url, document, api_key, timeout, ca_cert_path):
+        posted.append(url)
+        return 200, json.dumps({"blob_sha256": "a" * 64})
+
+    monkeypatch.setattr("src.sync_client._curl_post", fake_post)
+    config = SimpleNamespace(
+        server=SimpleNamespace(url="https://server/", api_key="k", ca_cert_path=None),
+        dual_write=SimpleNamespace(commit_endpoint_path=None, commit_timeout_seconds=5),
+    )
+    build(config)({"sha256": "a" * 64})
+    assert posted == ["https://server/api/v1/media/backbone/commit"]

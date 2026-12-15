@@ -59,7 +59,7 @@ def _engine():
 
 def _make_tables(engine):
     from app.database import Base
-    from app.models.media_backbone import (  # noqa: F401 — mapper registration
+    from app.models.media_backbone import (  # mapper registration
         MediaBlob,
         MediaBlobLocation,
         MediaDerivative,
@@ -185,7 +185,6 @@ def test_concurrent_distinct_objects_cap_one_fails():
     like = f"%{ns}%"
     try:
         _make_tables(engine)
-        names = [f"{ns}-A", f"{ns}-B"]
         # Each within the hq per-slot cap (1.2 GB); combined 2.4 GB > 2 GiB.
         size_each = 1_200_000_000
         assert 2 * size_each > CANARY_BUDGET_BYTES

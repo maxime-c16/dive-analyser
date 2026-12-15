@@ -16,7 +16,7 @@ from app.models.photos_mirror import PhotosMirrorImport
 from app.models.session_clip_triage import SessionClipCandidate
 from app.models.session_video import SessionVideo
 from app.services import photos_mirror, session_videos as sv_service
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 WORKER_KEY = "test-mirror-worker-key-abcdef123456"
 SYNC_KEY = {"X-API-Key": "test-api-key-1234567890abcdef"}

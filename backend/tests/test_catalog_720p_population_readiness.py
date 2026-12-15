@@ -365,7 +365,7 @@ def test_poster_added_after_scan_recognized_without_rescan(test_db):
     assert plan["poster_only"] == 1
     assert plan["fully_missing"] == 0
 
-    run = start_catalog_population_run(test_db, limit=10, stage=1)
+    start_catalog_population_run(test_db, limit=10, stage=1)
     test_db.commit()
     jobs = test_db.query(MediaJob).all()
     assert len(jobs) == 1
@@ -403,7 +403,7 @@ def test_720p_deleted_leaving_360p_is_playable_but_not_target(test_db):
     assert summary["media"].get("ready", 0) == 0
     assert summary["media"].get("partial", 0) == 1
 
-    run = start_catalog_population_run(test_db, limit=10, stage=1)
+    start_catalog_population_run(test_db, limit=10, stage=1)
     test_db.commit()
     jobs = test_db.query(MediaJob).all()
     assert len(jobs) == 1
@@ -583,7 +583,7 @@ def test_evicted_cache_after_old_completed_720p_reconsidered(test_db):
 
     assert [row.id for row, _, _ in _population_candidates(test_db)] == [_row(test_db).id]
 
-    run = start_catalog_population_run(test_db, limit=10, stage=1)
+    start_catalog_population_run(test_db, limit=10, stage=1)
     test_db.commit()
     jobs = test_db.query(MediaJob).all()
     assert len(jobs) == 1

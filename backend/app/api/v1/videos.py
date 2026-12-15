@@ -1,14 +1,11 @@
-from fastapi import APIRouter, HTTPException, Query, Depends, BackgroundTasks, Request, status
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request, status
+from fastapi.responses import FileResponse, RedirectResponse
 import logging
 import os
 import mimetypes
-import subprocess
 import json
 from pathlib import Path
-import shutil
-import threading
-from datetime import datetime, date
+from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database import get_db

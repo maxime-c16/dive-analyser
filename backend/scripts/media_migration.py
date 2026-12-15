@@ -19,14 +19,15 @@ Output carries counts, ids and reasons only: no URLs, credentials or tokens.
 Exit codes: 0 ok, 1 failure, 2 refused (operator error / no run).
 """
 import argparse
+import importlib
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app.models  # noqa: E402,F401  (register every mapped table)
-from app.services import media_migration as mm  # noqa: E402
+importlib.import_module("app.models")  # register every mapped table
+from app.services import media_migration as mm
 
 GIB = 1024**3
 
@@ -38,7 +39,7 @@ def _materialize_posters(factory):
     with factory() as db:
         try:
             return materialize_durable_posters(db)
-        except Exception as exc:  # noqa: BLE001 - type only, never bound values
+        except Exception as exc:  # type only, never bound values
             db.rollback()
             return {"status": "failed", "error": type(exc).__name__}
 
@@ -50,7 +51,7 @@ def _animate_tiles(factory):
     with factory() as db:
         try:
             return backfill(db, limit=4, time_budget=40.0)
-        except Exception as exc:  # noqa: BLE001 - type only, never bound values
+        except Exception as exc:  # type only, never bound values
             db.rollback()
             return {"status": "failed", "error": type(exc).__name__}
 
@@ -187,7 +188,7 @@ def main(argv=None) -> int:
             db.rollback()
             print(json.dumps({"status": "refused", "error": str(exc)}))
             return 2
-        except Exception as exc:  # noqa: BLE001 - type only, never bound values
+        except Exception as exc:  # type only, never bound values
             db.rollback()
             print(json.dumps({"status": "failed", "error": type(exc).__name__}))
             return 1

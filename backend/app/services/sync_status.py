@@ -2,9 +2,9 @@
 
 import json
 import logging
-from typing import Set, Dict, Optional, Callable
+from typing import Set, Dict, Optional
 from datetime import datetime, timedelta
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from enum import Enum
 import asyncio
 

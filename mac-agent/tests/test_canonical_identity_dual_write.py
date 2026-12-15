@@ -811,7 +811,7 @@ def test_evidence_mismatch_absent_journal_stays_absent(env, capsys):
     assert not (env.state_dir / f"{CANON}.json").exists()
 
     # mode_run (structured refusal, exit 3)
-    pdw3 = _evidence_only_state(env)
+    _evidence_only_state(env)
     rc = dual_write.mode_run(env.config, CANON, None, TRIGGER, NEW)
     assert rc == 3
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
@@ -849,7 +849,7 @@ def test_evidence_mismatch_corrupt_journal_stays_byte_identical(env, capsys):
     assert (env.state_dir / f"{CANON}.json").read_bytes() == corrupt
 
     # mode_run
-    pdw3 = _evidence_only_state(env)
+    _evidence_only_state(env)
     (env.state_dir / f"{CANON}.json").write_bytes(corrupt)
     rc = dual_write.mode_run(env.config, CANON, None, TRIGGER, NEW)
     assert rc == 3

@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from tests.meet_pdf_fixture import HEADER, SAMPLE_LINES, make_pdf
-from tests.test_calendar_domain import TODAY, _event, _occ, cal, flags  # noqa: F401
+from tests.test_calendar_domain import TODAY, _event, _occ, cal, flags
 from app.api.v1 import meet_results as meet_api
 from app.models.meet_results import MeetResult, MeetResultDive, MeetResultEntry, MeetResultEvent
 from app.services.meet_results_pdf import MeetPdfError, parse_text
@@ -90,7 +90,7 @@ def test_rejects_files_without_results():
 # --- API ---------------------------------------------------------------------
 
 @pytest.fixture()
-def meet(cal):  # noqa: F811
+def meet(cal):
     db = cal["db"]
     event = _event(db, cal["cals"]["k"], "Championnats IDF", "club", event_type="competition")
     _occ(db, event, "meet-1", (date(2026, 11, 22) - TODAY).days)
@@ -172,7 +172,7 @@ def _entry(name, club="KCPM Montreuil", year=2001, licence=None):
     return SimpleNamespace(diver_name=name, club_name=club, birth_year=year, licence=licence)
 
 
-def test_links_only_unambiguous_club_members(cal):  # noqa: F811
+def test_links_only_unambiguous_club_members(cal):
     from app.models.diver import Diver
     from app.models.user_auth import UserDiverAccess
     from app.services.meet_result_links import auto_links
@@ -195,7 +195,7 @@ def test_links_only_unambiguous_club_members(cal):  # noqa: F811
     assert links == {0: u["alice"].id, 1: u["alice"].id, 2: u["una"].id, 8: u["manager"].id}
 
 
-def test_full_name_beats_first_name_and_accents_are_ignored(cal):  # noqa: F811
+def test_full_name_beats_first_name_and_accents_are_ignored(cal):
     from app.services.meet_result_links import auto_links
     db, u = cal["db"], cal["users"]
     db.get(type(u["bob"]), u["bob"].id).display_name = "Éloïse Testard"
@@ -205,7 +205,7 @@ def test_full_name_beats_first_name_and_accents_are_ignored(cal):  # noqa: F811
     assert auto_links(db, [_entry("Éloïse TESTARD")]) == {0: u["bob"].id}
 
 
-def test_links_are_stored_and_shown_only_to_club_mates(cal):  # noqa: F811
+def test_links_are_stored_and_shown_only_to_club_mates(cal):
     db = cal["db"]
     event = _event(db, cal["cals"]["k"], "Open meet", "community", event_type="competition")
     _occ(db, event, "open-1", 1)
@@ -229,7 +229,7 @@ def test_links_are_stored_and_shown_only_to_club_mates(cal):  # noqa: F811
 
 # --- Administrators manage links ------------------------------------------------
 
-def _club_meet(cal, title, lines):  # noqa: F811
+def _club_meet(cal, title, lines):
     from app.services import calendar_access as access
     from app.services.calendar_membership import admin_add_membership
     db, u = cal["db"], cal["users"]
@@ -248,7 +248,7 @@ def _rows(cal, who, eid):
     return {e["diver_name"]: e for ev in cal["login"](who).get(url(eid)).json()["results"]["events"] for e in ev["entries"]}
 
 
-def test_admin_ties_person_across_meets_and_frees_the_auto_match(cal):  # noqa: F811
+def test_admin_ties_person_across_meets_and_frees_the_auto_match(cal):
     u = cal["users"]
     dive = "201B 3 1,8 6,0 6,0 6,0   18,0 32,40 32,40  x"
     sheet = [HEADER, "Elite - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1", dive,
@@ -284,7 +284,7 @@ def test_admin_ties_person_across_meets_and_frees_the_auto_match(cal):  # noqa: 
         assert back["Alice MARTIN"]["account"]["user_id"] == u["alice"].id and back["Mathilde ROUX"]["account"] is None
 
 
-def test_admin_can_forbid_a_link_and_only_admins_manage(cal):  # noqa: F811
+def test_admin_can_forbid_a_link_and_only_admins_manage(cal):
     sheet = [HEADER, "Elite - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1",
              "201B 3 1,8 6,0 6,0 6,0   18,0 32,40 32,40  x"]
     eid = _club_meet(cal, "Meet N", sheet)
@@ -303,7 +303,7 @@ def test_admin_can_forbid_a_link_and_only_admins_manage(cal):  # noqa: F811
     assert admin.put(link, json={"user_id": None}, headers={"Origin": "https://evil.invalid"}).status_code == 403
 
 
-def test_truncated_candidate_set_links_nobody(cal, monkeypatch):  # noqa: F811
+def test_truncated_candidate_set_links_nobody(cal, monkeypatch):
     """A cap hit must never turn an ambiguous name into a unique match."""
     from app.services import meet_result_links as links
     db, u = cal["db"], cal["users"]
@@ -356,7 +356,7 @@ def test_person_key_uses_licence_else_club_scoped_name():
     assert parsed.events[0].entries[0].licence == "12345"
 
 
-def test_admin_tied_account_leaves_the_pool_in_meets_without_that_person(cal):  # noqa: F811
+def test_admin_tied_account_leaves_the_pool_in_meets_without_that_person(cal):
     u = cal["users"]
     first = _club_meet(cal, "Meet P", [HEADER, "E - 3m", "Mathilde ROUX (2003) -- KCPM Montreuil 1", DIVE])
     second = _club_meet(cal, "Meet Q", [HEADER, "E - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1", DIVE])
@@ -375,7 +375,7 @@ def test_admin_tied_account_leaves_the_pool_in_meets_without_that_person(cal):  
         assert _rows(cal, "admin", eid)["Alice MARTIN"]["account"]["user_id"] == u["alice"].id
 
 
-def test_namesakes_in_other_clubs_do_not_share_a_decision(cal):  # noqa: F811
+def test_namesakes_in_other_clubs_do_not_share_a_decision(cal):
     eid = _club_meet(cal, "Meet S", [HEADER, "E - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1", DIVE,
                                      "Alice MARTIN (2001) -- Club Lointain 2", DIVE])
     rows = cal["login"]("admin").get(url(eid)).json()["results"]["events"][0]["entries"]
@@ -387,7 +387,7 @@ def test_namesakes_in_other_clubs_do_not_share_a_decision(cal):  # noqa: F811
     assert after[1]["account"] is None and after[1]["link_source"] == "admin"
 
 
-def test_preview_counts_only_links_the_importer_can_see(cal):  # noqa: F811
+def test_preview_counts_only_links_the_importer_can_see(cal):
     db = cal["db"]
     event = _event(db, cal["cals"]["o"], "Other meet", "club", event_type="competition")
     _occ(db, event, "other-1", 1)
@@ -399,7 +399,7 @@ def test_preview_counts_only_links_the_importer_can_see(cal):  # noqa: F811
     assert body.json()["linked_count"] == 0  # Alice matched, but is not this importer's to see
 
 
-def test_upload_is_refused_before_it_is_read(cal, meet, monkeypatch):  # noqa: F811
+def test_upload_is_refused_before_it_is_read(cal, meet, monkeypatch):
     read = []
     monkeypatch.setattr(meet_api, "parse_pdf", lambda raw: read.append(raw))
     alice = meet["login"]("alice")
@@ -417,7 +417,7 @@ def test_parse_slots_are_bounded(meet, monkeypatch):
     assert busy.status_code == 429 and busy.json()["detail"]["code"] == "busy"
 
 
-def test_date_check_uses_the_event_local_days(cal):  # noqa: F811
+def test_date_check_uses_the_event_local_days(cal):
     from datetime import datetime as dt
     from app.models.calendar import EventOccurrence
     from app.services.meet_results import date_matches
@@ -461,7 +461,7 @@ def test_synchro_line_b_ending_in_digits_stays_in_the_pair():
     assert (second.diver_name, second.rank) == ("Cid C / Dee D", 2)  # a withdrawn pair (no dives) still pairs
 
 
-def test_link_admin_errors_hidden_event_and_pairs(cal):  # noqa: F811
+def test_link_admin_errors_hidden_event_and_pairs(cal):
     db = cal["db"]
     pair = _club_meet(cal, "Meet T", [HEADER, "Synchro - 3m", "Ann A (2001) -- KCPM Montreuil 1", "Bea B (2002) -- KCPM Montreuil", DIVE])
     entry = cal["login"]("admin").get(url(pair)).json()["results"]["events"][0]["entries"][0]
@@ -484,7 +484,7 @@ def test_link_admin_errors_hidden_event_and_pairs(cal):  # noqa: F811
     assert missing.status_code == 404
 
 
-def test_alias_match_like_escaping_and_exact_club_preference(cal):  # noqa: F811
+def test_alias_match_like_escaping_and_exact_club_preference(cal):
     from app.models.calendar import Club
     from app.models.diver import Diver, DiverAlias
     from app.models.user_auth import UserDiverAccess
@@ -527,7 +527,7 @@ def test_penalty_after_extra_spaces_is_kept():
     assert meet.events[0].entries[0].dives[0].penalty == 4
 
 
-def test_distinct_licences_are_distinct_people_for_automatic_links(cal):  # noqa: F811
+def test_distinct_licences_are_distinct_people_for_automatic_links(cal):
     from app.services.meet_result_links import auto_links
     db, u = cal["db"], cal["users"]
     same = [_entry("Alice MARTIN", licence="111"), _entry("Alice MARTIN", licence="222")]
@@ -541,7 +541,7 @@ def test_short_club_prefix_never_matches():
     assert MIN_CLUB_PREFIX >= 25
 
 
-def test_back_to_automatic_repairs_rows_whose_decision_vanished(cal):  # noqa: F811
+def test_back_to_automatic_repairs_rows_whose_decision_vanished(cal):
     from app.models.meet_results import MeetPersonLink
     db = cal["db"]
     eid = _club_meet(cal, "Meet V", [HEADER, "E - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1", DIVE])
@@ -556,7 +556,7 @@ def test_back_to_automatic_repairs_rows_whose_decision_vanished(cal):  # noqa: F
     assert row["link_source"] == "auto" and row["account"]["user_id"] == cal["users"]["alice"].id
 
 
-def test_deactivated_tied_account_is_reported_to_admins(cal):  # noqa: F811
+def test_deactivated_tied_account_is_reported_to_admins(cal):
     db, u = cal["db"], cal["users"]
     eid = _club_meet(cal, "Meet W", [HEADER, "E - 3m", "Zed ZORRO (2001) -- KCPM Montreuil 1", DIVE])
     admin = cal["login"]("admin")
@@ -595,7 +595,7 @@ def test_streamed_upload_without_length_is_bounded(meet, monkeypatch):
     assert res.status_code == 413
 
 
-def test_admin_decision_reaches_every_meet_across_batches(cal, monkeypatch):  # noqa: F811
+def test_admin_decision_reaches_every_meet_across_batches(cal, monkeypatch):
     """No ceiling: relinking walks all meets in batches (here, one per batch)."""
     from app.services import meet_results as service
     monkeypatch.setattr(service, "RELINK_ROWS", 1)  # one meet per batch
@@ -609,7 +609,7 @@ def test_admin_decision_reaches_every_meet_across_batches(cal, monkeypatch):  # 
     assert all(_rows(cal, "admin", m)["Alice MARTIN"]["link_source"] == "auto" for m in meets)
 
 
-def test_relink_queries_grow_with_batches_not_meets(cal, monkeypatch):  # noqa: F811
+def test_relink_queries_grow_with_batches_not_meets(cal, monkeypatch):
     from sqlalchemy import event as sa_event
     from app.services import meet_results as service
     sheet = [HEADER, "E - 3m", "Alice MARTIN (2001) -- KCPM Montreuil 1", DIVE]
@@ -617,7 +617,7 @@ def test_relink_queries_grow_with_batches_not_meets(cal, monkeypatch):  # noqa: 
         _club_meet(cal, f"Count {i}", sheet)
     db = cal["db"]
     statements = []
-    listener = lambda *args: statements.append(args[2])  # noqa: E731
+    listener = lambda *args: statements.append(args[2])
     sa_event.listen(db.get_bind(), "before_cursor_execute", listener)
     try:
         service.relink_all(db)

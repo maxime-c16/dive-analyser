@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .media_materializer import MediaMaterializer, MaterializationError
 from .photos_reader import PhotosReader
-from .source_vault import MediaSourceVault, SourceVaultError, VaultSource
+from .source_vault import MediaSourceVault, SourceVaultError
 
 logger = logging.getLogger(__name__)
 

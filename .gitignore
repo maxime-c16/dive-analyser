@@ -155,3 +155,4 @@ mac-agent/detector-assets/
 
 # Triage lab fixtures hold real clips and names: never commit them.
 frontend/.triage-lab/
+.ruff_cache/

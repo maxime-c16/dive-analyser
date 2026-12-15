@@ -1,8 +1,7 @@
 """Analytics cache model"""
 
 from datetime import datetime
-from typing import Optional, Any, Dict
-from sqlalchemy import Column, Integer, String, DateTime, Index, JSON
+from sqlalchemy import Column, Integer, String, DateTime, JSON
 
 from app.database import Base
 

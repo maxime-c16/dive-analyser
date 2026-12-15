@@ -7,7 +7,7 @@ cookie/identity under /api/v1/shared-dives. Playback and download are
 short-lived presigned B2 GET redirects of the untouched original (B2 serves
 Range requests). Everything 404s while SHARED_SESSIONS_ENABLED is off.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -69,14 +69,13 @@ def can_manage(user: AppUser, video: SessionVideo) -> bool:
     return bool(user and user.is_active and (user.id == video.owner_user_id or user.is_admin))
 
 
-def club_today(club) -> 'date':
+def club_today(club) -> date:
     """Membership-effective date in the club's timezone.
 
     Attendance compares membership periods against event-local days, so a
     UTC date would shift signups around midnight boundaries. Unknown zones
     fall back to Europe/Paris (the club default), never to server-local.
     """
-    from datetime import date
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     try:
         zone = ZoneInfo(club.timezone or 'Europe/Paris')
@@ -367,7 +366,6 @@ def session_payload(db, session_id, *, user=None, guest_base=None, after=0):
 def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     from app.models.session import Session as TrainingSession
     from sqlalchemy import or_
-    from sqlalchemy.orm import aliased
     if user and user.is_admin:
         visibility = []
     elif user:

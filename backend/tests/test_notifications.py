@@ -1,6 +1,6 @@
 from tests.upload_helpers import publish_upload
 """PR1 notifications backend: inbox isolation, prefs, and emission hooks."""
-from tests.test_member_dive_visibility import workspace  # noqa: F401 (fixture reuse)
+from tests.test_member_dive_visibility import workspace  # fixture reuse
 
 MACHINE_HEADERS = {"X-API-Key": "test-api-key-integration-testing"}
 

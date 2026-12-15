@@ -1,9 +1,9 @@
 """Dive CRUD endpoints"""
 
 import logging
-from typing import List, Optional
+from typing import Optional
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, File, Form, UploadFile
 from sqlalchemy import or_, and_, func
 from sqlalchemy.orm import Session
@@ -11,12 +11,12 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.strategy_options import Load
 
 from app.database import get_db
-from app.services.write_guard import effective_diver_scope, optional_session_user, require_owner_for_mutation
+from app.services.write_guard import effective_diver_scope, require_owner_for_mutation
 from app.services.workspace_access import require_workspace_user
 from app.models.dive import Dive
 from app.models.session import Session as SessionModel
 from app.schemas.dive import DiveCreate, DiveUpdate
-from app.services.dive_access import apply_self_scope, owned_diver_ids, require_dive_owner
+from app.services.dive_access import apply_self_scope, owned_diver_ids
 from app.services.diver_identity import get_primary_diver, invalidate_analysis_cache, resolve_diver
 from app.services.difficulty_adjustment import formula_dd
 from app.services.performance_scoring import ORDINAL_SCORE

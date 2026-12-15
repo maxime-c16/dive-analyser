@@ -28,7 +28,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 JOURNAL_SUFFIX = ".json"
 STAGE_SUFFIX = ".stage.json"

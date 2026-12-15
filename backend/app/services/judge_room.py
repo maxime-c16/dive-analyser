@@ -363,11 +363,6 @@ class Room:
 
     def snapshot(self, key, now):
         self.touched = now
-        dive = (
-            self.playlist[min(self.index, len(self.playlist) - 1)]
-            if self.playlist
-            else None
-        )
         return dict(
             code=self.code,
             host=self.host,

@@ -16,7 +16,7 @@ from app.models.session import Session as TrainingSession
 from app.models.session_video import SessionVideo, SessionVideoPlaybackIssue, SessionVideoShare
 from app.services import session_videos as service
 from app.services import telegram
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 SECRET = 'test-event-secret'
 KEY = 'inbox/IMG_2651.MOV'
@@ -65,7 +65,7 @@ class FakeB2:
 
 
 @pytest.fixture
-def sessions_env(workspace, monkeypatch):  # noqa: F811
+def sessions_env(workspace, monkeypatch):
     db, login, dives, users, training_id = workspace
     settings = get_settings()
     for name, value in dict(shared_sessions_enabled=True, shared_sessions_owner_email='alice@example.test',

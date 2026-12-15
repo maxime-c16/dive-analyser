@@ -372,9 +372,9 @@ def test_artifact_vfr_preserves_frames_no_forced_rate(tmp_path):
     _gen_source(src, 640, 480, 30, 2.0, audio=False, vfr=True)
     out = tmp_path / "pkg"
     r = _run_pkg(src, out, "vfr")
-    probe = json.loads(subprocess.check_output(
+    assert json.loads(subprocess.check_output(
         [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_streams", str(r.light.path)],
-        timeout=60).decode())
+        timeout=60).decode())["streams"]
     assert r.source_frames > 0
     assert r.validation["checks"].get("light.frames") == "ok"
 

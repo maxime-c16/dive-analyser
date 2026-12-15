@@ -49,7 +49,7 @@ LIMIT 1
 @pytest.fixture
 def pg():
     from app.database import Base
-    import app.models  # noqa: F401
+    import app.models
 
     url = make_url(os.environ["CALENDAR_TEST_DATABASE_URL"])
     assert url.get_backend_name() == "postgresql" and (url.database or "").startswith("calendar_test_")

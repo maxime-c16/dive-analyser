@@ -1,8 +1,8 @@
 """Manual migration and bounded visual backfill against disposable local PG."""
 from pathlib import Path
 from sqlalchemy import text
-from tests.test_postgres_media_startup_lot1 import pg  # noqa: F401
-from tests.test_media_startup_lot2 import root, poster  # noqa: F401
+from tests.test_postgres_media_startup_lot1 import pg
+from tests.test_media_startup_lot2 import root, poster
 from app.models.media import MediaCacheEntry
 from app.services.poster_visuals import backfill
 

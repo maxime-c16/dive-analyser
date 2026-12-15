@@ -21,7 +21,6 @@ Incomplete artifacts in _tmp are cleaned after completion/failure.
 
 import hashlib
 import json
-import os
 import shutil
 from datetime import datetime
 from pathlib import Path

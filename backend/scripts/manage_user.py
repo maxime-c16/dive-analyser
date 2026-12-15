@@ -38,7 +38,6 @@ Usage (inside the backend container, or any host with DATABASE_URL):
 """
 
 import argparse
-import json
 import os
 import sys
 from getpass import getpass
@@ -46,7 +45,7 @@ from getpass import getpass
 # Allow direct script invocation from any CWD/container entrypoint.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import func, select
+from sqlalchemy import func
 
 from app.database import SessionLocal, init_db
 from app.models.dive import Dive
@@ -268,7 +267,7 @@ def cmd_bind(db, args, bind: bool) -> None:
     )
     if bind:
         if existing is not None:
-            print(f"OK no-op: binding already exists")
+            print("OK no-op: binding already exists")
             return
         db.add(UserDiverAccess(user_id=user.id, diver_id=diver.id, access_kind="OWNER"))
         db.commit()

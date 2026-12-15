@@ -22,7 +22,6 @@ from app.models.dive import Dive
 from app.models.dive_share import DiveShare, DiveGuest, DiveGuestLike, DiveGuestAccess
 from app.models.dive_social import DiveComment, DiveLike
 from app.models.user_auth import AppUser
-from app.models.media_backbone import MediaRevision
 from app.services.dive_access import can_manage_dive, require_dive_owner
 from app.services.write_guard import optional_session_user
 from app.services import achievements, legacy_media, b2_presign

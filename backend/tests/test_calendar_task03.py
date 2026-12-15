@@ -24,7 +24,7 @@ from app.models.diver import Diver
 from app.models.session import Session as TrainingSession
 from app.models.user_auth import UserDiverAccess
 from app.services import calendar_import as ci
-from tests.test_calendar_domain import PG_URL, TODAY, cal, flags  # noqa: F401
+from tests.test_calendar_domain import PG_URL, TODAY, cal, flags
 
 API = "/api/v1/calendar"
 DAY = (TODAY + timedelta(days=5)).isoformat()
