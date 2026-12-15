@@ -208,14 +208,13 @@ def cast_vote(db: Session, user: AppUser, dive: Dive) -> None:
 
 def winner(db: Session, session_id: int) -> Optional[tuple[Dive, int]]:
     """The plongeon du jour and its votes, once enough people voted. Ties go to the better plongeon."""
-    rows = db.query(SessionVote.dive_id, func.count()).filter(SessionVote.session_id == session_id).group_by(
-        SessionVote.dive_id).all()
-    if sum(count for _dive_id, count in rows) < MIN_VOTES:
+    in_session = SessionVote.session_id == session_id
+    if (db.query(func.count()).select_from(SessionVote).filter(in_session).scalar() or 0) < MIN_VOTES:
         return None
-    dives = {d.id: d for d in db.query(Dive).filter(Dive.id.in_([dive_id for dive_id, _count in rows]))}
-    best = max(((dives[dive_id], count) for dive_id, count in rows if dive_id in dives),
-               key=lambda pair: (pair[1], pair[0].performance_numeric or 0, -pair[0].id), default=None)
-    return best
+    votes = func.count(SessionVote.user_id)
+    row = db.query(Dive, votes).join(SessionVote, SessionVote.dive_id == Dive.id).filter(in_session).group_by(
+        Dive.id).order_by(votes.desc(), Dive.performance_numeric.desc(), Dive.id).first()
+    return (row[0], int(row[1])) if row else None
 
 
 def result(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
@@ -325,16 +324,21 @@ def then_now(db: Session, user: AppUser, now: datetime, app_url: str) -> Optiona
         days = extract("epoch", now_try.dive_datetime - then_try.dive_datetime) / 86400
     else:
         days = func.julianday(now_try.dive_datetime) - func.julianday(then_try.dive_datetime)
-    best = db.query(then_try.id, now_try.id).join(then_try, and_(
+    pair = and_(
         then_try.diver_id == now_try.diver_id, then_try.dive_code == now_try.dive_code,
-        then_try.height == now_try.height)).filter(
-        now_try.session_id.in_(sessions), now_try.diver_id.in_(owned),
-        now_try.performance.in_(ranked), then_try.performance.in_(ranked),
-        gain > 0, days >= THEN_GAP_MIN, days <= THEN_GAP_MAX,
-    ).order_by(gain.desc(), rank(now_try).desc(), now_try.id.desc(), then_try.id).first()
-    if best is None:
+        then_try.height == now_try.height, then_try.performance.in_(ranked),
+        days >= THEN_GAP_MIN, days <= THEN_GAP_MAX)
+    # Each recent plongeon's weakest earlier try (one row per recent plongeon), then the biggest gain.
+    weakest = func.min(rank(then_try))
+    found = db.query(now_try.id, (rank(now_try) - weakest).label("gain")).join(then_try, pair).filter(
+        now_try.session_id.in_(sessions), now_try.diver_id.in_(owned), now_try.performance.in_(ranked),
+    ).group_by(now_try.id, now_try.performance).having(rank(now_try) - weakest > 0).order_by(
+        (rank(now_try) - weakest).desc(), rank(now_try).desc(), now_try.id.desc()).first()
+    if found is None:
         return None
-    before_id, current_id = best
+    current_id, gain = found
+    before_id = db.query(then_try.id).join(now_try, pair).filter(
+        now_try.id == current_id, rank(now_try) - rank(then_try) == gain).order_by(then_try.id).limit(1).scalar()
     before, current = db.get(Dive, before_id), db.get(Dive, current_id)
     photos = _photos(db, [before, current])
     if len(photos) < 2:
