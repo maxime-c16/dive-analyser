@@ -392,7 +392,6 @@ class TestWebSocketIntegration:
     def test_sync_to_event_flow(self):
         """Test flow from sync tracking to events."""
         tracker = SyncStatusTracker()
-        manager = WebSocketManager(tracker)
 
         # Start a sync
         status = tracker.start_sync("sync-1", 100)

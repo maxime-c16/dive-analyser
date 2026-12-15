@@ -6,19 +6,17 @@ Tests the actual FastAPI endpoints with mock database
 from datetime import datetime, timedelta
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from app.api.v1.journey import (
-    get_attempts,
     get_milestones,
     get_journey_summary,
     get_dive_story,
     get_breakthroughs,
     get_avoided_dives,
 )
-from app.services.milestones import DiveAttempt
 
 
 def create_mock_dive(
@@ -81,7 +79,7 @@ def test_api_get_milestones():
     assert any(m["type"] == "breakthrough" for m in result["milestones"])
 
     print(f"   ✓ Retrieved {result['total']} milestones")
-    print(f"   ✓ Found breakthrough milestone")
+    print("   ✓ Found breakthrough milestone")
 
 
 def test_api_filter_by_dive_code():
@@ -115,8 +113,8 @@ def test_api_filter_by_dive_code():
         if milestone["dive_code"]:  # Some milestones don't have dive_code (e.g., PLATEAU_BROKEN)
             assert milestone["dive_code"] == "5253B"
 
-    print(f"   ✓ Filtered by dive code: 5253B")
-    print(f"   ✓ All milestones are for 5253B")
+    print("   ✓ Filtered by dive code: 5253B")
+    print("   ✓ All milestones are for 5253B")
 
 
 def test_api_min_significance_filter():
@@ -146,8 +144,8 @@ def test_api_min_significance_filter():
     for milestone in result["milestones"]:
         assert milestone["significance"] >= 4
 
-    print(f"   ✓ Filtered by min_significance=4")
-    print(f"   ✓ All milestones have significance >= 4")
+    print("   ✓ Filtered by min_significance=4")
+    print("   ✓ All milestones have significance >= 4")
 
 
 def test_api_get_journey_summary():
@@ -274,7 +272,7 @@ def test_api_get_breakthroughs():
         assert "narrative" in breakthrough
 
     print(f"   ✓ Found {result['total_breakthroughs']} breakthroughs")
-    print(f"   ✓ All breakthroughs have narratives")
+    print("   ✓ All breakthroughs have narratives")
 
 
 def test_api_get_avoided_dives():
@@ -376,8 +374,8 @@ def test_api_personal_dives_only():
     # Should only count 2 dives (personal only)
     assert result["total"] > 0
 
-    print(f"   ✓ Filtered to personal dives only")
-    print(f"   ✓ Training partner dives excluded")
+    print("   ✓ Filtered to personal dives only")
+    print("   ✓ Training partner dives excluded")
 
 
 def test_api_narrative_quality():
@@ -409,8 +407,8 @@ def test_api_narrative_quality():
         assert "refusal" in narrative.lower() or "persistence" in narrative.lower()  # Acknowledges struggle
         assert len(narrative) > 50  # Not too short
 
-        print(f"   ✓ Narrative is personal and meaningful")
-        print(f"   ✓ Acknowledges struggle and persistence")
+        print("   ✓ Narrative is personal and meaningful")
+        print("   ✓ Acknowledges struggle and persistence")
         print(f"   ✓ Length: {len(narrative)} characters")
 
 

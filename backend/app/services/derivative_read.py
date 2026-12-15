@@ -334,7 +334,6 @@ def resolve_clip_derivatives(
     environment: str = "prod",
 ) -> ClipDerivatives:
     """Resolve the servable durable derivatives for one clip (read-only)."""
-    from app.models.media_backbone import MediaDerivative
     from app.services.derivative_publisher import MissingSourceError, resolve_canonical_source_revision
 
     versions = _served_transform_versions(transform_version)

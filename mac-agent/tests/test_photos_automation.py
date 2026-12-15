@@ -62,6 +62,19 @@ async def test_other_viewer_refuses_before_reading_keychain(tmp_path,monkeypatch
         await automation.run([('uuid',123)])
 
 
+@pytest.mark.asyncio
+async def test_missing_vnc_dependency_fails_before_the_blocked_marker(tmp_path,monkeypatch):
+    import src.photos_automation as module
+    automation=PhotosAutomation(tmp_path)
+    automation.app.mkdir(parents=True)
+    automation.root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setitem(sys.modules,'asyncvnc',None)
+    monkeypatch.setattr(module,'session_state',lambda: (True,0))
+    monkeypatch.setattr(module,'keychain_password',lambda: 'secret')
+    with pytest.raises(ImportError):
+        await automation.run([('uuid',123)])
+    assert not automation.blocked.exists()
+
 def test_ui_reply_requires_matching_nonce_and_exact_result(tmp_path,monkeypatch):
     import src.photos_automation as module
     automation=PhotosAutomation(tmp_path)

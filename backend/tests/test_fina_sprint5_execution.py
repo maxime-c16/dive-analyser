@@ -171,18 +171,6 @@ class TestExecutionFaultModel:
         test_db.add(fault1)
         test_db.commit()
 
-        # Try to add duplicate - should update existing instead
-        fault2 = ExecutionFault(
-            dive_id=dive_two_phase.id,
-            fault_code="UR",
-            severity="MEDIUM",
-            phase=1,
-            description="Updated description",
-            coaching_recommendation="Updated recommendation",
-            fina_category="Insufficient Rotation",
-            points_deducted=Decimal("0.75"),
-        )
-
         # This would violate unique constraint in real database
         # SQLite doesn't enforce it the same way, but we test the logic
         faults = test_db.query(ExecutionFault).filter(

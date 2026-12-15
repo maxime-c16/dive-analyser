@@ -205,7 +205,6 @@ def test_verification_failure_is_not_retryable(tmp_path):
     payload = b"to-be-corrupted"
     install_materializer(engine, payload)
     photos_index = engine.build_photos_index([a])
-    original_get = prod.get_streaming_sha
 
     def corrupting_get(key, chunk_size=1024 * 1024):
         data = prod.existing[key]
@@ -308,7 +307,7 @@ def test_content_dedupe_same_bytes_second_item(tmp_path):
         diver_id=2,
         classification=InventoryClass.F_PHOTOS_ICLOUD_EDITED,
     )
-    calls = install_materializer(engine, payload)
+    install_materializer(engine, payload)
     engine.run_wave([a], {"by_uuid": {}})
     assert engine.outcomes[VU] == MigrationState.CLEANED
     assert prod.puts == []  # deduped: no second upload

@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.config import MediaConfig  # noqa: E402
-from src.network import NetworkMonitor, is_online  # noqa: E402
+from src.config import MediaConfig
+from src.network import NetworkMonitor, is_online
 
 
 def test_probe_offline_reports_curl_exit_and_stderr(caplog):
@@ -100,7 +100,6 @@ def test_materializer_timeout_bounded_validation(bad):
     cfg._validate_media_config.__func__ if False else None
     import src.config as config_module
 
-    original = config_module.Config._validate_media_config
     # Run ONLY the timeout check by executing the method on a minimal stub:
     # the real validator requires full media/source-vault state, so call the
     # real method but tolerate earlier unrelated failures — the timeout

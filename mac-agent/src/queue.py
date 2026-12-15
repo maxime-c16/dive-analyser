@@ -1,6 +1,5 @@
 """Offline video queue with persistent storage."""
 
-import asyncio
 import json
 import logging
 from pathlib import Path

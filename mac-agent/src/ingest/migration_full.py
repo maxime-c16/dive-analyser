@@ -85,6 +85,7 @@ from .canary import (
 )
 from .caption import PhotosDbCaptionProviderShadow
 from .content_addr import object_key_for_sha
+from .dual_write import DEFAULT_COMMIT_ENDPOINT_PATH
 from .errors import (
     ConfigValidationError,
     ObjectStoreUnavailable,
@@ -99,7 +100,6 @@ logger = logging.getLogger(__name__)
 MIGRATION_JOURNAL_VERSION = "media_backbone_p10_full_corpus_v1"
 MIGRATION_COMMIT_IMPL_VERSION = "media_backbone_p10_full_corpus_v1"
 RENDITION_SEMANTICS = "photos_edited_rendition"
-DEFAULT_COMMIT_ENDPOINT_PATH = "/api/v1/media/backbone/commit"
 DEFAULT_EXTENSION = "mov"
 
 # Runaway guards (packet §8) — absolute ceilings, never silently raised.
@@ -195,8 +195,6 @@ class DomainItem:
 def items_from_domain(rows: list[dict[str, Any]]) -> list[DomainItem]:
     items = []
     for row in rows:
-        key = row.get("prod_object_key") or row.get("dev_object_key") or ""
-        ext = key.rsplit(".", 1)[-1] if "." in key.rsplit("/", 1)[-1] else ""
         items.append(
             DomainItem(
                 video_uuid=row["video_uuid"],
@@ -1175,7 +1173,7 @@ class FullCorpusMigrationEngine:
         for item in items:
             if self._runaway_aborted():
                 break
-            doc = self.drive_item(item, photos_index)
+            self.drive_item(item, photos_index)
             since_checkpoint += 1
             if since_checkpoint >= CHECKPOINT_EVERY_ITEMS:
                 self._write_checkpoint()

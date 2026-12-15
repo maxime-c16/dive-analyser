@@ -1,5 +1,5 @@
 """Owners edit a dive's rating as one note or as two phases."""
-from tests.test_member_dive_visibility import workspace  # noqa: F401  (fixture)
+from tests.test_member_dive_visibility import workspace  # fixture
 
 
 def test_owner_sets_two_phases_and_composite_follows(workspace):

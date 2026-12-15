@@ -290,15 +290,15 @@ def test_publisher_requires_validated_context(db, creds, tmp_path):
     _seed_camera_source(db, uuid)
     artifact = tmp_path / "a.bin"
     artifact.write_bytes(b"x" * 128)
-    with pytest.raises(Exception):
+    with pytest.raises(DerivativePublishError):
         publish_derivative(db, {"video_uuid": uuid}, artifact, s3_client=FakeS3())
-    with pytest.raises(Exception):
+    with pytest.raises(DerivativePublishError):
         publish_derivative(db, "not-a-context", artifact, s3_client=FakeS3())
-    with pytest.raises(Exception):
+    with pytest.raises(DerivativePublishError):
         publish_derivative(db, None, artifact, s3_client=FakeS3())
     # Direct construction without the private factory token is rejected —
     # only build_publication_context can mint a context.
-    with pytest.raises(Exception):
+    with pytest.raises(DerivativePublishError):
         PublicationContext(video_uuid=uuid, source_blob_sha256="0" * 64,
                            source_revision_id=1, source_size_bytes=1, role="hq",
                            transform_version="ffmpeg-h264-web-v1", environment="prod",
@@ -317,7 +317,7 @@ def test_publisher_requires_validated_context(db, creds, tmp_path):
     object.__setattr__(forged, "object_prefix", "p")
     object.__setattr__(forged, "_factory_token", None)
     fake = FakeS3()
-    with pytest.raises(Exception):
+    with pytest.raises(DerivativePublishError):
         publish_derivative(db, forged, artifact, s3_client=fake)
     assert fake.calls["upload"] == 0
 

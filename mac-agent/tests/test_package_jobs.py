@@ -174,7 +174,7 @@ def test_package_lease_lost_abandons_without_mutation(tmp_path, monkeypatch):
         publish_package_slot=AsyncMock(return_value={"job_ready": True}),
     )
     proc = _processor(sync_client)
-    with pytest.raises(Exception):
+    with pytest.raises(jobs_module._LeaseLost):
         asyncio.run(pj.process_package_job(proc, _package_job()))
     # Abandoned at the first fenced heartbeat: no slot publish, no fail call
     # (reclaim owns the job — never resurrect a dead attempt).

@@ -53,7 +53,6 @@ def test_inactive_diver_input_does_not_reattach_phantom_row(test_db):
     """Regression: historical RIP input must never silently rebind to the
     retired orphan row (mirror of production diver_id=19)."""
     phantom = resolve_diver(test_db, "RIP")
-    phantom_id = phantom.id
     phantom.active = False
     test_db.commit()
     # historical-style rebinding attempt: resolver must not return diver 19...

@@ -61,21 +61,21 @@ def _schema_engine(schema: str):
 
 
 def _qualified_models():
-    from app.database import Base  # noqa: F401 — registry only
-    from app.main import app  # noqa: F401 — register the complete mapper set
+    from app.database import Base  # registry only
+    from app.main import app  # register the complete mapper set
 
-    from app.models.dive import Dive  # noqa: F401
-    from app.models.diver import Diver  # noqa: F401
-    from app.models.media import MediaCacheEntry, MediaJob  # noqa: F401
-    from app.models.media_backbone import (  # noqa: F401
+    from app.models.dive import Dive
+    from app.models.diver import Diver
+    from app.models.media import MediaCacheEntry, MediaJob
+    from app.models.media_backbone import (
         MediaBlob,
         MediaBlobLocation,
         MediaDerivative,
         MediaRevision,
     )
-    from app.models.photos_asset import PhotosAsset  # noqa: F401
-    from app.models.session import Session as SessionModel  # noqa: F401
-    from app.models.user_auth import (  # noqa: F401
+    from app.models.photos_asset import PhotosAsset
+    from app.models.session import Session as SessionModel
+    from app.models.user_auth import (
         AppUser,
         LoginAttempt,
         MediaPlaybackGrant,
@@ -199,7 +199,6 @@ def test_unrelated_missing_table_propagates_not_masked(pg_schema):
     from app.config import get_settings
     from app.services.derivative_read import safe_resolve_clip_derivatives
 
-    prod_bucket = get_settings().media_backbone_prod_bucket
     schema_engine = _schema_engine(pg_schema)
     try:
         # Ledger present, but an unrelated source table is absent: the
@@ -248,7 +247,7 @@ def test_old_schema_library_status_ready_without_derivatives(pg_schema, tmp_path
     from app.services.passwords import hash_password
 
     Base = _qualified_models()
-    from app.main import app as _app  # noqa: F401 — register complete mapper set
+    from app.main import app as _app  # register complete mapper set
     from app.models.migration_log import MigrationLog
 
     schema_engine = _schema_engine(pg_schema)

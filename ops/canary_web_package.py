@@ -75,6 +75,7 @@ convention as the server). No B2 writes, no job mutation in
 
 from __future__ import annotations
 
+import importlib
 import argparse
 import contextlib
 import json
@@ -272,7 +273,9 @@ def clip_readiness(db, video_uuid: str) -> dict:
         out.update(status="source_unknown", reason="source size/duration unknown; refusing (fail closed)")
         return out
     try:
-        from app.services.web_packages import check_small_source_alias  # noqa: F401
+        # Fail closed on a server without small-source aliasing.
+        if not hasattr(importlib.import_module("app.services.web_packages"), "check_small_source_alias"):
+            raise ImportError("check_small_source_alias")
         from app.services.derivative_read import resolve_clip_derivatives
 
         clip = resolve_clip_derivatives(db, video_uuid)
@@ -1101,7 +1104,6 @@ def _decide_admission(
     # DB-authoritative ONLY: a state-only UUID is NEW (counts toward caps,
     # never deduped). Unioning the local hint here let a state-only candidate
     # pass phase caps as "already counted" then queue as new (phase-2 30+1).
-    known = set(db_known)
     total_admitted = len(db_known)
     new_ids = [u for u in clips if u not in db_known]
     # 3. Phase caps + exact-5 + fresh source-bound proof (phase 2).

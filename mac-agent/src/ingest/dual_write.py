@@ -1171,7 +1171,6 @@ class ProductionDualWrite:
         final_state = None
         for _pass in range(MAX_PASSES_PER_TRIGGER):
             pass_started = time.time()
-            history_len = len(state_store.doc.get("history") or [])
             try:
                 final_state = coordinator.run_once()
             except Exception as exc:

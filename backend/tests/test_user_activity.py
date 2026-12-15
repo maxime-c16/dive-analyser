@@ -62,7 +62,7 @@ def test_profile_is_minimal_and_bindings_follow_visibility(workspace):
 
 def test_activity_directions_guests_and_privacy(workspace):
     db, login, dives, users, _ = workspace
-    bob, alice = users['bob'], users['alice']
+    bob, _alice = users['bob'], users['alice']
     client = login('bob')
     client.put(f"/api/v1/dives/{dives['alice-public']}/like", json={'liked': True})
     client.post(f"/api/v1/dives/{dives['alice-public']}/comments", json={'body': 'Great hurdle'})
@@ -76,7 +76,7 @@ def test_activity_directions_guests_and_privacy(workspace):
     guest = DiveGuest(token_hash='feed-guest-token', display_name='Nemo')
     db.add(guest)
     db.flush()
-    guest_id, guest_name = guest.id, guest.display_name
+    guest_id, _guest_name = guest.id, guest.display_name
     db.add(DiveGuestLike(dive_id=dives['alice-public'], guest_id=guest_id, created_at=datetime.now()))
     db.commit()
 
@@ -156,7 +156,7 @@ def test_cursor_survives_tied_rows_across_arms(workspace):
     """A member like and a guest like can share (dive, timestamp, tiebreak):
     the arm discriminator keeps cursors lossless across page boundaries."""
     db, login, dives, users, _ = workspace
-    bob, alice = users['bob'], users['alice']
+    bob, _alice = users['bob'], users['alice']
     stamp = datetime(2026, 8, 1, 12, 0)
     # Same numeric id as bob, so both rows also tie on the tiebreak column.
     db.add(DiveGuest(id=bob.id, token_hash='tied-guest-token', display_name='Nemo'))

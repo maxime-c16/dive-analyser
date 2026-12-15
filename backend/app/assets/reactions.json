@@ -1,0 +1,62 @@
+{
+  "groups": [
+    {"key": "good", "label": "Bons plongeons", "reactions": [
+      {"kind": "trou", "emoji": "🕳️", "label": "Un trou"},
+      {"kind": "rip", "emoji": "🔊", "label": "#rip"},
+      {"kind": "zero_plat", "emoji": "🥂", "label": "0 plat"},
+      {"kind": "propre", "emoji": "✨", "label": "Propre"},
+      {"kind": "slay", "emoji": "💅", "label": "Slay"},
+      {"kind": "hauteur", "emoji": "🚀", "label": "La hauteur"},
+      {"kind": "valide", "emoji": "🎯", "label": "Validé"},
+      {"kind": "dix", "emoji": "💯", "label": "10/10"},
+      {"kind": "poster", "emoji": "🖼️", "label": "En poster"},
+      {"kind": "unlocked", "emoji": "🔓", "label": "Unlocked"},
+      {"kind": "rattrape", "emoji": "😮‍💨", "label": "Bien rattrapé"},
+      {"kind": "elite", "emoji": "👑", "label": "Drive ÉLITE"}
+    ]},
+    {"key": "fails", "label": "Plats & fails", "reactions": [
+      {"kind": "pont", "emoji": "🌉", "label": "Pont suspendu"},
+      {"kind": "plat_parallele", "emoji": "💥", "label": "Plat parallèle"},
+      {"kind": "plat_espace", "emoji": "🌌", "label": "Plat de l'espace"},
+      {"kind": "groupe_fantome", "emoji": "👻", "label": "Groupé fantôme"},
+      {"kind": "air_velo", "emoji": "🚲", "label": "Air vélo"},
+      {"kind": "grand_ecart", "emoji": "🤸", "label": "Grand écart"},
+      {"kind": "boulette", "emoji": "🧻", "label": "La boulette"},
+      {"kind": "d201_5", "emoji": "🫠", "label": "201.5"},
+      {"kind": "kill_cam", "emoji": "🎯", "label": "Kill cam"},
+      {"kind": "ca_pique", "emoji": "🌶️", "label": "Ça pique"},
+      {"kind": "beau_bruit", "emoji": "🎼", "label": "Beau bruit"},
+      {"kind": "zero_partout", "emoji": "💀", "label": "0 partout"},
+      {"kind": "petit_lit", "emoji": "🛏️", "label": "Petit lit"},
+      {"kind": "j_arrete", "emoji": "🫣", "label": "J'arrête ce sport"},
+      {"kind": "a_la_zob", "emoji": "🥴", "label": "À la zob"}
+    ]},
+    {"key": "mental", "label": "Mental", "reactions": [
+      {"kind": "caca", "emoji": "💩", "label": "Caca culotte"},
+      {"kind": "caca_loin", "emoji": "😎", "label": "Caca loin de la culotte"},
+      {"kind": "new_fear", "emoji": "🆕", "label": "#newFearUnlocked"},
+      {"kind": "chips", "emoji": "🍟", "label": "Mental de chips"},
+      {"kind": "cash_compet", "emoji": "🎲", "label": "Cash compet"},
+      {"kind": "chie", "emoji": "🥵", "label": "Je me chie dessus"}
+    ]},
+    {"key": "technique", "label": "Technique", "reactions": [
+      {"kind": "pointes", "emoji": "📐", "label": "Les pointes !"},
+      {"kind": "grenouille", "emoji": "🐸", "label": "Full grenouille"},
+      {"kind": "baton", "emoji": "🪵", "label": "Un bâton"},
+      {"kind": "sous_rote", "emoji": "🔄", "label": "Sous-rote"},
+      {"kind": "trop_tot", "emoji": "⏱️", "label": "Ouvert trop tôt"},
+      {"kind": "fleche", "emoji": "⬆️", "label": "Flèche vers le haut"},
+      {"kind": "montage_cul", "emoji": "🍑", "label": "Montage de cul"},
+      {"kind": "entree_aveugle", "emoji": "👀", "label": "Entrée aveugle"},
+      {"kind": "trop_pres", "emoji": "😬", "label": "Trop près de la planche"}
+    ]},
+    {"key": "clip", "label": "Clip & synchro", "reactions": [
+      {"kind": "tiktok", "emoji": "🚨", "label": "Alerte TikTok"},
+      {"kind": "en_4k", "emoji": "📸", "label": "En 4K"},
+      {"kind": "synchro_invol", "emoji": "👯", "label": "Involuntary synchro"},
+      {"kind": "synchro_decale", "emoji": "👯", "label": "Synchro décalé"},
+      {"kind": "arret_image", "emoji": "⏸️", "label": "Arrêt sur image"},
+      {"kind": "cadrage", "emoji": "🎥", "label": "Cadrage de merde"}
+    ]}
+  ]
+}

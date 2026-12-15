@@ -1258,7 +1258,7 @@ class TestDBIntegration(unittest.TestCase):
         self.assertEqual(count, 66)
 
     def test_metric_unique_constraint(self):
-        dives = self.annotate._get_all_pilot_data()
+        self.annotate._get_all_pilot_data()
         conn = self.annotate._connect()
         cur = conn.cursor()
         cur.execute("""

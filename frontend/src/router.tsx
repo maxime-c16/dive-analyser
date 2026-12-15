@@ -61,6 +61,8 @@ const SessionVideoPage = lazy(() => loadChunk(loadSessionVideos));
 const loadClipTriage = () => import("./pages/ClipTriage");
 const ClipTriage = lazy(() => loadChunk(loadClipTriage));
 const loadClaim = () => loadChunk(() => import("./pages/Claim"));
+const EmailReaction = lazy(() => loadChunk(() => import("./pages/EmailReaction")));
+const Compare = lazy(() => loadChunk(() => import("./pages/Compare")));
 const Claim = lazy(loadClaim);
 const loadInvite = () => loadChunk(() => import("./pages/Invite"));
 const Invite = lazy(loadInvite);
@@ -698,6 +700,7 @@ function Router() {
         <Route path="/evaluations-demo" element={<RouteErrorBoundary><Suspense fallback={null}><EvaluationDemo /></Suspense></RouteErrorBoundary>} />
       )}
       <Route path="/claim" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><Claim /></Suspense></RouteErrorBoundary>} />
+      <Route path="/react" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><EmailReaction /></Suspense></RouteErrorBoundary>} />
       {/* Invitation landing: public like /claim — the friend has no account yet. */}
       <Route path="/invite" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><Invite /></Suspense></RouteErrorBoundary>} />
       {/* Login / register live outside the Layout and need no auth */}
@@ -732,6 +735,7 @@ function Router() {
                   <Route path="/journey" element={<OwnerGuard><Journey /></OwnerGuard>} />
                   <Route path="/analytics" element={<OwnerGuard><Analytics /></OwnerGuard>} />
                 <Route path="/dives" element={<Dives />} />
+                <Route path="/compare" element={<Compare />} />
                 <Route path="/evaluations" element={<Evaluations />} />
                 <Route path="/series" element={<SeriesPage />} />
                 <Route path="/series/:seriesId" element={<SeriesPage />} />

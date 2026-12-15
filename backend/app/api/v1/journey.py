@@ -6,7 +6,6 @@ This isn't analytics. This is your story.
 
 from datetime import datetime, timedelta
 from typing import List, Optional
-from dateutil.relativedelta import relativedelta
 
 from fastapi import APIRouter, Depends, Query
 from app.config import get_settings
@@ -455,12 +454,12 @@ def get_phase_analysis(
 
     if phase1_perfects >= phase2_perfects and phase1_perfects > 0:
         insights.append({
-            "pattern": f"Takeoff Excellence",
+            "pattern": "Takeoff Excellence",
             "coaching": f"You've mastered the flight phase {phase1_perfects} times. Now refine entry execution.",
         })
     elif phase2_perfects > phase1_perfects and phase2_perfects > 0:
         insights.append({
-            "pattern": f"Entry Mastery",
+            "pattern": "Entry Mastery",
             "coaching": f"Perfect entries {phase2_perfects} times! Your landing control is exceptional.",
         })
 

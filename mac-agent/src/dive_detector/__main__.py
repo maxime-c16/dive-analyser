@@ -92,7 +92,7 @@ def scan(args, on_progress=None):
                 np.full_like(background, 255), alignment, (width, height),
             )
 
-        def segment_progress(fraction):
+        def segment_progress(fraction, start=start, stop=stop):
             on_progress((start + fraction * (stop - start)) / end)
 
         rows.extend(proposals(

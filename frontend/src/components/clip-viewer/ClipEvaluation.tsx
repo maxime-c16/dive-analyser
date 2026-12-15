@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { attemptScore, type Attempt } from '../../utils/attemptPresentation'
+import type { Attempt } from '../../utils/attemptPresentation'
 import {
   EVALUATION_COMMENT_MAX,
   getDiveEvaluation,
@@ -34,7 +34,7 @@ export function useDiveEvaluation(diveId: number, enabled: boolean) {
   return { data, setData, error, reload: load }
 }
 
-function JuryPanel({ results, mine, loggedScore }: { results: JuryResults; mine: number | null; loggedScore?: number }) {
+function JuryPanel({ results, mine }: { results: JuryResults; mine: number | null }) {
   const { t, i18n } = useTranslation()
   const myId = results.my_rating?.id
   const peers = results.ratings.filter((row) => row.id !== myId)
@@ -46,7 +46,7 @@ function JuryPanel({ results, mine, loggedScore }: { results: JuryResults; mine:
     // performance contract — no invented automatic score.
     return (
       <p className="clip-eval-fine">
-        {t('clipEvaluation.noVotes', { score: loggedScore != null ? scoreNumber(loggedScore, i18n.language) : '—' })}
+        {t('clipEvaluation.noVotes')}
       </p>
     )
   }
@@ -134,7 +134,7 @@ export default function ClipEvaluation({
           <h4>{t('clipEvaluation.ownerTitle')}</h4>
           {circuitLabel && <span>{circuitLabel}</span>}
         </div>
-        {evaluation.results ? <JuryPanel results={evaluation.results} mine={null} loggedScore={attemptScore(attempt)} /> : <p className="clip-eval-fine">{t('clipEvaluation.ownerPrivate')}</p>}
+        {evaluation.results ? <JuryPanel results={evaluation.results} mine={null} /> : <p className="clip-eval-fine">{t('clipEvaluation.ownerPrivate')}</p>}
         {evaluation.automatic_excluded && <p className="clip-eval-fine">{t('clipEvaluation.excluded')}</p>}
         {attempt.can_manage && onUpdate && attempt.video_uuid && attempt.diver_id != null && (
           <EvaluationRequestControl
@@ -167,7 +167,7 @@ export default function ClipEvaluation({
             {evaluation.my_rating.comment && <p className="clip-eval-fine">« {evaluation.my_rating.comment} »</p>}
           </div>
         </div>
-        {evaluation.results && <JuryPanel results={evaluation.results} mine={mine} loggedScore={attemptScore(attempt)} />}
+        {evaluation.results && <JuryPanel results={evaluation.results} mine={mine} />}
       </div>
     )
   }

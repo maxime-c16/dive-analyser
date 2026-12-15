@@ -33,7 +33,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.diver import Diver
 from app.models.diver_invite import DiverInvite
 from app.models.user_auth import (
     ROLE_FRIEND,

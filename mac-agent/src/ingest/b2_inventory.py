@@ -111,7 +111,6 @@ def main(argv=None) -> int:
         return 2
     items = json.loads(body)
 
-    from ..config import Config
     # credentials come from the production env file (mac-agent convention)
     env_path = os.environ.get("B2_PROD_ENV_FILE")
     if not env_path:

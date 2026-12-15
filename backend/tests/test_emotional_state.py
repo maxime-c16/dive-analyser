@@ -113,12 +113,10 @@ class TestEmotionalStateCapture:
         test_db.commit()
         test_db.refresh(emotional)
 
-        before_update = datetime.utcnow()
         emotional.post_dive_emotion = "proud"
         test_db.add(emotional)
         test_db.commit()
         test_db.refresh(emotional)
-        after_update = datetime.utcnow()
 
         assert emotional.recorded_at is not None
         assert emotional.updated_at is not None

@@ -1,8 +1,8 @@
 """Job request/response schemas"""
 
 from datetime import datetime
-from typing import Optional, Any, Dict
-from pydantic import BaseModel, Field, ConfigDict
+from typing import Optional
+from pydantic import BaseModel, ConfigDict
 
 
 class JobResponse(BaseModel):

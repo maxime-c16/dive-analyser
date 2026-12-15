@@ -14,7 +14,7 @@ from app.services import calendar_membership as membership
 from app.services import calendar_openings as openings
 from app.services import session_calendar
 from app.services.sessions import create_session
-from tests.test_calendar_domain import TODAY, cal, flags  # noqa: F401 (pytest fixtures)
+from tests.test_calendar_domain import TODAY, cal, flags  # pytest fixtures
 
 
 def _headers():

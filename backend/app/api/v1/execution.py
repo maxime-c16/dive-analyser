@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.services.write_guard import require_owner_for_mutation
-from app.services.execution_fault_detector import ExecutionFaultDetector, ExecutionMetrics
+from app.services.execution_fault_detector import ExecutionFaultDetector
 from app.models.dive import Dive
 from app.models.session import Session as SessionModel
 from app.models.execution_fault import ExecutionFault
@@ -281,9 +281,6 @@ def get_dive_faults(
         dive = db.query(Dive).filter(Dive.id == dive_id).first()
         if not dive:
             raise HTTPException(status_code=404, detail=f"Dive {dive_id} not found")
-
-        # Get all faults
-        faults = db.query(ExecutionFault).filter(ExecutionFault.dive_id == dive_id).all()
 
         detector = ExecutionFaultDetector(db)
         summary = detector.get_fault_summary_for_dive(dive_id)

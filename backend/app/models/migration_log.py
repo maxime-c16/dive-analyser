@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from sqlalchemy import Column, Integer, String, DateTime, JSON, Index, CheckConstraint
-from sqlalchemy.orm import relationship
 
 from app.database import Base
 

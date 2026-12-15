@@ -23,7 +23,7 @@ from app.services.media_keys import get_derivative_transform_version
 from backend.tests.test_web_package_fenced_slots_d3b2 import (
     FakeS3,
     _asset,
-    _presign,  # noqa: F401  (fixture)
+    _presign,  # fixture
     _fresh_capable_agent,
     _publish_slot,
 )
@@ -522,7 +522,7 @@ def test_cli_roundtrip_exit_codes(tmp_path, monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    import app.models  # noqa: F401
+    import app.models
     from app.database import Base
     from backend.scripts import media_migration as cli
 
@@ -698,7 +698,7 @@ def test_inventory_batch_query_count_is_constant(env):
             _finish(env, job, sha, alias="light" if n % 2 else None, ledger=bool(n % 3))
         env.commit()
         statements = []
-        listener = lambda *args: statements.append(1)  # noqa: E731
+        listener = lambda *args: statements.append(1)
         event.listen(env.bind, "before_cursor_execute", listener)
         try:
             report = mm.inventory(env, batch=500)

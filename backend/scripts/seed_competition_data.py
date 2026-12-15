@@ -31,7 +31,7 @@ Exit Codes:
 import argparse
 import sys
 from datetime import datetime, timedelta
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 # Add backend to path
 import os
@@ -46,8 +46,6 @@ from app.models import (
     CompetitionRound,
     CompetitionCompetitor,
     CompetitionDiveEntry,
-    JudgePanel,
-    JudgeScore,
     FINAScoringRule,
     DDLookup,
 )
@@ -776,7 +774,7 @@ def main():
 
     except Exception as e:
         print(f"\n{'=' * 70}")
-        print(f"  FATAL ERROR")
+        print("  FATAL ERROR")
         print(f"{'=' * 70}\n")
         print(f"✗ {str(e)}")
         import traceback

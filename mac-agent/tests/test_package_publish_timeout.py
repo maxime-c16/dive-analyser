@@ -55,7 +55,7 @@ def test_package_publish_timeout_validation_bounds(tmp_path, monkeypatch):
             cfg.validate()
     # Non-integer is rejected at parse time (fail-closed, never unbounded).
     data = {"server": {**base["server"], "package_publish_timeout_seconds": "unbounded"}, **{k: v for k, v in base.items() if k != "server"}}
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         Config._from_dict(data)
     for good in (60, 600, 900, 1800):
         data = {"server": {**base["server"], "package_publish_timeout_seconds": good}, **{k: v for k, v in base.items() if k != "server"}}

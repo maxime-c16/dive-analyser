@@ -1,8 +1,7 @@
 """Dive model (individual dives)"""
 
 from datetime import datetime
-from typing import Optional
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, CheckConstraint, Index, Numeric, func
+from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, CheckConstraint, Index, Numeric
 from sqlalchemy.orm import relationship
 
 from app.database import Base

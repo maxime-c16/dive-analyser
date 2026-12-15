@@ -17,7 +17,6 @@ from app.models.dive import Dive
 from app.models.media import MediaCacheEntry, MediaJob, RepresentativeMediaSelection
 from app.models.photos_asset import PhotosAsset
 from app.services.media_jobs import create_or_reuse_media_job
-from app.services.media_keys import build_media_key
 from app.services.dive_analysis_service import is_analytics_dive
 from app.services.media_cache import playback_url
 from app.services.performance_scoring import dive_score_10
@@ -315,7 +314,6 @@ def _is_playable_ready(ready: set[str]) -> bool:
 def _aggregate_state(renditions: dict[str, dict], has_replacement: bool) -> str:
     poster_ready = renditions.get("poster", {}).get("status") == "ready"
     proxy_rendition = _preferred_proxy_rendition(renditions)
-    statuses = {renditions.get("poster", {}).get("status"), (renditions.get(proxy_rendition, {}) if proxy_rendition else {}).get("status")}
     if poster_ready and proxy_rendition:
         return "ready"
     if poster_ready or proxy_rendition:
@@ -731,7 +729,6 @@ def replacement_candidates(
     )
     asset_ids = {dive.photos_asset_id for dive in candidates if dive.photos_asset_id}
     cache = _ready_cache_for_assets(db, asset_ids)
-    jobs = _latest_jobs_for_assets(db, asset_ids)
     jobs_by_asset = _jobs_for_assets(db, asset_ids)
 
     scored = []

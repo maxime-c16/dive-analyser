@@ -101,7 +101,7 @@ def _engine():
 
 @pytest.fixture()
 def pg():
-    from app.main import app  # noqa: F401 register mappers
+    from app.main import app  # register mappers
     from app.database import Base
 
     engine = _engine()
@@ -279,7 +279,6 @@ def test_reclaim_refreshes_cached_identity_row(pg):
 
     preloaded = db.get(MediaJob, jid)
     assert preloaded.upload_tmp_path == old_path
-    old_token = preloaded.lease_token
     assert preloaded.claimed_until is not None and preloaded.claimed_until > datetime.utcnow()
 
     new_token = "tok-new-0000000000000000000009"

@@ -16,7 +16,7 @@ from app.models.calendar import (
     OccurrenceAbsenceReport, OccurrenceInterest,
 )
 from app.services import calendar_import as ci
-from tests.test_calendar_domain import PG_URL, TODAY, cal, flags  # noqa: F401
+from tests.test_calendar_domain import PG_URL, TODAY, cal, flags
 from tests.test_calendar_task03 import OPTS, run_import, synthetic_bundle, training_rows
 
 API = "/api/v1/calendar"

@@ -6,6 +6,7 @@ The signed UI helper has its own Automation/Accessibility grants.
 import asyncio
 import getpass
 from contextlib import asynccontextmanager
+import importlib
 import io
 import json
 import os
@@ -200,7 +201,9 @@ class PhotosAutomation:
         raise RuntimeError('cleanup_unlock_failed')
 
     async def run(self, assets, authorize=None):
-        import asyncvnc
+        # A missing VNC dependency must fail here, before the blocked marker
+        # below is written: that marker demands a manual inspection.
+        importlib.import_module('asyncvnc')
         if len(assets) != 1:
             raise RuntimeError('cleanup_automation_requires_single_asset')
         if self.blocked.exists():

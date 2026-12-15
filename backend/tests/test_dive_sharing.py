@@ -110,7 +110,8 @@ def test_guest_social_shared_with_members_and_author_deletion(workspace):
         assert second.get(base + '/comments').json()['items'] == [comment]
         member = login('alice')
         url = f'/api/v1/dives/{dive_id}'
-        assert member.get(url + '/social').json() == {'liked': False, 'like_count': 1, 'comment_count': 1}
+        social = member.get(url + '/social').json()
+        assert {key: social[key] for key in ('liked', 'like_count', 'comment_count')} == {'liked': False, 'like_count': 1, 'comment_count': 1}
         assert member.get(url + '/comments').json()['items'] == [comment]
         assert member.delete(url + f'/comments/{comment["id"]}').status_code == 403
         assert second.delete(base + f'/comments/{comment["id"]}').status_code == 403
