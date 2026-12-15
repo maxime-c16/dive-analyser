@@ -114,3 +114,20 @@ it('re-arms the content filter on the feed views', async () => {
   expect(await screen.findByRole('link', { name: 'Training session · 2 videos' }, { timeout: 10000 })).toBeInTheDocument()
   await waitFor(() => expect(screen.queryByRole('button', { name: /Open .* attempt/ })).toBeNull())
 })
+it('content=sessions drops the dive pager and says when every session is loaded',async()=>{
+ // Dive pages never show in the sessions-only feed: their "Load more dives"
+ // button was a dead click there, with no sign that the list had ended.
+ vi.mocked(api.get).mockImplementation(async(url)=>({data:url==='/api/v1/shared-sessions'
+  ?{items:[{session_id:9,date:'2026-10-17',videos:[],video_count:2,total_duration:3600,total_bytes:10}],next_cursor:null}
+  :url==='/api/v1/divers'?[]:{items:[{id:1,dive_code:'103B',height:'1m',dive_datetime:'2026-10-17T10:00:00',performance:'G',performance_numeric:3,platform_type:'springboard'}],next_cursor:'p2'}}))
+ window.history.replaceState(null,'','/dives?scope=all&content=sessions')
+ render(<BrowserRouter><Dives/></BrowserRouter>)
+ expect(await screen.findByRole('link',{name:'Training session · 2 videos'})).toBeInTheDocument()
+ expect(await screen.findByText('All sessions are loaded.')).toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Load more dives'})).toBeNull()
+})
+it('says everything is loaded once neither pager has anything left',async()=>{
+ render(<BrowserRouter><Dives/></BrowserRouter>)
+ expect(await screen.findByRole('button',{name:/Open 103B attempt/})).toBeInTheDocument()
+ expect(await screen.findByText('Everything is loaded.')).toBeInTheDocument()
+})
