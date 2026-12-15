@@ -1045,8 +1045,8 @@ async def upload_clip_preview(
     request: Request,
     start_s: float = Query(..., ge=0.0, allow_inf_nan=False),
     end_s: float = Query(..., gt=0.0, allow_inf_nan=False),
-    lease: Optional[str] = Query(None, min_length=1, max_length=64),
     x_media_agent_id: str = Header(..., min_length=1, max_length=100),
+    x_preview_lease: Optional[str] = Header(None, min_length=1, max_length=64),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
@@ -1086,7 +1086,7 @@ async def upload_clip_preview(
 
         def _publish() -> None:
             clip_previews.publish_preview(
-                db, candidate_id=candidate_id, start_s=start_s, end_s=end_s, staged=staged, lease=lease
+                db, candidate_id=candidate_id, start_s=start_s, end_s=end_s, staged=staged, lease=x_preview_lease
             )
 
         try:

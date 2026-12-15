@@ -1246,16 +1246,15 @@ class SyncClient:
         `lease` is the job's lease token: the server releases the render's
         lease only when it matches, never a lease another render took over.
         """
-        params = {"start_s": f"{start_s:.3f}", "end_s": f"{end_s:.3f}"}
-        if lease:
-            params["lease"] = lease
-        query = urllib.parse.urlencode(params)
+        query = urllib.parse.urlencode({"start_s": f"{start_s:.3f}", "end_s": f"{end_s:.3f}"})
         url = f"{self.server_config.url}/api/v1/media/clip-previews/{int(candidate_id)}?{query}"
         headers = [
             f"X-API-Key: {self.server_config.api_key or ''}",
             f"X-Media-Agent-Id: {agent_id}",
             "Content-Type: video/mp4",
         ]
+        if lease:  # a header, so access logs never record it
+            headers.append(f"X-Preview-Lease: {lease}")
         if any("\r" in h or "\n" in h for h in headers):
             raise ValueError("Invalid control character in clip preview header")
         stdin_cfg = "".join(

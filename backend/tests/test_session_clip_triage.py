@@ -2787,7 +2787,11 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=worker, content=mp4).status_code == 422
     assert alice.get("/api/v1/clip-triage/candidates").json()["items"][0]["preview_url"] is None
 
-    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 204
+    lease_file = clip_previews._claims_dir() / str(cand["id"])
+    assert lease_file.read_text() == jobs[0]["lease"]
+    leased = {**upload_headers, "X-Preview-Lease": jobs[0]["lease"]}
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=leased, content=mp4).status_code == 204
+    assert not lease_file.exists()  # the render's own upload releases its lease
     item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
     assert item["preview_url"].startswith(f"/api/v1/clip-triage/candidates/{cand['id']}/preview?w=500000-514000-v")
     assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)

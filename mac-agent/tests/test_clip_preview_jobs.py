@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src import clip_preview_jobs
-from src.sync_client import SyncHTTPError
+from src.config import ServerConfig
+from src.sync_client import SyncClient, SyncHTTPError
 
 
 def _config(tmp_path, ffmpeg="ffmpeg"):
@@ -215,3 +216,23 @@ async def test_hdr_preview_tone_maps_pixels_after_downscaling(tmp_path, transfer
         return sum(pixels) / len(pixels)
 
     assert abs(luma(path) - luma(source)) > 5
+
+
+@pytest.mark.asyncio
+async def test_preview_upload_sends_its_lease_in_a_header_not_the_url(tmp_path, monkeypatch):
+    mp4 = tmp_path / "preview.mp4"
+    mp4.write_bytes(b"mp4-bytes")
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["input"] = kwargs.get("input", "")
+        return SimpleNamespace(stdout="\n204", returncode=0)
+
+    monkeypatch.setattr("src.sync_client.subprocess.run", fake_run)
+    client = SyncClient(ServerConfig(url="https://dive.example", api_key="k"))
+    await client.upload_clip_preview(
+        candidate_id=7, agent_id="mac-media-01", start_s=1.0, end_s=2.0, mp4_path=str(mp4), lease="tok-7"
+    )
+    assert 'header = "X-Preview-Lease: tok-7"' in captured["input"]
+    assert "tok-7" not in " ".join(captured["cmd"])  # URLs land in access logs
