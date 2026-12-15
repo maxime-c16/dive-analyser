@@ -46,7 +46,8 @@ jobs:
   checks:
     needs: plan
     if: needs.plan.outputs.checks == 'true'
-    runs-on: ubuntu-latest
+    # Playwright 1.58 ships no WebKit for ubuntu-latest (26.04) yet.
+    runs-on: ${{ matrix.tier == 'playback' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
