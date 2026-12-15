@@ -1,7 +1,7 @@
 """DD Lookup model for official FINA Degree of Difficulty values"""
 
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, CheckConstraint, Index, Numeric, UniqueConstraint
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Index, Numeric, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.database import Base

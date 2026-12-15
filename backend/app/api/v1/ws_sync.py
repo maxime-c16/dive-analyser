@@ -154,8 +154,8 @@ async def get_all_sync_statuses():
     status_tracker = get_status_tracker()
     statuses = {}
 
-    for sync_id, status in status_tracker.get_all_active().items():
-        statuses[sync_id] = status.to_dict()
+    for sync_id, sync_state in status_tracker.get_all_active().items():
+        statuses[sync_id] = sync_state.to_dict()
 
     return {
         "active_syncs": statuses,

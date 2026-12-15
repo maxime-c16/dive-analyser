@@ -47,15 +47,15 @@ def _engine():
 
 def _make_tables(engine):
     from app.database import Base
-    from app.models.canary_ledger import CanarySlotReservation  # noqa: F401
-    from app.models.media import MediaJob  # noqa: F401
-    from app.models.media_backbone import (  # noqa: F401
+    from app.models.canary_ledger import CanarySlotReservation
+    from app.models.media import MediaJob
+    from app.models.media_backbone import (
         MediaBlob,
         MediaBlobLocation,
         MediaDerivative,
         MediaRevision,
     )
-    from app.models.photos_asset import PhotosAsset  # noqa: F401
+    from app.models.photos_asset import PhotosAsset
 
     tables = [
         Base.metadata.tables["photos_assets"],

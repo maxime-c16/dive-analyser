@@ -424,7 +424,7 @@ def test_dive_story_generation():
     assert story["closing"] is not None
     assert len(story["chapters"]) > 0
 
-    print(f"   ✓ Dive story created for 307C from 3m")
+    print("   ✓ Dive story created for 307C from 3m")
     print(f"   ✓ Opening: {story['opening'][:70]}...")
     print(f"   ✓ Chapters: {len(story['chapters'])}")
     print(f"   ✓ Closing: {story['closing']}")

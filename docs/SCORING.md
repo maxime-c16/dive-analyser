@@ -27,6 +27,14 @@ TypeScript and the stored-letter backfill.
 
 The 0–4 ordinal is reserved for legacy storage.
 
+### What people read
+
+A plongeon never shows a number out of ten. It shows the rating word
+("Bon"), and for a two-phase rating the two halves ("Départ Bon · Entrée
+Moyen"), through `ratingText` / `ratingPhases` / `ratingShort` in
+[attemptPresentation](../frontend/src/utils/attemptPresentation.ts). The
+0–10 value is the position of a plongeon on charts and in aggregates only.
+
 ### Derived metrics
 
 | Label (fr / en) | Definition | Function |

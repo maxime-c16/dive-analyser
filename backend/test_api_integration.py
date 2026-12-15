@@ -10,10 +10,8 @@ Run this on the server to validate:
 
 import os
 import sys
-import json
 from typing import Optional
 import requests
-from datetime import datetime
 
 # Set API base URL (adjust if needed)
 API_BASE_URL = os.getenv("API_URL", "http://localhost:8000")
@@ -119,7 +117,7 @@ def test_journey_milestones():
             print_info(f"Got: {list(first.keys())}")
             return False
 
-        print_pass(f"Milestone structure valid")
+        print_pass("Milestone structure valid")
         print_info(f"Sample: {first['type']} - {first['dive_code']} ({first['height']})")
 
     # Check significance distribution
@@ -167,7 +165,7 @@ def test_journey_summary():
         print_pass(f"Narrative generated ({len(narrative)} chars)")
         print_info(f"Preview: {narrative[:80]}...")
     elif 'total_milestones' in journey:
-        print_pass(f"Journey summary generated")
+        print_pass("Journey summary generated")
         print_info(f"Total milestones: {journey['total_milestones']}")
         print_info(f"Breakthroughs: {journey.get('breakthroughs', 0)}")
         if 'most_significant' in journey:

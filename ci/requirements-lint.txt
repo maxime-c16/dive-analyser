@@ -1,0 +1,2 @@
+# Python static guard for ci/gate.sh fast (rules in ruff.toml).
+ruff==0.17.6

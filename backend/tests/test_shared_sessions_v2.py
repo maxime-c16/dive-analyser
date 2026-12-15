@@ -366,7 +366,6 @@ def test_staging_cleaned_on_save_or_publish_failure(tmp_path,monkeypatch):
         images.publish_saved_frames(frames,target)
     assert list(target.glob('*.tmp'))==[]
     from pathlib import Path as _Path
-    real_save = Image.Image.save
     def flaky_save(self, fp, *args, **kwargs):
         _Path(fp).write_bytes(b'x')
         raise RuntimeError('save failed')

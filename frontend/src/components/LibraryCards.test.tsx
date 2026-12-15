@@ -15,7 +15,7 @@ const attempt = (patch: Partial<Attempt>): Attempt => ({
   platform_type: 'springboard', official_dd: 1.9, raw_caption: '5122D G', ...patch,
 })
 
-it('groups attempts by day and shows the full name, score and DD without rating pills', async () => {
+it('groups attempts by day and shows the full name, rating word and DD, never a number out of ten', async () => {
   const onOpen = vi.fn()
   const attempts = [
     attempt({ id: 1 }),
@@ -34,10 +34,11 @@ it('groups attempts by day and shows the full name, score and DD without rating 
 
   const first = cardsFor(days[0])[0]
   expect(first).toHaveTextContent('5122D')
-  expect(first).toHaveTextContent('7.0')
+  expect(first).toHaveTextContent('Good')
+  expect(first).not.toHaveTextContent('7.0')
   expect(first).toHaveTextContent("Forward somersault 1 twist free")
   expect(first).toHaveTextContent('1m · DD 1.9')
-  expect(first).not.toHaveTextContent(/springboard|Good|\/ 10/)
+  expect(first).not.toHaveTextContent(/springboard|\/ 10/)
 
   expect(cardsFor(days[0])[1]).toHaveTextContent('1m · DB · DD 1.5')
   expect(cardsFor(days[1])[0]).toHaveTextContent('1m · SYNC')

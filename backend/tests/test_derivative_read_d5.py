@@ -205,7 +205,7 @@ def _seed_world(db, tmp_path):
         )
         width, height = dims
         db.add(MediaBlob(sha256=src, byte_size=10_000_000, width=width, height=height))
-        rev = _rev(db, uuid, src)
+        _rev(db, uuid, src)
         # Canonical PROD camera-original replica for every clip EXCEPT
         # the no-source case (proves: no fallback without a source).
         if uuid != UUID_NOSRC:
@@ -213,7 +213,6 @@ def _seed_world(db, tmp_path):
         asset = PhotosAsset(video_uuid=uuid, media_type="video")
         db.add(asset)
         db.flush()
-        asset_id = asset.id
 
         if uuid == UUID_FULL:
             for role in ("hq", "light", "poster"):
@@ -1165,7 +1164,7 @@ def test_browser_original_stale_light_stays_not_ready(client, db):
 
 
 def test_browser_original_active_job_does_not_override_durable_ready(client, db):
-    src = _seed_browser_clip(db, UUID_BROWSER_JOB, "204B", ("light",), "d5-browser-job-src")
+    _seed_browser_clip(db, UUID_BROWSER_JOB, "204B", ("light",), "d5-browser-job-src")
     asset = db.query(PhotosAsset).filter_by(video_uuid=UUID_BROWSER_JOB).one()
     db.add(
         MediaJob(
@@ -1543,7 +1542,7 @@ def test_light_lookups_use_canonical_source_over_playback_proxy(db):
     session_row = db.query(SessionModel).order_by(SessionModel.id).first()
 
     uuid = "D5000000-0000-4000-8000-000000000041"
-    src = _seed_browser_clip(db, uuid, "301A", ("light",), "canonical-proxy-src")
+    _seed_browser_clip(db, uuid, "301A", ("light",), "canonical-proxy-src")
     # A newer already-transcoded proxy revision: the legacy newest-first
     # pick would take it as the source and miss the ready ledger row.
     proxy = _sha("canonical-proxy-src-playback")

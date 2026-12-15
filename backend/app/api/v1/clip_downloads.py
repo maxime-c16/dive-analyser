@@ -16,7 +16,6 @@ from app.api.v1.media_playback import _resolve_verified_prod_location, DENY_STOR
 from app.config import get_settings
 from app.database import get_db
 from app.models.dive import Dive
-from app.models.media_backbone import MediaRevision
 from app.services import b2_presign, legacy_media
 from app.services.offload import run_to_completion
 from app.services.user_access import can_user_access_video

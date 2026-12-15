@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from tests.test_member_dive_visibility import workspace  # noqa: F401 (fixture reuse)
+from tests.test_member_dive_visibility import workspace  # fixture reuse
 
 SUB = {
     "endpoint": "https://fcm.googleapis.com/fcm/send/device-alpha",

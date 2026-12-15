@@ -1,7 +1,6 @@
 """Dive code parser service - parses captions and dive codes to DiveCodeData"""
 
-import re
-from typing import Optional, Dict, Tuple
+from typing import Optional, Tuple
 from dataclasses import dataclass
 
 

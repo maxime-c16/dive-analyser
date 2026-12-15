@@ -1,8 +1,7 @@
 """FINA Scoring Rules model for event requirements and compliance"""
 
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, Text, CheckConstraint, Index, JSON, Numeric
-from sqlalchemy.orm import relationship
+from sqlalchemy import Column, String, Integer, DateTime, Text, Index, JSON, Numeric
 
 from app.database import Base
 

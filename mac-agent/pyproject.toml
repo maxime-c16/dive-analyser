@@ -58,8 +58,3 @@ src = ["py.typed"]
 line-length = 100
 target-version = ["py312"]
 
-[tool.ruff]
-line-length = 100
-target-version = "py312"
-select = ["E", "F", "W"]
-ignore = ["E501"]  # Line too long (handled by black)

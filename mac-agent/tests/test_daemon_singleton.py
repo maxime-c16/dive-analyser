@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.daemon_lock import (  # noqa: E402
+from src.daemon_lock import (
     DaemonAlreadyRunning,
     acquire_daemon_lock,
     release_daemon_lock,

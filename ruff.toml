@@ -1,0 +1,24 @@
+# Static guard run by `ci/gate.sh fast`. Only rules that flag likely bugs or
+# dead code: a violation fails the gate, so every selected rule stays at zero.
+target-version = "py312"
+extend-exclude = [
+    "experiments",  # research scripts and frozen evidence
+    "docs",         # historical audit probes kept as evidence
+    "runs",
+]
+
+[lint]
+select = [
+    "F",     # pyflakes: undefined names, unused imports/variables, shadowing
+    "B006",  # mutable default argument
+    "B017",  # pytest.raises(Exception) passes on any error
+    "B023",  # closure reads the loop variable's last value
+    "RUF100",  # noqa comment that suppresses nothing
+]
+
+[lint.per-file-ignores]
+# Pyflakes cannot see pytest fixture injection: a fixture imported from
+# another test module and requested as a parameter reads as an unused import
+# (F401) and a redefinition (F811). Application code keeps both rules.
+"**/tests/**" = ["F401", "F811"]
+"**/conftest.py" = ["F401", "F811"]

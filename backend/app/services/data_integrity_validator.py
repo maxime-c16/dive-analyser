@@ -1,11 +1,11 @@
 """Data Integrity Validator service for post-migration validation"""
 
-from typing import Dict, List
+from typing import Dict
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from decimal import Decimal
 
-from app.models import Dive, Session as SessionModel, MigrationLog, DDLookup, FINADiveCode
+from app.models import Dive, Session as SessionModel, MigrationLog
 
 
 class DataIntegrityValidator:

@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 
 ALL = ('fast', 'frontend', 'backend', 'agent', 'postgres', 'images')
 

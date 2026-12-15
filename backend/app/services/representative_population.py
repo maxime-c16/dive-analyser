@@ -10,7 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.media import MediaCacheEntry, MediaJob, MediaPopulationRun, MediaPopulationRunItem
+from app.models.media import MediaCacheEntry, MediaPopulationRun, MediaPopulationRunItem
 from app.models.photos_asset import PhotosAsset
 from app.services.media_jobs import ACTIVE_JOB_STATUSES, create_or_reuse_media_job
 from app.services.media_keys import build_media_key

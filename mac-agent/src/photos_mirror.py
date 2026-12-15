@@ -406,7 +406,7 @@ class PhotosMirror:
                 self.scan_captions(ledger)
             except MirrorError as exc:
                 logger.warning("Photos mirror caption scan: %s", exc.reason)
-            except Exception:  # noqa: BLE001 - never block imports and updates
+            except Exception:  # never block imports and updates
                 logger.exception("Photos mirror caption scan failed")
         lot_complete = ledger.imported_count() >= self.options.max_total
         recover = ledger.unreported()[:50] if lot_complete else []
@@ -427,7 +427,7 @@ class PhotosMirror:
         except MirrorError as exc:
             logger.warning("Photos mirror dive %s: %s", job.get("dive_id"), exc.reason)
             reason, defer = exc.reason, exc.defer
-        except Exception as exc:  # noqa: BLE001 - release the lease, never strand it
+        except Exception as exc:  # release the lease, never strand it
             logger.exception("Photos mirror dive %s: unexpected error", job.get("dive_id"))
             # Counts as an attempt, so the server gives up after its retry limit.
             reason, defer = f"unexpected_{type(exc).__name__}"[:240], False

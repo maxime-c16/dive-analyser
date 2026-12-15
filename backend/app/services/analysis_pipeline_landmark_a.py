@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.analysis import (
-    AnalysisRun, AnalysisLandmark, AnalysisPhase, AnalysisMetric, AnalysisArtifact,
+    AnalysisRun, AnalysisLandmark, AnalysisPhase, AnalysisMetric,
 )
 from app.services.analysis_artifacts import (
     ensure_tmp_workspace, finalize_artifact, cleanup_tmp_workspace,
@@ -33,7 +33,7 @@ PIPELINE_VERSION = "1.0.0"
 IMPLEMENTATION_VERSION = "baseline-a-2026-09-05"
 
 # Add the experiment venv to path before importing proposer
-import importlib.util, os
+import importlib.util
 
 def _load_proposer():
     """Load the proposer from the experiment directory."""

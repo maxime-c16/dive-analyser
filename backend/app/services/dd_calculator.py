@@ -3,7 +3,6 @@
 from typing import Optional, Dict, List, Tuple
 from decimal import Decimal
 from sqlalchemy.orm import Session
-from sqlalchemy import select
 
 from app.models import FINADiveCode
 from app.services.world_aquatics_dd import OfficialDDUndefined, calculate_official_dd, normalize_height

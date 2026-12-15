@@ -170,7 +170,7 @@ class TestPerformanceSingleVideoSync:
         p95_latency = statistics.quantiles(latencies, n=20)[18]  # 95th percentile
         p99_latency = statistics.quantiles(latencies, n=100)[98]  # 99th percentile
 
-        print(f"\n100 Sequential Single Syncs:")
+        print("\n100 Sequential Single Syncs:")
         print(f"  Average: {avg_latency:.2f}ms")
         print(f"  P95: {p95_latency:.2f}ms")
         print(f"  P99: {p99_latency:.2f}ms")
@@ -195,7 +195,7 @@ class TestPerformanceBatchSync:
         assert data["succeeded"] == 50
 
         throughput = 50 / duration
-        print(f"\n50-Video Batch:")
+        print("\n50-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
 
@@ -215,7 +215,7 @@ class TestPerformanceBatchSync:
         assert data["succeeded"] == 100
 
         throughput = 100 / duration
-        print(f"\n100-Video Batch:")
+        print("\n100-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
 
@@ -236,7 +236,7 @@ class TestPerformanceBatchSync:
         assert data["succeeded"] == 250
 
         throughput = 250 / duration
-        print(f"\n250-Video Batch:")
+        print("\n250-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
 
@@ -261,7 +261,7 @@ class TestPerformanceLargeScale:
         assert data["succeeded"] == 500
 
         throughput = 500 / duration
-        print(f"\n500-Video Batch:")
+        print("\n500-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
 
@@ -282,7 +282,7 @@ class TestPerformanceLargeScale:
         assert data["succeeded"] == 1000
 
         throughput = 1000 / duration
-        print(f"\n1000-Video Batch:")
+        print("\n1000-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
         print(f"  Per-video avg: {(duration / 1000) * 1000:.2f}ms")
@@ -304,7 +304,7 @@ class TestPerformanceLargeScale:
         assert data["succeeded"] == 2000
 
         throughput = 2000 / duration
-        print(f"\n2000-Video Batch:")
+        print("\n2000-Video Batch:")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
         print(f"  Per-video avg: {(duration / 2000) * 1000:.2f}ms")
@@ -341,7 +341,7 @@ class TestPerformanceMultipleBatches:
         total_time = sum(batch_times)
         overall_throughput = total_videos / total_time
 
-        print(f"\n10 Batches of 100 (1000 total):")
+        print("\n10 Batches of 100 (1000 total):")
         print(f"  Average batch time: {avg_batch_time:.3f}s")
         print(f"  Total time: {total_time:.3f}s")
         print(f"  Overall throughput: {overall_throughput:.1f} videos/sec")
@@ -374,7 +374,7 @@ class TestPerformanceWithDuplicates:
         # All should fail as duplicates
 
         duplicate_overhead = ((time2 - time1) / time1) * 100
-        print(f"\nDuplicate Detection Cost:")
+        print("\nDuplicate Detection Cost:")
         print(f"  First batch (100 new): {time1:.3f}s")
         print(f"  Second batch (100 dupes): {time2:.3f}s")
         print(f"  Overhead: {duplicate_overhead:+.1f}%")
@@ -437,7 +437,7 @@ class TestPerformanceAuditLogging:
         assert duration < 30.0
 
         throughput = 200 / duration
-        print(f"\n200-Video Batch (with audit logging):")
+        print("\n200-Video Batch (with audit logging):")
         print(f"  Time: {duration:.3f}s")
         print(f"  Throughput: {throughput:.1f} videos/sec")
 
@@ -469,7 +469,7 @@ class TestPerformanceMemoryUsage:
 
             print(f"  Chunk {chunk_num + 1}: {duration:.3f}s ({chunk_size / duration:.1f} v/s)")
 
-        print(f"\n1000-Video Total (5 chunks of 200):")
+        print("\n1000-Video Total (5 chunks of 200):")
         print(f"  Successfully synced: {total_synced} videos")
 
 

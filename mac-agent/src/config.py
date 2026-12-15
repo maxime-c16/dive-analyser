@@ -1,13 +1,11 @@
 """Configuration management for mac-agent."""
 
-import os
 import socket
 import yaml
 import logging
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict
-from datetime import datetime
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)

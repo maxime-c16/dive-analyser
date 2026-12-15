@@ -1,8 +1,7 @@
-import { scoreNumber } from '../evaluation/scoreFormatting'
 import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Attempt } from '../../utils/attemptPresentation'
-import { attemptDate, attemptScore } from '../../utils/attemptPresentation'
+import { attemptDate, ratingShort, ratingText } from '../../utils/attemptPresentation'
 import DiveThumbnail from '../DiveThumbnail'
 
 /**
@@ -46,13 +45,13 @@ export default function ClipFilmstrip({
               type="button"
               disabled={disabled}
               aria-current={item.id === attempt.id ? 'true' : undefined}
-              aria-label={history ? `${attemptDate(item, 'd MMM yyyy · HH:mm')}${history.sessionLabel || (item as Attempt & {session_index?:number}).session_index ? ` · ${t('technique.diveNumber',{number:(item as Attempt & { session_index?: number }).session_index ?? items.indexOf(item)+1})}` : ''}` : t('clipViewer.openFromStrip', { code: item.dive_code, score: scoreNumber(attemptScore(item), i18n.language) })}
+              aria-label={history ? `${attemptDate(item, 'd MMM yyyy · HH:mm')}${history.sessionLabel || (item as Attempt & {session_index?:number}).session_index ? ` · ${t('technique.diveNumber',{number:(item as Attempt & { session_index?: number }).session_index ?? items.indexOf(item)+1})}` : ''}` : t('clipViewer.openFromStrip', { code: item.dive_code, score: ratingText(item) })}
               onClick={() => item.id !== attempt.id && onSelect(item)}
             >
               <span className="clip-filmstrip-thumb"><DiveThumbnail dive={item} compact /></span>
               <span className="clip-filmstrip-code">{history ? (item as Attempt & {session_index?:number}).session_index || history.sessionLabel ? t('technique.diveNumber',{number:(item as Attempt & { session_index?: number }).session_index ?? items.indexOf(item)+1}) : attemptDate(item, 'd MMM') : item.dive_code}</span>
               <span className="clip-filmstrip-height">{history ? history.sessionLabel ? '' : attemptDate(item, 'HH:mm') : item.height}</span>
-              <span className="clip-filmstrip-score">{scoreNumber(attemptScore(item), i18n.language)}</span>
+              <span className="clip-filmstrip-score">{ratingShort(item.performance)}</span>
             </button>
           </li>
         ))}

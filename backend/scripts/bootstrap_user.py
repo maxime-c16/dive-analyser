@@ -29,7 +29,6 @@ from getpass import getpass
 # Allow direct script invocation from any CWD/container entrypoint.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import select
 
 from app.database import SessionLocal, init_db
 from app.models.diver import Diver

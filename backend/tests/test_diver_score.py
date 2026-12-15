@@ -1,4 +1,4 @@
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 from app.models.dive_social import DiveLike
 from app.models.evaluation import EvaluationRating, EvaluationRequest
 from app.models.matchmaking import AutomaticRating

@@ -183,7 +183,7 @@ def test_preexisting_ready_failed_reuse_no_uncover(test_db, tmp_path):
         def upload_file(self, *a, **k):
             raise AssertionError("PUT must not run when reuse is unverifiable")
 
-    with pytest.raises(Exception):
+    with pytest.raises(VerificationFailed):
         publish_derivative(test_db, ctx, artifact, s3_client=_AmbiguousS3(), canary_scope=True)
     test_db.rollback()
     # No PUT, no new charge: baseline preserved, monotonic non-decrease.

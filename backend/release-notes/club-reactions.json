@@ -1,0 +1,8 @@
+{
+  "id": "club-reactions",
+  "date": "2026-12-15",
+  "title": "React to your clubmates' dives",
+  "body": "Under each dive, tap + React to pick one of the club's reactions, from Un trou to Pont suspendu. Dives now show their grade as a word instead of a score out of 10.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

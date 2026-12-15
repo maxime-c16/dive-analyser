@@ -133,10 +133,8 @@ class VideoSyncRequest(BaseModel):
         # Extract number and optional P suffix
         if v[-1] in 'Pp':
             height_num = v[:-2]
-            suffix = v[-1]
         else:
             height_num = v[:-1]
-            suffix = ""
 
         try:
             num = int(height_num)

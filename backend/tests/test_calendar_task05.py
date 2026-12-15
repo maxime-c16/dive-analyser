@@ -25,7 +25,7 @@ from app.services import calendar_alerts as alerts
 from app.services import calendar_events as events
 from app.services import calendar_import as ci
 from app.services import calendar_membership as membership
-from tests.test_calendar_domain import PG_URL, TODAY, cal, flags  # noqa: F401
+from tests.test_calendar_domain import PG_URL, TODAY, cal, flags
 from tests.test_calendar_task03 import OPTS, run_import, synthetic_bundle, training_rows
 
 API = "/api/v1/calendar"
@@ -513,7 +513,6 @@ def test_expansion_cap_marks_totals_inexact(cal):
     built from it are lower bounds and never presented as exact."""
     db, occ = cal["db"], cal["occ"]["ga"]
     event_id = db.get(type(cal["events"]["ga"]), occ.event_id).id
-    live = db.get(EventOccurrence, occ.id)
     base = datetime.utcnow() + timedelta(days=1)
     db.add_all([EventOccurrence(event_id=event_id, occurrence_key=f"cap-{i}",
                                 starts_at=start, ends_at=start + timedelta(hours=1),

@@ -72,7 +72,7 @@ Non-goals / residuals (fail closed, documented -- not hidden):
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 CANARY_PHASE1_MAX_CLIPS = 5

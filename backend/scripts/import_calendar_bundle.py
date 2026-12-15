@@ -16,6 +16,7 @@ The bundle, its sources and any --plan-out file are private data: never
 commit them.
 """
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -24,12 +25,12 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import create_engine  # noqa: E402
-from sqlalchemy.orm import sessionmaker  # noqa: E402
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-import app.models  # noqa: E402,F401  (register every mapped table)
-from app.models.user_auth import AppUser  # noqa: E402
-from app.services import calendar_import as ci  # noqa: E402
+importlib.import_module("app.models")  # register every mapped table
+from app.models.user_auth import AppUser
+from app.services import calendar_import as ci
 
 
 def group_arg(value: str):

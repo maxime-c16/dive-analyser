@@ -13,7 +13,7 @@ import { searchMembers } from "../services/communityApi";
 import { keepFocusOnPress, useCalendarStrings, type CalendarContext } from "./useStrings";
 import PageLoading from "../components/PageLoading";
 import MemberAvatar from "../components/MemberAvatar";
-import { attemptScore, type Attempt } from "../utils/attemptPresentation";
+import { attemptScore, ratingShort, type Attempt } from "../utils/attemptPresentation";
 import { fmtScore, scoreBand } from "../utils/codeStats";
 
 type State = { status: "loading" } | { status: "missing" } | { status: "failed" } |
@@ -499,7 +499,7 @@ function DiveLinks({ occurrenceId }: { occurrenceId: number }) {
               <button key={d.id} type="button" className="cal-dive" aria-pressed={d.linked} onClick={() => toggle(d)}
                 aria-label={`${d.dive_code} · ${time(d)}`}>
                 {d.poster_url && <img src={d.poster_url} alt="" loading="lazy" decoding="async" />}
-                {score != null && <span className={`cal-dive-score ca-r-${scoreBand(score)}`}>{fmtScore(score)}</span>}
+                {score != null && <span className={`cal-dive-score ca-r-${scoreBand(score)}`}>{ratingShort(scoreBand(score))}</span>}
                 <span className="cal-dive-mark" aria-hidden="true">{d.linked ? <Check size={14} strokeWidth={3} /> : <Plus size={14} />}</span>
                 <span className="cal-dive-cap"><b>{d.dive_code}</b><small>{time(d)}{d.height ? ` · ${d.height}` : ""}</small></span>
               </button>

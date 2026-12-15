@@ -55,7 +55,7 @@ def test_ingest_window_two_trainings_and_fallback(sessions_env, monkeypatch):
     db, _, users, b2, _ = sessions_env
     monkeypatch.setattr(get_settings(), 'calendar_enabled', True)
     o = setup_group(db, users)
-    first = service.ingest_object(db, KEY); first_id, sid = first.id, first.session_id
+    first = service.ingest_object(db, KEY); _first_id, sid = first.id, first.session_id
     assert db.get(TrainingSession, sid).calendar_occurrence_id == o.id
     assert calendar.session_titles(db, [o.id])[o.id] == 'Entraînement sam. 13h · Montreuil'
     # Margin applies; a time outside the margin stays on the fallback day.
@@ -114,7 +114,7 @@ def test_notification_batches_do_not_truncate_large_groups(sessions_env, monkeyp
     from app.models.user_auth import AppUser
     db, _, users, *_ = sessions_env
     monkeypatch.setattr(get_settings(), 'calendar_enabled', True)
-    o = setup_group(db, users)
+    setup_group(db, users)
     assignment = db.query(TrainingGroupMembership).first()
     for i in range(105):
         user = AppUser(email=f'large-{i}@example.test', display_name=f'Membre {i}', session_email_enabled=False)

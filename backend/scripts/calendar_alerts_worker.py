@@ -14,17 +14,18 @@ Exit codes for run: 0 ok/busy/disabled, 1 failure, 2 schema missing.
 Output carries counts only: no titles, recipients or endpoints.
 """
 import argparse
+import importlib
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import create_engine  # noqa: E402
-from sqlalchemy.orm import sessionmaker  # noqa: E402
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-import app.models  # noqa: E402,F401  (register every mapped table)
-from app.services import calendar_alerts  # noqa: E402
+importlib.import_module("app.models")  # register every mapped table
+from app.services import calendar_alerts
 
 
 def factory_for(url):
@@ -53,7 +54,7 @@ def main(argv=None) -> int:
     if args.cmd == "run":
         try:
             result = calendar_alerts.run_once(factory, batch=args.batch, push_limit=1)
-        except Exception as exc:  # noqa: BLE001 - type only (no bound parameters in logs)
+        except Exception as exc:  # type only (no bound parameters in logs)
             print(json.dumps({"status": "failed", "error": type(exc).__name__}))
             return 1
         print(json.dumps(result, sort_keys=True))
@@ -92,7 +93,7 @@ def _tick(factory, batch) -> int:
     """
     try:
         result = calendar_alerts.run_once(factory, batch=batch, push_limit=1)
-    except Exception as exc:  # noqa: BLE001 - type only (no bound parameters in logs)
+    except Exception as exc:  # type only (no bound parameters in logs)
         print(json.dumps({"status": "failed", "error": type(exc).__name__}))
         return 1
     if result["status"] == "schema_missing":

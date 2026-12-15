@@ -121,7 +121,6 @@ def save_staged_frames(frames, target):
     at the call site — cleanup and accounting only recognize published
     `.webp` files, so stranded staging would bypass the disk budget.
     """
-    from PIL import Image
     from app.services.animated_visuals import FRAME_MS
     target.mkdir(parents=True, exist_ok=True)
     staged = {}

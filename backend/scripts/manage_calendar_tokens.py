@@ -18,6 +18,7 @@ Security contract:
 - Every create/revoke writes a ``security_audit_log`` entry with no secrets.
 """
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -26,11 +27,11 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app.models  # noqa: E402,F401
-from app.models.calendar import CALENDAR_TOKEN_SCOPES, CalendarApiToken  # noqa: E402
-from app.models.security_audit_log import SecurityAuditEvent  # noqa: E402
-from app.models.user_auth import AppUser  # noqa: E402
-from app.services import calendar_tokens  # noqa: E402
+importlib.import_module("app.models")  # register every mapped table
+from app.models.calendar import CALENDAR_TOKEN_SCOPES, CalendarApiToken
+from app.models.security_audit_log import SecurityAuditEvent
+from app.models.user_auth import AppUser
+from app.services import calendar_tokens
 
 
 def _audit(db, action: str, target_user_id: Optional[int], metadata: dict) -> None:

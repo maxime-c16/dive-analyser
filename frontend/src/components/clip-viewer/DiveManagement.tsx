@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import api from '../../services/api'
-import { attemptScore, performanceLabel, PERFORMANCE, type Attempt } from '../../utils/attemptPresentation'
-import { performanceScore10 } from '../../utils/performanceScoring'
-import { scoreNumber } from '../evaluation/scoreFormatting'
+import { performanceLabel, PERFORMANCE, type Attempt } from '../../utils/attemptPresentation'
+import { gradeForScore, performanceScore10 } from '../../utils/performanceScoring'
 
 type Letter = (typeof PERFORMANCE)[number]
 const LETTERS: Letter[] = ['F', 'B', 'M', 'G', 'P']
@@ -117,10 +116,9 @@ export default function DiveManagement({ attempt, onUpdate }: {
         <LetterPicker label={t('diveManagement.performance')} value={performance} onChange={setPerformance} disabled={busy} hideLabel />
       )}
       <p className="clip-editor-score" aria-live="polite">
-        <strong>{preview == null ? '—' : scoreNumber(preview, i18n.language)}</strong> / 10
-        {!phased && <span className="clip-editor-grade">{performanceLabel(performance)}</span>}
-        {dirty && preview != null && preview !== attemptScore(attempt) && (
-          <span>{t('diveManagement.was', { score: scoreNumber(attemptScore(attempt), i18n.language) })}</span>
+        <strong>{preview == null ? '—' : performanceLabel(gradeForScore(preview))}</strong>
+        {dirty && preview != null && gradeForScore(preview) !== attempt.performance && (
+          <span>{t('diveManagement.was', { score: performanceLabel(attempt.performance) })}</span>
         )}
       </p>
       <label className="clip-field">

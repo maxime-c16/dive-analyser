@@ -16,7 +16,7 @@ from app.models.media import MediaCacheEntry
 from app.schemas.media import MediaJobFinalizeRequest
 from app.services import poster_visuals
 from tests.test_media_offload_cancellation import _seed_verifying_job
-from tests.test_media_startup_lot2 import root  # noqa: F401
+from tests.test_media_startup_lot2 import root
 
 
 @pytest.mark.asyncio
