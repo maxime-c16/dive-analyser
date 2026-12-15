@@ -13,7 +13,7 @@ function select() {
 }
 
 describe('browser clip stack', () => {
-  it('saves each clip privately under its owner and advances only after success', async () => {
+  it('saves each clip as public under its owner and advances only after success', async () => {
     vi.mocked(api.post).mockResolvedValue({ data: { status: 'ready' } })
     render(<AddVideos onAdded={vi.fn()} />)
     select()
@@ -22,7 +22,7 @@ describe('browser clip stack', () => {
     await waitFor(() => expect(screen.getByText('Video 2 / 2')).toBeInTheDocument())
     const body = vi.mocked(api.post).mock.calls[0][1] as Record<string, any>
     expect(body['diver_id']).toBe(4)
-    expect(body['visibility']).toBe('private')
+    expect(body['visibility']).toBe('public')
     expect(body['dive_code']).toBe('103B')
     fireEvent.change(screen.getByLabelText('Code'), { target: { value: '101C' } })
     fireEvent.click(screen.getByText('Save and finish'))
@@ -67,7 +67,7 @@ describe('evaluation request in the import flow', () => {
     expect(body['evaluation_requested']).toBe(true)
     expect(body['evaluation_prompt']).toBe('Judge the entry')
     expect(body['notes']).toBe('personal note')
-    expect(body['visibility']).toBe('private')
+    expect(body['visibility']).toBe('public')
   })
 })
 

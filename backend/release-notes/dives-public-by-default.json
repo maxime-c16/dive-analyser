@@ -1,0 +1,8 @@
+{
+  "id": "dives-public-by-default",
+  "date": "2026-12-15",
+  "title": "Club dives are visible to every member",
+  "body": "Signed-in members now see every dive in the club, including dives deposited for you and not yet accepted. A dive stays hidden only if its diver makes it private, from the dive itself. The library sharing switch in Account is gone.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

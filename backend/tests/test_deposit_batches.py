@@ -109,7 +109,7 @@ def _sync_batch(machine, videos):
     return data
 
 
-def test_third_party_deposit_pends_private_with_note_and_outbox(workspace):
+def test_third_party_deposit_pends_public_with_note_and_outbox(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [
         _video("alice1", "alice"),
@@ -119,7 +119,8 @@ def test_third_party_deposit_pends_private_with_note_and_outbox(workspace):
     alice_dives = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).order_by(Dive.id).all()
     assert len(alice_dives) == 2
     for dive in alice_dives:
-        assert dive.visibility == "private"
+        # Pending is about attribution, not privacy: the club sees it.
+        assert dive.visibility == "public"
         assert dive.accepted_at is None
         assert dive.batch_id is not None
         assert dive.deposited_by_user_id == users["maxime"].id
@@ -140,12 +141,12 @@ def test_third_party_deposit_pends_private_with_note_and_outbox(workspace):
     assert rows[0].status == "held"
 
 
-def test_depositor_keeps_access_outsiders_see_nothing(workspace):
+def test_pending_deposit_is_visible_to_members_but_only_the_owner_reviews_it(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("alice1", "alice")])
     dive_id = db.query(Dive.id).filter(Dive.diver_id == divers["alice"].id).limit(1).scalar()
     assert login("maxime").get(f"/api/v1/dives/{dive_id}").status_code == 200
-    assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 404
+    assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 200
     assert login("bob").get("/api/v1/deposits/pending").json() == {"batches": []}
     pending = login("alice").get("/api/v1/deposits/pending").json()["batches"]
     assert len(pending) == 1 and pending[0]["pending"] == 1
@@ -243,15 +244,17 @@ def test_claim_disabled_without_auth(workspace):
     anon.close()
 
 
-def test_visibility_locked_until_acceptance_and_depositor_cut_off(workspace):
+def test_depositor_rights_end_on_acceptance_and_a_private_choice_sticks(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("alice1", "alice")])
     dive = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
     dive_id, video_uuid, batch_id = dive.id, dive.video_uuid, dive.batch_id
-    # Visibility is not a pending-edit field: rejected, stays private.
-    edited = login("alice").patch(f"/api/v1/deposits/dives/{dive_id}", json={"visibility": "public"})
+    # Visibility is not a pending-edit field: the owner uses the regular route.
+    edited = login("alice").patch(f"/api/v1/deposits/dives/{dive_id}", json={"visibility": "private"})
     assert edited.status_code == 422, edited.text
-    assert db.get(Dive, dive_id).visibility == "private"
+    assert db.get(Dive, dive_id).visibility == "public"
+    made_private = login("alice").put(f"/api/v1/dives/{dive_id}", json={"visibility": "private"})
+    assert made_private.status_code == 200, made_private.text
     # Depositor watches their pending deposit, then loses it on acceptance.
     from app.services.user_access import can_user_access_video
 
@@ -369,7 +372,7 @@ def test_admin_browser_upload_on_behalf_pends(workspace, monkeypatch, tmp_path):
     response = publish_upload(db, login("maxime"), data=fields, files={"file": ("clip.mp4", b"video")})
     assert response.status_code == 200, response.text
     dive = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
-    assert dive.visibility == "private" and dive.accepted_at is None
+    assert dive.visibility == "public" and dive.accepted_at is None
     assert dive.notes is None  # owner's field stays theirs
     assert db.query(EvaluatorNote).filter_by(dive_id=dive.id).one().comment == "serre les genoux"
     assert db.query(BatchEmailOutbox).filter_by(user_id=users["alice"].id).count() == 1
@@ -393,22 +396,19 @@ def test_captionless_admin_deposit_still_queues_the_email(workspace, monkeypatch
     assert db.query(BatchEmailOutbox).filter_by(user_id=users["alice"].id).count() == 1
 
 
-def test_pending_deposit_cannot_be_published_before_acceptance(workspace):
+def test_acceptance_keeps_the_owner_visibility_choice(workspace):
     db, login, machine, users, divers = workspace
     _sync_batch(machine, [_video("alice1", "alice")])
     dive = db.query(Dive).filter(Dive.diver_id == divers["alice"].id).one()
     dive_id, batch_id = dive.id, dive.batch_id
-    # Depositor and owner alike: pending clips stay private on the regular route.
-    for name in ("maxime", "alice"):
-        response = login(name).put(f"/api/v1/dives/{dive_id}", json={"visibility": "public"})
-        assert response.status_code in (403, 404, 409), (name, response.text)
-        if name == "alice":
-            assert response.status_code == 409, response.text
-        assert db.get(Dive, dive_id).visibility == "private"
+    # The owner can hide a pending clip before accepting it; accepting keeps that.
+    assert login("alice").put(f"/api/v1/dives/{dive_id}", json={"visibility": "private"}).status_code == 200
+    assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 404
     assert login("alice").post(f"/api/v1/deposits/batches/{batch_id}/accept", json={}).status_code == 200
+    assert db.get(Dive, dive_id).visibility == "private"
     published = login("alice").put(f"/api/v1/dives/{dive_id}", json={"visibility": "public"})
     assert published.status_code == 200, published.text
-    assert db.get(Dive, dive_id).visibility == "public"
+    assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 200
 
 
 def test_batch_review_is_scoped_to_one_diver(workspace):
@@ -635,7 +635,7 @@ def test_save_download_accepts_only_owner_diver_and_retries_include_accepted(wor
         db.expire_all()
         assert all(db.get(Dive, dive_id).accepted_at for dive_id in alice_ids)
         assert db.get(Dive, bob_id).accepted_at is None
-        assert all(db.get(Dive, dive_id).visibility == 'private' for dive_id in alice_ids)
+        assert all(db.get(Dive, dive_id).visibility == 'public' for dive_id in alice_ids)
 
 
 def test_save_download_accepts_entire_batch_and_pages_manifest(workspace):
@@ -671,7 +671,7 @@ def _load_sender():
 def _pending_dive(db, seed, batch_id, uuid, created_at=None):
     dive = Dive(session_id=seed.session_id, diver_id=seed.diver_id, batch_id=batch_id,
                 dive_code="101B", height="3m", performance="G", performance_numeric=3,
-                dive_datetime=seed.dive_datetime, visibility="private", video_uuid=uuid,
+                dive_datetime=seed.dive_datetime, visibility="public", video_uuid=uuid,
                 deposited_by_user_id=seed.deposited_by_user_id)
     if created_at is not None:
         dive.created_at = created_at
@@ -738,9 +738,6 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     other_session = _pending_dive(db, seed, "clip-sv-9", "claim-a2")
     _outbox(db, "clip-sv-9", users["alice"], divers["alice"], "sent", sent_at=stamp)
     other_session.club_members_only = True
-    other_session.share_on_accept = True
-    alice_id = users["alice"].id
-    db.get(AppUser, alice_id).library_sharing_enabled = False
     # Leased but not marked sent yet (link opened right after SMTP): claimed.
     in_flight = _pending_dive(db, seed, "clip-sv-13", "claim-a6")
     _outbox(db, "clip-sv-13", users["alice"], divers["alice"], "pending", sent_at=stamp)
@@ -776,13 +773,7 @@ def test_claim_link_accepts_every_session_of_the_diver(workspace):
     claimed_at = redeem.json()["claimed_at"]
     db.expire_all()
     assert all(db.get(Dive, i).accepted_at is not None for i in claimed_ids)
-    shared = db.get(Dive, shared_id)
-    assert shared.visibility == "public" and shared.club_members_only
-    assert not shared.share_on_accept
-    assert all(db.get(Dive, i).visibility == "private" for i in claimed_ids - {shared_id})
-    assert login("bob").get(f"/api/v1/dives/{shared_id}").status_code == 404
-    db.get(AppUser, alice_id).library_sharing_enabled = True
-    db.commit()
+    assert all(db.get(Dive, i).visibility == "public" for i in claimed_ids)
     assert login("bob").get(f"/api/v1/dives/{shared_id}").status_code == 200
     # Clips deposited after the email, and other divers' clips, stay pending.
     assert db.get(Dive, later_id).accepted_at is None

@@ -812,7 +812,6 @@ def me(
         **avatar_identity(user),
         "role": getattr(user, "role", "owner"),
         "is_admin": bool(user.is_admin),
-        "library_sharing_enabled": user.library_sharing_enabled,
         # Default-off feature switches the UI needs before routing.
         "features": {"calendar": bool(calendar_enabled(db)),
                      "shared_sessions": bool(get_settings().shared_sessions_enabled)},

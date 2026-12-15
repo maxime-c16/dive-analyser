@@ -51,17 +51,14 @@ def test_support_lookup_diagnoses_privacy_and_applies_exact_share(workspace):
     planned = client.post(check + "/repair", json=body).json()
     assert planned["outcome"] == "ready"
     assert db.get(Dive, dive_id).visibility == "private"
-    db.get(AppUser, alice).library_sharing_enabled = False
-    db.commit()
-    assert client.post(check + "/repair", json={**body, "revision": planned["revision"]}).status_code == 409
-    assert client.post(check + "/repair", json=body).json()["reason"] == "owner_sharing_disabled"
 
-    db.get(AppUser, alice).library_sharing_enabled = True
     dive = db.get(Dive, dive_id)
     dive.batch_id = str(uuid4())
     dive.deposited_by_user_id = operator
     db.commit()
-    assert client.get(check).json()["reason"] == "awaiting_owner_acceptance"
+    # Pending no longer hides a dive: only its private flag does.
+    assert client.get(check).json()["reason"] == "dive_private"
+    # Support still never publishes a clip its owner has not accepted.
     assert client.post(check + "/repair", json=body).json()["outcome"] == "blocked"
     db.get(Dive, dive_id).accepted_at = datetime.utcnow()
     db.commit()
@@ -76,9 +73,10 @@ def test_support_lookup_diagnoses_privacy_and_applies_exact_share(workspace):
     assert db.query(SecurityAuditEvent).filter_by(event_type="support_repair").count() == 1
 
     assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 200
+    # A stale account-level opt-out no longer hides anything.
     db.get(AppUser, alice).library_sharing_enabled = False
     db.commit()
-    assert login("viewer").get(check).json()["reason"] == "owner_sharing_disabled"
+    assert login("bob").get(f"/api/v1/dives/{dive_id}").status_code == 200
 
 
 def test_preview_retry_uses_the_real_media_queue_and_sanitizes_errors(workspace, tmp_path):

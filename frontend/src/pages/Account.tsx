@@ -3,7 +3,7 @@ import MemberAvatar from '../components/MemberAvatar'
 import AvatarManager from '../components/AvatarManager'
 import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Bell, Globe, Globe2, History, KeyRound, LogOut, ShieldCheck, UserRound } from 'lucide-react'
+import { Bell, Globe, Globe2, History, KeyRound, LogOut, UserRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -340,43 +340,10 @@ const sections = [
   { id: 'activity', labelKey: 'account.sections.activity', icon: History },
   { id: 'notifications', labelKey: 'account.notifications', icon: Bell },
   { id: 'fediverse', labelKey: 'account.fediverse.section', icon: Globe2 },
-  { id: 'privacy', labelKey: 'account.privacy.section', icon: ShieldCheck },
   { id: 'security', labelKey: 'account.security', icon: KeyRound },
 ] as const
 
 type SectionId = (typeof sections)[number]['id']
-
-function LibrarySharingSection({ enabled, refresh }: { enabled?: boolean; refresh: () => Promise<void> }) {
-  const { t } = useTranslation()
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
-
-  async function toggle() {
-    setSaving(true)
-    setError(false)
-    try {
-      await api.put('/api/v1/users/me/library-sharing', { enabled: !enabled })
-      await refresh()
-    } catch {
-      setError(true)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <section aria-label={t('account.privacy.section')} className="space-y-3 rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-      <h2 className="text-base font-semibold text-app-text">{t('account.privacy.section')}</h2>
-      <div className="flex items-center justify-between gap-4">
-        <p>{t('account.privacy.librarySharing')}</p>
-        <Toggle checked={enabled === true} onChange={() => void toggle()} disabled={enabled === undefined || saving}
-          label={t('account.privacy.librarySharing')} />
-      </div>
-      <p className="text-sm text-app-muted">{t('account.privacy.librarySharingDetails')}</p>
-      {error && <p role="alert" className="text-sm text-red-400">{t('account.privacy.saveError')}</p>}
-    </section>
-  )
-}
 
 function LanguageSection() {
   const { t } = useTranslation()
@@ -866,10 +833,6 @@ export default function Account() {
                 <li>{t('account.fediverse.step3')}</li>
               </ul>
             </section>
-          )}
-
-          {section === 'privacy' && (
-            <LibrarySharingSection key={user?.user_id} enabled={user?.library_sharing_enabled} refresh={refresh} />
           )}
 
           {section === 'security' && (
