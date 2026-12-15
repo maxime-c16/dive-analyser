@@ -131,3 +131,14 @@ it('says everything is loaded once neither pager has anything left',async()=>{
  expect(await screen.findByRole('button',{name:/Open 103B attempt/})).toBeInTheDocument()
  expect(await screen.findByText('Everything is loaded.')).toBeInTheDocument()
 })
+it('does not claim the end while the sessions read is pending or has failed',async()=>{
+ for(const sessions of [()=>new Promise(()=>{}),()=>Promise.reject(new Error('down'))]){
+  vi.mocked(api.get).mockImplementation(async(url)=>url==='/api/v1/shared-sessions'?sessions() as never
+   :{data:url==='/api/v1/divers'?[]:{items:[{id:1,dive_code:'103B',height:'1m',dive_datetime:'2026-10-17T10:00:00',performance:'G',performance_numeric:3,platform_type:'springboard'}],next_cursor:null}})
+  const page=render(<BrowserRouter><Dives/></BrowserRouter>)
+  expect(await screen.findByRole('button',{name:/Open 103B attempt/})).toBeInTheDocument()
+  await new Promise(r=>setTimeout(r,50))
+  expect(screen.queryByText('Everything is loaded.')).toBeNull()
+  page.unmount()
+ }
+})

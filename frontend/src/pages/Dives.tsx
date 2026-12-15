@@ -303,7 +303,10 @@ function DiveLibrary() {
   const { user } = useAuth();
   const [sharedSessions, setSharedSessions] = useState<SharedTrainingSession[]>([]);
   const [sessionsCursor, setSessionsCursor] = useState<number|null>(null);
-  useEffect(()=>{let live=true; if(user?.features?.shared_sessions) trainingSessions().then(d=>{if(live){setSharedSessions(d.items);setSessionsCursor(d.next_cursor)}}).catch(()=>{}); return()=>{live=false}},[user?.user_id,user?.features?.shared_sessions]);
+  // Whether the first sessions page has answered: until then (or after a
+  // failed read) a null cursor says nothing about the end of the list.
+  const [sessionsKnown, setSessionsKnown] = useState(false);
+  useEffect(()=>{let live=true; setSessionsKnown(false); if(user?.features?.shared_sessions) trainingSessions().then(d=>{if(live){setSharedSessions(d.items);setSessionsCursor(d.next_cursor);setSessionsKnown(true)}}).catch(()=>{}); return()=>{live=false}},[user?.user_id,user?.features?.shared_sessions]);
   const calendar = useCalendarStrings();
   const sessionParam = searchParams.get("session") || "";
   const sessionId = /^[1-9]\d{0,9}$/.test(sessionParam) ? Number(sessionParam) : undefined;
@@ -1011,7 +1014,8 @@ function DiveLibrary() {
   }, [sharedSessions, sessionsHiddenBySearch, periodFrom, contentType]);
   // Nothing left to reveal or fetch for the current content type: say so,
   // so a last "load more" that brought nothing visible is not a dead click.
-  const sessionsExhausted = contentType === "dives" || sessionsHiddenBySearch || !sessionsCursor;
+  const sessionsExhausted = contentType === "dives" || sessionsHiddenBySearch || !user?.features?.shared_sessions
+    || (sessionsKnown && !sessionsCursor);
   const divesExhausted = contentType === "sessions" || (!nextCursor && shown >= filtered.length);
   const libraryExhausted = !loading && !aggregated && sessionsExhausted && divesExhausted
     && (filtered.length > 0 || visibleSessions.length > 0);
