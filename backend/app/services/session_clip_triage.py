@@ -2191,7 +2191,7 @@ def maybe_publish_candidate(
         official_dd = dd_row.dd_value if dd_row else None
 
         dive_notes = cand.notes if is_own else None
-        dive_vis = cand.visibility if is_own else "private"
+        dive_vis = cand.visibility
 
         dive = Dive(
             session_id=session_id,
@@ -2258,7 +2258,6 @@ def maybe_publish_candidate(
             raw_caption=cand.notes,
         )
         if pending_diver is not None:
-            dive.share_on_accept = cand.visibility == "public" and not dive.is_lineup
             _queue_batch_email_safe(
                 db,
                 batch_id=batch_id,

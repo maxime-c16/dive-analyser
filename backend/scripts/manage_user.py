@@ -62,10 +62,7 @@ from app.models.user_auth import (
 )
 from app.services import security_audit_log
 from app.services import sessions as sessions_authority
-from app.services.dive_access import (
-    lock_diver_for_ownership_change,
-    privatize_diver_public_dives_on_last_owner_removed,
-)
+from app.services.dive_access import lock_diver_for_ownership_change
 from app.services.passwords import ALGORITHM_LABEL, hash_password
 
 
@@ -285,20 +282,15 @@ def cmd_bind(db, args, bind: bool) -> None:
             print("OK no-op: no such binding")
             return
         db.delete(existing)
-        db.flush()
-        # With no OWNER left, the deny-based club clause would keep public
-        # dives visible with nobody able to manage them — privatize instead.
-        privatized = privatize_diver_public_dives_on_last_owner_removed(db, diver.id)
         db.commit()
         _audit(
             db,
             security_audit_log.EVENT_OWNERSHIP_REVOKED,
             user_id=user.id,
             diver_id=diver.id,
-            metadata={"privatized_dives": privatized},
             note=args.actor_note,
         )
-        print(f"OK unbound diver_id={diver.id} from user_id={user.id} privatized_dives={privatized}")
+        print(f"OK unbound diver_id={diver.id} from user_id={user.id}")
 
 
 def cmd_revoke_sessions(db, args) -> None:

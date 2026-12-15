@@ -1,5 +1,12 @@
 # Club library sharing
 
+> **Superseded (2026-12).** Dives are now visible to every signed-in member
+> unless their diver made them private. The Account → Privacy opt-out, private
+> pending deposits and sharing on acceptance are gone. See
+> [Dives public by default](../REPO_WORKFLOW.md#dives-public-by-default).
+> The rest of this page describes the earlier rollout; its
+> `scripts/backfill_library_sharing.py` has been removed.
+
 Account → Privacy controls ordinary signed-in club discovery and playback.
 Sharing starts on. Switching it off masks the public dives of every diver
 profile the account owns. For joint ownership, any owner's off setting masks

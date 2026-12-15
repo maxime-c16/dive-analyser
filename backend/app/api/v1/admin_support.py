@@ -36,7 +36,7 @@ from app.services.diver_identity import canonicalize_name, invalidate_analysis_c
 from app.services.media_cache import drain_reclaim_orphans, ready_entry_for_key
 from app.services.media_jobs import ACTIVE_JOB_STATUSES, active_job_for_key, create_or_reuse_media_job
 from app.services.media_keys import build_media_key
-from app.services.user_access import can_user_access_video, opted_out_diver_ids, user_has_diver_access
+from app.services.user_access import can_user_access_video, user_has_diver_access
 
 SUPPORT_PREFIX = "/admin/support"
 PREVIEW_RENDITION = "proxy_720p"
@@ -178,14 +178,10 @@ def diagnose_dive(db, user, dive):
     if not user.is_active:
         reason = "account_disabled"
     elif not authorized:
-        if is_pending(dive):
-            reason = "awaiting_owner_acceptance"
-        elif dive.diver_id is None:
+        if dive.diver_id is None:
             reason = "diver_unassigned"
         elif dive.visibility == "private":
             reason = "dive_private"
-        elif opted_out_diver_ids(db, [dive.diver_id]):
-            reason = "owner_sharing_disabled"
         else:
             reason = "access_denied"
     elif dive.is_lineup:
@@ -198,7 +194,6 @@ def diagnose_dive(db, user, dive):
         "awaiting_owner_acceptance": "ask_owner_to_accept",
         "diver_unassigned": "check_diver_assignment",
         "dive_private": "review_club_sharing",
-        "owner_sharing_disabled": "ask_owner_about_sharing",
         "lineup_excluded_from_library": "open_lineup",
     }.get(reason)
     if next_action is None and playback and not media["playback_ready"]:
@@ -273,10 +268,7 @@ def audit(db, actor, action, *, user_id=None, diver_id=None, **target):
 def owner_rows(db, diver_id):
     query = db.query(AppUser).join(UserDiverAccess).filter(
         UserDiverAccess.diver_id == diver_id, UserDiverAccess.access_kind == "OWNER").order_by(AppUser.id)
-    # Choose only one blocking and one active account. The join is qualified
-    # before the limit, so additional joint owners cannot hide an opt-out.
-    return (query.filter(AppUser.library_sharing_enabled.is_(False)).first(),
-            query.filter(AppUser.is_active.is_(True)).first())
+    return query.filter(AppUser.is_active.is_(True)).first()
 
 
 def share_plan(db, user, dive, payload, lock):
@@ -290,7 +282,7 @@ def share_plan(db, user, dive, payload, lock):
         with db.execute(statement.execution_options(yield_per=50)) as locked:
             for _ in locked.partitions(50):
                 pass
-    opted_out, active_owner = owner_rows(db, dive.diver_id)
+    active_owner = owner_rows(db, dive.diver_id)
     federation = db.get(DiveFediverseOptin, dive.id)
     reason = None
     if not user.is_active:
@@ -299,8 +291,6 @@ def share_plan(db, user, dive, payload, lock):
         reason = "awaiting_owner_acceptance"
     elif not dive.diver_id or not active_owner:
         reason = "no_active_owner"
-    elif opted_out:
-        reason = "owner_sharing_disabled"
     elif federation and federation.enabled:
         reason = "federation_enabled"
     elif dive.is_lineup or not dive.video_uuid:
