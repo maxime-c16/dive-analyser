@@ -6,7 +6,7 @@ to changed-component local checks with `DIVE_CI_LOCAL_FULL=1`, or choose tiers
 with `DIVE_CI_TIERS`. Clean-tree, pushed-commit and missing-gate guards remain.
 
 Hosted CI selects suites from the complete PR base/head diff, validates cheap
-static guards first, then runs independent frontend/backend/agent/image tiers
+static guards first, then runs independent frontend/playback/backend/agent/image tiers
 in parallel with `ci/gate.sh --tier <name>` (without repeating static guards). PostgreSQL has its own disposable service. A final check named
 `gate` rejects any failed/cancelled selected job or failed plan. Docs and
 release-note-only changes still produce this check. Unknown paths and changes
@@ -25,6 +25,7 @@ ci/install-hooks.sh      # install/update the shared Git pre-push hook
 ci/gate.sh               # all correctness checks (no image builds)
 ci/gate.sh fast          # cheapest checks only
 ci/gate.sh frontend      # frontend tests + TypeScript + production bundle
+ci/gate.sh playback      # clip player in desktop + iPhone WebKit (needs ffmpeg)
 ci/gate.sh backend       # API/service tests against isolated SQLite
 ci/gate.sh agent         # portable Mac-agent logic on Linux
 ci/gate.sh images        # parse both nginx configs + build production images
@@ -58,7 +59,7 @@ flow. Runtime audit logs remain ignored by Git.
 
 Hosted path selection lives in `ci/select-tiers.py`, also used by opted-in
 local checks. Docs and JSON release notes need only `fast`; frontend changes
-add frontend, backend/layer2 changes add backend and PostgreSQL, Mac-agent
+add frontend and playback, backend/layer2 changes add backend and PostgreSQL, Mac-agent
 changes add agent. Compose/nginx changes add image/proxy checks and dependent
 suites. Dependency/Dockerfile changes build images. CI/workflow/unknown code
 changes select all tiers. A note JSON under `backend/release-notes/` does not

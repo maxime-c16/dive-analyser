@@ -225,6 +225,29 @@ tier_agent() {
 }
 
 # ===========================================================================
+# Tier: playback — the clip player in real WebKit (desktop + iPhone), on media
+# synthesized by e2e/fixtures/playbackMedia.ts and a mocked API. ~2 min.
+# ===========================================================================
+tier_playback() {
+    ci_step "playback: WebKit player specs on synthesized media"
+    if ! ci_have npm; then ci_record playback FAIL "npm not installed"; return 1; fi
+    if ! ci_have ffmpeg; then ci_record playback FAIL "ffmpeg not installed (it synthesizes the test clips)"; return 1; fi
+
+    ci_frontend_ready || ci_frontend_install
+
+    ci_run playback-webkit \
+        bash -c 'cd "$1" && npx playwright install webkit' _ "$ROOT/frontend" \
+        || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
+    ci_run playback-specs \
+        bash -c 'cd "$1" && CI=true NO_COLOR=1 npx playwright test --config playwright.playback.config.ts' \
+        _ "$ROOT/frontend" \
+        || { ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1; }
+
+    ci_record playback PASS "player specs pass in desktop and iPhone WebKit"
+    return 0
+}
+
+# ===========================================================================
 # Tier: images — prove the deployable images actually build.
 # ===========================================================================
 tier_images() {
@@ -286,7 +309,7 @@ main() {
     # every tier after the first and let an ungated change through.
     local spec
     if [ "${1:-}" = --tier ]; then
-        [ "$#" -eq 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|backend|agent|postgres|images"
+        [ "$#" -eq 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|playback|backend|agent|postgres|images"
         # Hosted workers rely on the same checkout's successful plan/fast job.
         spec="$2"
     else
@@ -294,10 +317,11 @@ main() {
         case "$spec" in
             fast)     spec="fast" ;;
             frontend) spec="fast frontend" ;;
+            playback) spec="fast playback" ;;
             backend)  spec="fast backend" ;;
             agent)    spec="fast agent" ;;
             images)   spec="fast images" ;;
-            all)      spec="fast frontend backend agent images" ;;
+            all)      spec="fast frontend playback backend agent images" ;;
             default)  spec="${DIVE_CI_TIERS:-fast frontend backend agent}" ;;
         esac
     fi
@@ -308,8 +332,8 @@ main() {
     local t
     for t in $spec; do
         case "$t" in
-            fast|frontend|backend|agent|postgres|images) ;;
-            *) ci_die "unknown tier: '$t' in '$spec' (use fast|frontend|backend|agent|postgres|images|all|tiers)" ;;
+            fast|frontend|playback|backend|agent|postgres|images) ;;
+            *) ci_die "unknown tier: '$t' in '$spec' (use fast|frontend|playback|backend|agent|postgres|images|all|tiers)" ;;
         esac
     done
 
@@ -325,6 +349,7 @@ main() {
         case "$t" in
             fast)     tier_fast     || rc_any=1 ;;
             frontend) tier_frontend || rc_any=1 ;;
+            playback) tier_playback || rc_any=1 ;;
             backend)  tier_backend  || rc_any=1 ;;
             agent)    tier_agent    || rc_any=1 ;;
             postgres) bash "$SCRIPT_DIR/postgres.sh" || rc_any=1 ;;

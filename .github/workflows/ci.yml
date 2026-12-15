@@ -72,6 +72,14 @@ jobs:
           path: ~/.cache/dive-ci/venv-*
           key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ matrix.tier }}-${{ hashFiles('backend/requirements.txt', 'ci/requirements-agent.txt', 'ci/lib.sh') }}
       - run: python -m pip install pyyaml
+      - name: Install WebKit system libraries and ffmpeg for the player specs
+        if: matrix.tier == 'playback'
+        working-directory: frontend
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps webkit
       - name: Run selected tier
         env:
           TIER: ${{ matrix.tier }}
@@ -81,6 +89,12 @@ jobs:
         with:
           name: ci-${{ matrix.tier }}-logs
           path: ~/.cache/dive-ci/logs/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.tier == 'playback'
+        with:
+          name: ci-playback-traces
+          path: frontend/test-results/playback/
           retention-days: 7
 
   postgres:
