@@ -91,3 +91,17 @@ export function weeklyDates(first: string, until: string, weekdays: number[], ex
 export function isoWeekday(day: string): number {
   return ((new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
 }
+
+export function calendarMediaState(calendarDay: string, params: URLSearchParams) {
+  return { fromCalendar: true, calendarDay, mediaFilter: params.get("media"),
+    source: params.get("source"), q: params.get("q") };
+}
+
+export function calendarDayUrl(day: string, state?: Partial<ReturnType<typeof calendarMediaState>>): string {
+  const mediaFilter = state?.mediaFilter;
+  const params = new URLSearchParams({ view: "month", date: day });
+  if (mediaFilter === "1" || mediaFilter === "outside") params.set("media", mediaFilter);
+  if (state?.source) params.set("source", state.source);
+  if (state?.q) params.set("q", state.q);
+  return `/calendar?${params}`;
+}

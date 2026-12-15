@@ -9,7 +9,7 @@ invitations, interest/absence, follows and dive links (services in
 calendar_events); every write re-resolves its target through the same read
 policy, so a hidden id answers 404 for writes too.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -17,6 +17,7 @@ from sqlalchemy import and_, func, inspect, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.api.v1.admin_users import require_admin
 from app.api.v1.auth import _auth_enabled, _origin_allowed, get_current_user
 from app.services.calendar_launch import enabled as calendar_enabled
@@ -271,6 +272,72 @@ def calendars(user: AppUser = Depends(calendar_user), db: Session = Depends(get_
                            allowed_audiences=list(access.ALLOWED_AUDIENCES[c.kind]) if c.id in writable else [])
              for c in rows]
     return s.CalendarsOut(items=items)
+
+
+@router.get("/media")
+def calendar_media(request: Request, start: Optional[date] = None, end: Optional[date] = None,
+                   session_id: Optional[int] = Query(None, gt=0),
+                   cursor: Optional[int] = Query(None, ge=0),
+                   limit: int = Query(MAX_LIMIT, ge=1, le=MAX_LIMIT),
+                   user: AppUser = Depends(calendar_user), db: Session = Depends(get_db)):
+    """Library-visible counts by session, including days with no visible event.
+
+    Keyset-paged by session id: each page aggregates at most `limit` sessions,
+    and `next_cursor` continues it. Counts are never truncated within a session.
+    """
+    from app.models.session import Session as TrainingSession
+    from app.models.session_video import SessionVideo
+    from app.api.v1.session_videos import video_visibility
+
+    # Calendar integration tokens don't grant Library access.
+    if request.headers.get("authorization") or not db.info.get("member_access"):
+        raise HTTPException(403, "Member session required")
+    # The ORM scopes Dive to the viewer. Use Core for the day itself because
+    # recording-only sessions are intentionally excluded from ORM session reads.
+    day = TrainingSession.__table__.c
+    if session_id is not None:
+        window = (day.id == session_id,)
+    elif start and end and 0 < (end - start).days <= MAX_WINDOW_DAYS:
+        window = (day.date >= start, day.date < end)
+    else:
+        raise HTTPException(422, "Invalid media window")
+    if cursor is not None:
+        window += (day.id > cursor,)
+    videos_on = get_settings().shared_sessions_enabled
+    clip_filter = (*window, Dive.is_lineup.is_(False))
+    video_filter = (*window, SessionVideo.status == 'ready', SessionVideo.deleted_at.is_(None),
+                    *video_visibility(user))
+
+    def page_ids(column, *filters):
+        """The first limit+1 matching session ids after the cursor."""
+        return [sid for (sid,) in db.query(column).join(TrainingSession.__table__, day.id == column)
+                .filter(*filters).distinct().order_by(column).limit(limit + 1)]
+
+    # The smallest limit+1 ids of the union are among each source's smallest limit+1.
+    ids = set(page_ids(Dive.session_id, *clip_filter))
+    if videos_on:
+        ids.update(page_ids(SessionVideo.session_id, *video_filter))
+    ordered = sorted(ids)
+    page, more = ordered[:limit], len(ordered) > limit
+    if not page:
+        return {"items": [], "next_cursor": None}
+    items = {}
+    standalone = day.calendar_occurrence_id.is_(None)
+    clips = (db.query(Dive.session_id, day.date, standalone, func.count(Dive.id))
+             .join(TrainingSession.__table__, day.id == Dive.session_id)
+             .filter(*clip_filter, Dive.session_id.in_(page))
+             .group_by(Dive.session_id, day.date, day.calendar_occurrence_id))
+    for sid, when, outside, count in clips:
+        items[sid] = dict(session_id=sid, date=when, standalone=outside, clips=count, recordings=0)
+    if videos_on:
+        videos = (db.query(SessionVideo.session_id, day.date, standalone, func.count(SessionVideo.id))
+                  .join(TrainingSession.__table__, day.id == SessionVideo.session_id)
+                  .filter(*video_filter, SessionVideo.session_id.in_(page))
+                  .group_by(SessionVideo.session_id, day.date, day.calendar_occurrence_id))
+        for sid, when, outside, count in videos:
+            items.setdefault(sid, dict(session_id=sid, date=when, standalone=outside, clips=0))['recordings'] = count
+    return {"items": [items[sid] for sid in page if sid in items],
+            "next_cursor": page[-1] if more else None}
 
 
 @router.get("/occurrences", response_model=s.OccurrencePage)

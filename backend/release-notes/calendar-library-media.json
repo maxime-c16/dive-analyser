@@ -1,0 +1,8 @@
+{
+  "id": "calendar-library-media",
+  "date": "2026-12-15",
+  "title": "Open clips and recordings from Calendar",
+  "body": "In Calendar, select Media, then Outside sessions to find independent clips and recordings, even on training days. Open a session’s own clips in Library and return to the same day.",
+  "audience": "all",
+  "components": ["backend", "frontend"]
+}

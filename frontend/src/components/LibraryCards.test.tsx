@@ -67,3 +67,11 @@ it('counts a session-only day and uses singular video wording', async () => {
   expect(within(screen.getByRole('region')).getByText('1',{exact:true})).toBeInTheDocument()
   expect(screen.queryByText('0',{exact:true})).toBeNull()
 })
+
+it('orders days by session date even without a recording feed', () => {
+  render(<LibraryCardGrid attempts={[
+    attempt({id: 1, session_date: '2026-10-17'}),
+    attempt({id: 2, session_date: '2026-10-18'}),
+  ]} onOpen={vi.fn()} />)
+  expect(screen.getAllByRole('region')[0].querySelector('[data-attempt-id]')).toHaveAttribute('data-attempt-id', '2')
+})

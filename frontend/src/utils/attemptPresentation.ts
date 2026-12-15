@@ -21,6 +21,7 @@ export type Attempt = {
   dive_datetime: string;
   history_occurred_at?: string | null;
   session_id: number;
+  session_date?: string;
   is_lineup: boolean;
   is_sync: boolean;
   is_smack?: boolean;

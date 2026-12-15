@@ -76,6 +76,20 @@ it("pages through occurrence cursors", async () => {
   expect(String(fetchMock.mock.calls[1][0])).toContain("cursor=c1");
 });
 
+it("pages calendar media cursors and refuses partial counts", async () => {
+  const media = (session_id: number) => ({ session_id, date: "2026-10-01", clips: 1, recordings: 0 });
+  const page = (items: unknown[], next: number | null) => new Response(JSON.stringify({ items, next_cursor: next }));
+  const fetchMock = vi.fn().mockResolvedValueOnce(page([media(1)], 1)).mockResolvedValueOnce(page([media(2)], null));
+  vi.stubGlobal("fetch", fetchMock);
+  const { items } = await calendarApi.media("2026-10-01", "2026-11-01");
+  expect(items.map((m) => m.session_id)).toEqual([1, 2]);
+  expect(String(fetchMock.mock.calls[1][0])).toContain("cursor=1");
+  const endless = vi.fn().mockImplementation(async () => page([media(3)], 3));
+  vi.stubGlobal("fetch", endless);
+  await expect(calendarApi.media("2026-10-01", "2026-11-01")).rejects.toMatchObject({ code: "incomplete_media" });
+  expect(endless).toHaveBeenCalledTimes(10);
+});
+
 it("shows multi-day camps on every covered day and across month boundaries", () => {
   // KCPM February camp: 19-21 Feb 2027 inclusive (server end_date 22 Feb exclusive).
   const camp = occ({ is_all_day: true, local_date: "2027-02-19", local_end_date: "2027-02-21", local_start: null,

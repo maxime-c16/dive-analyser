@@ -12,8 +12,9 @@ vi.mock('../components/DiveVideoPlayer', () => ({ default: ({ videoUuid, playbac
 import { api } from '../services/api'
 import { getMediaStatus } from '../services/mediaApi'
 
+// Newest first, like the Library API (dive_datetime desc).
 const dive = (id: number, code: string, diverId: number, options: Partial<Record<string, unknown>> = {}) => ({
-  id, dive_code: code, diver_id: diverId, performance: 'G', performance_numeric: 3, height: '1m', dive_datetime: `2026-07-${String((id % 28) + 1).padStart(2, '0')}T10:00:00`, session_id: 1, is_lineup: false, is_sync: false, platform_type: 'springboard', position: code.slice(-1), official_dd: 1.5, phase1_performance: 'G', phase2_performance: 'G', raw_caption: `${code} G/G`, video_uuid: `uuid-${id}`, ...options,
+  id, dive_code: code, diver_id: diverId, performance: 'G', performance_numeric: 3, height: '1m', dive_datetime: `2026-07-${String(28 - (id % 28)).padStart(2, '0')}T10:00:00`, session_id: 1, is_lineup: false, is_sync: false, platform_type: 'springboard', position: code.slice(-1), official_dd: 1.5, phase1_performance: 'G', phase2_performance: 'G', raw_caption: `${code} G/G`, video_uuid: `uuid-${id}`, ...options,
 })
 
 const divers = [

@@ -25,13 +25,22 @@ export function withoutClip(path: string) {
 }
 export type TabContext = { url: string; scroll: number }
 const key = (account: number, tab: PrimaryTab) => `mobile-nav:v1:${account}:${tab}`
+// A calendar drill-down is transient. Preserve the Library tab's independent
+// search and scroll position across navigation, scroll and pagehide writes.
+function isSessionView(tab: PrimaryTab, url: string) {
+  return tab === 'dives' && new URL(url, 'https://local.invalid').searchParams.has('session')
+}
 export function readTabContext(account: number, tab: PrimaryTab): TabContext | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(key(account, tab)) || 'null')
     if (!value || typeof value.url !== 'string' || !value.url.startsWith('/') || value.url.startsWith('//') || primaryTabFor(value.url.split(/[?#]/)[0]) !== tab || !Number.isFinite(value.scroll) || value.scroll < 0) return null
+    if (isSessionView(tab, value.url)) return null
     return { url: withoutClip(value.url), scroll: value.scroll }
   } catch { return null }
 }
 export function saveTabContext(account: number, tab: PrimaryTab, value: TabContext) {
-  try { sessionStorage.setItem(key(account, tab), JSON.stringify({ ...value, url: withoutClip(value.url) })) } catch { /* Memory is optional in private/storage-denied browsing. */ }
+  try {
+    if (isSessionView(tab, value.url)) return
+    sessionStorage.setItem(key(account, tab), JSON.stringify({ ...value, url: withoutClip(value.url) }))
+  } catch { /* Memory is optional in private/storage-denied browsing. */ }
 }

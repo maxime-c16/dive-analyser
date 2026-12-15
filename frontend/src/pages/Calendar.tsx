@@ -2,9 +2,10 @@ import { clearRouteReads, routeRead } from '../services/routeRead'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MapPin, Plus, Search, Users, X } from "lucide-react";
-import { CalendarError, calendarApi, type CalendarInfo, type MyClub, type Occurrence } from "../calendar/api";
+import { CalendarError, calendarApi, type CalendarInfo, type MyClub, type Occurrence, type SessionMedia } from "../calendar/api";
 import { addDays, coversDay, lastDay, matches, monthWindow, overlapsMonth, parisToday, sortOccurrences, sourceOf, spanDays, validDate } from "../calendar/model";
 import { useCalendarStrings, type CalendarContext } from "../calendar/useStrings";
+import { DayMedia, MediaIcon, useSessionMedia } from "../calendar/SessionMedia";
 import EventRow from "../calendar/EventRow";
 import OccurrenceView from "../calendar/OccurrenceView";
 import EventForm, { OccurrenceForm } from "../calendar/EventForm";
@@ -95,6 +96,12 @@ export default function Calendar() {
   const showPast = query.get("past") === "1";
 
   const monthRange = monthWindow(month);
+  const outsideOnly = view === "month" && query.get("media") === "outside" && !source && !q.trim();
+  const mediaOnly = view === "month" && ["1", "outside"].includes(query.get("media") ?? "");
+  const monthMedia = useSessionMedia(monthRange.from.slice(0, 10), monthRange.to.slice(0, 10), revision);
+  const recentStart = addDays(today, -HORIZON_DAYS);
+  const recentMedia = useSessionMedia(view === "month" ? "" : showPast ? recentStart : today, addDays(today, 1), revision);
+  const mediaError = <p role="alert" className="cal-notice">{t.mediaFailed} <button type="button" className="ca-pill" onClick={refresh}>{t.retry}</button></p>;
   const monthData = useWindow(monthRange.from, monthRange.to, revision);
   const upcomingData = useWindow(iso(addDays(today, -1)), iso(addDays(today, HORIZON_DAYS)), revision);
   const pastData = useWindow(showPast ? iso(addDays(today, -HORIZON_DAYS)) : null, showPast ? iso(today) : null, revision);
@@ -110,6 +117,7 @@ export default function Calendar() {
 
   const update = (changes: Record<string, string | null>) => {
     const next = new URLSearchParams(query);
+    if (outsideOnly && (changes.q || changes.source)) next.set("media", "1");
     for (const [key, value] of Object.entries(changes)) if (value) next.set(key, value); else next.delete(key);
     setQuery(next, { replace: true });
   };
@@ -134,9 +142,47 @@ export default function Calendar() {
   const past = useMemo(() => Array.isArray(pastData)
     ? sortOccurrences(withAnswers(pastData).filter((o) => lastDay(o) < today && keep(o))) : [],
   [pastData, answers, interestAnswers, today, source, q]);
-  const inMonth = useMemo(() => Array.isArray(monthData)
-    ? sortOccurrences(withAnswers(monthData).filter((o) => overlapsMonth(o, month) && keep(o))) : [],
-  [monthData, answers, interestAnswers, month, source, q]);
+  const filtered = !!source || !!q.trim();
+  const bySession = useMemo(() => new Map(monthMedia?.items.map(m => [m.session_id, m])), [monthMedia]);
+  const inMonth = useMemo(() => !outsideOnly && Array.isArray(monthData)
+    ? sortOccurrences(withAnswers(monthData).filter(o => overlapsMonth(o, month) && keep(o))) : [],
+  [monthData, answers, interestAnswers, month, source, q, outsideOnly]);
+
+  // The grid uses the recording day even if a linked event is rescheduled.
+  // Its detail page can still resolve the session by ID across month boundaries.
+  const mediaFor = (o: Occurrence, day: string) => {
+    const item = bySession.get(o.shared_session_id ?? -1);
+    return item?.date === day ? item : undefined;
+  };
+
+  // A date alone never establishes an event link. Media without a visible
+  // match stays independently accessible unless filtering by event attributes.
+  const dayContent = (day: string) => {
+    const list = inMonth.filter(o => coversDay(o, day) && (!mediaOnly || mediaFor(o, day)));
+    const linked = list.flatMap(o => mediaFor(o, day) ?? []);
+    const extra = filtered || !Array.isArray(monthData) ? [] : monthMedia?.items.filter(m =>
+      m.date === day && (!outsideOnly || m.standalone) && !linked.includes(m)) ?? [];
+    return { list, extra, media: [...new Set([...linked, ...extra])] };
+  };
+  const selected = dayContent(date);
+  const daySheetRef = useRef<HTMLElement>(null);
+  const scrollToDay = useCallback(() => {
+    const sheet = daySheetRef.current;
+    if (!sheet || window.innerWidth >= 1024) return;
+    const rect = sheet.getBoundingClientRect();
+    const available = window.innerHeight - 94;
+    const overflow = rect.height > available - 16 ? rect.top - 16 : rect.bottom - available;
+    if (overflow > 0) window.scrollBy({ top: overflow, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }, []);
+  const revealDay = useRef(Boolean(location.state?.revealDay));
+  useEffect(() => {
+    if (!ready || !revealDay.current || !monthMedia || !Array.isArray(monthData) || view !== "month") return;
+    const frame = requestAnimationFrame(() => {
+      revealDay.current = false;
+      scrollToDay();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [date, monthMedia, monthData, view, ready, scrollToDay]);
   const pendingFocusDayRef = useRef<string | null>(null);
   useEffect(() => {
     const target = pendingFocusDayRef.current;
@@ -147,7 +193,6 @@ export default function Calendar() {
       pendingFocusDayRef.current = null;
     }
   }, [month, monthData, date]);
-  const filtered = !!source || !!q.trim();
   const ctx: CalendarContext = { me: me ?? [], calendars, refresh };
   const search = location.search;
 
@@ -222,26 +267,40 @@ export default function Calendar() {
     const end = addDays(w, 6);
     return t.dateRange(fmtDay(w, w.slice(5, 7) === end.slice(5, 7) ? { day: "numeric" } : { day: "numeric", month: "short" }), fmtDay(end, { day: "numeric", month: "short" }));
   };
-  const agenda = (items: Occurrence[]) => {
+  const agendaMedia = recentMedia?.items ?? [];
+  const agendaDay = (o: Occurrence) => o.local_date < today && lastDay(o) >= today ? today : o.local_date;
+  const eventSessions = new Map([...past, ...upcoming].map(o => [o.shared_session_id, agendaDay(o)]));
+  const otherMedia = filtered ? [] : agendaMedia.filter(m => eventSessions.get(m.session_id) !== m.date);
+  const pastExtras = otherMedia.filter(m => m.date >= recentStart && m.date < today);
+  const todayExtras = otherMedia.filter(m => m.date === today);
+  const agenda = (items: Occurrence[], extras: SessionMedia[]) => {
     const weeks = new Map<string, Map<string, Occurrence[]>>();
     for (const o of items) {
-      const day = o.local_date < today && lastDay(o) >= today ? today : o.local_date;
+      const day = agendaDay(o);
       const w = weekStart(day);
       if (!weeks.has(w)) weeks.set(w, new Map());
       const days = weeks.get(w)!;
       days.set(day, [...(days.get(day) ?? []), o]);
     }
+    for (const { date: day } of extras) {
+      const w = weekStart(day);
+      if (!weeks.has(w)) weeks.set(w, new Map());
+      const days = weeks.get(w)!;
+      if (!days.has(day)) days.set(day, []);
+    }
     let index = 0;
-    return [...weeks].map(([w, days]) => (
+    return [...weeks].sort(([a], [b]) => a.localeCompare(b)).map(([w, days]) => (
       <section key={w} className="cal-week" aria-label={weekLabel(w)}>
         <h2 className="cal-week-h">{weekLabel(w)}</h2>
-        {[...days].map(([day, list]) => (
+        {[...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, list]) => (
           <div key={day} className="cal-day">
             <time className={`cal-day-tile${day === today ? " is-today" : ""}`} dateTime={day} aria-current={day === today ? "date" : undefined}>
               <b>{Number(day.slice(8))}</b><span>{fmtDay(day, { weekday: "short" }).replace(".", "")}</span>
             </time>
             <div className="cal-day-events">
-              {list.map((o) => <EventRow key={o.id} o={o} today={today} search={search} pop={intro} index={index++} />)}
+              {list.map(o => <EventRow key={o.id} o={o} today={today} search={search}
+                media={agendaMedia.find(m => m.session_id === o.shared_session_id && m.date === day)} pop={intro} index={index++} />)}
+              <DayMedia items={extras.filter(m => m.date === day)} hasEvents={list.length > 0} />
             </div>
           </div>
         ))}
@@ -292,12 +351,19 @@ export default function Calendar() {
     const cells: React.ReactNode[] = Array.from({ length: pad }, (_, i) => <span key={`pad${i}`} aria-hidden="true" />);
     for (let i = 1; i <= count; i++) {
       const day = `${month}-${String(i).padStart(2, "0")}`;
-      const list = inMonth.filter((o) => coversDay(o, day));
+      const { list, media } = dayContent(day);
+      const clips = media.reduce((total, m) => total + m.clips, 0);
+      const recordings = media.reduce((total, m) => total + m.recordings, 0);
+      const counts = [clips && t.clips(clips), recordings && t.dayVideos(recordings)].filter(Boolean).join(", ");
       const span = list.find((o) => spanDays(o) > 1);
-      const dots = list.filter((o) => spanDays(o) === 1).slice(0, 3);
+      const dots = list.filter(o => spanDays(o) === 1).slice(0, media.length ? 1 : 3);
       const label = fmtDay(day, { weekday: "long", day: "numeric", month: "long" });
       cells.push(
-        <button key={day} type="button" data-cal-day={day} tabIndex={day === date ? 0 : -1} onClick={() => update({ date: day })}
+        <button key={day} type="button" data-cal-day={day} tabIndex={day === date ? 0 : -1} onClick={() => {
+          if (day === date) scrollToDay();
+          revealDay.current = day !== date;
+          update({ date: day });
+        }}
           onKeyDown={(event) => {
             const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? 7 : event.key === "ArrowUp" ? -7 : 0;
             if (!delta) return;
@@ -313,9 +379,9 @@ export default function Calendar() {
           }}
           className={`cal-cell${day < today ? " is-past" : ""}${day === today ? " is-today" : ""}${day === date ? " is-selected" : ""}`}
           aria-pressed={day === date} aria-current={day === today ? "date" : undefined}
-          aria-label={`${label}${list.length ? ` · ${list.map((o) => `${t[sourceOf(o)]}: ${o.event.title}`).join(", ")}` : ""}`}>
+          aria-label={`${label}${counts ? " · " + counts : ""}${list.length ? ` · ${list.map((o) => `${t[sourceOf(o)]}: ${o.event.title}`).join(", ")}` : ""}`}>
           <span className="cal-cell-n">{i}</span>
-          <span className="cal-cell-dots">{dots.map((o) => <i key={o.id} className={`cal-dot cal-src-${sourceOf(o)}${o.open_access && o.my_interest !== "interested" ? " is-open" : ""}`} />)}</span>
+          <span className="cal-cell-dots">{media.length > 0 && <MediaIcon clips={clips > 0} recordings={recordings > 0} />}{dots.map((o) => <i key={o.id} className={`cal-dot cal-src-${sourceOf(o)}${o.open_access && o.my_interest !== "interested" ? " is-open" : ""}`} />)}</span>
           {span && <span className={`cal-cell-span cal-src-${sourceOf(span)}${day === span.local_date ? " is-start" : ""}${day === lastDay(span) ? " is-end" : ""}`} />}
         </button>,
       );
@@ -325,6 +391,7 @@ export default function Calendar() {
   const weekdays = Array.from({ length: 7 }, (_, i) => fmtDay(`2026-01-${String(5 + i).padStart(2, "0")}`, { weekday: "short" }).replace(".", ""));
   const monthPanel = (
     <div className="cal-month-wrap">
+      {monthMedia?.failed && !recentMedia?.failed && mediaError}
       <div className="cal-month-bar">
         <details className="cal-jump">
           <summary title={t.jumpDate}>
@@ -352,11 +419,13 @@ export default function Calendar() {
     </div>
   );
   const daySheet = (
-    <section className="cal-sheet" aria-label={fmtDay(date, { weekday: "long", day: "numeric", month: "long" })}>
+    <section ref={daySheetRef} className="cal-sheet" aria-label={fmtDay(date, { weekday: "long", day: "numeric", month: "long" })}>
       <h2 className="cal-sheet-h">{date === today ? t.today : fmtDay(date, { weekday: "long", day: "numeric", month: "long" })}</h2>
       <div className="cal-day-events">
-        {inMonth.filter((o) => coversDay(o, date)).map((o) => <EventRow key={o.id} o={o} today={today} search={search} />)}
-        {Array.isArray(monthData) && !inMonth.some((o) => coversDay(o, date)) && <p className="cal-none">{date === today ? t.nothingToday : t.nothingThatDay}</p>}
+        {selected.list.map(o => <EventRow key={o.id} o={o} today={today} search={search}
+          media={mediaFor(o, date)} />)}
+        <DayMedia items={selected.extra} hasEvents={selected.list.length > 0} />
+        {monthMedia && !monthMedia.failed && !selected.extra.length && Array.isArray(monthData) && !selected.list.length && <p className="cal-none">{outsideOnly ? t.noOutside : mediaOnly ? t.noMedia : date === today ? t.nothingToday : t.nothingThatDay}</p>}
       </div>
     </section>
   );
@@ -366,7 +435,7 @@ export default function Calendar() {
     <section className="ca calendar-page cal-main">
       {head(<h1>{t.title}</h1>)}
       <div className="cal-tools">
-        <Segmented label={t.title} value={view} onChange={(v) => update({ view: v === "month" ? "month" : null })}
+        <Segmented label={t.title} value={view} onChange={(v) => update({ view: v === "month" ? "month" : null, media: null })}
           options={[["upcoming", t.upcoming], ["month", t.month]] as const} />
         <span className="cal-head-fill" />
         <button type="button" className={`cal-icon${searching || q ? " is-on" : ""}`} aria-label={t.searchToggle} aria-expanded={searching || !!q}
@@ -390,6 +459,14 @@ export default function Calendar() {
             {s && <i className="cal-dot" />}{s ? t[s] : t.allShort}
           </button>
         ))}
+        <button type="button" className="ca-pill" aria-pressed={mediaOnly}
+          onClick={() => update({ view: "month", media: mediaOnly ? null : "1" })}>
+          <MediaIcon />{t.media}
+        </button>
+        {mediaOnly && !filtered && <button type="button" className="ca-pill cal-outside" aria-pressed={outsideOnly}
+          onClick={() => update({ media: outsideOnly ? "1" : "outside" })}>
+          {t.outside}
+        </button>}
         {(me ?? []).length > 0 && <span className="ca-divider" aria-hidden="true" />}
         {(me ?? []).map((c) => (
           <Link key={c.club.id} className="ca-pill cal-club" to={`/calendar/club/${c.club.id}${search}`} aria-label={`${t.clubPage} ${c.club.short_name || c.club.name}`}>
@@ -397,6 +474,7 @@ export default function Calendar() {
           </Link>
         ))}
       </div>
+      {recentMedia?.failed && mediaError}
       {unassigned.map((c) => <p key={c.club.id} role="status" className="cal-notice">{t.noGroup(c.club.short_name || c.club.name)}</p>)}
       {answerError && <p role="alert" className="cal-notice is-bad">{t.retrySave}</p>}
 
@@ -417,15 +495,15 @@ export default function Calendar() {
                   <button type="button" className="ca-pill cal-past-toggle" aria-expanded={showPast} onClick={() => update({ past: showPast ? null : "1" })}>
                     {showPast ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronUp size={15} aria-hidden="true" />}{showPast ? t.hidePast : t.pastSessions}
                   </button>
-                  {showPast && <div className="cal-agenda is-past">{Array.isArray(pastData) ? agenda(past) : <div className="cal-grid-skeleton" />}</div>}
-                  <div className="cal-agenda">{agenda(upcoming)}</div>
+                  {showPast && <div className="cal-agenda is-past">{Array.isArray(pastData) ? agenda(past, pastExtras) : <div className="cal-grid-skeleton" />}</div>}
+                  <div className="cal-agenda">{agenda(upcoming, todayExtras)}</div>
                   {/* The notices state the window each claim is honest about
                       (profil 11 C5): a real array for the past emptiness, an
                       error state for failed/incomplete past loads. */}
-                  {!showPast && !upcoming.length && <p className="cal-empty">{filtered ? t.emptyFiltered : t.nothingUpcoming}</p>}
+                  {!showPast && !upcoming.length && !todayExtras.length && <p className="cal-empty">{filtered ? t.emptyFiltered : t.nothingUpcoming}</p>}
                   {showPast && pastData === 'failed' && <p role="alert" className="cal-empty">{t.failed} <button type="button" className="ca-pill" onClick={refresh}>{t.retry}</button></p>}
                   {showPast && pastData === 'incomplete' && <p role="alert" className="cal-empty">{t.incompletePast}</p>}
-                  {showPast && Array.isArray(pastData) && !past.length && <p className="cal-empty">{filtered ? t.emptyFiltered : t.nothingPast}</p>}
+                  {showPast && Array.isArray(pastData) && recentMedia && !recentMedia.failed && !past.length && !pastExtras.length && <p className="cal-empty">{filtered ? t.emptyFiltered : t.nothingPast}</p>}
                 </>}
             </div>
             <aside className="cal-side">

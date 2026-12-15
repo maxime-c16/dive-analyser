@@ -1,5 +1,8 @@
+import { calendarDayUrl, validDate } from "../calendar/model";
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useCalendarStrings } from '../calendar/useStrings'
+import { ArrowLeft } from 'lucide-react'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import PageLoading from '../components/PageLoading'
 import SessionGallery from '../components/session-video/SessionGallery'
@@ -7,6 +10,8 @@ import { getSessionVideo, getTrainingSession, type SharedTrainingSession } from 
 
 export default function SessionVideoPage() {
   const { t } = useTranslation()
+  const calendar = useCalendarStrings()
+  const location = useLocation()
   const { sessionId, videoId } = useParams()
   const [session, setSession] = useState<SharedTrainingSession | null>(null)
   const [error, setError] = useState(false)
@@ -24,10 +29,19 @@ export default function SessionVideoPage() {
     load().then(data => { if (alive) setSession(data) }).catch(() => { if (alive) setError(true) })
     return () => { alive = false }
   }, [sessionId, videoId, epoch])
+  const day = location.state?.calendarDay ?? session?.date
+  const back = location.state?.fromCalendar && <Link className="inline-flex min-h-11 items-center gap-2 text-sm text-app-accent"
+    state={{ revealDay: true }} to={validDate(day) ? calendarDayUrl(day, location.state) : "/calendar"}>
+    <ArrowLeft size={16} aria-hidden />{calendar.t.back}
+  </Link>
   if (error) return <section className="session-gallery-error">
+    {back}
     <p role="alert">{t('sessionVideo.unavailable')}</p>
     <button type="button" className="touch-target mt-4 text-app-accent" onClick={() => reload(value => value + 1)}>{t('sessionVideo.retry')}</button>
   </section>
   if (!session) return <PageLoading />
-  return <SessionGallery key={session.session_id} session={session} reload={() => reload(value => value + 1)} />
+  return <>
+    {back}
+    <SessionGallery key={session.session_id} session={session} reload={() => reload(value => value + 1)} />
+  </>
 }
