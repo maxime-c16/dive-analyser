@@ -96,3 +96,44 @@ def test_calendar_token_and_private_session_are_not_library_grants(cal):
     assert client.get(url, headers={'Authorization': f'Bearer {token}'}).status_code == 403
     assert client.get(url).json()['items'] == []
     assert client.get(f'/api/v1/dives/library?session_id={sid}&diver_scope=all').json()['items'] == []
+
+
+def test_media_pages_by_session_without_truncating_counts(cal, flags, monkeypatch):
+    monkeypatch.setattr(flags, 'shared_sessions_enabled', True)
+    db = cal['db']
+    owner = cal['users']['bob'].id
+    diver = Diver(display_name='Pager', canonical_name='pager')
+    sessions = [Session(date=TODAY + timedelta(days=i)) for i in range(5)]
+    db.add_all([diver, *sessions])
+    db.flush()
+    expected = {}
+    for i, session in enumerate(sessions):
+        clips = 0 if i == 1 else i + 1  # session 1 has a recording only
+        for n in range(clips):
+            db.add(Dive(session_id=session.id, diver_id=diver.id, dive_code='101A', visibility='public',
+                        is_lineup=False, height='1m', performance='G', performance_numeric=3,
+                        dive_datetime=datetime.utcnow()))
+        recordings = 1 if i in (1, 4) else 0
+        if recordings:
+            db.add(SessionVideo(owner_user_id=owner, session_id=session.id, status='ready',
+                                bucket='test', object_key=f'page-{i}'))
+        expected[session.id] = (clips, recordings)
+    db.commit()
+    client = cal['login']('alice')
+    params = dict(start=str(TODAY), end=str(TODAY + timedelta(days=5)), limit=2)
+    seen, cursor, pages = {}, None, 0
+    while True:
+        response = client.get('/api/v1/calendar/media', params={**params, **({'cursor': cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body['items']) <= 2
+        pages += 1
+        for row in body['items']:
+            assert row['session_id'] not in seen
+            seen[row['session_id']] = (row['clips'], row['recordings'])
+        cursor = body['next_cursor']
+        if cursor is None:
+            break
+    assert seen == expected
+    assert pages == 3
+    assert client.get('/api/v1/calendar/media', params={**params, 'limit': 201}).status_code == 422

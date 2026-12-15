@@ -181,8 +181,21 @@ const json = (method: string, body?: unknown): RequestInit => ({ method, body: b
 const pdf = (method: string, file: Blob): RequestInit => ({ method, body: file, headers: { 'Content-Type': 'application/pdf' } })
 
 export const calendarApi = {
-  media: (start: string, end: string, signal?: AbortSignal, sessionId?: number) =>
-    request<{ items: SessionMedia[] }>(sessionId ? `/media?session_id=${sessionId}` : `/media?start=${start}&end=${end}`, { signal }),
+  async media(start: string, end: string, signal?: AbortSignal, sessionId?: number): Promise<{ items: SessionMedia[] }> {
+    // Follow keyset cursors; a window past the page cap fails instead of showing partial counts.
+    const items: SessionMedia[] = []
+    let cursor: number | null = null
+    for (let page = 0; page < 10; page++) {
+      const q = new URLSearchParams(sessionId ? { session_id: String(sessionId) } : { start, end })
+      q.set('limit', '200')
+      if (cursor !== null) q.set('cursor', String(cursor))
+      const data: { items: SessionMedia[]; next_cursor: number | null } = await request(`/media?${q}`, { signal })
+      items.push(...data.items)
+      cursor = data.next_cursor
+      if (cursor === null) return { items }
+    }
+    throw new CalendarError(0, 'incomplete_media', 'Calendar media exceeds its page limit; no partial counts are returned.')
+  },
   me: () => request<{ clubs: MyClub[] }>('/me'),
   calendars: () => request<{ items: CalendarInfo[] }>('/calendars'),
   async occurrences(from: string, to: string, signal?: AbortSignal): Promise<Occurrence[]> {
