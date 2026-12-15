@@ -77,11 +77,13 @@ def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
         assert club_followups.vote(db, bob, now, APP) is None  # a vote needs two candidates
         public = db.get(Dive, dives['alice-public'])
         other = db.get(Dive, dives['alice-private'])
+    real_candidates = club_followups.candidates
     monkeypatch.setattr(club_followups, 'candidates', lambda *args, **kwargs: [(public, 'alice'), (other, 'carol')])
     due = club_followups.due_for(db, bob, now, APP)
     assert (due.kind, due.ref) == ('vote', str(session_id))
     assert f"d={dives['alice-public']}&amp;k=vote" in _html(due)
-    club_followups.log(db, bob.id, 'vote', session_id, now - timedelta(days=1))
+    club_followups.log(db, bob.id, 'vote', session_id, now - timedelta(hours=1))
+    monkeypatch.setattr(club_followups, 'candidates', real_candidates)
 
     token = dive_reactions.mint_email_token(db, bob.id)
     db.commit()
@@ -107,6 +109,10 @@ def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
 
     with unscoped_reads(db):
         assert club_followups.winner(db, session_id) is None  # one vote is not a result
+    # Once the result can go out, the poll is closed.
+    db.query(ClubEmailLog).filter_by(user_id=bob.id, kind='vote').update({'sent_at': now - timedelta(days=1)})
+    db.commit()
+    assert vote('alice-public').status_code == 404
     db.add(SessionVote(session_id=session_id, user_id=users['viewer'].id, dive_id=dives['alice-public']))
     db.commit()
     mine = club_followups.due_for(db, alice, now, APP)

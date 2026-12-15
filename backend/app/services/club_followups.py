@@ -196,9 +196,14 @@ def vote(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Du
     return None
 
 
-def vote_sent(db: Session, user_id: int, session_id: int) -> bool:
-    """Whether ``user_id`` got the vote email of that session (the only way to vote)."""
-    return _sent(db, user_id, "vote", session_id)
+def can_vote(db: Session, user: AppUser, dive: Dive, now: Optional[datetime] = None) -> bool:
+    """A vote answers that session's vote email: one of its plongeons, before the result can go out."""
+    if not _sent(db, user.id, "vote", dive.session_id):
+        return False
+    opened = db.query(func.min(ClubEmailLog.sent_at)).filter_by(kind="vote", ref=str(dive.session_id)).scalar()
+    if opened is None or (now or datetime.utcnow()) > opened + RESULT_AFTER:
+        return False
+    return any(candidate.id == dive.id for candidate, _name_ in candidates(db, user, dive.session_id))
 
 
 def cast_vote(db: Session, user: AppUser, dive: Dive) -> None:
