@@ -26,7 +26,7 @@ BEGIN
     -- updated_at moves the dataset revision, so cached aggregates refresh.
     UPDATE dives SET visibility = 'public', share_on_accept = false, updated_at = now()
     WHERE id IN (SELECT dive_id FROM dives_visibility_backfill_2026_12);
-    -- The account-level opt-out is gone; keep the unused column true.
-    UPDATE app_users SET library_sharing_enabled = true WHERE library_sharing_enabled IS FALSE;
+    -- app_users.library_sharing_enabled is left as stored: the new backend
+    -- ignores it, and a rollback to the previous backend still honours it.
 END
 $$;
