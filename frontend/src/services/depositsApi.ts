@@ -38,7 +38,6 @@ export type ReviewDive = {
   video_uuid: string | null
   notes: string | null
   visibility: string
-  share_on_accept?: boolean
   accepted_at: string | null
   pending_acceptance: boolean
   deposited_by: string | null

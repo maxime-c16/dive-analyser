@@ -369,7 +369,7 @@ def library_code_community(
     height: str = Query("", max_length=20),
 ):
     """Other divers' public attempts on one code: ranking stats, recent series, best dive."""
-    from app.services.code_community import community_for_code
+    from app.services.code_community import community_for_code, variants_for_code
     from app.services.dive_access import CONTEXT_KEY
     code = dive_code.strip().upper()
     if not code or len(code) > 12:
@@ -388,6 +388,7 @@ def library_code_community(
         if row:
             row.update(visuals.get(row.get("video_uuid"), {}))
         member["best"] = row
+    payload["variants"] = variants_for_code(db, query, code, own)
     return payload
 
 
@@ -498,7 +499,7 @@ def upload_dive(
     height: str = Form(..., pattern=r"^(1|3|5|7\.5|10)m$"),
     performance: str = Form(..., pattern=r"^[FBMGP]$"),
     dive_datetime: datetime = Form(...),
-    visibility: str = Form("private", pattern=r"^(public|private)$"),
+    visibility: str = Form("public", pattern=r"^(public|private)$"),
     notes: str = Form("", max_length=2000),
     evaluation_requested: bool = Form(False),
     evaluation_prompt: str = Form("", max_length=1000),
@@ -611,14 +612,12 @@ def upload_dive(
             # notes field stays theirs to fill in.
             owner_notes = None
             pending_at = None
-            forced_visibility = "private"
         else:
             owner_notes = notes
             pending_at = datetime.utcnow()
-            forced_visibility = visibility
         record = Dive(
             session_id=session_id, diver_id=diver_id, person_name=diver.display_name,
-            visibility=forced_visibility, club_members_only=True, dive_code=parsed.dive_code,
+            visibility=visibility, club_members_only=True, dive_code=parsed.dive_code,
             dive_number=parsed.dive_code[:-1], position=parsed.position,
             # The parser reports 0 for an unspecified armstand direction;
             # the existing nullable DB field only stores directions 1–5.
@@ -734,14 +733,6 @@ def update_dive(
         raise HTTPException(403, "Diver reassignment requires an operator")
     if update_data.get("visibility", "public") is None:
         raise HTTPException(422, "Visibility cannot be null")
-    if (
-        update_data.get("visibility") == "public"
-        and dive.batch_id is not None
-        and dive.accepted_at is None
-    ):
-        # A pending deposit stays private until its owner accepts it; the
-        # depositor can manage it but must never expose it early.
-        raise HTTPException(409, "Accept this deposit before making it public")
     phase_keys = {"phase1_performance", "phase2_performance"} & update_data.keys()
     if (
         not phase_keys

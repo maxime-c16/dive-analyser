@@ -141,7 +141,6 @@ def render_batch_email(
     settings_url: str,
     posters: list[tuple[str, bytes, str]],
     total: Optional[int] = None,
-    shares_on_accept: bool = False,
 ) -> EmailMessage:
     """Build the multipart (text + HTML + CID thumbnails) batch email.
 
@@ -161,9 +160,8 @@ def render_batch_email(
         clip_lines += f"\n- … et {more} autre{'s' if more > 1 else ''}"
     note_block = f'\nNote de {depositor_name or "ton club"} :\n{evaluator_note.strip()}\n' if evaluator_note else ""
     sharing_notice = (
-        "Les nouveaux extraits de séance sont partagés avec les membres du club "
-        "à leur récupération. Tu peux couper le partage dans Compte → Confidentialité."
-        if shares_on_accept else "Tes plongeons sont ajoutés en privé à ta bibliothèque."
+        "Ces plongeons sont visibles par les membres du club. "
+        "Tu peux en rendre un privé depuis ta bibliothèque."
     )
     text = (
         f"Salut {recipient_name},\n\n"

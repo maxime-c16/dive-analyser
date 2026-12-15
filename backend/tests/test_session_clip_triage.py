@@ -350,7 +350,7 @@ def test_create_and_search_diver_then_publish_reviewed_synchro_on_low_platform(c
     )
     assert deposited.status_code == 200, deposited.text
     orphan_dive = db.get(Dive, deposited.json()["dive_id"])
-    assert orphan_dive.diver_id == diver["id"] and orphan_dive.visibility == "private" and orphan_dive.accepted_at
+    assert orphan_dive.diver_id == diver["id"] and orphan_dive.visibility == "public" and orphan_dive.accepted_at
     orphan_edit = {"published_dive_id": orphan_dive.id, "dive_code": "104C"}
     assert client.get(orphan_url).json()["can_edit_published_details"] is True
     assert client.patch(orphan_url, headers=ORIGIN, json=orphan_edit).status_code == 200
@@ -908,9 +908,9 @@ def test_worker_auth_fencing_confirm_invalidation_recut_and_guardrails(clip_env,
     dive = db.get(Dive, pdata["dive_id"])
     assert dive.batch_id != f"clip-sv-{video_id}"
     assert dive.batch_id.startswith(f"clip-sv-{video_id}-")
-    assert dive.visibility == "private"
+    # Pending acceptance, yet visible to the club like the triage chose.
+    assert dive.visibility == "public"
     assert dive.accepted_at is None
-    assert dive.share_on_accept is True
     assert db.query(EvaluatorNote).filter_by(dive_id=dive.id).one().comment == "Super appel"
     assert db.query(BatchEmailOutbox).filter_by(batch_id=dive.batch_id, diver_id=dive.diver_id).one().status == BatchEmailOutbox.STATUS_HELD
 

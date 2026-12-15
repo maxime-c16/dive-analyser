@@ -17,8 +17,22 @@ export type CommunityMember = {
   series: number[]
   best: Attempt | null
 }
-/** Divers with at least three graded public attempts on the code; the rest are only counted. */
-export type CodeCommunity = { dive_code: string; members: CommunityMember[]; hidden_count: number }
+/** Another diver on the same dive in another position (301A/301B next to 301C); positions are never pooled. */
+export type CommunityVariant = {
+  diver_id: number
+  name: string
+  account: CommunityAccount | null
+  dive_code: string
+  scored_count: number
+  median: number
+  last_attempt_at: string | null
+}
+/**
+ * Divers with at least three graded public attempts on the code; the rest are
+ * only counted. `variants`: the same floor on the other positions, most
+ * recently active first (absent from older backends).
+ */
+export type CodeCommunity = { dive_code: string; members: CommunityMember[]; hidden_count: number; variants?: CommunityVariant[] }
 
 const FRESH_MS = 60_000
 const cache = new Map<string, { at: number; promise: Promise<CodeCommunity> }>()

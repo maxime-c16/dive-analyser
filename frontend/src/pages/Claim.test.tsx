@@ -27,7 +27,7 @@ function renderClaim(download = false) {
 }
 it('claims the dives as soon as the link is opened, once even in StrictMode', async () => {
   renderClaim()
-  expect(await screen.findByText('2 dives added to your library (private).')).toBeInTheDocument()
+  expect(await screen.findByText('2 dives added to your library.')).toBeInTheDocument()
   expect(redeemClaim).toHaveBeenCalledTimes(1)
   expect(refresh).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('link', { name: 'Open my library' })).toHaveAttribute('href', '/dives')
@@ -65,12 +65,12 @@ it('claims a second link opened in the same tab instead of showing the first res
   render(<React.StrictMode><MemoryRouter initialEntries={['/claim#t=first']}><Navigator /><Routes>
     <Route path="/claim" element={<Claim />} />
   </Routes></MemoryRouter></React.StrictMode>)
-  expect(await screen.findByText('2 dives added to your library (private).')).toBeInTheDocument()
+  expect(await screen.findByText('2 dives added to your library.')).toBeInTheDocument()
   expect(screen.getByText('Alice')).toBeInTheDocument()
 
   act(() => navigate?.('/claim#t=second'))
 
-  expect(await screen.findByText('1 dive added to your library (private).')).toBeInTheDocument()
+  expect(await screen.findByText('1 dive added to your library.')).toBeInTheDocument()
   expect(screen.getByText('Bruno')).toBeInTheDocument()
   expect(screen.queryByText('Alice')).not.toBeInTheDocument()
   expect(vi.mocked(redeemClaim).mock.calls.map(([token]) => token)).toEqual(['first', 'second'])
@@ -82,6 +82,6 @@ it('keeps the button to retry when the claim fails', async () => {
   expect(await screen.findByRole('alert')).toBeInTheDocument()
   expect(refresh).not.toHaveBeenCalled()
   act(() => screen.getByRole('button', { name: 'Claim my dives' }).click())
-  expect(await screen.findByText('2 dives added to your library (private).')).toBeInTheDocument()
+  expect(await screen.findByText('2 dives added to your library.')).toBeInTheDocument()
   expect(redeemClaim).toHaveBeenCalledTimes(2)
 })
