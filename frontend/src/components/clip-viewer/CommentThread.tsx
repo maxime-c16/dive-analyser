@@ -1,3 +1,5 @@
+import { formatDistanceStrict } from "date-fns";
+import { appLocale } from "../../utils/dateLocale";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from 'react-i18next'
 import { Heart, Send, Trash2 } from "lucide-react";
@@ -62,6 +64,11 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
     } catch { setError(t('comments.errorLoadReplies')); }
     finally { pending.current = false; setBusy(false); }
   };
+  const lastTap = useRef(0);
+  const setLiked = (liked: boolean) => void mutate(async () => {
+    const { data } = await api.put<Comment>(`${basePath}/comments/${comment.id}/like`, { liked });
+    if (alive.current) onChange({ ...latestComment.current, liked: data.liked, like_count: data.like_count });
+  });
   const mutate = async (action: () => Promise<void>) => {
     if (pending.current) return;
     pending.current = true;
@@ -82,13 +89,16 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
         ) : (
           <strong>{comment.author}</strong>
         )}
-        <time dateTime={comment.created_at}>{new Date(comment.created_at).toLocaleDateString(appLanguage())}</time>
-        <p><MentionText body={comment.body} mentions={comment.mentions} /></p>
+        <time dateTime={comment.created_at}>{commentWhen(comment.created_at)}</time>
+        {/* Double tap on the words likes the comment, as on Instagram. */}
+        <p onPointerUp={(event) => {
+          if (event.pointerType === 'mouse') return;
+          const now = event.timeStamp;
+          if (now - lastTap.current < 320) { lastTap.current = 0; if (!comment.liked) setLiked(true); }
+          else lastTap.current = now;
+        }}><MentionText body={comment.body} mentions={comment.mentions} /></p>
         <div className="clip-comment-actions">
-          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => void mutate(async () => {
-            const { data } = await api.put<Comment>(`${basePath}/comments/${comment.id}/like`, { liked: !comment.liked });
-            if (alive.current) onChange({ ...latestComment.current, liked: data.liked, like_count: data.like_count });
-          })}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ?? 0}</button>
+          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => setLiked(!comment.liked)}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ?? 0}</button>
           <button type="button" disabled={busy} aria-expanded={nested ? undefined : open} onClick={() => {
             if (nested) { onReply?.(comment); return; }
             setOpen(true);
@@ -144,4 +154,13 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
       </div>}
     </>}
   </div>;
+}
+
+/** "2 heures" for the past week (Instagram's comment time), the date after. */
+function commentWhen(iso: string): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const now = Date.now();
+  if (now - at < 7 * 24 * 3600 * 1000) return formatDistanceStrict(Math.min(at, now), now, { locale: appLocale() });
+  return new Date(at).toLocaleDateString(appLanguage());
 }

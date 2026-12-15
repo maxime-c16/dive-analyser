@@ -121,6 +121,7 @@ function renderClipViewer(
   index: number,
   handlers: { onClose?: () => void; onMove?: (a: Attempt) => void } = {},
   override?: Partial<Attempt>,
+  workflow?: React.ComponentProps<typeof ClipViewer>['workflow'],
 ) {
   return render(
     <MemoryRouter>
@@ -131,6 +132,7 @@ function renderClipViewer(
         onMove={handlers.onMove ?? (() => {})}
         playbackRate={1}
         onPlaybackRateChange={() => {}}
+        workflow={workflow}
       />
     </MemoryRouter>,
   )
@@ -279,21 +281,23 @@ it('the playback-rate select reports the chosen rate', async () => {
   expect(onPlaybackRateChange).toHaveBeenLastCalledWith(1.5)
 })
 
-it('Details is closed by default and toggles secondary metadata', async () => {
+it('Details is closed by default and opens from the more sheet', async () => {
   onTestFinished(stubPhoneLayout())
   renderClipViewer(1)
-  const detailsButton = screen.getByRole('button', { name: /Details/ })
-  expect(detailsButton).toHaveAttribute('aria-expanded', 'false')
   const sheet = document.getElementById('clip-review-panel')!
   expect(sheet).toHaveAttribute('inert')
-  await userEvent.click(detailsButton)
-  expect(detailsButton).toHaveAttribute('aria-expanded', 'true')
+  const more = screen.getByRole('button', { name: 'More options' })
+  expect(more).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.click(more)
+  const menu = screen.getByRole('dialog', { name: 'More options' })
+  await userEvent.click(within(menu).getByRole('button', { name: 'Dive details' }))
+  expect(screen.queryByRole('dialog', { name: 'More options' })).not.toBeInTheDocument()
   expect(sheet).not.toHaveAttribute('inert')
   expect(within(sheet).getByRole('tab', { name: 'Details' })).toHaveAttribute('aria-selected', 'true')
   const panel = document.getElementById('clip-viewer-details')!
   expect(within(panel).getByText('Raw caption')).toBeInTheDocument()
   expect(within(panel).getByText('103B G/G DB')).toBeInTheDocument()
-  await userEvent.click(detailsButton)
+  await userEvent.click(within(sheet).getByRole('button', { name: 'Close panel' }))
   expect(sheet).toHaveAttribute('inert')
 })
 
@@ -378,15 +382,25 @@ it('hidden Details content is never a Tab target', () => {
 })
 
 
-it('swiping up the description expands details without the following click closing it', () => {
+it('tapping the caption opens it whole above the comments', async () => {
   onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
   renderClipViewer(1)
-  const button = screen.getByRole('button', { name: /Details/ })
-  fireEvent(button, new MouseEvent('pointerdown', { bubbles: true, clientY: 300 }))
-  fireEvent(button, new MouseEvent('pointerup', { bubbles: true, clientY: 200 }))
-  fireEvent.click(button, { detail: 1 })
-  expect(button).toHaveAttribute('aria-expanded', 'true')
-  expect(document.getElementById('clip-review-panel')).not.toHaveAttribute('inert')
+  const caption = document.querySelector<HTMLButtonElement>('.reels-text')!
+  expect(caption).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.click(caption)
+  expect(caption).toHaveAttribute('aria-expanded', 'true')
+  const sheet = document.getElementById('clip-review-panel')!
+  expect(sheet).not.toHaveAttribute('inert')
+  expect(within(sheet).getByRole('tab', { name: /Comments/ })).toHaveAttribute('aria-selected', 'true')
+  const header = sheet.querySelector('.reels-caption-sheet')!
+  expect(within(header as HTMLElement).getByRole('button', { name: 'Dive details' })).toBeInTheDocument()
+  // Another way into the comments shows them without the caption.
+  await userEvent.click(within(sheet).getByRole('button', { name: 'Close panel' }))
+  await userEvent.click(screen.getAllByRole('button', { name: /comment/i }).find((b) => b.getAttribute('aria-controls') === 'clip-review-panel')!)
+  expect(sheet.querySelector('.reels-caption-sheet')).toBeNull()
 })
 
 // ---- Mobile feed-pager: the dive follows the finger (TikTok/Reels-like) ----
@@ -804,14 +818,33 @@ it('changing dive restores the overlays', () => {
   expect(screen.getByTestId('clip-viewer')).not.toHaveClass('is-clean')
 })
 
-// ---- Auto-hiding HUD (phones): idle fade, tap/mouse/key reveal, paused
-// hold, and the sustained-press dismissal driving it from ImmersiveControls.
+// ---- Auto-hiding HUD (phone triage workflows): idle fade, tap/mouse/key
+// reveal, paused hold, and the sustained-press dismissal from ImmersiveControls.
+
+it('Reels overlays never fade on their own; only a hold clears them', () => {
+  onTestFinished(stubPhoneLayout())
+  vi.useFakeTimers()
+  try {
+    renderClipViewer(1)
+    const dialog = screen.getByTestId('clip-viewer')
+    expect(dialog).toHaveClass('is-reels')
+    hudAct(() => vi.advanceTimersByTime(HUD_HIDE_DELAY_MS * 5))
+    expect(dialog).not.toHaveClass('is-hud-hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'Test hud press' }))
+    expect(dialog).toHaveClass('is-hud-hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'Test hud release' }))
+    hudAct(() => vi.advanceTimersByTime(HUD_HIDE_DELAY_MS * 5))
+    expect(dialog).not.toHaveClass('is-hud-hidden')
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('the HUD fades out after its idle window and any tap reveals it again', () => {
   onTestFinished(stubPhoneLayout())
   vi.useFakeTimers()
   try {
-    renderClipViewer(1)
+    renderClipViewer(1, {}, undefined, { title: 'Technique changes', backLabel: '103B', content: <span /> })
     const dialog = screen.getByTestId('clip-viewer')
     expect(dialog).not.toHaveClass('is-hud-hidden')
     // Untouched for the window: the overlay layer (gradients included) fades.
@@ -838,7 +871,7 @@ it('a paused clip holds the HUD up until playback resumes', () => {
   onTestFinished(stubPhoneLayout())
   vi.useFakeTimers()
   try {
-    renderClipViewer(1)
+    renderClipViewer(1, {}, undefined, { title: 'Technique changes', backLabel: '103B', content: <span /> })
     const dialog = screen.getByTestId('clip-viewer')
     fireEvent.click(screen.getByRole('button', { name: 'Test hud pause' }))
     // The pauses the user pressed for never hide the controls.
@@ -861,7 +894,7 @@ it('a sustained press dismisses the HUD, even paused, until the finger releases'
   onTestFinished(stubPhoneLayout())
   vi.useFakeTimers()
   try {
-    renderClipViewer(1)
+    renderClipViewer(1, {}, undefined, { title: 'Technique changes', backLabel: '103B', content: <span /> })
     const dialog = screen.getByTestId('clip-viewer')
     fireEvent.click(screen.getByRole('button', { name: 'Test hud pause' }))
     act(() => vi.advanceTimersByTime(HUD_HIDE_DELAY_MS * 5))

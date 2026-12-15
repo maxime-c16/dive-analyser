@@ -49,18 +49,34 @@ const recent: RecentItem[] = [
   { type: 'reaction', kind: 'propre', user_id: 1, name: 'Maxime', at: '2026-12-15T10:00:00Z' },
 ]
 
-it('shows the latest reaction or word with its author, in turns', () => {
+it('stacks who reacted and turns the stack, one person and their latest reaction or word at a time', () => {
   vi.useFakeTimers()
   const onOpen = vi.fn()
-  render(<ReactionTicker recent={recent} meId={1} onOpen={onOpen} />)
+  const { container } = render(<ReactionTicker recent={recent} meId={1} onOpen={onOpen} />)
   const ticker = screen.getByRole('button')
-  expect(ticker).toHaveTextContent('Tom🕳️ Un trou')
+  const line = () => container.querySelector('.reaction-ticker-line')
+  const front = () => container.querySelector('.reaction-orbit-face[data-slot="0"]')
+  expect(container.querySelectorAll('.reaction-orbit-face')).toHaveLength(3)
+  expect(line()).toHaveTextContent('Tom Un trou +2')
+  expect(container.querySelector('.reaction-ticker-badge')).toHaveTextContent('🕳️')
+  expect(front()).toHaveTextContent('TO')
   act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
-  expect(ticker).toHaveTextContent('Jade« le soleil 🤩 »')
+  expect(line()).toHaveTextContent('Jade « le soleil 🤩 »')
+  expect(container.querySelector('.reaction-ticker-badge')).toHaveTextContent('💬')
+  // Tom went round to the back of the stack.
+  expect(container.querySelector('.reaction-orbit-face[data-slot="2"]')).toHaveTextContent('TO')
   act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
-  expect(ticker).toHaveTextContent('You✨ Propre')
+  expect(line()).toHaveTextContent('You Propre')
   fireEvent.click(ticker)
   expect(onOpen).toHaveBeenCalledWith(recent[2])
+})
+
+it('keeps one face still when one person reacted', () => {
+  vi.useFakeTimers()
+  const { container } = render(<ReactionTicker recent={[recent[0]]} onOpen={vi.fn()} />)
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS * 3) })
+  expect(container.querySelector('.reaction-ticker-line')).toHaveTextContent('Tom Un trou')
+  expect(container.querySelector('.reaction-ticker-more')).toBeNull()
 })
 
 it('shows nothing before anyone reacted', () => {

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowUp } from "lucide-react";
 import { REACTION_GROUPS, quickReactions, type ReactionKind } from "./reactionCatalog";
 import type { Social } from "./useDiveSocial";
+import MemberAvatar from "../MemberAvatar";
 
 export const WORD_MAX = 120;
 
@@ -12,9 +13,11 @@ export const WORD_MAX = 120;
  * group, and a free word at the bottom (posted as a comment). A pick sends
  * and closes; a tap on the dimmed video closes.
  */
-export default function ReactionTray({ social, performance, busy, onReact, onSay, onClose }: {
+export default function ReactionTray({ social, performance, busy, me, onReact, onSay, onClose }: {
   social: Social | null;
   performance?: string | null;
+  /** The viewer, shown beside the word field like a story reply. */
+  me?: Parameters<typeof MemberAvatar>[0]["member"];
   busy: boolean;
   onReact: (kind: ReactionKind) => void;
   onSay: (body: string) => Promise<boolean>;
@@ -72,6 +75,7 @@ export default function ReactionTray({ social, performance, busy, onReact, onSay
           </div>
         )}
         <form className="reaction-overlay-word" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          {me && <MemberAvatar member={me} size={40} />}
           <input value={word} maxLength={WORD_MAX} enterKeyHint="send" onChange={(event) => setWord(event.target.value)}
             placeholder={t("reactions.wordPlaceholder")} aria-label={t("reactions.word")} />
           <button type="submit" disabled={busy || !word.trim()} aria-label={t("reactions.send")}>

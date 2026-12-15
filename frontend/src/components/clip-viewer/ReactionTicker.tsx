@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import MemberAvatar from "../MemberAvatar";
 import { REACTION_BY_KIND } from "./reactionCatalog";
 import type { RecentItem } from "./useDiveSocial";
 
-export const TICKER_INTERVAL_MS = 3000;
+export const TICKER_INTERVAL_MS = 2800;
+/** Faces shown in the stack; the others wait their turn behind it. */
+const VISIBLE_FACES = 3;
 
 /**
- * The bandeau over the caption: who reacted last (photo, name, reaction or
- * word), the others as small photos. Several items take turns. A tap opens
- * the matching tab (reactions or comments).
+ * Who reacted, over the caption, the way Reels shows friends' likes: a small
+ * stack of faces, the front one badged with its reaction (or a bubble for a
+ * word), and one line naming them. With several people the stack turns
+ * slowly — the front face slides to the back and the next one comes forward
+ * — so the space stays one line however many reacted. A tap opens the
+ * matching tab (reactions or comments).
  */
 export default function ReactionTicker({ recent, meId, onOpen }: {
   recent: RecentItem[] | undefined;
@@ -17,41 +22,50 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   onOpen: (item: RecentItem) => void;
 }) {
   const { t } = useTranslation();
-  const items = (recent ?? []).filter((item) => item.type === "comment" || REACTION_BY_KIND[item.kind]);
+  // One entry per person, their latest reaction or word, newest first.
+  const people: RecentItem[] = [];
+  for (const item of recent ?? []) {
+    if (item.type === "reaction" && !REACTION_BY_KIND[item.kind]) continue;
+    if (!people.some((other) => other.user_id === item.user_id && other.name === item.name)) people.push(item);
+  }
   const [turn, setTurn] = useState(0);
-  const signature = items.map((item) => `${item.type}:${item.user_id}:${item.at}`).join("|");
+  const signature = people.map((item) => `${item.type}:${item.user_id}:${item.at}`).join("|");
   useEffect(() => {
     setTurn(0);
-    if (items.length < 2) return;
+    if (people.length < 2) return;
     const timer = setInterval(() => setTurn((value) => value + 1), TICKER_INTERVAL_MS);
     return () => clearInterval(timer);
     // Restart only when the list itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
-  if (!items.length) return null;
-  const item = items[turn % items.length];
+  if (!people.length) return null;
+  const count = people.length;
+  const front = turn % count;
+  const item = people[front];
   const name = meId != null && item.user_id === meId ? t("reactions.you") : item.name;
-  const who = (entry: RecentItem) => entry.user_id ?? `guest:${entry.name}`;
-  const others = items.filter((other) => who(other) !== who(item))
-    .filter((other, index, list) => list.findIndex((entry) => who(entry) === who(other)) === index)
-    .slice(0, 3);
   const reaction = item.type === "reaction" ? REACTION_BY_KIND[item.kind] : null;
   return (
     <button type="button" className="reaction-ticker" onClick={() => onOpen(item)}>
-      <span key={`${turn}-${item.at}`} className="reaction-ticker-item" aria-live="off">
-        <MemberAvatar member={{ display_name: item.name, avatar_url: item.avatar_url, avatar_hud: item.avatar_hud }} size={24} />
-        <b>{name}</b>
-        <span className="reaction-ticker-what">
-          {reaction ? `${reaction.emoji} ${reaction.label}` : `« ${item.type === "comment" ? item.body : ""} »`}
-        </span>
+      <span className="reaction-orbit" aria-hidden="true"
+        style={{ "--faces": Math.min(count, VISIBLE_FACES) } as CSSProperties}>
+        {people.map((person, index) => {
+          const slot = (index - front + count) % count;
+          return (
+            <span key={`${person.user_id}:${person.name}`} className="reaction-orbit-face"
+              data-slot={slot < VISIBLE_FACES ? slot : "away"}>
+              <MemberAvatar member={{ display_name: person.name, avatar_url: person.avatar_url, avatar_hud: person.avatar_hud }} size={32} />
+            </span>
+          );
+        })}
+        <span key={turn} className="reaction-ticker-badge">{reaction ? reaction.emoji : "💬"}</span>
       </span>
-      {others.length > 0 && (
-        <span className="reaction-ticker-others" aria-hidden="true">
-          {others.map((other) => (
-            <MemberAvatar key={who(other)} member={{ display_name: other.name, avatar_url: other.avatar_url, avatar_hud: other.avatar_hud }} size={18} />
-          ))}
+      <span key={`line-${turn}`} className="reaction-ticker-line">
+        <b>{name}</b>{" "}
+        <span className="reaction-ticker-what">
+          {reaction ? reaction.label : `« ${item.type === "comment" ? item.body : ""} »`}
         </span>
-      )}
+        {count > 1 ? <>{" "}<span className="reaction-ticker-more">+{count - 1}</span></> : null}
+      </span>
     </button>
   );
 }

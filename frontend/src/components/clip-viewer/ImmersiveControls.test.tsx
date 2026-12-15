@@ -204,9 +204,9 @@ it("a pinch reports live span ratios and ends once, without tap, like or drag si
   fireEvent.pointerDown(t.surface, finger(2, 300, 300));
   expect(onPinchStart).toHaveBeenCalledOnce();
   fireEvent.pointerMove(t.surface, finger(2, 250, 300));
-  expect(onPinchUpdate).toHaveBeenLastCalledWith(0.75);
+  expect(onPinchUpdate).toHaveBeenLastCalledWith(0.75, { x: 175, y: 300 });
   fireEvent.pointerMove(t.surface, finger(2, 400, 300));
-  expect(onPinchUpdate).toHaveBeenLastCalledWith(1.5);
+  expect(onPinchUpdate).toHaveBeenLastCalledWith(1.5, { x: 250, y: 300 });
   expect(onPinchEnd).not.toHaveBeenCalled();
   fireEvent.pointerUp(t.surface, finger(2, 400, 300));
   expect(onPinchEnd).toHaveBeenCalledOnce();

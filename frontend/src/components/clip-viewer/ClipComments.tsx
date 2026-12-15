@@ -6,16 +6,23 @@ import MentionComposer from '../mentions/MentionComposer';
 import { emptyMentionValue, mentionPayload } from '../mentions/mentionValue';
 import CommentThread from "./CommentThread";
 import type { Comment } from "./useDiveSocial";
+import MemberAvatar from "../MemberAvatar";
 
 export default function ClipComments({
   id,
   onCountChange,
   basePath = `/api/v1/dives/${id}`,
   guestId,
+  quickEmojis,
+  me,
 }: {
   id: number;
   onCountChange: (delta: number) => void;
   basePath?: string;
+  /** Reels: one-tap emojis above the composer, added to the comment. */
+  quickEmojis?: readonly string[];
+  /** Reels: the viewer's avatar beside the field. */
+  me?: Parameters<typeof MemberAvatar>[0]["member"];
   guestId?: number;
 }) {
   const { t } = useTranslation()
@@ -104,12 +111,25 @@ export default function ClipComments({
         }}
       >
         <label htmlFor="clip-comment">{t('comments.join')}</label>
+        {quickEmojis && (
+          <div className="clip-comment-emojis">
+            {quickEmojis.map((emoji) => (
+              <button key={emoji} type="button" aria-label={t('comments.addEmoji', { emoji })} disabled={busy}
+                onClick={() => setBody((value) => ({ ...value, body: value.body + emoji }))}>
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="clip-composer-row">
+        {me && <MemberAvatar member={me} size={40} />}
         <div className="clip-composer">
           <MentionComposer id="clip-comment" placeholder={t('comments.placeholder')}
             value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
           <button aria-label={t('comments.post')} disabled={busy || !body.body.trim()}>
             <Send size={18} />
           </button>
+        </div>
         </div>
       </form>
       {error && (

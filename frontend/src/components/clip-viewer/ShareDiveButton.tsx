@@ -29,7 +29,7 @@ export function modeMessage(t: (key: string) => string, mode: ShareMode): string
 }
 
 /** `sharesPath` reuses the same link UI for other shareable media (session videos). */
-export default function ShareDiveButton({ id, allowLink = true, allowDm = false, sharesPath, label }: { id: number; allowLink?: boolean; allowDm?: boolean; sharesPath?: string; label?: string }) {
+export default function ShareDiveButton({ id, allowLink = true, allowDm = false, sharesPath, label, reels = false, onOpenChange }: { id: number; allowLink?: boolean; allowDm?: boolean; sharesPath?: string; label?: string; reels?: boolean; onOpenChange?: (open: boolean) => void }) {
   const { t } = useTranslation()
   const sharesUrl = sharesPath ?? `/api/v1/dives/${id}/shares`
   const [busy, setBusy] = useState(false);
@@ -62,6 +62,12 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     const timer = setTimeout(() => setMode('idle'), 3000);
     return () => clearTimeout(timer);
   }, [mode]);
+  const openChange = useRef(onOpenChange);
+  openChange.current = onOpenChange;
+  useEffect(() => {
+    openChange.current?.(menuOpen);
+    return () => { if (menuOpen) openChange.current?.(false); };
+  }, [menuOpen]);
   const dismiss = () => {
     setMode('idle');
     setMenuOpen(false);
@@ -105,10 +111,10 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     <button ref={shareButton} type="button" aria-label={label ?? t('clipViewer.shareDive')} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => {
       setMenuOpen(true); setMode('idle'); setSendError(false); setSent(null);
     }}>
-      <Share2 size={25} /><span>{t('clipViewer.share')}</span>
+      {reels ? <Send size={28} /> : <Share2 size={25} />}<span className={reels ? 'sr-only' : undefined}>{t('clipViewer.share')}</span>
     </button>
     {menuOpen && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
-      <div ref={sheet} className="clip-share-sheet" role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
+      <div ref={sheet} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
         <header className="clip-share-sheet-heading">
           <div><h2>{t('clipViewer.shareVideo')}</h2><p>{t('clipViewer.shareChoose')}</p></div>

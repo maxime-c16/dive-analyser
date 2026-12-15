@@ -47,6 +47,8 @@ export default function ImmersiveControls({
   onPinchEnd,
   onHudPauseChange,
   onHudPressChange,
+  reels = false,
+  autoScroll = false,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   soundRef?: RefObject<HTMLVideoElement>;
@@ -89,7 +91,8 @@ export default function ImmersiveControls({
    * the visuals and decides what the release settles to.
    */
   onPinchStart?: () => void;
-  onPinchUpdate?: (ratio: number) => void;
+  /** `center` is the fingers' midpoint, in client pixels. */
+  onPinchUpdate?: (ratio: number, center: { x: number; y: number }) => void;
   onPinchEnd?: (cancelled: boolean) => void;
   /**
    * Auto-hiding HUD: announced on every actual paused-state change (and once
@@ -105,6 +108,14 @@ export default function ImmersiveControls({
    * shows them again on release.
    */
   onHudPressChange?: (pressing: boolean) => void;
+  /**
+   * Instagram Reels layout (phone clip viewer): no transport row, a thin
+   * scrubbable progress line, a mute badge only while muted, and two holds —
+   * the edges play at 2×, the middle pauses with the overlays cleared.
+   */
+  reels?: boolean;
+  /** Reels: at the end, go to the next clip instead of looping. */
+  autoScroll?: boolean;
 }) {
   const { t } = useTranslation();
   const [muted, setMuted] = useState(false);
@@ -113,7 +124,10 @@ export default function ImmersiveControls({
   const [nativeFullscreen, setNativeFullscreen] = useState<'unavailable' | 'pending' | 'ready'>('unavailable');
   const [fullscreen, setFullscreen] = useState(false);
   const [holding, setHolding] = useState(false);
-  const [heart, setHeart] = useState(false);
+  const [heart, setHeart] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [holdKind, setHoldKind] = useState<'speed' | 'pause' | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const holdResume = useRef(false);
   const displayDuration = duration || durationHint;
   // The icon follows what the element does, not just `paused`: a frozen
   // frame while data arrives shows a ring, never ⏸, and ▶ only appears when
@@ -152,6 +166,12 @@ export default function ImmersiveControls({
   dragEndRef.current = onDragEnd;
   const rateRef = useRef(playbackRate);
   rateRef.current = playbackRate;
+  const reelsRef = useRef(reels);
+  reelsRef.current = reels;
+  const autoScrollRef = useRef(autoScroll);
+  autoScrollRef.current = autoScroll;
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
   const pinchStartRef = useRef(onPinchStart);
   pinchStartRef.current = onPinchStart;
   const pinchUpdateRef = useRef(onPinchUpdate);
@@ -221,17 +241,23 @@ export default function ImmersiveControls({
       video.pause();
     }
   };
-  const like = () => {
+  const like = (at?: { x: number; y: number }) => {
     if (!onLike) {toggle(); return;}
     onLike();
-    setHeart(true);
+    // Reels: the heart pops where the finger tapped; elsewhere it stays centred.
+    setHeart({ x: at?.x ?? 0.5, y: at?.y ?? 0.5, id: Date.now() });
     clearTimeout(heartTimer.current);
-    heartTimer.current = setTimeout(() => setHeart(false), 800);
+    heartTimer.current = setTimeout(() => setHeart(null), reels ? 1000 : 800);
   };
   const cancelHold = () => {
     clearTimeout(holdTimer.current);
     if (videoRef.current) videoRef.current.playbackRate = rateRef.current;
+    if (holdResume.current) {
+      holdResume.current = false;
+      void videoRef.current?.play().catch(() => {});
+    }
     setHolding(false);
+    setHoldKind(null);
     // A press in flight ends: the HUD comes back on release (the parent's
     // onHudPressChange(false) handler re-arms it). Taps never broadcast.
     if (hudPressed.current) {
@@ -288,7 +314,9 @@ export default function ImmersiveControls({
   };
   const trackPinch = () => {
     const state = pinch.current;
-    if (state) pinchUpdateRef.current?.(pinchSpan() / state.span);
+    if (!state) return;
+    const [a, b] = [...pointers.current.values()];
+    pinchUpdateRef.current?.(pinchSpan() / state.span, a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : { x: 0, y: 0 });
   };
   const releasePointer = (pointerId: number, cancelled = false) => {
     pointers.current.delete(pointerId);
@@ -326,6 +354,17 @@ export default function ImmersiveControls({
       "emptied",
     ];
     events.forEach((event) => video.addEventListener(event, sync));
+    // Reels loop like Instagram; with auto-scroll the next clip comes instead.
+    const onEnded = () => {
+      if (!reelsRef.current) return;
+      if (autoScrollRef.current) {
+        navigateRef.current?.(1);
+        return;
+      }
+      video.currentTime = 0;
+      void video.play().catch(() => {});
+    };
+    video.addEventListener('ended', onEnded);
     const syncFullscreen = () => setFullscreen(
       document.fullscreenElement === controlsRef.current?.parentElement || !!(video as FullscreenVideo).webkitDisplayingFullscreen,
     );
@@ -338,6 +377,7 @@ export default function ImmersiveControls({
     return () => {
       if (sound && sound !== video) sound.removeEventListener('volumechange', sync);
       events.forEach((event) => video.removeEventListener(event, sync));
+      video.removeEventListener('ended', onEnded);
       document.removeEventListener('fullscreenchange', syncFullscreen);
       video.removeEventListener('webkitbeginfullscreen', syncFullscreen);
       video.removeEventListener('webkitendfullscreen', syncFullscreen);
@@ -363,7 +403,7 @@ export default function ImmersiveControls({
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
-          event.currentTarget.setPointerCapture?.(event.pointerId);
+          try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* a pointer the page no longer tracks */ }
           pointers.current.set(event.pointerId, {
             x: event.clientX,
             y: event.clientY,
@@ -382,12 +422,26 @@ export default function ImmersiveControls({
             lastDy: 0,
             samples: [{ y: event.clientY, t: performance.now() }],
           };
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const edge = !reels || bounds.width <= 0
+            || Math.abs((event.clientX - bounds.left) / bounds.width - 0.5) > 0.28;
           holdTimer.current = setTimeout(() => {
             if (!gesture.current || gesture.current.moved) return;
             clearTimeout(tapTimer.current);
             tapTimer.current = undefined;
             gesture.current.held = true;
-            if (videoRef.current) videoRef.current.playbackRate = 2;
+            const video = videoRef.current;
+            if (edge) {
+              if (video) video.playbackRate = 2;
+              setHoldKind('speed');
+            } else {
+              // Reels: holding the middle pauses and clears the overlays.
+              if (video && !video.paused) {
+                holdResume.current = true;
+                video.pause();
+              }
+              setHoldKind('pause');
+            }
             setHolding(true);
             // Sustained press: the HUD clears until the finger releases.
             hudPressed.current = true;
@@ -476,7 +530,8 @@ export default function ImmersiveControls({
           if (tapTimer.current) {
             clearTimeout(tapTimer.current);
             tapTimer.current = undefined;
-            like();
+            const box = event.currentTarget.getBoundingClientRect();
+            like(box.width > 0 ? { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } : undefined);
           } else {
             tapTimer.current = setTimeout(() => {
               tapTimer.current = undefined;
@@ -488,7 +543,7 @@ export default function ImmersiveControls({
           if (event.detail === 0) toggle();
         }}
       >
-        {showPlay && (
+        {showPlay && holdKind !== 'pause' && (
           <span className="clip-play-indicator">
             <Play size={48} strokeWidth={3} fill="currentColor" />
           </span>
@@ -499,11 +554,47 @@ export default function ImmersiveControls({
           </span>
         )}
         {heart && (
-          <Heart className="clip-heart" size={84} fill="currentColor" />
+          <Heart key={heart.id} className="clip-heart" size={reels ? 96 : 84} fill="currentColor"
+            style={reels ? { left: `${heart.x * 100}%`, top: `${heart.y * 100}%` } : undefined} />
         )}
-        {holding && <span className="clip-speed-indicator">{t('clipViewer.holdSpeed', { rate: fmtRate(2) })}</span>}
+        {holding && holdKind !== 'pause' && <span className="clip-speed-indicator">{t('clipViewer.holdSpeed', { rate: fmtRate(2) })}</span>}
       </button>
-      {mediaPresented && (
+      {/* Instagram (2026): a tap pauses and puts the speaker above the play
+          glyph; while playing muted, a small badge stays in the corner. */}
+      {reels && mediaPresented && (muted || (showPlay && holdKind !== 'pause')) && (
+        <button type="button" className={`reels-mute${showPlay && holdKind !== 'pause' ? ' is-paused' : ''}`}
+          aria-label={muted ? t('clipViewer.unmute') : t('clipViewer.mute')} data-sound-toggle
+          onClick={() => { const sound = soundRef?.current || videoRef.current; if (sound) sound.muted = !sound.muted; }}>
+          {muted ? <VolumeX size={showPlay ? 22 : 16} /> : <Volume2 size={22} />}
+        </button>
+      )}
+      {reels && mediaPresented && (
+        <div className={`reels-progress${scrubbing ? ' is-scrubbing' : ''}`}>
+          {scrubbing && (
+            <span className="reels-progress-time" aria-hidden="true">
+              {clock(progress)} / {displayDuration ? clock(displayDuration) : '–:––'}
+            </span>
+          )}
+          <input
+            type="range"
+            aria-label={t('clipViewer.videoPosition')}
+            min={0}
+            max={duration || 1}
+            step={0.01}
+            value={progress}
+            disabled={!duration}
+            style={{ '--clip-progress': `${duration ? (progress / duration) * 100 : 0}%` } as React.CSSProperties}
+            onPointerDown={() => setScrubbing(true)}
+            onPointerUp={() => setScrubbing(false)}
+            onPointerCancel={() => setScrubbing(false)}
+            onBlur={() => setScrubbing(false)}
+            onChange={(event) => {
+              if (videoRef.current) videoRef.current.currentTime = Number(event.target.value);
+            }}
+          />
+        </div>
+      )}
+      {!reels && mediaPresented && (
         <div className="clip-transport">
           <button
             type="button"

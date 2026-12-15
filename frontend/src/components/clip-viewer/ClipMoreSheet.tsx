@@ -1,0 +1,104 @@
+import { useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw } from "lucide-react";
+import { fmtRate } from "../../utils/formatNumber";
+import { useModalOverlay } from "../../utils/overlays";
+
+/** The Reels speed control: five stops, slow motion first (it is a diving app). */
+export const REELS_RATES = [0.25, 0.5, 1, 1.5, 2] as const;
+
+/**
+ * The Reels "more" sheet (the two-line glyph on the rail), laid out like
+ * Instagram's: grouped cards of rows. "Lecture" opens the playback sheet
+ * (fullscreen, speed, quality, auto-scroll); the plongeon's own pages
+ * (details, evaluation) sit in the second card, the download in the first.
+ */
+export default function ClipMoreSheet({
+  onClose,
+  onOpenDetails,
+  onOpenEvaluation,
+  evaluationPending = false,
+  playbackRate,
+  onPlaybackRateChange,
+  qualityRef,
+  download,
+  onFullscreen,
+  autoScroll,
+  onAutoScrollChange,
+}: {
+  onClose: () => void;
+  onOpenDetails: () => void;
+  onOpenEvaluation?: () => void;
+  evaluationPending?: boolean;
+  playbackRate: number;
+  onPlaybackRateChange: (rate: number) => void;
+  /** The player portals its quality and prepare-clip controls here. */
+  qualityRef: (node: HTMLElement | null) => void;
+  /** The download button (it opens its own sheet), shown as a row. */
+  download?: ReactNode;
+  onFullscreen?: () => void;
+  autoScroll: boolean;
+  onAutoScrollChange: (on: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [view, setView] = useState<"menu" | "playback">("menu");
+  const sheet = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose });
+  const row = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode) => (
+    <button type="button" className="reels-sheet-row" onClick={onClick}>
+      <span className="reels-sheet-icon" aria-hidden="true">{icon}</span>
+      <span className="reels-sheet-label">{label}</span>
+      {extra}
+    </button>
+  );
+  return createPortal(
+    <div ref={backdrop} className="clip-share-backdrop reels-more-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={sheet} className="clip-share-sheet is-reels reels-more-sheet" role="dialog" aria-modal="true"
+        aria-label={view === "menu" ? t("clipViewer.moreOptions") : t("clipViewer.playback")} tabIndex={-1}>
+        <div className="clip-share-sheet-handle" aria-hidden="true" />
+        {view === "menu" ? (
+          <>
+            <div className="reels-sheet-card">
+              {row(<PlayCircle size={24} />, t("clipViewer.playback"), () => setView("playback"))}
+              {download ? <div className="reels-sheet-row is-slot">{download}</div> : null}
+            </div>
+            <div className="reels-sheet-card">
+              {row(<Info size={24} />, t("clipViewer.diveDetails"), onOpenDetails)}
+              {onOpenEvaluation && row(<ClipboardCheck size={24} />, t("clipViewer.tabEvaluation"), onOpenEvaluation,
+                evaluationPending ? <span className="reels-sheet-badge">{t("clipViewer.toRate")}</span> : null)}
+            </div>
+          </>
+        ) : (
+          <div className="reels-sheet-card">
+            {onFullscreen && row(<Maximize size={24} />, t("clipViewer.fullscreen"), onFullscreen)}
+            <div className="reels-sheet-row is-static">
+              <span className="reels-sheet-icon" aria-hidden="true"><Gauge size={24} /></span>
+              <span className="reels-sheet-label">{t("clipViewer.speed")}</span>
+              <span className="reels-segmented" role="group" aria-label={t("clipNav.playbackSpeed")}>
+                {REELS_RATES.map((rate) => (
+                  <button key={rate} type="button" aria-pressed={rate === playbackRate} onClick={() => onPlaybackRateChange(rate)}>
+                    {fmtRate(rate)}
+                  </button>
+                ))}
+              </span>
+            </div>
+            <div className="reels-sheet-row is-static">
+              <span className="reels-sheet-icon" aria-hidden="true"><MonitorPlay size={24} /></span>
+              <span className="reels-sheet-label">{t("clipViewer.quality")}</span>
+              <span ref={qualityRef} className="reels-quality-slot" />
+            </div>
+            <label className="reels-sheet-row is-static">
+              <span className="reels-sheet-icon" aria-hidden="true"><RotateCw size={24} /></span>
+              <span className="reels-sheet-label">{t("clipViewer.autoScroll")}</span>
+              <input type="checkbox" role="switch" className="reels-switch" checked={autoScroll}
+                onChange={(event) => onAutoScrollChange(event.target.checked)} />
+            </label>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}

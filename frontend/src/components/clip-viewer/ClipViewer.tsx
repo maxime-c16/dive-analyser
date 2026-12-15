@@ -4,6 +4,10 @@ import ReactionChips from "./ReactionChips";
 import ReactionTray from "./ReactionTray";
 import ReactionTicker from "./ReactionTicker";
 import ReactionPeople from "./ReactionPeople";
+import ClipMoreSheet from "./ClipMoreSheet";
+import { format, formatDistanceToNow } from "date-fns";
+import { appLocale } from "../../utils/dateLocale";
+import MemberAvatar from "../MemberAvatar";
 import { REACTION_BY_KIND, REACTIONS, rememberReaction, type ReactionKind } from "./reactionCatalog";
 import { preparePlaybackWindow } from '../../utils/preparedPlayback'
 import { useTranslation } from 'react-i18next'
@@ -17,7 +21,9 @@ import {
   MessageCircle,
   X,
   ChevronUp,
+  Info,
   Lock,
+  Minimize,
   SmilePlus,
 } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
@@ -59,6 +65,7 @@ const INTERACTIVE_TARGET =
 
 /** How long the overlay HUD stays up after the last activity before it fades. */
 export const HUD_HIDE_DELAY_MS = 1500;
+const AUTO_SCROLL_KEY = "clip-auto-scroll";
 
 // Feed-pager navigation (TikTok/Reels-style drag-follow), mobile only.
 //
@@ -81,6 +88,8 @@ export const STUDIO_QUERY =
   "(min-width: 1024px), (min-width: 600px) and (min-height: 600px)";
 
 type PanelTab = "evaluation" | "comments" | "reactions" | "details";
+/** The emoji row Reels puts over the comment field. */
+const COMMENT_EMOJIS = ["❤️", "🙌", "🔥", "👏", "😢", "😍", "😮", "😂"] as const;
 
 // Pinch-to-clean-view (Instagram-style). Closing two fingers by this much of
 // the starting span takes the view all the way to clean; past it the video
@@ -217,6 +226,16 @@ export default function ClipViewer({
   const [studio, setStudio] = useState(
     () => window.matchMedia?.(STUDIO_QUERY).matches ?? true,
   );
+  // Phones play clips the Instagram Reels way; triage-style workflows keep
+  // their transport row and footer navigation.
+  const reels = !studio && !workflow;
+  const reelsRef = useRef(reels);
+  reelsRef.current = reels;
+  useEffect(() => {
+    if (!reels) return;
+    document.body.classList.add("reels-open");
+    return () => document.body.classList.remove("reels-open");
+  }, [reels]);
   // The panel tab survives moving between dives; on phones the panel is a
   // sheet opened from the overlay (comments button, description swipe).
   const [tab, setTab] = useState<PanelTab>("evaluation");
@@ -227,8 +246,74 @@ export default function ClipViewer({
   // The quick reaction tray (phones), opened from the rail over the video.
   const [trayOpen, setTrayOpen] = useState(false);
   const [burst, setBurst] = useState<{ id: number; emoji: string } | null>(null);
+  // Reels layout: the caption expands in place; the "more" sheet holds the rest.
+  // Tapping the caption opens it whole above the comments (Instagram's caption sheet).
+  const [captionSheet, setCaptionSheet] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [qualitySlot, setQualitySlot] = useState<HTMLElement | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  // Auto-scroll (Reels "Défilement auto"): the next dive starts when one ends.
+  const [autoScroll, setAutoScrollState] = useState(() => {
+    try { return localStorage.getItem(AUTO_SCROLL_KEY) === "1"; } catch { return false; }
+  });
+  const setAutoScroll = (on: boolean) => {
+    setAutoScrollState(on);
+    try { localStorage.setItem(AUTO_SCROLL_KEY, on ? "1" : "0"); } catch { /* private mode */ }
+  };
+  // Reels sheets follow the finger from their top edge: down closes (or
+  // leaves full height), up opens to full height, as on Instagram.
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const sheetDrag = useRef<{ id: number; y: number; t: number; dy: number; live: boolean } | null>(null);
+  const SHEET_GRAB_PX = 64;
+  const sheetDragHandlers = {
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (event.clientY - rect.top > SHEET_GRAB_PX) return;
+      sheetDrag.current = { id: event.pointerId, y: event.clientY, t: performance.now(), dy: 0, live: false };
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
+      const drag = sheetDrag.current;
+      if (!drag || drag.id !== event.pointerId) return;
+      drag.dy = event.clientY - drag.y;
+      if (!drag.live && Math.abs(drag.dy) < 6) return;
+      if (!drag.live) {
+        drag.live = true;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        event.currentTarget.classList.add("is-dragging");
+      }
+      const panel = event.currentTarget;
+      panel.style.transform = drag.dy > 0 ? `translateY(${drag.dy}px)` : "";
+      panel.style.height = drag.dy < 0 ? `calc(${sheetExpanded ? 92 : 60}% + ${-drag.dy}px)` : "";
+    },
+    onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
+      const drag = sheetDrag.current;
+      sheetDrag.current = null;
+      if (!drag?.live) return;
+      const panel = event.currentTarget;
+      panel.classList.remove("is-dragging");
+      panel.style.transform = "";
+      panel.style.height = "";
+      const velocity = drag.dy / Math.max(1, performance.now() - drag.t);
+      if (drag.dy > 90 || velocity > 0.6) {
+        if (sheetExpanded) setSheetExpanded(false);
+        else closePanel();
+      } else if (drag.dy < -50) setSheetExpanded(true);
+    },
+    onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {
+      sheetDrag.current = null;
+      event.currentTarget.classList.remove("is-dragging");
+      event.currentTarget.style.transform = "";
+      event.currentTarget.style.height = "";
+    },
+  };
   const openSheet = (next: PanelTab) => {
     setTab(next);
+    setCaptionSheet(false);
+    setSheetOpen(true);
+  };
+  const openCaptionSheet = () => {
+    setTab("comments");
+    setCaptionSheet(true);
     setSheetOpen(true);
   };
   // Pinch-in on the video: overlays hide and the whole frame shows, like
@@ -263,6 +348,11 @@ export default function ClipViewer({
   const revealHud = useCallback(() => {
     if (hudPressedRef.current) return;
     setHudShown(true);
+    // Reels overlays never fade on their own (only a hold clears them).
+    if (reelsRef.current) {
+      clearHudTimer();
+      return;
+    }
     if (hudPausedRef.current) {
       clearHudTimer();
       return;
@@ -354,6 +444,7 @@ export default function ClipViewer({
   const scrimRef = useRef<HTMLButtonElement>(null);
   const closePanel = () => {
     setSheetOpen(false);
+    setSheetExpanded(false);
     // Over the video again: show the HUD and arm its countdown.
     revealHud();
   };
@@ -615,8 +706,13 @@ export default function ClipViewer({
 
   useEffect(() => {
     setSheetOpen(false);
+    setSheetExpanded(false);
     setTrayOpen(false);
-    setCleanView(false);
+    setMoreOpen(false);
+    setShareOpen(false);
+    setCaptionSheet(false);
+    // Reels' full screen stays on from one dive to the next, as on Instagram.
+    if (!reelsRef.current) setCleanView(false);
     setAspectRatio(9 / 16);
     // A new clip opens with its HUD shown; the hide countdown starts fresh.
     revealHud();
@@ -685,6 +781,41 @@ export default function ClipViewer({
     setCleanView(cancelled ? pinchStartClean.current : pinchLastClean.current);
     setPinching(false);
   };
+  // Reels pinch (Instagram): spreading the fingers zooms the video under them
+  // and fades the overlays; letting go settles back to the full frame with
+  // the overlays gone (full screen). Pinching in leaves it.
+  const reelsPinch = useRef({ startClean: false, ratio: 1, origin: "" });
+  const onReelsPinchStart = () => {
+    reelsPinch.current = { startClean: cleanView, ratio: 1, origin: "" };
+    writePinchVars(cleanView ? 1 : 0, 0);
+    setPinching(true);
+  };
+  const onReelsPinchUpdate = (ratio: number, center: { x: number; y: number }) => {
+    const state = reelsPinch.current;
+    state.ratio = ratio;
+    const style = dialogRef.current?.style;
+    const stage = currentRef.current?.getBoundingClientRect();
+    if (!style) return;
+    if (!state.origin && stage && picture.width) {
+      const x = center.x - stage.left - (stage.width - picture.width) / 2;
+      const y = center.y - stage.top - (stage.height - picture.height) / 2;
+      state.origin = `${Math.round(x)}px ${Math.round(y)}px`;
+      style.setProperty("--reels-zoom-origin", state.origin);
+    }
+    const zoom = Math.min(4, Math.max(state.startClean ? 0.85 : 1, ratio));
+    style.setProperty("--reels-zoom", String(zoom));
+    const p = state.startClean
+      ? 1 - Math.min(1, Math.max(0, (1 - ratio) / 0.25))
+      : Math.min(1, Math.max(0, (ratio - 1) / 0.25));
+    style.setProperty("--clip-pinch-p", String(p));
+  };
+  const onReelsPinchEnd = (cancelled: boolean) => {
+    const { startClean, ratio } = reelsPinch.current;
+    const clean = cancelled ? startClean : startClean ? ratio > 0.88 : ratio > 1.12;
+    if (clean && !startClean) navigator.vibrate?.(10);
+    setCleanView(clean);
+    setPinching(false);
+  };
   // The live pose is dropped in the same commit that flips the classes, so
   // the transition starts from where the fingers left the video.
   useLayoutEffect(() => {
@@ -693,6 +824,7 @@ export default function ClipViewer({
     style?.removeProperty("--clip-pinch-p");
     style?.removeProperty("--clip-pinch-shrink");
     style?.removeProperty("--clip-pinch-radius");
+    style?.removeProperty("--reels-zoom");
   }, [pinching]);
 
   useEffect(() => {
@@ -832,6 +964,17 @@ export default function ClipViewer({
     attemptDate(attempt),
   ].filter(Boolean);
   const description = attempt.notes || attempt.raw_caption;
+  // Reels caption: who dove (the "username" row) and one line of facts.
+  const authorIdentity = attempt.person_name
+    ? { display_name: attempt.person_name }
+    : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
+  const captionLine = [
+    attemptDate(attempt, "d MMM · HH:mm"),
+    attempt.height,
+    attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
+    attempt.is_sync ? "SYNC" : null,
+    ...modifiersFor(attempt),
+  ].filter(Boolean).join(" · ");
   const canShare = Boolean(user || (attempt.can_manage && attempt.video_uuid));
   const shareButton = canShare && (
     <ShareDiveButton key={attempt.id} id={attempt.id} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
@@ -928,9 +1071,9 @@ export default function ClipViewer({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="clip-viewer-title"
+        aria-labelledby={reels ? "clip-viewer-author clip-viewer-title" : "clip-viewer-title"}
         data-testid="clip-viewer"
-        className={`clip-viewer${workflow ? ` is-workflow${workflow.navigationDisabled ? " is-workflow-editing" : ""}` : ""}${studio ? " is-studio" : ""}${cleanView ? " is-clean" : ""}${pinching ? " is-pinching" : ""}${hudVisible ? "" : " is-hud-hidden"}${trayOpen && !studio ? " is-reacting" : ""}`}
+        className={`clip-viewer${workflow ? ` is-workflow${workflow.navigationDisabled ? " is-workflow-editing" : ""}` : ""}${studio ? " is-studio" : ""}${cleanView ? " is-clean" : ""}${pinching ? " is-pinching" : ""}${hudVisible ? "" : " is-hud-hidden"}${trayOpen && !studio ? " is-reacting" : ""}${reels ? " is-reels" : ""}${reels && (sheetOpen || shareOpen) ? " is-sheet-open" : ""}${reels && sheetOpen && sheetExpanded ? " is-sheet-expanded" : ""}${reels && moreOpen ? " is-more-open" : ""}`}
       >
         <header className="clip-header">
           <button
@@ -1010,12 +1153,15 @@ export default function ClipViewer({
                 dragEnabled={pagerEnabled && !navigationBlocked}
                 onDragUpdate={applyDrag}
                 onDragEnd={endDrag}
-                onPinchStart={onPinchStart}
-                onPinchUpdate={onPinchUpdate}
-                onPinchEnd={onPinchEnd}
+                onPinchStart={reels ? onReelsPinchStart : onPinchStart}
+                onPinchUpdate={reels ? onReelsPinchUpdate : onPinchUpdate}
+                onPinchEnd={reels ? onReelsPinchEnd : onPinchEnd}
                 onHudPauseChange={onHudPausedChange}
                 onHudPressChange={onHudPressChange}
                 intentRef={userIntentRef}
+                reels={reels}
+                qualitySlot={qualitySlot}
+                autoScroll={reels && autoScroll && pagerEnabled && !navigationBlocked && index < total - 1}
               />
             ) : (
               <div className="clip-no-media">
@@ -1023,55 +1169,9 @@ export default function ClipViewer({
                 {workflow && <ImmersiveControls videoRef={noMediaVideo} playbackRate={playbackRate} mediaPresented={false} onNavigate={navigate} dragEnabled={pagerEnabled && !navigationBlocked} onDragUpdate={applyDrag} onDragEnd={endDrag} />}
               </div>
             )}
-            {!studio && (
+            {!studio && !reels && (
               <>
             <div className="clip-stage-shade" />
-            <div className="clip-actions">
-              <button
-                type="button"
-                aria-label={t("clipViewer.likeDive")}
-                aria-pressed={social?.liked ?? false}
-                disabled={!social || socialBusy}
-                onClick={() => void like(!social?.liked)}
-              >
-                <Heart
-                  size={25}
-                  fill={social?.liked ? "currentColor" : "none"}
-                />
-                <span>{social?.like_count ?? t("clipViewer.like")}</span>
-              </button>
-              <button
-                type="button"
-                ref={commentsButtonRef}
-                aria-label={t("clipViewer.comments")}
-                aria-expanded={commentsOpen}
-                aria-controls="clip-review-panel"
-                onClick={() => (commentsOpen ? closePanel() : openSheet("comments"))}
-              >
-                <MessageCircle size={25} />
-                <span>{social?.comment_count ?? t("clipViewer.comments")}</span>
-              </button>
-              {social?.reactions && (!ownDive || reactionTotal > 0) && (
-                <button
-                  type="button"
-                  className="clip-action-react"
-                  aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
-                  aria-expanded={ownDive ? reactionsOpen : trayOpen}
-                  disabled={socialBusy && !ownDive}
-                  onClick={() => {
-                    if (ownDive) {
-                      if (reactionsOpen) closePanel();
-                      else openSheet("reactions");
-                    } else setTrayOpen((open) => !open);
-                  }}
-                >
-                  {topReaction ? <i aria-hidden="true">{topReaction.emoji}</i> : <SmilePlus size={25} />}
-                  <span>{reactionTotal || t("reactions.react")}</span>
-                </button>
-              )}
-              {shareButton}
-              {analysisLink}
-            </div>
             <div className="clip-caption">
               <ReactionTicker
                 recent={social?.recent}
@@ -1092,46 +1192,104 @@ export default function ClipViewer({
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}
               </h2>
+              {socialError && (
+                <p className="clip-social-error" role="alert">
+                  {socialError} <button onClick={retry}>{t("common.retry")}</button>
+                </p>
+              )}
+            </div>
+              </>
+            )}
+            {reels && (
+              <>
+            <div className="clip-stage-shade" />
+            <div className="clip-actions reels-rail">
               <button
-                ref={detailsButtonRef}
                 type="button"
-                className="clip-description"
-                aria-expanded={detailsOpen}
-                aria-controls="clip-viewer-details"
-                onPointerDown={(event) => {
-                  descriptionSwiped.current = false;
-                  descriptionGesture.current = event.clientY;
-                  event.currentTarget.setPointerCapture?.(event.pointerId);
-                }}
-                onPointerUp={(event) => {
-                  if (
-                    descriptionGesture.current !== null &&
-                    descriptionGesture.current - event.clientY > 30
-                  ) {
-                    descriptionSwiped.current = true;
-                    openSheet("details");
-                  }
-                  descriptionGesture.current = null;
-                }}
-                onPointerCancel={() => { descriptionGesture.current = null; }}
-                onClick={(event) => {
-                  if (event.detail !== 0 && descriptionSwiped.current) return;
-                  if (detailsOpen) closePanel();
-                  else openSheet("details");
-                }}
+                className="reels-like"
+                aria-label={t("clipViewer.likeDive")}
+                aria-pressed={social?.liked ?? false}
+                disabled={!social || socialBusy}
+                onClick={() => void like(!social?.liked)}
               >
-                <span className="clip-description-name">
-                  {diveName || description || t("clipViewer.defaultCaption")}
-                </span>
-                <span className="clip-description-facts">
-                  <span>{attempt.height}</span>
-                  {attempt.official_dd ? <span>DD {scoreNumber(attempt.official_dd, i18n.language)}</span> : null}
-                  {attempt.is_sync ? <span>SYNC</span> : null}
-                  {modifiersFor(attempt).map((modifier) => <span key={modifier}>{modifier}</span>)}
-                  <strong>
-                    {t("clipViewer.details")} <ChevronUp size={14} />
-                  </strong>
-                </span>
+                <Heart size={28} fill={social?.liked ? "currentColor" : "none"} />
+                <span>{social?.like_count || ""}</span>
+              </button>
+              <button
+                type="button"
+                ref={commentsButtonRef}
+                aria-label={t("clipViewer.comments")}
+                aria-expanded={commentsOpen}
+                aria-controls="clip-review-panel"
+                onClick={() => (commentsOpen ? closePanel() : openSheet("comments"))}
+              >
+                <MessageCircle size={28} />
+                <span>{social?.comment_count || ""}</span>
+              </button>
+              {social?.reactions && (!ownDive || reactionTotal > 0) && (
+                <button
+                  type="button"
+                  className="clip-action-react"
+                  aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
+                  aria-expanded={ownDive ? reactionsOpen : trayOpen}
+                  disabled={socialBusy && !ownDive}
+                  onClick={() => {
+                    if (ownDive) {
+                      if (reactionsOpen) closePanel();
+                      else openSheet("reactions");
+                    } else setTrayOpen((open) => !open);
+                  }}
+                >
+                  {topReaction ? <i aria-hidden="true">{topReaction.emoji}</i> : <SmilePlus size={28} />}
+                  <span>{reactionTotal || ""}</span>
+                </button>
+              )}
+              {canShare && (
+                <ShareDiveButton key={attempt.id} id={attempt.id} reels onOpenChange={setShareOpen} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
+              )}
+              <button
+                type="button"
+                className="reels-more"
+                aria-label={t("clipViewer.moreOptions")}
+                aria-haspopup="dialog"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen(true)}
+              >
+                <MoreLines />
+              </button>
+              {analysisLink}
+            </div>
+            <div className="clip-caption reels-caption">
+              <ReactionTicker
+                recent={social?.recent}
+                meId={user?.user_id}
+                onOpen={(item) => openSheet(item.type === "comment" ? "comments" : "reactions")}
+              />
+              <div className="reels-author">
+                <MemberAvatar member={authorIdentity} size={40} />
+                <div className="reels-author-lines">
+                  <div className="reels-author-row">
+                    <span id="clip-viewer-author" className="reels-author-name" title={authorIdentity.display_name}>{authorIdentity.display_name}</span>
+                    {attempt.visibility === "private" && (
+                      <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
+                    )}
+                    <span className={`reels-rating is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
+                  </div>
+                  <h2 id="clip-viewer-title" className="reels-dive-line">
+                    <DiveGlyph />
+                    <b>{attempt.dive_code}</b>
+                    {diveName ? <span> · {diveName}</span> : null}
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="reels-text"
+                aria-haspopup="dialog"
+                aria-expanded={captionSheet && sheetOpen}
+                onClick={openCaptionSheet}
+              >
+                {description && description !== captionLine ? description : captionLine}
               </button>
               {socialError && (
                 <p className="clip-social-error" role="alert">
@@ -1139,6 +1297,11 @@ export default function ClipViewer({
                 </p>
               )}
             </div>
+            {cleanView && !pinching && (
+              <button type="button" className="reels-exit-clean" aria-label={t("clipViewer.exitFullscreen")} onClick={() => setCleanView(false)}>
+                <Minimize size={20} />
+              </button>
+            )}
             {burst && (
               <span key={burst.id} className="reaction-burst" aria-hidden="true">
                 <i>{burst.emoji}</i><i>{burst.emoji}</i><i>{burst.emoji}</i>
@@ -1185,8 +1348,9 @@ export default function ClipViewer({
             ref={panelRef}
             tabIndex={-1}
             id="clip-review-panel"
-            className={`clip-panel ${panelOpen ? "is-open" : ""}`}
+            className={`clip-panel ${panelOpen ? "is-open" : ""}${reels && sheetExpanded ? " is-expanded" : ""}`}
             aria-label={t("clipViewer.diveDetails")}
+            {...(reels && panelOpen ? sheetDragHandlers : {})}
           >
             {studio ? (
               <>
@@ -1229,7 +1393,9 @@ export default function ClipViewer({
               </>
             ) : (
               <div className="clip-panel-heading">
-                <h3>{attempt.dive_code}</h3>
+                <h3 className={reels && captionSheet && panelTab === "comments" ? "sr-only" : undefined}>
+                  {reels ? tabs.find(([key]) => key === panelTab)?.[1] : attempt.dive_code}
+                </h3>
                 <button
                   type="button"
                   className="clip-panel-close"
@@ -1292,7 +1458,37 @@ export default function ClipViewer({
                   onUpdate={onUpdate}
                 />
               ) : panelTab === "comments" ? (
-                <ClipComments key={attempt.id} id={attempt.id} onCountChange={updateCommentCount} />
+                <>
+                {reels && captionSheet && (
+                  <section className="reels-caption-sheet">
+                    <div className="reels-author">
+                      <MemberAvatar member={authorIdentity} size={40} />
+                      <div className="reels-author-lines">
+                        <div className="reels-author-row">
+                          <span className="reels-author-name">{authorIdentity.display_name}</span>
+                          {attempt.visibility === "private" && (
+                            <span className="clip-private" aria-label={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
+                          )}
+                        </div>
+                        <p className="reels-dive-line"><DiveGlyph /><b>{attempt.dive_code}</b>{diveName ? <span> · {diveName}</span> : null}</p>
+                      </div>
+                      {analysisLink}
+                    </div>
+                    {description ? <p className="reels-caption-body">{description}</p> : null}
+                    {ratingPhases(attempt) ? <p className="reels-caption-body">{ratingPhases(attempt)}</p> : null}
+                    <time className="reels-caption-time" dateTime={attempt.dive_datetime}>{diveWhen(attempt.dive_datetime)}</time>
+                    <div className="reels-caption-chips">
+                      <span className={`reels-chip is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
+                      {facts.slice(0, -1).map((fact) => <span key={String(fact)} className="reels-chip">{fact}</span>)}
+                      <button type="button" className="reels-chip" onClick={() => openSheet("details")}>
+                        <Info size={15} aria-hidden="true" />{t("clipViewer.diveDetails")}
+                      </button>
+                    </div>
+                    <h3 className="reels-caption-comments">{t("clipViewer.comments")}</h3>
+                  </section>
+                )}
+                <ClipComments key={attempt.id} id={attempt.id} onCountChange={updateCommentCount} quickEmojis={reels ? COMMENT_EMOJIS : undefined} me={reels ? user ?? undefined : undefined} />
+                </>
               ) : panelTab === "reactions" ? (
                 <ReactionPeople key={attempt.id} id={attempt.id} social={social} own={ownDive} busy={socialBusy}
                   meId={user?.user_id} onReact={(kind) => void react(kind)} />
@@ -1342,8 +1538,10 @@ export default function ClipViewer({
             </div>
           </aside>}
         </div>
+        {/* Reels has no buttons for this (swipe and arrows do it); they stay
+            for keyboards and screen readers, shown when focused. */}
         {!studio && (
-          <footer className="clip-navigation">
+          <footer className={`clip-navigation${reels ? " is-assistive" : ""}`}>
             <ClipViewerNavigation
               index={index}
               disabled={navigationBlocked}
@@ -1354,12 +1552,28 @@ export default function ClipViewer({
             />
           </footer>
         )}
+        {reels && moreOpen && (
+          <ClipMoreSheet
+            onClose={() => setMoreOpen(false)}
+            onOpenDetails={() => { setMoreOpen(false); openSheet("details"); }}
+            onOpenEvaluation={user ? () => { setMoreOpen(false); openSheet("evaluation"); } : undefined}
+            evaluationPending={evaluation.data?.state === "open"}
+            playbackRate={playbackRate}
+            onPlaybackRateChange={onPlaybackRateChange}
+            qualityRef={setQualitySlot}
+            download={downloadButton || null}
+            onFullscreen={() => { setMoreOpen(false); setCleanView(true); }}
+            autoScroll={autoScroll}
+            onAutoScrollChange={setAutoScroll}
+          />
+        )}
         {/* Over the whole viewer (header and footer too), like a story reply. */}
         {!studio && trayOpen && !ownDive && (
           <ReactionTray
             social={social}
             performance={attempt.performance}
             busy={socialBusy}
+            me={user ?? undefined}
             onReact={pickReaction}
             onSay={async (body) => {
               const sent = await say(body);
@@ -1372,4 +1586,33 @@ export default function ClipViewer({
       </section>
     </div>
   );
+}
+
+/** Instagram's "more" glyph: two lines, the lower one shorter. */
+function MoreLines() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M4 9h16M4 15h11" />
+    </svg>
+  );
+}
+
+/** Stands where Reels shows its music note: a plongeur going in. */
+function DiveGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3v11M8 10l4 4 4-4M4 20c2.5-2 5.5-2 8 0s5.5 2 8 0" />
+    </svg>
+  );
+}
+
+/** Instagram's caption time: "il y a 3 heures" for a recent dive, the date after a week. */
+function diveWhen(iso: string): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const now = Date.now();
+  if (now - at < 7 * 24 * 3600 * 1000) {
+    return formatDistanceToNow(Math.min(at, now), { addSuffix: true, locale: appLocale() });
+  }
+  return format(at, "d MMMM yyyy", { locale: appLocale() });
 }

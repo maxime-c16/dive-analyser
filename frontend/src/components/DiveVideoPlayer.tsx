@@ -2,6 +2,7 @@ import PreparedVideo, { type SwapVideo } from './PreparedVideo'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Clock, DownloadCloud, LogIn, RefreshCw, Video, WifiOff } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import ImmersiveControls, { type FeedDragEnd } from './clip-viewer/ImmersiveControls'
 import QualityMenu from './clip-viewer/QualityMenu'
@@ -163,7 +164,7 @@ interface DiveVideoPlayerProps {
   onDragUpdate?: (dy: number) => void
   onDragEnd?: (result: FeedDragEnd) => void
   onPinchStart?: () => void
-  onPinchUpdate?: (ratio: number) => void
+  onPinchUpdate?: (ratio: number, center: { x: number; y: number }) => void
   onPinchEnd?: (cancelled: boolean) => void
   /** Auto-hiding HUD: real paused-state changes from the immersive player. */
   onHudPauseChange?: (paused: boolean) => void
@@ -177,9 +178,18 @@ interface DiveVideoPlayerProps {
    * player supports.
    */
   intentRef?: MutableRefObject<UserPlaybackIntent | null>
+  /** Instagram Reels layout for the phone clip viewer (see ImmersiveControls). */
+  reels?: boolean
+  /**
+   * Reels: the quality and prepare-clip controls live in the viewer's "more"
+   * sheet. While that sheet is open it passes its slot; otherwise they hide.
+   */
+  qualitySlot?: HTMLElement | null
+  /** Reels: the next clip starts at the end instead of a loop. */
+  autoScroll?: boolean
 }
 
-function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef }: DiveVideoPlayerProps) {
+function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false }: DiveVideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const soundRef = useRef<HTMLVideoElement>(null)
@@ -1461,7 +1471,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}
@@ -1618,7 +1628,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {qualityControl}
+      {reels ? (qualitySlot && qualityControl ? createPortal(qualityControl, qualitySlot) : null) : qualityControl}
       {/* Video decode/load failure of an otherwise ready clip. */}
       {!immersive && phase.kind === 'ready' && decodeError && (
         <div
