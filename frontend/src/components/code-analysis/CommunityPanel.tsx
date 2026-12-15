@@ -5,7 +5,7 @@ import { format, formatDistanceToNowStrict, parseISO } from 'date-fns'
 import { ArrowLeft, Play } from 'lucide-react'
 import MemberAvatar, { type AvatarIdentity } from '../MemberAvatar'
 import DiveThumbnail from '../DiveThumbnail'
-import type { CommunityMember } from '../../services/codeCommunityApi'
+import type { CommunityMember, CommunityVariant } from '../../services/codeCommunityApi'
 import { attemptScore } from '../../utils/attemptPresentation'
 import { appLocale } from '../../utils/dateLocale'
 import { fmtScore, scoreBand } from '../../utils/codeStats'
@@ -33,21 +33,25 @@ export { useMedia }
 
 const pct = (value: number) => `${Math.max(0, Math.min(10, value)) * 10}%`
 // Diver records are often stored in capitals ("FANNY"); accounts keep their own spelling.
-export const diverName = (member: CommunityMember) => member.account?.display_name
+export const diverName = (member: Pick<CommunityMember, 'name' | 'account'>) => member.account?.display_name
   ?? (member.name === member.name.toUpperCase() ? member.name.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, letter => letter.toUpperCase()) : member.name)
 
 /**
  * Where you stand on this code among divers with public attempts. Phone: the
  * ranking, and a tapped row turns the card into the comparison chart (back
- * returns to the ranking). Tablet/desktop: both side by side.
+ * returns to the ranking). Tablet/desktop: both side by side. Below the
+ * ranking, divers on the same dive in another position, so friends who train
+ * 301A/301B still show up on 301C (each row keeps its own code and median).
  */
-export default function CommunityPanel({ me, members, hidden, height, onWatch, onAnalysis }: {
+export default function CommunityPanel({ me, members, hidden, height, variants = [], onWatch, onAnalysis, onVariant }: {
   me: CommunityRow
   height: string
   members: CommunityMember[]
   hidden: number
+  variants?: CommunityVariant[]
   onWatch: (member: CommunityMember, attemptId: number) => void
   onAnalysis: (member: CommunityMember) => void
+  onVariant?: (variant: CommunityVariant) => void
 }) {
   const { t } = useTranslation()
   const wide = useMedia('(min-width: 700px)')
@@ -79,6 +83,7 @@ export default function CommunityPanel({ me, members, hidden, height, onWatch, o
   const ago = (value: string) => formatDistanceToNowStrict(parseISO(value), { addSuffix: true, locale: appLocale() })
   const showRank = wide || !picked
   const showCompare = wide || Boolean(picked)
+  const split = wide && others.length > 0
 
   const ranking = <div className={`ca-comm-rank${!wide ? ` ca-comm-swap is-${direction}` : ''}`} key="rank">
     <div className="ca-comm-axis" aria-hidden="true"><span /><span className="ca-comm-ticks"><i>0</i><i>5</i><i>10</i></span><span /></div>
@@ -101,6 +106,20 @@ export default function CommunityPanel({ me, members, hidden, height, onWatch, o
             aria-label={t('codeAnalysis.community.compareWith', { name: row.name, median: fmtScore(row.median) })}>{content}</button>
     })}
     {hidden > 0 && <p className="ca-sample">{t('codeAnalysis.community.hidden', { count: hidden })}</p>}
+    {variants.length > 0 && <div className="ca-comm-vars">
+      <h3>{t('codeAnalysis.community.variants')}</h3>
+      {variants.map((variant, index) => {
+        const name = diverName(variant)
+        const detail = [t('codeAnalysis.attemptsShort', { count: variant.scored_count }), variant.last_attempt_at ? ago(variant.last_attempt_at) : null].filter(Boolean).join(' · ')
+        return <button key={`${variant.diver_id}-${variant.dive_code}`} type="button" className="ca-comm-row ca-comm-var ca-pop" style={{ '--i': rows.length + index } as React.CSSProperties}
+          onClick={() => onVariant?.(variant)} aria-label={t('codeAnalysis.community.openVariant', { name, code: variant.dive_code, median: fmtScore(variant.median) })}>
+          <MemberAvatar member={variant.account ?? { display_name: name }} size={36} />
+          <span className="ca-comm-who"><b>{name}</b><small>{detail}</small></span>
+          <span className="ca-comm-code">{variant.dive_code}</span>
+          <b className={`ca-comm-val ca-t-${scoreBand(variant.median)}`}>{fmtScore(variant.median)}</b>
+        </button>
+      })}
+    </div>}
   </div>
 
   const best = picked?.member?.best ?? null
@@ -138,7 +157,7 @@ export default function CommunityPanel({ me, members, hidden, height, onWatch, o
 
   return <section ref={panel} className="ca-panel ca-comm">
     <div className="ca-panel-h"><h2>{t('codeAnalysis.community.title')}</h2><span>{height ? `${height} · ` : ''}{t('codeAnalysis.community.legend')}</span></div>
-    <div className={`ca-comm-body${wide ? ' is-wide' : ''}`}>
+    <div className={`ca-comm-body${split ? ' is-wide' : ''}`}>
       {showRank && ranking}
       {showCompare && comparison}
     </div>

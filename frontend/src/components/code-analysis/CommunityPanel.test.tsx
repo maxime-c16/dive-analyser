@@ -60,3 +60,20 @@ it('labels the height the comparison is restricted to', () => {
   renderPanel({ height: '3m' })
   expect(screen.getByText(/^3m · median/)).toBeInTheDocument()
 })
+
+it('lists divers on the other positions under the ranking, each with its own code', async () => {
+  setWide(false)
+  const onVariant = vi.fn()
+  const variants = [
+    { diver_id: 10, name: 'LOUIS', account: { user_id: 3, display_name: 'Louis', avatar_url: null }, dive_code: '301B', scored_count: 23, median: 6.2, last_attempt_at: '2026-12-12T10:00:00' },
+    { diver_id: 14, name: 'MAT', account: null, dive_code: '301A', scored_count: 15, median: 5, last_attempt_at: null },
+  ]
+  renderPanel({ variants, onVariant })
+  expect(screen.getByText('Other positions')).toBeInTheDocument()
+  expect(screen.getByText('301B')).toBeInTheDocument()
+  // Positions are not ranked against you: no comparison button for them.
+  expect(screen.queryByRole('button', { name: /Compare with Louis/ })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Open Louis on 301B, median 6.2' }))
+  expect(onVariant).toHaveBeenCalledWith(variants[0])
+  expect(screen.getByRole('button', { name: 'Open Mat on 301A, median 5.0' })).toBeInTheDocument()
+})

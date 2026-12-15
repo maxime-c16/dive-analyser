@@ -2137,6 +2137,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
       hidden_one: '+{{count}} plongeur avec moins de 3 essais notés',
       hidden_other: '+{{count}} plongeurs avec moins de 3 essais notés',
       backToMine: 'Mon analyse',
+      variants: 'Autres positions',
+      openVariant: 'Voir {{name}} en {{code}}, médiane {{median}}',
     },
     relation: { position: 'autre position', twists: 'plus ou moins de vrilles', noTwist: 'sans vrille', group: 'même groupe' },
     details: 'Analyse détaillée',
