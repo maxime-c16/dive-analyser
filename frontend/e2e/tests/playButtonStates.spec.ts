@@ -1,13 +1,12 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
-import path from 'node:path'
 import http from 'node:http'
 
 // #267: on a link that stalls mid-clip, the clip viewer shows a wait ring
 // (never ⏸ on a frozen frame, never ▶ unless a tap plays), and tapping during
-// the wait never makes the player fetch a new URL. Same uncommitted media as
-// progressivePlayback.spec.ts.
-const previewPath = process.env.PLAYBACK_PREVIEW_FILE || path.resolve('.codex-playback-fixtures/preview.mp4')
+// the wait never makes the player fetch a new URL. Same media as
+// progressivePlayback.spec.ts (e2e/fixtures/playbackMedia.ts).
+const previewPath = process.env.PLAYBACK_PREVIEW_FILE!
 let mediaServer: http.Server
 let mediaBase = ''
 let released = false

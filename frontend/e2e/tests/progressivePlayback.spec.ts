@@ -1,18 +1,17 @@
 import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
-import path from 'node:path'
 import http from 'node:http'
 let mediaServer: http.Server
 let mediaBase = ''
 // Only the warmed-proxy measurement test slows the proxy down (ms per file).
 let proxyPaceMs = 0
 
-// External, uncommitted test media, both about 9 s long: a 720p H.264 + AAC
-// proxy (~1.1 Mbps video) and a matching 1080-wide H.264 HQ file with AAC,
-// served as the clip's durable HQ derivative (and its original). The player
-// keeps one element, so sound follows the element on screen.
-const previewPath = process.env.PLAYBACK_PREVIEW_FILE || path.resolve('.codex-playback-fixtures/preview.mp4')
-const originalPath = process.env.PLAYBACK_ORIGINAL_FILE || path.resolve('.codex-playback-fixtures/original.mov')
+// Media from e2e/fixtures/playbackMedia.ts: a 720p proxy and a 1080p HQ
+// file, the latter served as the clip's durable HQ derivative (and its
+// original). The player keeps one element, so sound follows the element on
+// screen.
+const previewPath = process.env.PLAYBACK_PREVIEW_FILE!
+const originalPath = process.env.PLAYBACK_ORIGINAL_FILE!
 test.beforeAll(async () => {
   mediaServer = http.createServer((request, response) => {
     if (request.url?.includes('/media/revisions/')) {

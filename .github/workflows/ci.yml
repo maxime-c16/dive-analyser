@@ -46,7 +46,11 @@ jobs:
   checks:
     needs: plan
     if: needs.plan.outputs.checks == 'true'
-    runs-on: ubuntu-latest
+    # The player specs model Safari, so they run on macOS WebKit. Linux WebKit
+    # plays media through GStreamer, which re-requests and rewinds differently
+    # after a stall (2 of the 5 specs failed there on #293). Public repo:
+    # macOS minutes are free.
+    runs-on: ${{ matrix.tier == 'playback' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -72,6 +76,14 @@ jobs:
           path: ~/.cache/dive-ci/venv-*
           key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ matrix.tier }}-${{ hashFiles('backend/requirements.txt', 'ci/requirements-agent.txt', 'ci/lib.sh') }}
       - run: python -m pip install pyyaml
+      - name: Install WebKit, ffmpeg and the gate's GNU tools for the player specs
+        if: matrix.tier == 'playback'
+        working-directory: frontend
+        run: |
+          brew install ffmpeg flock coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          npm ci --no-audit --no-fund
+          npx playwright install webkit
       - name: Run selected tier
         env:
           TIER: ${{ matrix.tier }}
@@ -81,6 +93,12 @@ jobs:
         with:
           name: ci-${{ matrix.tier }}-logs
           path: ~/.cache/dive-ci/logs/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.tier == 'playback'
+        with:
+          name: ci-playback-traces
+          path: frontend/test-results/playback/
           retention-days: 7
 
   postgres:

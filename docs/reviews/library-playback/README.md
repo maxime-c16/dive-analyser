@@ -46,17 +46,13 @@ In-page timers measure first presented frames from the gesture's own event, so P
 
 WebKit automation covers its browser engine and mobile layout, not a physical installed iOS PWA. The no-seek check detects the original chopped-audio mechanism (repeated seeks of the sounding element); it is not an acoustic measurement.
 
-Run the fixture against an already running Vite dev app (default `http://127.0.0.1:3000`; set `PLAYBACK_BASE_URL` otherwise):
+Run the specs; the config starts its own Vite dev server (set `PLAYBACK_BASE_URL` to use a running app instead):
 
 ```sh
-cd frontend
-npx playwright install webkit
-PLAYBACK_PREVIEW_FILE=/absolute/path/preview-720p.mp4 \
-PLAYBACK_ORIGINAL_FILE=/absolute/path/hq-1080.mp4 \
-npx playwright test --config playwright.playback.config.ts progressivePlayback
+ci/gate.sh playback
 ```
 
-Without the variables, the files are read from the ignored `frontend/.codex-playback-fixtures/` (`preview.mp4`, `original.mov`). No private media, authentication state, signed URL or dev proxy is committed. Use a 720p H.264 preview at about 1.1 Mbps with AAC, and a matching 1080-wide H.264 HQ file with AAC, both about 9 seconds long. The fixture serves the HQ file as both the HQ derivative and the original; the player keeps a single video element, which carries picture and sound.
+The `playback` CI tier runs these specs on every frontend change. Its global setup (`frontend/e2e/fixtures/playbackMedia.ts`) synthesizes both clips with ffmpeg: a 720×1280 H.264 + AAC preview at about 1.1 Mbps and a 1080×1920 HQ file, both 9 seconds long. To replay real footage instead, set `PLAYBACK_PREVIEW_FILE` and `PLAYBACK_ORIGINAL_FILE` to absolute paths. The fixture serves the HQ file as both the HQ derivative and the original; the player keeps a single video element, which carries picture and sound.
 
 Recordings are stored in this T3 thread's attachments, outside git:
 

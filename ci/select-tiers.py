@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 
-ALL = ('fast', 'frontend', 'backend', 'agent', 'postgres', 'images')
+ALL = ('fast', 'frontend', 'playback', 'backend', 'agent', 'postgres', 'images')
 
 
 def select(paths):
@@ -16,7 +16,7 @@ def select(paths):
         if path.startswith(('ci/', '.github/workflows/')):
             tiers.update(ALL)
         elif path.startswith('frontend/'):
-            tiers.add('frontend')
+            tiers.update(('frontend', 'playback'))
             if path.startswith('frontend/Dockerfile') or path in ('frontend/package.json', 'frontend/package-lock.json'):
                 tiers.add('images')
         elif path.startswith(('backend/', 'layer2/', 'docker/')):

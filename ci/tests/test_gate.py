@@ -157,8 +157,8 @@ class HookTests(unittest.TestCase):
                                                cwd=self.root, env=self.env, text=True).split())
         self.assertEqual(tiers('docs/readme.md'), {'fast'})
         self.assertEqual(tiers('mac-agent/src/metadata.py'), {'fast', 'agent'})
-        self.assertEqual(tiers('ci/lib.sh'), {'fast', 'frontend', 'backend', 'agent', 'postgres', 'images'})
-        self.assertEqual(tiers('frontend/Dockerfile.deploy'), {'fast', 'frontend', 'images'})
+        self.assertEqual(tiers('ci/lib.sh'), {'fast', 'frontend', 'playback', 'backend', 'agent', 'postgres', 'images'})
+        self.assertEqual(tiers('frontend/Dockerfile.deploy'), {'fast', 'frontend', 'playback', 'images'})
 
     def test_installer_preserves_unrelated_hook(self):
         hook = self.root / '.git/hooks/pre-push'

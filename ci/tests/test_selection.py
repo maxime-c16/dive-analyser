@@ -17,7 +17,7 @@ spec.loader.exec_module(selection)
 class SelectionTests(unittest.TestCase):
     def test_frontend_and_release_note_do_not_run_backend_or_agent(self):
         self.assertEqual(selection.select(['frontend/src/pages/Library.tsx',
-                                          'backend/release-notes/search.json']), ['fast', 'frontend'])
+                                          'backend/release-notes/search.json']), ['fast', 'frontend', 'playback'])
         self.assertEqual(selection.select(['backend/release-notes/search.json']), ['fast'])
         # Only JSON catalog entries are documentation; executable files are code.
         self.assertIn('backend', selection.select(['backend/release-notes/script.py']))
@@ -43,7 +43,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0)
             data = dict(line.split('=', 1) for line in output.read_text().splitlines())
             self.assertEqual(data['postgres'], 'true')
-            self.assertEqual(set(json.loads(data['matrix'])['tier']), {'frontend', 'backend', 'agent', 'images'})
+            self.assertEqual(set(json.loads(data['matrix'])['tier']), {'frontend', 'playback', 'backend', 'agent', 'images'})
 
     def test_complete_diff_keeps_earlier_commits_and_deleted_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,7 +98,7 @@ class SelectionTests(unittest.TestCase):
                 ['python3', str(CI / 'select-tiers.py'), '--base', 'HEAD^', '--head', 'HEAD'],
                 cwd=root, env=env, text=True,
             ).split()
-            self.assertEqual(tiers, ['fast', 'frontend', 'backend', 'postgres'])
+            self.assertEqual(tiers, ['fast', 'frontend', 'playback', 'backend', 'postgres'])
 
     def test_empty_diff_still_has_a_runnable_check(self):
         with tempfile.TemporaryDirectory() as tmp:
