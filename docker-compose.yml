@@ -213,8 +213,8 @@ services:
     # Two workers so a burst of app-start reads is served in parallel instead
     # of queueing behind one GIL. Shared state lives in PostgreSQL; startup DDL,
     # auto-import, the upload queue and the session reconciler take advisory
-    # locks so only one worker runs each. Still per worker: in-process metrics
-    # (/auth/metrics, /auth/xray) and the unused sync websocket tracker.
+    # locks so only one worker runs each. Module state that stays per worker
+    # is declared, with reasons, in backend/app/per_worker.py (test-enforced).
     # Memory: ~240 MB per worker; each worker has its own DB pool (5 + 2).
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     deploy:

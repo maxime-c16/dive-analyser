@@ -27,10 +27,12 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional
 
@@ -89,9 +91,7 @@ STAGING_MAX_AGE_S = 3600
 CLEANUP_BATCH = 100
 
 _NAME_RE = re.compile(r"^(\d+)-(\d+)-(\d+)-v(\d+)\.mp4$")
-_claims: dict[int, float] = {}
 _scan_offset = 0
-_claims_lock = threading.Lock()
 _b2_upload_client = None
 _b2_upload_fingerprint = None
 _b2_client_lock = threading.Lock()
@@ -577,19 +577,58 @@ def disk_bytes(cap: Optional[int] = None) -> int:
     return total
 
 
-def _claim(candidate_id: int, now: float) -> bool:
-    with _claims_lock:
-        for cid in [cid for cid, until in _claims.items() if until <= now]:
-            del _claims[cid]
-        if candidate_id in _claims:
-            return False
-        _claims[candidate_id] = now + JOB_CLAIM_TTL_S
-        return True
+def _claims_dir() -> Path:
+    return _root() / ".claims"  # dot-prefixed: never swept as a preview shard
 
 
-def _release(candidate_id: int) -> None:
-    with _claims_lock:
-        _claims.pop(candidate_id, None)
+@contextmanager
+def _claims_locked():
+    """Every read-modify-write of a lease happens under this one flock."""
+    with open(_root() / ".claims.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _claim(candidate_id: int, now: float) -> Optional[str]:
+    """Lease one window's render for JOB_CLAIM_TTL_S (wall-clock now).
+
+    Leases are files on the volume both uvicorn workers share, taken under
+    one flock, so a poll served by either worker sees the other's lease.
+    Returns the lease's token (kept in the file), or None when it is taken.
+    """
+    claims = _claims_dir()
+    claims.mkdir(parents=True, exist_ok=True)
+    path = claims / str(int(candidate_id))
+    with _claims_locked():
+        try:
+            if path.stat().st_mtime + JOB_CLAIM_TTL_S > now:
+                return None
+        except FileNotFoundError:
+            pass
+        token = secrets.token_hex(16)
+        path.write_text(token)
+        os.utime(path, (now, now))
+        return token
+
+
+def _release(candidate_id: int, token: Optional[str]) -> None:
+    """Drop the lease if it is still the one `token` names.
+
+    A render that outlived its lease must not drop the lease another render
+    took over since. No token (an agent that predates lease tokens) releases
+    nothing; the lease expires on its own. Best effort, like expiry.
+    """
+    if not token:
+        return
+    path = _claims_dir() / str(int(candidate_id))
+    try:
+        with _claims_locked():
+            if path.read_text() == token:
+                path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.warning("Preview lease %s not released; it expires on its own", candidate_id)
 
 
 def _needs_review_preview(candidate):
@@ -726,12 +765,13 @@ def _preview_job(
     from app.services import session_videos as sv_service
 
     cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
-    if not _claim(cid, now):
+    lease = _claim(cid, now)
+    if lease is None:
         return None
     try:
         url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
     except sv_service.SessionsStorageUnavailable:
-        _release(cid)
+        _release(cid, lease)
         raise
     hit = meta.get("t_s") if isinstance(meta, dict) else None
     personal = (
@@ -750,6 +790,7 @@ def _preview_job(
         "color_transfer": transfer,
         "source_etag": etag,
         "source_url": url,
+        "lease": lease,  # echoed on upload so only this render releases it
         **(
             {
                 "personal": personal,
@@ -796,7 +837,8 @@ def _probe_h264(path: Path) -> int:
 
 
 def publish_preview(
-    db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path
+    db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path,
+    lease: Optional[str] = None,
 ) -> Optional[Path]:
     """Validate a staged upload and atomically publish it for the candidate's window.
 
@@ -844,7 +886,7 @@ def publish_preview(
         return target
     finally:
         staged.unlink(missing_ok=True)
-        _release(candidate_id)
+        _release(candidate_id, lease)
 
 
 def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
@@ -866,6 +908,18 @@ def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
             try:
                 if entry.is_file(follow_symlinks=False) and now - entry.stat().st_mtime > STAGING_MAX_AGE_S:
                     os.unlink(entry.path)
+            except FileNotFoundError:
+                pass
+    claims = _claims_dir()  # leases a crashed render never released
+    if claims.is_dir() and not claims.is_symlink():
+        for entry in os.scandir(claims):
+            try:
+                if entry.is_file(follow_symlinks=False) and now - entry.stat().st_mtime > JOB_CLAIM_TTL_S:
+                    with _claims_locked():
+                        # Re-read under the lock: another worker may have taken
+                        # the lease over since the scan, and its lease must stay.
+                        if now - os.stat(entry.path).st_mtime > JOB_CLAIM_TTL_S:
+                            os.unlink(entry.path)
             except FileNotFoundError:
                 pass
     batch: list[tuple[int, Path]] = []

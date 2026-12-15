@@ -224,6 +224,7 @@ async def process_clip_preview_once(
                 start_s=float(job["start_s"]),
                 end_s=float(job["end_s"]),
                 mp4_path=str(path),
+                lease=job.get("lease"),
             )
             processed += 1
             await flush_personal_suggestions(sync_client, agent_id)
