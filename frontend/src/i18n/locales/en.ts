@@ -920,6 +920,18 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   reactions: {
     add: '+ React',
     close: 'Close',
+    react: 'React',
+    trayTitle: 'React to this dive',
+    forThisDive: 'For this dive',
+    allReactions: 'All reactions',
+    word: 'A word',
+    wordPlaceholder: 'A word… “le soleil 🤩”',
+    send: 'Send',
+    wordFailed: 'Word not sent. Try again.',
+    you: 'You',
+    who: 'Who reacted',
+    noneYet: 'No one has reacted yet. Go first!',
+    noneYetOwn: 'No one has reacted to this dive yet.',
   },
   emailReaction: {
     sentTo: 'Sent to {{name}} for the {{code}}.',

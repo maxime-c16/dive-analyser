@@ -8,7 +8,21 @@ export type Social = {
   comment_count: number;
   /** The club's reactions this plongeon has (no zeros); absent on shared-link pages. */
   reactions?: Partial<Record<ReactionKind, { count: number; mine: boolean }>>;
+  /** Newest reactions and words, newest first (members only). */
+  recent?: RecentItem[];
+  /** Your own plongeon: reactions are shown, not added (members only). */
+  own?: boolean;
 };
+type RecentAuthor = {
+  user_id: number | null;
+  name: string;
+  avatar_url?: string | null;
+  avatar_hud?: AvatarHud;
+  at: string;
+};
+export type RecentItem =
+  | (RecentAuthor & { type: "reaction"; kind: ReactionKind })
+  | (RecentAuthor & { type: "comment"; comment_id: number; body: string });
 export type { ReactionKind } from "./reactionCatalog";
 import type { ReactionKind } from "./reactionCatalog";
 export type Comment = {
@@ -92,11 +106,36 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
     },
     [id, basePath, social, t],
   );
+  // A free word ("le soleil 🤩") is a top-level comment; the refreshed
+  // social puts it in the bandeau and the comment count.
+  const say = useCallback(
+    async (body: string) => {
+      const text = body.trim();
+      if (!text || pending.current) return false;
+      pending.current = true;
+      setBusy(true);
+      setError("");
+      try {
+        await api.post(`${basePath}/comments`, { body: text });
+        const { data } = await api.get<Social>(`${basePath}/social`);
+        if (activeId.current === id) setSocial(data);
+        return true;
+      } catch {
+        if (activeId.current === id) setError(t("reactions.wordFailed"));
+        return false;
+      } finally {
+        pending.current = false;
+        setBusy(false);
+      }
+    },
+    [id, basePath, t],
+  );
   return {
     social,
     setSocial,
     like,
     react,
+    say,
     error,
     busy,
     retry: () => setEpoch((value) => value + 1),

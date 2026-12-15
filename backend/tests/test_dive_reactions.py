@@ -33,6 +33,34 @@ def test_reaction_is_idempotent_scoped_and_tells_the_owner_once(workspace):
     assert login('alice').get(url + '/social').json()['reactions'] == {'plat_espace': {'count': 1, 'mine': False}}
 
 
+def test_social_shows_who_reacted_and_the_latest_words(workspace):
+    db, login, dives, users, _ = workspace
+    url = f"/api/v1/dives/{dives['alice-public']}"
+    bob, viewer = login('bob'), None
+    assert bob.put(url + '/reactions/trou', json={'on': True}).status_code == 200
+    assert bob.put(url + '/reactions/hauteur', json={'on': True}).status_code == 200
+    viewer = login('viewer')
+    assert viewer.post(url + '/comments', json={'body': 'le soleil 🤩'}).status_code == 201
+    response = viewer.put(url + '/reactions/trou', json={'on': True})
+    assert response.status_code == 200, response.text
+    recent = response.json()['recent']
+    assert [(item['type'], item['name'], item.get('kind') or item.get('body')) for item in recent] == [
+        ('reaction', 'viewer', 'trou'),
+        ('comment', 'viewer', 'le soleil 🤩'),
+        ('reaction', 'bob', 'hauteur'),
+        ('reaction', 'bob', 'trou'),
+    ]
+    assert {'user_id', 'avatar_url', 'avatar_hud', 'at'} <= set(recent[0])
+    assert response.json()['own'] is False
+    assert login('alice').get(url + '/social').json()['own'] is True
+    assert 'email' not in str(recent)
+
+    people = login('alice').get(url + '/reactions').json()['people']
+    assert [(person['name'], person['kinds']) for person in people] == [('viewer', ['trou']), ('bob', ['trou', 'hauteur'])]
+    # A private plongeon's reactions stay as hidden as the plongeon.
+    assert login('bob').get(f"/api/v1/dives/{dives['alice-private']}/reactions").status_code == 404
+
+
 def test_a_like_tells_the_owner(workspace):
     db, login, dives, users, _ = workspace
     url = f"/api/v1/dives/{dives['alice-public']}/like"

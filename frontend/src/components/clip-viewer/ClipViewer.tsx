@@ -1,6 +1,10 @@
 import { fmtRate } from '../../utils/formatNumber'
 import { scoreNumber } from '../evaluation/scoreFormatting'
 import ReactionChips from "./ReactionChips";
+import ReactionTray from "./ReactionTray";
+import ReactionTicker from "./ReactionTicker";
+import ReactionPeople from "./ReactionPeople";
+import { REACTION_BY_KIND, REACTIONS, rememberReaction, type ReactionKind } from "./reactionCatalog";
 import { preparePlaybackWindow } from '../../utils/preparedPlayback'
 import { useTranslation } from 'react-i18next'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -14,6 +18,7 @@ import {
   X,
   ChevronUp,
   Lock,
+  SmilePlus,
 } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
@@ -75,7 +80,7 @@ const MOBILE_PAGER_QUERY = "(max-width: 599px)";
 export const STUDIO_QUERY =
   "(min-width: 1024px), (min-width: 600px) and (min-height: 600px)";
 
-type PanelTab = "evaluation" | "comments" | "details";
+type PanelTab = "evaluation" | "comments" | "reactions" | "details";
 
 // Pinch-to-clean-view (Instagram-style). Closing two fingers by this much of
 // the starting span takes the view all the way to clean; past it the video
@@ -218,6 +223,10 @@ export default function ClipViewer({
   const [sheetOpen, setSheetOpen] = useState(false);
   const detailsOpen = sheetOpen && tab === "details";
   const commentsOpen = sheetOpen && tab === "comments";
+  const reactionsOpen = sheetOpen && tab === "reactions";
+  // The quick reaction tray (phones), opened from the rail over the video.
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [burst, setBurst] = useState<{ id: number; emoji: string } | null>(null);
   const openSheet = (next: PanelTab) => {
     setTab(next);
     setSheetOpen(true);
@@ -299,6 +308,7 @@ export default function ClipViewer({
     setSocial,
     like,
     react,
+    say,
     error: socialError,
     busy: socialBusy,
     retry,
@@ -605,6 +615,7 @@ export default function ClipViewer({
 
   useEffect(() => {
     setSheetOpen(false);
+    setTrayOpen(false);
     setCleanView(false);
     setAspectRatio(9 / 16);
     // A new clip opens with its HUD shown; the hide countdown starts fresh.
@@ -851,8 +862,32 @@ export default function ClipViewer({
       ? [["evaluation", t("clipViewer.tabEvaluation"), evaluation.data?.state === "open"] as [PanelTab, string, boolean]]
       : []),
     ["comments", t("clipViewer.comments"), false],
+    ...(social?.reactions ? [["reactions", t("clipViewer.reactions"), false] as [PanelTab, string, boolean]] : []),
     ["details", t("clipViewer.details"), false],
   ];
+  // The server says whose plongeon it is (an admin may manage one that is not theirs).
+  const ownDive = social?.own ?? Boolean(attempt.can_manage);
+  const received = REACTIONS.filter((reaction) => (social?.reactions?.[reaction.kind]?.count ?? 0) > 0);
+  const reactionTotal = received.reduce((sum, reaction) => sum + (social?.reactions?.[reaction.kind]?.count ?? 0), 0);
+  const topReaction = [...received].sort((a, b) => (social?.reactions?.[b.kind]?.count ?? 0) - (social?.reactions?.[a.kind]?.count ?? 0))[0];
+  const pickReaction = (kind: ReactionKind) => {
+    const adding = !social?.reactions?.[kind]?.mine;
+    if (adding) {
+      rememberReaction(kind);
+      setBurst({ id: Date.now(), emoji: REACTION_BY_KIND[kind]?.emoji ?? "" });
+    }
+    setTrayOpen(false);
+    void react(kind);
+  };
+  const closeTray = useCallback(() => {
+    setTrayOpen(false);
+    revealHud();
+  }, [revealHud]);
+  useEffect(() => {
+    if (!burst) return;
+    const timer = setTimeout(() => setBurst(null), 1400);
+    return () => clearTimeout(timer);
+  }, [burst]);
   const updateCommentCount = (delta: number) =>
     setSocial((value) =>
       value
@@ -895,7 +930,7 @@ export default function ClipViewer({
         aria-modal="true"
         aria-labelledby="clip-viewer-title"
         data-testid="clip-viewer"
-        className={`clip-viewer${workflow ? ` is-workflow${workflow.navigationDisabled ? " is-workflow-editing" : ""}` : ""}${studio ? " is-studio" : ""}${cleanView ? " is-clean" : ""}${pinching ? " is-pinching" : ""}${hudVisible ? "" : " is-hud-hidden"}`}
+        className={`clip-viewer${workflow ? ` is-workflow${workflow.navigationDisabled ? " is-workflow-editing" : ""}` : ""}${studio ? " is-studio" : ""}${cleanView ? " is-clean" : ""}${pinching ? " is-pinching" : ""}${hudVisible ? "" : " is-hud-hidden"}${trayOpen && !studio ? " is-reacting" : ""}`}
       >
         <header className="clip-header">
           <button
@@ -1016,10 +1051,33 @@ export default function ClipViewer({
                 <MessageCircle size={25} />
                 <span>{social?.comment_count ?? t("clipViewer.comments")}</span>
               </button>
+              {social?.reactions && (!ownDive || reactionTotal > 0) && (
+                <button
+                  type="button"
+                  className="clip-action-react"
+                  aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
+                  aria-expanded={ownDive ? reactionsOpen : trayOpen}
+                  disabled={socialBusy && !ownDive}
+                  onClick={() => {
+                    if (ownDive) {
+                      if (reactionsOpen) closePanel();
+                      else openSheet("reactions");
+                    } else setTrayOpen((open) => !open);
+                  }}
+                >
+                  {topReaction ? <i aria-hidden="true">{topReaction.emoji}</i> : <SmilePlus size={25} />}
+                  <span>{reactionTotal || t("reactions.react")}</span>
+                </button>
+              )}
               {shareButton}
               {analysisLink}
             </div>
             <div className="clip-caption">
+              <ReactionTicker
+                recent={social?.recent}
+                meId={user?.user_id}
+                onOpen={(item) => openSheet(item.type === "comment" ? "comments" : "reactions")}
+              />
               <div className="clip-caption-score">
                 <span className={`clip-score is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
                 {ratingPhases(attempt) && <span>{ratingPhases(attempt)}</span>}
@@ -1034,7 +1092,6 @@ export default function ClipViewer({
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}
               </h2>
-              <ReactionChips social={social} own={Boolean(attempt.can_manage)} busy={socialBusy} onReact={(kind) => void react(kind)} />
               <button
                 ref={detailsButtonRef}
                 type="button"
@@ -1082,6 +1139,11 @@ export default function ClipViewer({
                 </p>
               )}
             </div>
+            {burst && (
+              <span key={burst.id} className="reaction-burst" aria-hidden="true">
+                <i>{burst.emoji}</i><i>{burst.emoji}</i><i>{burst.emoji}</i>
+              </span>
+            )}
               </>
             )}
           </div>
@@ -1158,7 +1220,7 @@ export default function ClipViewer({
                   {downloadButton}
                   {analysisLink}
                 </div>
-                <ReactionChips social={social} own={Boolean(attempt.can_manage)} busy={socialBusy} onReact={(kind) => void react(kind)} />
+                <ReactionChips social={social} own={ownDive} busy={socialBusy} onReact={(kind) => void react(kind)} />
                 {socialError && (
                   <p className="clip-social-error" role="alert">
                     {socialError} <button onClick={retry}>{t("common.retry")}</button>
@@ -1214,6 +1276,7 @@ export default function ClipViewer({
                       an empty sr-only separator keeps AX reading "Comments 0"
                       while the badge styling stays untouched. */}
                   {key === "comments" && social ? <><span className="sr-only">{' '}</span><span>{social.comment_count}</span></> : null}
+                  {key === "reactions" && reactionTotal ? <><span className="sr-only">{' '}</span><span>{reactionTotal}</span></> : null}
                   {pending && panelTab !== key ? <span className="sr-only">{t("clipViewer.toRate")}</span> : null}
                 </button>
               ))}
@@ -1230,6 +1293,9 @@ export default function ClipViewer({
                 />
               ) : panelTab === "comments" ? (
                 <ClipComments key={attempt.id} id={attempt.id} onCountChange={updateCommentCount} />
+              ) : panelTab === "reactions" ? (
+                <ReactionPeople key={attempt.id} id={attempt.id} social={social} own={ownDive} busy={socialBusy}
+                  meId={user?.user_id} onReact={(kind) => void react(kind)} />
               ) : (
                 <div className="clip-details-tab">
                   {attempt.can_manage && onUpdate && onDelete ? (
@@ -1287,6 +1353,21 @@ export default function ClipViewer({
               onNext={() => navigate(1)}
             />
           </footer>
+        )}
+        {/* Over the whole viewer (header and footer too), like a story reply. */}
+        {!studio && trayOpen && !ownDive && (
+          <ReactionTray
+            social={social}
+            performance={attempt.performance}
+            busy={socialBusy}
+            onReact={pickReaction}
+            onSay={async (body) => {
+              const sent = await say(body);
+              if (sent) setBurst({ id: Date.now(), emoji: "💬" });
+              return sent;
+            }}
+            onClose={closeTray}
+          />
         )}
       </section>
     </div>

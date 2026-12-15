@@ -15,11 +15,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
-from app.models.dive_social import DiveLike, DiveReaction, EmailActionToken
+from app.models.dive_share import DiveGuest
+from app.models.dive_social import DiveComment, DiveLike, DiveReaction, EmailActionToken
 from app.models.notification import Notification
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import notification_service, reaction_catalog, sessions
 from app.services.dive_access import owned_diver_ids, unscoped_reads, visible_dive_clause
+from app.services.member_avatar import avatar_identity
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,71 @@ def summary(db: Session, dive_id: int, user_id: Optional[int]) -> dict:
         }
     return {kind: {"count": int(counts.get(kind, 0)), "mine": kind in mine}
             for kind in REACTION_KINDS if counts.get(kind) or kind in mine}
+
+
+RECENT_LIMIT = 5
+PEOPLE_LIMIT = 200
+NO_AVATAR = {"avatar_url": None, "avatar_hud": "reticle"}
+
+
+def _member(user: AppUser) -> dict:
+    return {"user_id": user.id, "name": user.display_name or "Membre", **avatar_identity(user)}
+
+
+def recent(db: Session, dive_id: int) -> list[dict]:
+    """The newest reactions and top-level comments, newest first (the viewer's bandeau).
+
+    One reaction or one comment per item, so a member who reacted twice can
+    appear twice. Guests (shared-link comments) carry no photo.
+    """
+    reactions = (
+        db.query(DiveReaction, AppUser)
+        .join(AppUser, AppUser.id == DiveReaction.user_id)
+        .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
+        .order_by(DiveReaction.created_at.desc())
+        .limit(RECENT_LIMIT)
+        .all()
+    )
+    comments = (
+        db.query(DiveComment, AppUser, DiveGuest.display_name)
+        .outerjoin(AppUser, AppUser.id == DiveComment.user_id)
+        .outerjoin(DiveGuest, DiveGuest.id == DiveComment.guest_id)
+        .filter(DiveComment.dive_id == dive_id, DiveComment.parent_id.is_(None))
+        .order_by(DiveComment.id.desc())
+        .limit(RECENT_LIMIT)
+        .all()
+    )
+    items = [
+        (row.created_at, {"type": "reaction", "kind": row.kind, **_member(user)})
+        for row, user in reactions
+    ] + [
+        (row.created_at, {
+            "type": "comment", "comment_id": row.id, "body": row.body[:140],
+            **(_member(user) if user is not None else {"user_id": None, "name": guest or "Invité", **NO_AVATAR}),
+        })
+        for row, user, guest in comments
+    ]
+    items.sort(key=lambda item: item[0], reverse=True)
+    return [dict(item, at=at.isoformat() + "Z") for at, item in items[:RECENT_LIMIT]]
+
+
+def people(db: Session, dive_id: int) -> list[dict]:
+    """Who reacted and with what: one row per member, newest first, kinds in tap order."""
+    rows = (
+        db.query(DiveReaction, AppUser)
+        .join(AppUser, AppUser.id == DiveReaction.user_id)
+        .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
+        .order_by(DiveReaction.created_at.desc())
+        .limit(PEOPLE_LIMIT * 4)
+        .all()
+    )
+    by_user: dict[int, dict] = {}
+    for row, user in rows:
+        person = by_user.get(user.id)
+        if person is None:
+            person = by_user[user.id] = {**_member(user), "kinds": [], "at": row.created_at.isoformat() + "Z"}
+        person["kinds"].insert(0, row.kind)
+    return list(by_user.values())[:PEOPLE_LIMIT]
 
 
 def set_reaction(

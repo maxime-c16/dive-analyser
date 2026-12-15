@@ -920,6 +920,18 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   reactions: {
     add: '+ Réagir',
     close: 'Fermer',
+    react: 'Réagir',
+    trayTitle: 'Réagir à ce plongeon',
+    forThisDive: 'Pour ce plongeon',
+    allReactions: 'Toutes les réactions',
+    word: 'Un mot',
+    wordPlaceholder: 'Un mot… « le soleil 🤩 »',
+    send: 'Envoyer',
+    wordFailed: 'Mot non envoyé. Réessayez.',
+    you: 'Toi',
+    who: 'Qui a réagi',
+    noneYet: 'Personne n’a encore réagi. Lance-toi !',
+    noneYetOwn: 'Personne n’a encore réagi à ce plongeon.',
   },
   emailReaction: {
     sentTo: 'Envoyé à {{name}} pour son {{code}}.',
