@@ -18,13 +18,15 @@ type Person = {
 };
 
 /** The "Réactions" tab: the totals (tap to add yours), then who reacted with what. */
-export default function ReactionPeople({ id, social, own, busy, meId, onReact }: {
+export default function ReactionPeople({ id, social, own, busy, meId, onReact, chips = true }: {
   id: number;
   social: Social | null;
   own: boolean;
   busy: boolean;
   meId?: number | null;
   onReact: (kind: ReactionKind) => void;
+  /** The studio already shows the totals under its actions. */
+  chips?: boolean;
 }) {
   const { t } = useTranslation();
   const [people, setPeople] = useState<Person[] | null>(null);
@@ -42,7 +44,7 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact }:
   const now = Date.now();
   return (
     <div className="reaction-people">
-      <ReactionChips social={social} own={own} busy={busy} onReact={onReact} />
+      {chips && <ReactionChips social={social} own={own} busy={busy} onReact={onReact} />}
       {failed ? (
         <p className="clip-social-error" role="alert">{t("clipViewer.reactionsUnavailable")}</p>
       ) : people && !people.length ? (

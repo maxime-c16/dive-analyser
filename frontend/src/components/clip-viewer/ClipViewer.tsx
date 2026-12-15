@@ -948,7 +948,7 @@ export default function ClipViewer({
     <ShareDiveButton key={attempt.id} id={attempt.id} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
   );
   const downloadButton = user && attempt.video_uuid && (
-    <DownloadDiveButton key={`download-${attempt.id}`} id={attempt.id} videoUuid={attempt.video_uuid} />
+    <DownloadDiveButton key={`download-${attempt.id}`} id={attempt.id} videoUuid={attempt.video_uuid} reels={reels} />
   );
   // Inside the code's own analysis the same action returns to it on this dive.
   const analysisLink = onAnalyse ? (
@@ -977,7 +977,8 @@ export default function ClipViewer({
     ["details", t("clipViewer.details"), false],
   ];
   // The server says whose plongeon it is (an admin may manage one that is not theirs).
-  const ownDive = social?.own ?? Boolean(attempt.can_manage);
+  // Before the server says, an admin's can_manage is no proof of ownership.
+  const ownDive = social?.own ?? (!user?.is_admin && Boolean(attempt.can_manage));
   const received = REACTIONS.filter((reaction) => (social?.reactions?.[reaction.kind]?.count ?? 0) > 0);
   const reactionTotal = received.reduce((sum, reaction) => sum + (social?.reactions?.[reaction.kind]?.count ?? 0), 0);
   const myReaction = received.find((reaction) => social?.reactions?.[reaction.kind]?.mine);
@@ -1436,7 +1437,7 @@ export default function ClipViewer({
                 </button>
               ))}
             </div>
-            <div className="clip-panel-scroll" id="clip-panel-body" role="tabpanel" aria-labelledby={`clip-tab-${panelTab}`}>
+            <div className="clip-panel-scroll" id="clip-panel-body" role={reels ? undefined : "tabpanel"} aria-labelledby={reels ? undefined : `clip-tab-${panelTab}`}>
               {panelTab === "evaluation" ? (
                 <ClipEvaluation
                   attempt={attempt}
@@ -1480,7 +1481,7 @@ export default function ClipViewer({
                 </>
               ) : panelTab === "reactions" ? (
                 <ReactionPeople key={attempt.id} id={attempt.id} social={social} own={ownDive} busy={socialBusy}
-                  meId={user?.user_id} onReact={(kind) => void react(kind)} />
+                  meId={user?.user_id} onReact={(kind) => void react(kind)} chips={!studio} />
               ) : (
                 <div className="clip-details-tab">
                   {attempt.can_manage && onUpdate && onDelete ? (

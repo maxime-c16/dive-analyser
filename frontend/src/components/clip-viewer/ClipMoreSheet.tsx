@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw } from "lucide-react";
+import { ChevronLeft, ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw } from "lucide-react";
 import { fmtRate } from "../../utils/formatNumber";
 import { useModalOverlay } from "../../utils/overlays";
 import { useSheetDrag } from "./useSheetDrag";
@@ -44,6 +44,10 @@ export default function ClipMoreSheet({
 }) {
   const { t } = useTranslation();
   const [view, setView] = useState<"menu" | "playback">("menu");
+  // A speed chosen elsewhere (0.75×, 1.25× in the studio) still shows as picked.
+  const rates = (REELS_RATES as readonly number[]).includes(playbackRate)
+    ? REELS_RATES
+    : [...REELS_RATES, playbackRate].sort((a, b) => a - b);
   const sheet = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose });
@@ -73,13 +77,18 @@ export default function ClipMoreSheet({
             </div>
           </>
         ) : (
+          <>
+          <div className="reels-sheet-head">
+            <button type="button" className="reels-sheet-back" aria-label={t("common.back")} onClick={() => setView("menu")}><ChevronLeft size={26} /></button>
+            <h2>{t("clipViewer.playback")}</h2>
+          </div>
           <div className="reels-sheet-card">
             {onFullscreen && row(<Maximize size={24} />, t("clipViewer.fullscreen"), onFullscreen)}
             <div className="reels-sheet-row is-static">
               <span className="reels-sheet-icon" aria-hidden="true"><Gauge size={24} /></span>
               <span className="reels-sheet-label">{t("clipViewer.speed")}</span>
               <span className="reels-segmented" role="group" aria-label={t("clipNav.playbackSpeed")}>
-                {REELS_RATES.map((rate) => (
+                {rates.map((rate) => (
                   <button key={rate} type="button" aria-pressed={rate === playbackRate} onClick={() => onPlaybackRateChange(rate)}>
                     {fmtRate(rate)}
                   </button>
@@ -98,6 +107,7 @@ export default function ClipMoreSheet({
                 onChange={(event) => onAutoScrollChange(event.target.checked)} />
             </label>
           </div>
+          </>
         )}
       </div>
     </div>,

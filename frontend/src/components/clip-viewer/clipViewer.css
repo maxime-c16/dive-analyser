@@ -1171,7 +1171,7 @@
 .clip-share-dm-section h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: #e0eeeb; font-size: 13px; font-weight: 600; }
 .clip-share-dm-hint { font-size: 12px; margin-bottom: 16px; }
 .clip-share-sheet label { color: #a4b9b6; font-size: 12px; }
-.clip-share-sheet input { width: 100%; min-height: 46px; padding: 12px 14px; border: 1px solid #ffffff20; border-radius: 12px; background: #ffffff06; color: #f4f8f7; font-size: 16px; }
+.clip-share-sheet input:not(.reels-switch):not(.msg-search input) { width: 100%; min-height: 46px; padding: 12px 14px; border: 1px solid #ffffff20; border-radius: 12px; background: #ffffff06; color: #f4f8f7; font-size: 16px; }
 .clip-share-sheet input::placeholder { color: #819b96; }
 .clip-share-dm-section .max-h-64 { max-height: 240px; }
 .clip-share-dm-section .max-h-64 > button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 8px; border: 0; border-radius: 12px; text-align: left; color: #e0eeeb; }
@@ -3640,8 +3640,11 @@ button.reels-sheet-row:active { background: rgba(255, 255, 255, 0.06); }
   font-size: 14px;
   font-weight: 600;
 }
-.reels-chip.is-good { color: #7ee2c4; }
-.reels-chip.is-bad { color: #ff8f8f; }
+.reels-chip.is-P { color: #34d399; }
+.reels-chip.is-G { color: #7ee2c4; }
+.reels-chip.is-M { color: #fcd34d; }
+.reels-chip.is-B { color: #fb923c; }
+.reels-chip.is-F { color: #ff8f8f; }
 .reels-caption-comments {
   margin: 0 -16px;
   padding: 16px 16px 4px;
@@ -3719,7 +3722,7 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 .clip-viewer.is-reels.is-clean .reels-mute:not(.is-paused),
 .clip-viewer.is-reels.is-clean .reaction-ticker,
 .clip-viewer.is-reels.is-pinching .reels-mute,
-.clip-viewer.is-reels.is-pinching .reels-progress { opacity: 0; pointer-events: none; }
+.clip-viewer.is-reels.is-pinching .reels-progress { opacity: 0; visibility: hidden; pointer-events: none; }
 .clip-viewer.is-reels.is-clean .reels-progress { bottom: calc(18px + env(safe-area-inset-bottom)); }
 .reels-exit-clean {
   position: absolute;
@@ -3846,3 +3849,75 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 /* Avatars without a photo read as a round face in every Reels sheet. */
 .clip-viewer.is-reels .clip-panel .member-avatar:not([data-hud]) .member-avatar-face,
 .reaction-overlay .member-avatar:not([data-hud]) .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field, #2a3439); }
+
+/* Round 2 (council, cont.) ------------------------------------------------ */
+/* Round buttons stay round: the phones' 44px button minimum (index.css)
+   would stretch them into ovals; their hit area grows invisibly instead. */
+.clip-viewer.is-reels .reels-mute,
+.clip-viewer.is-reels .reels-exit-clean { min-height: 0; }
+.clip-viewer.is-reels .reels-mute::before,
+.clip-viewer.is-reels .reels-exit-clean::before { content: ""; position: absolute; inset: -6px; }
+/* Scrubbing: the time stands alone over the video (Instagram). */
+.clip-viewer.is-reels:has(.reels-progress.is-scrubbing) :is(.reels-caption, .reels-rail, .reels-mute) {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease, visibility 0s linear 0.15s;
+}
+/* A hold (2× or pause) and the reaction overlay clear every overlay. */
+.clip-viewer.is-reels.is-hud-hidden:not(.is-pinching) :is(.reels-progress, .reels-mute),
+.clip-viewer.is-reels.is-reacting :is(.reels-progress, .reels-mute) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.reaction-overlay .member-avatar-hud { display: none; }
+.reaction-overlay .member-avatar[data-hud] .member-avatar-face { inset: 0; border-radius: 50%; }
+/* Larger touch targets without moving anything visible. */
+.clip-viewer.is-reels .reels-text { position: relative; }
+.clip-viewer.is-reels .reels-text::before { content: ""; position: absolute; inset: -12px 0; }
+.clip-viewer.is-reels .clip-comment .clip-comment-actions button { position: relative; }
+.clip-viewer.is-reels .clip-comment .clip-comment-actions button::before { content: ""; position: absolute; inset: -8px -4px; }
+/* Reply: one composer at a time, pill-shaped, no square focus ring inside. */
+.clip-viewer.is-reels .clip-comments:has(.clip-thread-replies form:focus-within) > form { display: none; }
+.clip-viewer.is-reels .clip-composer :focus,
+.clip-viewer.is-reels .clip-composer :focus-visible { outline: none; box-shadow: none; }
+.clip-viewer.is-reels .clip-composer:focus-within { box-shadow: 0 0 0 1px rgba(126, 226, 196, 0.55); }
+.clip-viewer.is-reels .clip-thread-replies form > label { display: block; margin: 6px 0; font-size: 13px; color: var(--reels-muted); }
+/* Playback sheet: a back chevron to the menu, like Instagram's sub-sheets. */
+.reels-sheet-head { display: flex; align-items: center; gap: 4px; margin: -10px 0 -2px -8px; }
+.reels-sheet-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: #fff; }
+.reels-sheet-back { display: grid; place-items: center; width: 44px; height: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: #fff; }
+/* The quality list opens upward, out of the card's rounded clip. */
+.reels-more-sheet .reels-sheet-card:has(.reels-quality-slot) { overflow: visible; }
+.reels-quality-slot .clip-quality-list { top: auto; bottom: calc(100% + 6px); z-index: 2; }
+/* Download from "more": its own Reels sheet replaces the menu, never stacks. */
+body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sheet)) { visibility: hidden; }
+.reels-sheet-title { margin: -6px 0 0; padding: 0 4px; font-size: 17px; font-weight: 600; color: #fff; }
+.reels-sheet-hint { margin: 0; padding: 0 4px; font-size: 14px; color: var(--reels-muted); }
+/* Share: copy feedback sits on its own line under the round actions. */
+.clip-share-sheet.is-reels .clip-share-link-section { align-items: flex-start; }
+.clip-share-sheet.is-reels .clip-share-feedback { order: 3; flex-basis: 100%; }
+.clip-share-sheet.is-reels .clip-share-revoke { align-self: flex-start; margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .reels-switch, .reels-switch::after,
+  .clip-viewer.is-reels.is-more-open .clip-stage-viewport { transition: none; }
+}
+/* A phone turned sideways (Reels has no landscape): overlays over the
+   video, a compact rail that fits the short height. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .clip-viewer.is-reels .clip-header {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 6;
+    height: auto;
+    padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-left)) 8px;
+    border: 0;
+  }
+  .clip-viewer.is-reels .clip-actions { gap: 6px; }
+  .clip-viewer.is-reels .clip-actions > button,
+  .clip-viewer.is-reels .clip-actions > .reels-rail-item { min-height: 42px; gap: 2px; }
+  .clip-viewer.is-reels .clip-actions svg,
+  .clip-viewer.is-reels .clip-actions .clip-action-react i { width: 24px; height: 24px; font-size: 20px; }
+  .clip-viewer.is-reels .clip-actions span:empty { height: 14px; }
+  .clip-viewer.is-reels .reels-caption { right: 96px; }
+}

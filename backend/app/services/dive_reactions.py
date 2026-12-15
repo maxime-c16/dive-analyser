@@ -53,6 +53,8 @@ def summary(db: Session, dive_id: int, user_id: Optional[int]) -> dict:
 
 
 RECENT_LIMIT = 5
+# Rows read per source before keeping one item per person.
+RECENT_SCAN = 50
 PEOPLE_LIMIT = 200
 NO_AVATAR = {"avatar_url": None, "avatar_hud": "reticle"}
 
@@ -62,17 +64,18 @@ def _member(user: AppUser) -> dict:
 
 
 def recent(db: Session, dive_id: int) -> list[dict]:
-    """The newest reactions and top-level comments, newest first (the viewer's bandeau).
+    """Who reacted or commented last, newest first (the viewer's bandeau).
 
-    One reaction or one comment per item, so a member who reacted twice can
-    appear twice. Guests (shared-link comments) carry no photo.
+    One item per person, their latest reaction or top-level comment, so one
+    busy member never hides the others. Guests (shared-link comments) carry
+    no photo.
     """
     reactions = (
         db.query(DiveReaction, AppUser)
         .join(AppUser, AppUser.id == DiveReaction.user_id)
         .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
         .order_by(DiveReaction.created_at.desc())
-        .limit(RECENT_LIMIT)
+        .limit(RECENT_SCAN)
         .all()
     )
     comments = (
@@ -81,7 +84,7 @@ def recent(db: Session, dive_id: int) -> list[dict]:
         .outerjoin(DiveGuest, DiveGuest.id == DiveComment.guest_id)
         .filter(DiveComment.dive_id == dive_id, DiveComment.parent_id.is_(None))
         .order_by(DiveComment.id.desc())
-        .limit(RECENT_LIMIT)
+        .limit(RECENT_SCAN)
         .all()
     )
     items = [
@@ -95,7 +98,17 @@ def recent(db: Session, dive_id: int) -> list[dict]:
         for row, user, guest in comments
     ]
     items.sort(key=lambda item: item[0], reverse=True)
-    return [dict(item, at=at.isoformat() + "Z") for at, item in items[:RECENT_LIMIT]]
+    latest: list[tuple] = []
+    seen: set = set()
+    for at, item in items:
+        person = item["user_id"] if item["user_id"] is not None else ("guest", item["name"])
+        if person in seen:
+            continue
+        seen.add(person)
+        latest.append((at, item))
+        if len(latest) == RECENT_LIMIT:
+            break
+    return [dict(item, at=at.isoformat() + "Z") for at, item in latest]
 
 
 def people(db: Session, dive_id: int) -> list[dict]:

@@ -44,11 +44,10 @@ def test_social_shows_who_reacted_and_the_latest_words(workspace):
     response = viewer.put(url + '/reactions/trou', json={'on': True})
     assert response.status_code == 200, response.text
     recent = response.json()['recent']
+    # One item per person, their latest: a busy member never hides the others.
     assert [(item['type'], item['name'], item.get('kind') or item.get('body')) for item in recent] == [
         ('reaction', 'viewer', 'trou'),
-        ('comment', 'viewer', 'le soleil 🤩'),
         ('reaction', 'bob', 'hauteur'),
-        ('reaction', 'bob', 'trou'),
     ]
     assert {'user_id', 'avatar_url', 'avatar_hud', 'at'} <= set(recent[0])
     assert response.json()['own'] is False
