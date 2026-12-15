@@ -54,7 +54,6 @@ Votes are integers in **half steps** (`score_half_steps`, 0–20 → 0–10 by 0
 |---|---|---|
 | Request (jury) | `evaluation_ratings` via `evaluation_requests` | the owner asks for an evaluation |
 | Automatic (community) | `automatic_ratings` | public dive with ready media |
-| Judge room (game) | `judge_room_ratings` | live room; feeds the game only, ghosts never count |
 
 `dive_evaluation.context` picks one circuit per dive and viewer; a member
 votes once per dive. Owners never vote on their own dives.

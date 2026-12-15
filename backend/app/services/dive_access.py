@@ -210,7 +210,6 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
     path = request.url.path
     if (not get_settings().user_auth_enabled or path.startswith("/api/v1/auth/")
             or path.startswith("/api/v1/shared-dives/")
-            or path == "/api/v1/rooms" or path.startswith("/api/v1/rooms/")
             or path.startswith("/api/v1/deposits/claim/")
             # Backblaze event hook: no session, HMAC-signed body checked by the route.
             or path == "/api/v1/session-videos/b2-events"

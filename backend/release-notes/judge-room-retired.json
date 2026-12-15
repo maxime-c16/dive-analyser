@@ -1,0 +1,8 @@
+{
+  "id": "judge-room-retired",
+  "date": "2026-12-15",
+  "title": "Judge Room retired",
+  "body": "The Judge Room game has been removed. Evaluations work as before.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

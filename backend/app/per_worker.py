@@ -60,7 +60,6 @@ PER_WORKER_STATE = {
     "app.services.personal_dive_value:_recent_values_cache_lock": "guards _recent_values_cache",
     "app.services.session_images:_retry_lock": "guards _retry_cursor",
     "app.services.session_videos:_client_lock": "guards the B2 client build",
-    "app.api.v1.judge_rooms:lock": "guards rooms (BROKEN across workers, see below)",
     # Concurrency caps on CPU or bandwidth heavy work. Each worker enforces
     # its own cap, so the machine-wide ceiling is twice the number written.
     "app.api.v1.meet_results:_parse_slots": "caps concurrent meet result imports per worker",
@@ -72,7 +71,4 @@ PER_WORKER_STATE = {
     "app.services.xray:loop_lag": "measures this worker's event loop",
     "app.services.sync_status:_status_tracker": "sync websocket tracker (unused by the app)",
     "app.services.sync_status:_ws_manager": "sync websocket tracker (unused by the app)",
-    # Known broken with two workers: a room created on one worker is not
-    # found by guests served by the other. The feature is unused.
-    "app.services.judge_room:rooms": "BROKEN across workers; move to PostgreSQL or remove",
 }
