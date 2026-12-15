@@ -1918,6 +1918,16 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     "moreDives": "Voir plus de plongeons"
 },
   profile: {
+    counts: {
+      dives_one: 'plongeon', dives_other: 'plongeons',
+      codes_one: 'code', codes_other: 'codes',
+      sessions_one: 'séance', sessions_other: 'séances',
+    },
+    training: 'Entraînement',
+    lastFourWeeks_one: '{{count}} plongeon sur 4 semaines',
+    lastFourWeeks_other: '{{count}} plongeons sur 4 semaines',
+    share: 'Partager le profil',
+    linkCopied: 'Lien copié',
     ago: { hours: 'h', days: 'j', months_one: 'mois', months_other: 'mois', years_one: 'an', years_other: 'ans' },
     agoFormat: 'il y a {{count}} {{unit}}',
     stats: 'Statistiques',

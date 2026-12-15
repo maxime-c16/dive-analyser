@@ -1916,6 +1916,16 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     "moreDives": "Load more dives"
 },
   profile: {
+    counts: {
+      dives_one: 'dive', dives_other: 'dives',
+      codes_one: 'code', codes_other: 'codes',
+      sessions_one: 'session', sessions_other: 'sessions',
+    },
+    training: 'Training',
+    lastFourWeeks_one: '{{count}} dive in 4 weeks',
+    lastFourWeeks_other: '{{count}} dives in 4 weeks',
+    share: 'Share profile',
+    linkCopied: 'Link copied',
     ago: { hours: 'h', days: 'd', months_one: 'mo', months_other: 'mo', years_one: 'yr', years_other: 'yr' },
     agoFormat: '{{count}}{{unit}} ago',
     stats: 'Stats',

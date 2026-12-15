@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
-import { ArrowLeft, Heart, Layers, MessageCircle, Pencil } from 'lucide-react'
+import { Activity, ArrowLeft, Grid3x3, Hash, Heart, MessageCircle, TrendingUp, Trophy } from 'lucide-react'
 import {
   getUserProfile,
   getUserActivity,
@@ -18,7 +18,6 @@ import { useAuth } from '../contexts/AuthContext'
 import ProfileEditor from '../components/ProfileEditor'
 import AchievementsPanel from '../components/achievements/AchievementsPanel'
 import CodeCards, { type CodeSort } from '../components/code-analysis/CodeCards'
-import { CountUp, Segmented } from '../components/code-analysis/parts'
 import PageLoading from '../components/PageLoading'
 import { MobileShellActions } from '../navigation/mobileShellActions'
 import { appLocale } from '../utils/dateLocale'
@@ -39,6 +38,7 @@ const PROFILE_TABS = ['dives', 'codes', 'activity', 'achievements'] as const
 type ProfileTab = (typeof PROFILE_TABS)[number]
 type MemberCodes = Awaited<ReturnType<typeof getMemberCodes>>
 
+const TAB_ICONS = { dives: Grid3x3, codes: Hash, activity: Activity, achievements: Trophy } as const
 const ACTIVITY_ICONS = { dive_like: Heart, comment: MessageCircle, comment_like: Heart } as const
 
 /** Day-grouped feed of the member's likes and comments, with real avatars. */
@@ -79,7 +79,7 @@ function ActivityTimeline({ items }: { items: ActivityItem[] }) {
 export default function MemberProfile() {
   const { user } = useAuth()
   const { userId } = useParams()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab: ProfileTab = PROFILE_TABS.find(value => value === searchParams.get('tab')) ?? 'dives'
@@ -89,6 +89,19 @@ export default function MemberProfile() {
   useEffect(() => setVisited(previous => previous.user === userId ? (previous.tabs.has(tab) ? previous : { user: userId, tabs: new Set(previous.tabs).add(tab) }) : { user: userId, tabs: new Set([tab]) }), [userId, tab])
   const opened = visited.user === userId ? visited.tabs : new Set([tab])
   const [editing, setEditing] = useState(false)
+  const [shared, setShared] = useState(false)
+  useEffect(() => {
+    if (!shared) return
+    const timer = setTimeout(() => setShared(false), 2000)
+    return () => clearTimeout(timer)
+  }, [shared])
+  const shareProfile = async () => {
+    const url = `${window.location.origin}/users/${userId}`
+    try {
+      if (navigator.share) await navigator.share({ url })
+      else { await navigator.clipboard.writeText(url); setShared(true) }
+    } catch { /* dismissed or no clipboard */ }
+  }
   const [retry, setRetry] = useState(0)
   const [profile, setProfile] = useState<MemberProfileData | null>(null)
   const [codes, setCodes] = useState<MemberCodes | null>(null)
@@ -151,56 +164,75 @@ export default function MemberProfile() {
   const totals = codes?.totals
   const last = totals?.last_attempt_at ? shortAgo(totals.last_attempt_at, t) : null
 
-  return <div className="ca cm-profile ca-arrive">
-    <div className="cm-head lg:hidden">
-      <Link to="/community" className="ca-back sm:hidden"><ArrowLeft className="h-4 w-4" aria-hidden="true" />{t('community.back')}</Link>
-      <span className="cm-head-fill" />
+  const lastFour = weeks.slice(-4).reduce((sum, week) => sum + week.attempt_count, 0)
+  const recentWeeks = weeks.slice(-16)
+  const recentMax = Math.max(1, ...recentWeeks.map(week => week.attempt_count))
+  const number = (value: number) => value.toLocaleString(i18n.language)
+  const facts = [
+    profile.joined_at ? t('profile.memberSince', { date: format(parseISO(profile.joined_at), 'MMMM yyyy', { locale: appLocale() }) }) : null,
+    otherDivers.length > 0 ? `${t('profile.diverOf')} ${otherDivers.map(diver => diver.display_name === diver.display_name.toUpperCase() ? diver.display_name.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, letter => letter.toUpperCase()) : diver.display_name).join(', ')}` : null,
+  ].filter(Boolean) as string[]
+
+  // Laid out like an Instagram profile: handle on top, the face and three
+  // counts, the bio, a dashboard card (our weekly training), three equal
+  // buttons, then icon tabs over an edge-to-edge grid.
+  return <div className="ca cm-profile cm-ig ca-arrive">
+    <div className="cm-ig-top lg:hidden">
+      <Link to="/community" className="cm-ig-round" aria-label={t('community.back')}><ArrowLeft size={22} aria-hidden="true" /></Link>
+      <p className="cm-ig-handle">{profile.handle ?? profile.display_name}</p>
       <MobileShellActions />
     </div>
 
-    <header className="cm-hero">
-      <MemberAvatar member={profile} size={96} />
-      <div style={{ minWidth: 0 }}>
+    <header className="cm-ig-hero">
+      <MemberAvatar member={profile} size={88} />
+      <div className="cm-ig-id">
         <h1>{profile.display_name}</h1>
-        {profile.handle && <p className="cm-hero-handle">@{profile.handle}</p>}
-        <div className="cm-facts">
-          {profile.joined_at && <span className="ca-fact">{t('profile.memberSince', { date: format(parseISO(profile.joined_at), 'MMMM yyyy', { locale: appLocale() }) })}</span>}
-          {otherDivers.length > 0 && <span className="ca-fact">{t('profile.diverOf')} {otherDivers.map(diver => diver.display_name === diver.display_name.toUpperCase() ? diver.display_name.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, letter => letter.toUpperCase()) : diver.display_name).join(', ')}</span>}
-        </div>
-      </div>
-      {profile.bio && <p className="cm-hero-bio">{profile.bio}</p>}
-      <div className="cm-actions">
-        {profile.is_self
-          ? <>
-              <button type="button" className="cm-btn" onClick={() => setEditing(value => !value)} aria-expanded={editing}><Pencil size={16} aria-hidden="true" />{t('community.edit')}</button>
-              <Link to="/series" className="cm-btn"><Layers size={16} aria-hidden="true" />{t('series.mySeries')}</Link>
-            </>
-          : <>
-              <ProfileMessageButton userId={profile.user_id} className="cm-btn is-primary" />
-              {user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-btn" official />}
-            </>}
+        {totals && totals.attempt_count > 0 && <dl className="cm-ig-counts" aria-label={t('profile.stats')}>
+          <div><dt>{t('profile.counts.dives', { count: totals.attempt_count })}</dt><dd>{number(totals.attempt_count)}</dd></div>
+          <div><dt>{t('profile.counts.codes', { count: codes!.codes.length })}</dt><dd>{number(codes!.codes.length)}</dd></div>
+          <div><dt>{t('profile.counts.sessions', { count: totals.session_count })}</dt><dd>{number(totals.session_count)}</dd></div>
+        </dl>}
       </div>
     </header>
-    {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
+    <div className="cm-ig-bio">
+      {profile.handle && <p className="cm-hero-handle">@{profile.handle}</p>}
+      {profile.bio && <p className="cm-hero-bio">{profile.bio}</p>}
+      {facts.length > 0 && <p className="cm-ig-facts">{facts.join(' · ')}</p>}
+    </div>
 
-    {totals && totals.attempt_count > 0 && <section className="ca-panel cm-stats-panel" aria-label={t('profile.stats')}>
-      <dl className="ca-kpis" style={{ margin: 0 }}>
-        <div className="ca-kpi"><dt>{t('profile.kpi.dives')}</dt><dd><CountUp value={totals.attempt_count} digits={0} /></dd></div>
-        <div className="ca-kpi"><dt>{t('profile.kpi.codes')}</dt><dd><CountUp value={codes!.codes.length} digits={0} /></dd></div>
-        <div className="ca-kpi"><dt>{t('profile.kpi.sessions')}</dt><dd><CountUp value={totals.session_count} digits={0} /></dd></div>
-        <div className="ca-kpi"><dt>{t('profile.kpi.last')}</dt><dd>{last ? t('profile.agoFormat', { count: last.count, unit: last.unit }) : '—'}</dd></div>
-      </dl>
-      {weeks.length > 0 && <div className="cm-stats-weeks">
-        <div className="cm-weeks" aria-label={t('profile.weeksAria', { count: weeks.length })}>
-          {weeks.map((week, index) => <i key={week.start} className={week.attempt_count ? '' : 'is-empty'} title={`${week.start} · ${week.attempt_count}`}
-            style={{ height: `${Math.max(4, (week.attempt_count / weekMax) * 100)}%`, '--i': index } as CSSProperties} />)}
-        </div>
-        <div className="cm-weeks-legend"><span>{format(parseISO(weeks[0].start), 'MMM yy', { locale: appLocale() })}</span><span>{t('profile.thisWeek')}</span></div>
+    {totals && totals.attempt_count > 0 && <section className="cm-ig-card" aria-label={t('profile.training')}>
+      <div>
+        <h2>{t('profile.training')}{last && <span> · {t('profile.agoFormat', { count: last.count, unit: last.unit })}</span>}</h2>
+        <p><TrendingUp size={14} aria-hidden="true" />{t('profile.lastFourWeeks', { count: lastFour })}</p>
+      </div>
+      {recentWeeks.length > 0 && <div className="cm-weeks" role="img" aria-label={t('profile.weeksAria', { count: recentWeeks.length })}>
+        {recentWeeks.map((week, index) => <i key={week.start} className={week.attempt_count ? '' : 'is-empty'} title={`${week.start} · ${week.attempt_count}`}
+          style={{ height: `${Math.max(6, (week.attempt_count / recentMax) * 100)}%`, '--i': index } as CSSProperties} />)}
       </div>}
     </section>}
 
-    <Segmented label={t('community.profileSections')} value={tab} onChange={setTab}
-      options={PROFILE_TABS.map(value => [value, t(`community.${value}`)] as const)} />
+    <div className="cm-ig-actions">
+      {profile.is_self
+        ? <>
+            <button type="button" className="cm-ig-btn" onClick={() => setEditing(value => !value)} aria-expanded={editing}>{t('community.edit')}</button>
+            <Link to="/series" className="cm-ig-btn">{t('series.mySeries')}</Link>
+          </>
+        : <>
+            <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-primary" />
+            {user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn" official />}
+          </>}
+      <button type="button" className="cm-ig-btn" onClick={() => void shareProfile()}>{shared ? t('profile.linkCopied') : t('profile.share')}</button>
+    </div>
+    {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
+
+    <div className="cm-ig-tabs" role="group" aria-label={t('community.profileSections')}>
+      {PROFILE_TABS.map(value => {
+        const Icon = TAB_ICONS[value]
+        return <button key={value} type="button" aria-pressed={value === tab} aria-label={t(`community.${value}`)} title={t(`community.${value}`)} onClick={() => setTab(value)}>
+          <Icon size={24} strokeWidth={value === tab ? 2.25 : 1.75} aria-hidden="true" />
+        </button>
+      })}
+    </div>
 
     {PROFILE_TABS.filter(key => key === tab || opened.has(key)).map(key => <div key={key} className="cm-tabpanel" role="tabpanel" aria-label={t(`community.${key}`)} hidden={key !== tab}>
       {key === 'dives' && <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />}

@@ -182,6 +182,22 @@ describe("MemberProfile", () => {
     expect(await screen.findByText("Library")).toBeInTheDocument();
   });
 
+  it("copies the profile link from Share profile", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(input => {
+      const url = String(input);
+      if (url.endsWith("/users/9")) return fetchJson(profile);
+      return fetchJson({ items: [], next_before: null });
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderAt("/users/9");
+    await user.click(await screen.findByRole("button", { name: "Share profile" }));
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/users/9`);
+    expect(await screen.findByRole("button", { name: "Link copied" })).toBeInTheDocument();
+  });
+
   it("opens the achievements tab from the toast link and lists what the member unlocked", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(input => {
       const url = String(input);

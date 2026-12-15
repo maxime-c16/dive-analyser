@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { format, parseISO } from 'date-fns'
+import { Lock, Play } from 'lucide-react'
 import { getProfileDives, type ProfileDive } from '../services/communityApi'
-import { LibraryCardGrid } from './LibraryCards'
+import { DateGroupActions, RATING_BADGE, groupByDay } from './LibraryCards'
 import PageLoading from './PageLoading'
 import MediaThumbnail from './MediaThumbnail'
-import type { Attempt } from '../utils/attemptPresentation'
+import { appLocale } from '../utils/dateLocale'
+import { ratingShort, ratingText, type Attempt } from '../utils/attemptPresentation'
 
-/** Profile grid rows as Library attempts: the same portrait cards, score badge and day sections. */
+/** Profile rows as Library attempts, for the shared day grouping and actions. */
 function asAttempt(dive: ProfileDive): Attempt {
   return {
     id: dive.id, dive_code: dive.dive_code, height: dive.height, dive_datetime: dive.dive_datetime,
@@ -16,6 +19,12 @@ function asAttempt(dive: ProfileDive): Attempt {
   } as unknown as Attempt
 }
 
+/**
+ * The profile grid, laid out like an Instagram profile: three columns edge
+ * to edge, tall tiles, the dive code where Instagram puts the view count and
+ * the rating where it puts the reel glyph. Days stay as slim separators with
+ * their download (our own feature).
+ */
 export default function ProfileDiveGrid({ userId }: { userId: number }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -46,12 +55,30 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
     } catch { if (current === generation.current) setError(true) }
     finally { if (current === generation.current) setLoading(false) }
   }
-  const attempts = useMemo(() => dives.map(asAttempt), [dives])
+  const groups = useMemo(() => groupByDay(dives.map(asAttempt)), [dives])
   const byId = useMemo(() => new Map(dives.map(dive => [dive.id, dive])), [dives])
-  return <section aria-label={t('community.dives')}>
-    <LibraryCardGrid attempts={attempts} onOpen={attempt => navigate(`/dives?clip=${attempt.id}&scope=all`)}
-      // Poster, else a ready local web preview: never a B2 original from a tile.
-      thumbnail={attempt => <MediaThumbnail posterUrl={byId.get(attempt.id)?.poster_url} playbackUrl={byId.get(attempt.id)?.playback_url} />} />
+  return <section className="cm-ig-grid-wrap" aria-label={t('community.dives')}>
+    {groups.map(group => <section key={group.key} className="cm-ig-day" aria-label={group.label}>
+      <div className="cm-ig-day-head">
+        <h2>{group.label}</h2>
+        <span>{group.items.length}</span>
+        <DateGroupActions sessions={[]} dives={group.items} />
+      </div>
+      <div className="cm-ig-grid">
+        {group.items.map(attempt => {
+          const dive = byId.get(attempt.id)
+          return <button key={attempt.id} type="button" className="cm-ig-tile" data-attempt-id={attempt.id}
+            onClick={() => navigate(`/dives?clip=${attempt.id}&scope=all`)}
+            aria-label={t('dives.openAttemptAria', { code: attempt.dive_code, date: format(parseISO(attempt.dive_datetime), 'd MMM yyyy', { locale: appLocale() }) })}>
+            {/* Poster, else a ready local web preview: never a B2 original from a tile. */}
+            <MediaThumbnail posterUrl={dive?.poster_url} playbackUrl={dive?.playback_url} />
+            {attempt.performance && <span className={`cm-ig-rating ${RATING_BADGE[attempt.performance] ?? 'bg-app-muted'}`} title={ratingText(attempt)}>{ratingShort(attempt.performance)}</span>}
+            {dive?.visibility === 'private' && <span className="cm-ig-private" title={t('community.privateDive')}><Lock size={12} aria-hidden="true" /></span>}
+            <span className="cm-ig-code"><Play size={13} fill="currentColor" aria-hidden="true" />{attempt.dive_code}<small>{attempt.height}</small></span>
+          </button>
+        })}
+      </div>
+    </section>)}
     {loading && dives.length === 0 && <PageLoading />}
     {loading && dives.length > 0 && <p role="status" className="cm-empty">{t('common.loading')}</p>}
     {error && <p role="alert" className="cm-alert">{t('community.divesError')} <button type="button" onClick={() => { if (cursor) void more(); else setRetry(previous => previous + 1) }}>{t('common.retry')}</button></p>}
