@@ -11,7 +11,7 @@ import { Check, Download, Share2, X } from "lucide-react";
 import { appLocale } from "../utils/dateLocale";
 import DiveThumbnail from "./DiveThumbnail";
 import { diveCodeName } from "../i18n/diveNames";
-import { attemptScore, modifiersFor, type Attempt } from "../utils/attemptPresentation";
+import { modifiersFor, ratingShort, ratingText, type Attempt } from "../utils/attemptPresentation";
 
 /** Height, context and modifiers; the springboard/platform word is implied by the height. */
 function attemptFacts(attempt: Attempt, language: string, syncLabel: string) {
@@ -82,8 +82,8 @@ function LibraryCard({
     >
       <div className="library-card-media relative aspect-[9/16] w-full overflow-hidden rounded-xl border border-app transition-colors group-hover:border-app-strong">
         {thumbnail ? thumbnail(attempt) : <DiveThumbnail dive={attempt} compact />}
-        <span className={`absolute bottom-1.5 left-1.5 rounded-full px-1.5 py-px text-xs font-bold tabular-nums text-black/80 ${RATING_BADGE[attempt.performance] ?? "bg-app-muted"}`} title={t("dives.scoreChipTitle", { score: scoreNumber(attemptScore(attempt), i18n.language), letter: attempt.performance })}>
-          {scoreNumber(attemptScore(attempt), i18n.language)}
+        <span className={`absolute bottom-1.5 left-1.5 rounded-full px-1.5 py-px text-xs font-bold text-black/80 ${RATING_BADGE[attempt.performance] ?? "bg-app-muted"}`} title={ratingText(attempt)}>
+          {ratingShort(attempt.performance)}
         </span>
       </div>
       <span className="mt-1.5 px-0.5 font-mono text-sm font-semibold tracking-tight text-app-text">{attempt.dive_code}</span>

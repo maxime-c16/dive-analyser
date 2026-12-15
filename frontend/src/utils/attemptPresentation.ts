@@ -63,6 +63,32 @@ export function modifiersFor(attempt: Attempt) {
   );
 }
 
+type Rated = Pick<Attempt, "performance" | "phase1_performance" | "phase2_performance">;
+
+/** Compact word for badges on thumbnails and strips. */
+export function ratingShort(performance: string): string {
+  return "PGMBF".includes(performance) && performance.length === 1
+    ? i18n.t(`performanceShort.${performance}`)
+    : performance;
+}
+
+/** "Take-off Good · Entry Medium" for a plongeon rated in two halves, else null. */
+export function ratingPhases(attempt: Rated): string | null {
+  if (!attempt.phase1_performance || !attempt.phase2_performance) return null;
+  return [
+    `${i18n.t("rating.takeoff")} ${performanceLabel(attempt.phase1_performance)}`,
+    `${i18n.t("rating.entry")} ${performanceLabel(attempt.phase2_performance)}`,
+  ].join(" · ");
+}
+
+/** What a person reads for a plongeon's rating: words, never a number (docs/SCORING.md). */
+export function ratingText(attempt: Rated): string {
+  const phases = ratingPhases(attempt);
+  const word = performanceLabel(attempt.performance);
+  return phases ? `${word} (${phases})` : word;
+}
+
+/** Internal chart position on the 0-10 axis. Never shown on a single plongeon. */
 export function attemptScore(attempt: Attempt) {
   return performanceScore10(
     attempt.performance,
@@ -99,7 +125,6 @@ export function attemptSummary(attempt: Attempt) {
 }
 
 export function attemptDetailRows(attempt: Attempt): Array<[string, string]> {
-  const score = attemptScore(attempt);
   const decimal = (value: number) =>
     value.toLocaleString(i18n.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const label = (key: string) => i18n.t(`attemptDetail.${key}`);
@@ -108,13 +133,11 @@ export function attemptDetailRows(attempt: Attempt): Array<[string, string]> {
   // rows carry none, and nothing should ever infer the viewer from absence.
   if (attempt.person_name) rows.push([label("diver"), attempt.person_name]);
   rows.push(
-    [label("score"), `${decimal(score)} / 10 · ${attempt.performance}`],
+    [label("score"), performanceLabel(attempt.performance)],
     [label("officialDD"), attempt.official_dd != null ? decimal(attempt.official_dd) : i18n.t("attemptDetail.notDefined")],
     [
       label("phases"),
-      attempt.phase1_performance && attempt.phase2_performance
-        ? `${attempt.phase1_performance} / ${attempt.phase2_performance}`
-        : i18n.t("attemptDetail.singleRating"),
+      ratingPhases(attempt) ?? i18n.t("attemptDetail.singleRating"),
     ],
     [label("height"), attempt.height],
     [label("platform"), platformTypeName(attempt.platform_type)],

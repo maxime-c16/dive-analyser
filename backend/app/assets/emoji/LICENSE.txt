@@ -1,0 +1,5 @@
+Emoji images: Twemoji 15.1.0 (https://github.com/jdecked/twemoji), 72x72 PNG.
+Copyright Twitter, Inc and other contributors; graphics licensed under
+CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+Only the emoji of the club reactions (app/assets/reactions.json) and the
+applause are bundled; file names are the code points, FE0F dropped.
