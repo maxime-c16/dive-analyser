@@ -148,13 +148,16 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
         for d in dives
     ]
     if settings.session_email_enabled:
-        msg = _session_email(db, user, diver, depositor, dives, total, app_url, raw_token)
+        # Every session of the email, not only the listed sample of plongeons.
+        session_ids = [sid for (sid,) in pending.with_entities(Dive.session_id).distinct()]
+        msg = _session_email(db, user, diver, depositor, dives, session_ids, total, app_url, raw_token)
+        db.commit()  # the reaction-link token, before the email carries it
         ok, error = email_service.send_message(msg, user.email)
         if not ok:
             raise RuntimeError(f"smtp: {error}")
         # The follow-ups (vote, result, ...) start from this delivery.
         try:
-            for session_id in sorted({d.session_id for d in dives}):
+            for session_id in sorted(session_ids):
                 club_followups.log(db, user.id, "session", session_id)
         except Exception as exc:  # the email went out: never report it as failed
             db.rollback()
@@ -178,9 +181,9 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
     return f"sent to {user.email} ({total} clips, {group.sessions(db)} batches)"
 
 
-def _session_email(db, user, diver, depositor, dives, total, app_url, raw_token):
+def _session_email(db, user, diver, depositor, dives, session_ids, total, app_url, raw_token):
     """Session recap for one recipient (see services/session_email.py)."""
-    digest = session_email.build(db, user, dives)
+    digest = session_email.build(db, user, session_ids)
     shown = dives[: email_service.MAX_THUMBNAILS]
     others = [o.dive for o in digest.others]
     if digest.moment and digest.moment.dive not in others:

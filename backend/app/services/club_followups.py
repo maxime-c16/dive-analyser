@@ -20,8 +20,8 @@ from email.message import EmailMessage
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, extract, func, literal, select, union_all
+from sqlalchemy.orm import Session, aliased
 
 from app.models.calendar import CalendarEvent, EventOccurrence, OccurrenceInterest
 from app.models.dive import Dive
@@ -105,37 +105,49 @@ def _session_label(db: Session, session_id: int) -> str:
 
 # --- reactions ---------------------------------------------------------------
 
+SHOWN_TAPS = 6     # reaction lines in the email
+SHOWN_PEOPLE = 10  # reactors considered for a plongeon to answer with
+
+
+def _taps(owned, user_id: int, since: datetime):
+    """Likes and reactions on ``owned`` plongeons by other people since ``since``: at, dive_id, actor, kind."""
+    likes = select(DiveLike.created_at.label("at"), DiveLike.dive_id.label("dive_id"),
+                   DiveLike.user_id.label("actor"), literal(dive_reactions.LIKE).label("kind")).join(
+        Dive, Dive.id == DiveLike.dive_id).where(
+        Dive.diver_id.in_(owned), DiveLike.user_id != user_id, DiveLike.created_at > since)
+    reacts = select(DiveReaction.created_at, DiveReaction.dive_id, DiveReaction.user_id, DiveReaction.kind).join(
+        Dive, Dive.id == DiveReaction.dive_id).where(
+        Dive.diver_id.in_(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since)
+    return union_all(likes, reacts).subquery("taps")
+
 def reactions(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
     owned = owned_diver_ids(db, user.id)
     if not owned:
         return None
     since = max(_last(db, user.id, "reactions") or now - REACTIONS_WINDOW, now - REACTIONS_WINDOW)
-    taps: list[tuple[datetime, int, int, str]] = []  # when, dive, actor, kind
-    for model, kind in ((DiveLike, None), (DiveReaction, DiveReaction.kind)):
-        rows = db.query(model.created_at, model.dive_id, model.user_id, *([kind] if kind is not None else [])).join(
-            Dive, Dive.id == model.dive_id).filter(
-            Dive.diver_id.in_(owned), model.user_id != user.id, model.created_at > since).all()
-        taps += [(row[0], row[1], row[2], row[3] if kind is not None else dive_reactions.LIKE) for row in rows]
-    if not taps or max(tap[0] for tap in taps) > now - SETTLE:
+    taps = _taps(owned, user.id, since)
+    last, count, people, spread = db.query(
+        func.max(taps.c.at), func.count(), func.count(func.distinct(taps.c.actor)),
+        func.count(func.distinct(taps.c.dive_id))).one()
+    if not count or last > now - SETTLE:
         return None
-    taps.sort(reverse=True)
-    dives = {d.id: d for d in db.query(Dive).filter(Dive.id.in_({tap[1] for tap in taps}))}
-    actors = {u.id: u for u in db.query(AppUser).filter(AppUser.id.in_({tap[2] for tap in taps}))}
-    taps = [tap for tap in taps if tap[1] in dives and tap[2] in actors]
-    if not taps:
-        return None
-    counts: dict[int, int] = {}
-    for tap in taps:
-        counts[tap[1]] = counts.get(tap[1], 0) + 1
-    hero = dives[max(counts, key=lambda dive_id: (counts[dive_id], dive_id))]
-    several = len(counts) > 1
-    lines = [(_name(actors[actor]), dive_reactions.LABELS[kind] + (f" · {dives[dive_id].dive_code}" if several else ""))
-             for _when, dive_id, actor, kind in taps]
+    hero_id = db.query(taps.c.dive_id).group_by(taps.c.dive_id).order_by(
+        func.count().desc(), taps.c.dive_id.desc()).limit(1).scalar()
+    hero = db.get(Dive, hero_id)
+    several = spread > 1
+    shown = db.query(taps.c.dive_id, taps.c.actor, taps.c.kind).order_by(taps.c.at.desc()).limit(SHOWN_TAPS).all()
+    recent_actors = [actor for actor, _at in db.query(taps.c.actor, func.max(taps.c.at).label("at")).group_by(
+        taps.c.actor).order_by(func.max(taps.c.at).desc()).limit(SHOWN_PEOPLE)]
+    actors = {u.id: u for u in db.query(AppUser).filter(
+        AppUser.id.in_({row.actor for row in shown} | set(recent_actors)))}
+    codes = dict(db.query(Dive.id, Dive.dive_code).filter(Dive.id.in_({row.dive_id for row in shown})).all())
+    lines = [(_name(actors[row.actor]), dive_reactions.LABELS.get(row.kind, row.kind)
+              + (f" · {codes.get(row.dive_id, '')}" if several else "")) for row in shown]
 
     # Something of theirs to answer with: each reactor's latest plongeon you may see and have not liked.
     give_back: list[Dive] = []
     names: dict[int, str] = {}
-    for actor_id in dict.fromkeys(tap[2] for tap in taps):
+    for actor_id in recent_actors:
         theirs = owned_diver_ids(db, actor_id)
         if not theirs or len(give_back) >= 3:
             continue
@@ -148,6 +160,7 @@ def reactions(db: Session, user: AppUser, now: datetime, app_url: str) -> Option
     photos = _photos(db, [hero] + give_back)
     message = club_emails.render_reactions_email(
         recipient_name=_name(user), dive={"id": hero.id, "dive_code": hero.dive_code}, several=several, reactions=lines,
+        count=count, people=[_name(actors[a]) for a in recent_actors[:3]], people_total=people,
         give_back=[{"id": d.id, "dive_code": d.dive_code, "diver_name": names[d.id]} for d in give_back if d.id in photos],
         dive_url=f"{app_url}/dives?clip={hero.id}",
         react_url=f"{app_url}/react#t={dive_reactions.mint_email_token(db, user.id)}",
@@ -302,34 +315,26 @@ def then_now(db: Session, user: AppUser, now: datetime, app_url: str) -> Optiona
     if not sessions or not owned:
         return None
     ranked = list(_RANK)
-    recent = db.query(Dive.id, Dive.diver_id, Dive.dive_code, Dive.height, Dive.performance, Dive.dive_datetime).filter(
-        Dive.session_id.in_(sessions), Dive.diver_id.in_(owned), Dive.performance.in_(ranked),
-        Dive.dive_datetime.is_not(None)).all()
-    if not recent:
-        return None
-    # Every earlier try at the same plongeons, in one query; the day windows are checked below.
-    earlier = db.query(Dive.id, Dive.diver_id, Dive.dive_code, Dive.height, Dive.performance, Dive.dive_datetime).filter(
-        Dive.diver_id.in_({row.diver_id for row in recent}), Dive.dive_code.in_({row.dive_code for row in recent}),
-        Dive.performance.in_(ranked),
-        Dive.dive_datetime >= min(row.dive_datetime for row in recent) - timedelta(days=THEN_GAP_MAX),
-        Dive.dive_datetime <= max(row.dive_datetime for row in recent) - timedelta(days=THEN_GAP_MIN),
-    ).all()
-    tries: dict[tuple, list] = {}
-    for row in earlier:
-        tries.setdefault((row.diver_id, row.dive_code, row.height), []).append(row)
-    best = None
-    for current in recent:
-        for before in tries.get((current.diver_id, current.dive_code, current.height), ()):
-            gap = current.dive_datetime - before.dive_datetime
-            gain = _RANK[current.performance] - _RANK[before.performance]
-            if gain <= 0 or not timedelta(days=THEN_GAP_MIN) <= gap <= timedelta(days=THEN_GAP_MAX):
-                continue
-            key = (gain, _RANK[current.performance], current.id, -before.id)
-            if best is None or key > best[0]:
-                best = (key, before.id, current.id)
+    now_try, then_try = aliased(Dive), aliased(Dive)
+
+    def rank(dive):
+        return case(*[(dive.performance == letter, index) for letter, index in _RANK.items()])
+
+    gain = rank(now_try) - rank(then_try)
+    if db.get_bind().dialect.name == "postgresql":
+        days = extract("epoch", now_try.dive_datetime - then_try.dive_datetime) / 86400
+    else:
+        days = func.julianday(now_try.dive_datetime) - func.julianday(then_try.dive_datetime)
+    best = db.query(then_try.id, now_try.id).join(then_try, and_(
+        then_try.diver_id == now_try.diver_id, then_try.dive_code == now_try.dive_code,
+        then_try.height == now_try.height)).filter(
+        now_try.session_id.in_(sessions), now_try.diver_id.in_(owned),
+        now_try.performance.in_(ranked), then_try.performance.in_(ranked),
+        gain > 0, days >= THEN_GAP_MIN, days <= THEN_GAP_MAX,
+    ).order_by(gain.desc(), rank(now_try).desc(), now_try.id.desc(), then_try.id).first()
     if best is None:
         return None
-    _key, before_id, current_id = best
+    before_id, current_id = best
     before, current = db.get(Dive, before_id), db.get(Dive, current_id)
     photos = _photos(db, [before, current])
     if len(photos) < 2:

@@ -91,9 +91,9 @@ def _first_of_its_code(db: Session, filters: list) -> Optional[tuple[Dive, str]]
     )
 
 
-def build(db: Session, user: AppUser, own_dives: list[Dive]) -> SessionDigest:
-    """Digest of the sessions these plongeons were filmed in, as ``user`` may see them."""
-    session_ids = sorted({d.session_id for d in own_dives})
+def build(db: Session, user: AppUser, session_ids: list[int]) -> SessionDigest:
+    """Digest of these sessions, as ``user`` may see them."""
+    session_ids = sorted(set(session_ids))
     with unscoped_reads(db):
         dates = [row[0] for row in db.query(TrainingSession.date)
                  .filter(TrainingSession.id.in_(session_ids)).order_by(TrainingSession.date)]

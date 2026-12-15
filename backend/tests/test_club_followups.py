@@ -5,7 +5,8 @@ import pytest
 
 from app.models.dive import Dive
 from app.models.diver import Diver
-from app.models.dive_social import ClubEmailLog, DiveLike, SessionVote
+from app.models.dive_social import ClubEmailLog, DiveLike, DiveReaction, SessionVote
+from app.models.user_auth import AppUser
 from app.services import club_followups, dive_reactions
 from app.services.dive_access import unscoped_reads
 from tests.test_dive_reactions import _photo
@@ -50,6 +51,22 @@ def test_reactions_email_waits_for_the_burst_then_goes_once(workspace, pictures)
     assert club_followups.due_for(db, users['bob'], later, APP) is None
 
 
+def test_reactions_email_names_three_people_and_counts_the_rest(workspace, pictures):
+    db, _login, dives, users, _ = workspace
+    alice, now = users['alice'], datetime.utcnow()
+    for index in range(9):
+        fan = AppUser(email=f'fan{index}@example.test', display_name=f'fan{index}', role='friend')
+        db.add(fan)
+        db.flush()
+        db.add(DiveReaction(dive_id=dives['alice-public'], user_id=fan.id, kind='propre',
+                            created_at=now - timedelta(minutes=50 - index)))
+    db.commit()
+    due = club_followups.due_for(db, alice, now, APP)
+    assert due.message['Subject'] == '[Dive Analyser] Ton 101B a fait réagir fan8, fan7, fan6 et 6 autres'
+    body = _html(due)
+    assert body.count('✨ Propre') == 6 and '+ 3 autres' in body
+
+
 def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
     db, login, dives, users, session_id = workspace
     alice, bob, now = users['alice'], users['bob'], datetime.utcnow()
@@ -67,6 +84,7 @@ def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
     club_followups.log(db, bob.id, 'vote', session_id, now - timedelta(days=1))
 
     token = dive_reactions.mint_email_token(db, bob.id)
+    db.commit()
     client = login('bob')
     client.cookies.clear()
 
@@ -135,6 +153,7 @@ def test_answer_link_needs_a_valid_token_and_a_visible_session(workspace):
     client = login('bob')
     client.cookies.clear()
     token = dive_reactions.mint_email_token(db, users['bob'].id)
+    db.commit()
     for raw in (token, 'nope'):
         response = client.post('/api/v1/email-actions/interest', json={'token': raw, 'occurrence_id': 999, 'state': 'interested'})
         assert response.status_code == 404

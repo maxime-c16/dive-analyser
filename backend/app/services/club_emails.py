@@ -33,8 +33,12 @@ def _hex(colour) -> str:
     return "#%02x%02x%02x" % tuple(colour)
 
 
-def _names(names: list[str]) -> str:
+def _names(names: list[str], total: int = 0) -> str:
+    """"Léa, Tom et Inès"; with ``total`` above the names given, "Léa, Tom et 3 autres"."""
     names = list(dict.fromkeys(names))
+    more = max(0, total - len(names))
+    if more:
+        return ", ".join(names) + f" et {more} autre{'s' if more > 1 else ''}"
     if len(names) <= 1:
         return "".join(names)
     return ", ".join(names[:-1]) + " et " + names[-1]
@@ -239,6 +243,9 @@ def render_reactions_email(
     reactions: list[tuple[str, str]],
     give_back: list[dict],
     several: bool = False,
+    count: Optional[int] = None,
+    people: Optional[list[str]] = None,
+    people_total: int = 0,
     dive_url: str,
     react_url: str,
     settings_url: str,
@@ -249,10 +256,12 @@ def render_reactions_email(
 
     ``reactions``: (name, label) newest first. ``give_back``: plongeons of the
     people who reacted, {id, dive_code, diver_name}. ``several``: the reactions
-    are spread over more than the one plongeon shown.
+    are spread over more than the one plongeon shown. ``count``: all the
+    reactions when ``reactions`` holds only the newest; ``people`` /
+    ``people_total``: the newest names and how many people reacted in all.
     """
-    count = len(reactions)
-    who = _names([name for name, _label in reactions])
+    count = len(reactions) if count is None else count
+    who = _names(people if people is not None else [name for name, _label in reactions], people_total)
     code = dive["dive_code"]
     target = "tes plongeons" if several else f"ton {code}"
     headline = f"Tes plongeons ont fait réagir {who}" if several else f"Ton {code} a fait réagir {who}"

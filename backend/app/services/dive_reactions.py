@@ -130,14 +130,18 @@ def is_own(db: Session, user: AppUser, dive: Dive) -> bool:
 
 
 def mint_email_token(db: Session, user_id: int) -> str:
-    """Raw token for one email's reaction links (returned once, hash stored)."""
+    """Raw token for one email's reaction links (returned once, hash stored).
+
+    Flushed, not committed: the sender commits it with the send (a dry run
+    rolls it back).
+    """
     raw = secrets.token_urlsafe(32)
     db.add(EmailActionToken(
         user_id=user_id,
         token_hash=sessions.hash_session_token(raw),
         expires_at=datetime.utcnow() + EMAIL_TOKEN_TTL,
     ))
-    db.commit()
+    db.flush()
     return raw
 
 

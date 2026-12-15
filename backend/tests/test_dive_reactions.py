@@ -45,6 +45,7 @@ def test_a_like_tells_the_owner(workspace):
 def test_email_link_reacts_for_its_recipient_without_signing_in(workspace):
     db, login, dives, users, _ = workspace
     token = dive_reactions.mint_email_token(db, users['bob'].id)
+    db.commit()
     client = login('bob')
     client.cookies.clear()
 
@@ -82,7 +83,7 @@ def test_session_email_shows_only_what_its_recipient_may_see(workspace):
     db, _login, dives, users, _ = workspace
     with unscoped_reads(db):
         own = [db.get(Dive, dives['bob-public']), db.get(Dive, dives['bob-private'])]
-    digest = session_email.build(db, users['bob'], own)
+    digest = session_email.build(db, users['bob'], [d.session_id for d in own])
     assert (digest.divers, digest.total) == (2, 4)
     assert [(o.dive.id, o.diver_name) for o in digest.others] == [(dives['alice-public'], 'alice')]
     assert digest.moment.dive.id == dives['alice-public']
