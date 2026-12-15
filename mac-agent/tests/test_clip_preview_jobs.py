@@ -47,7 +47,7 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
         return path
 
     monkeypatch.setattr(clip_preview_jobs, "render_preview", fake_render)
-    job = {"candidate_id": 7, "start_s": 14.1, "end_s": 28.1, "source_url": "https://b2/x"}
+    job = {"candidate_id": 7, "start_s": 14.1, "end_s": 28.1, "source_url": "https://b2/x", "lease": "tok-7"}
     client = SimpleNamespace(
         next_clip_preview_jobs=AsyncMock(return_value=[job]),
         upload_clip_preview=AsyncMock(return_value=None),
@@ -57,6 +57,7 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
     client.next_clip_preview_jobs.assert_awaited_with("mac-1", limit=1, preview_version=3)
     kwargs = client.upload_clip_preview.await_args.kwargs
     assert (kwargs["candidate_id"], kwargs["start_s"], kwargs["end_s"]) == (7, 14.1, 28.1)
+    assert kwargs["lease"] == "tok-7"  # only this render's lease may be released
     assert not (tmp_path / "tmp" / "clip-preview-7").exists()
 
     client.upload_clip_preview = AsyncMock(side_effect=SyncHTTPError("stale", status_code=409))

@@ -1239,9 +1239,17 @@ class SyncClient:
         start_s: float,
         end_s: float,
         mp4_path: str,
+        lease: Optional[str] = None,
     ) -> None:
-        """PUT the preview MP4; the API key travels in curl's stdin config, never argv."""
-        query = urllib.parse.urlencode({"start_s": f"{start_s:.3f}", "end_s": f"{end_s:.3f}"})
+        """PUT the preview MP4; the API key travels in curl's stdin config, never argv.
+
+        `lease` is the job's lease token: the server releases the render's
+        lease only when it matches, never a lease another render took over.
+        """
+        params = {"start_s": f"{start_s:.3f}", "end_s": f"{end_s:.3f}"}
+        if lease:
+            params["lease"] = lease
+        query = urllib.parse.urlencode(params)
         url = f"{self.server_config.url}/api/v1/media/clip-previews/{int(candidate_id)}?{query}"
         headers = [
             f"X-API-Key: {self.server_config.api_key or ''}",

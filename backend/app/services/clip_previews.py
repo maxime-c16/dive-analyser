@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -588,11 +589,12 @@ def _claims_locked():
         yield
 
 
-def _claim(candidate_id: int, now: float) -> bool:
+def _claim(candidate_id: int, now: float) -> Optional[str]:
     """Lease one window's render for JOB_CLAIM_TTL_S (wall-clock now).
 
     Leases are files on the volume both uvicorn workers share, taken under
     one flock, so a poll served by either worker sees the other's lease.
+    Returns the lease's token (kept in the file), or None when it is taken.
     """
     claims = _claims_dir()
     claims.mkdir(parents=True, exist_ok=True)
@@ -600,19 +602,31 @@ def _claim(candidate_id: int, now: float) -> bool:
     with _claims_locked():
         try:
             if path.stat().st_mtime + JOB_CLAIM_TTL_S > now:
-                return False
+                return None
         except FileNotFoundError:
             pass
-        path.touch()
+        token = secrets.token_hex(16)
+        path.write_text(token)
         os.utime(path, (now, now))
-        return True
+        return token
 
 
-def _release(candidate_id: int) -> None:
-    """Drop the lease. Best effort: a lease that stays simply expires."""
+def _release(candidate_id: int, token: Optional[str]) -> None:
+    """Drop the lease if it is still the one `token` names.
+
+    A render that outlived its lease must not drop the lease another render
+    took over since. No token (an agent that predates lease tokens) releases
+    nothing; the lease expires on its own. Best effort, like expiry.
+    """
+    if not token:
+        return
+    path = _claims_dir() / str(int(candidate_id))
     try:
         with _claims_locked():
-            (_claims_dir() / str(int(candidate_id))).unlink(missing_ok=True)
+            if path.read_text() == token:
+                path.unlink()
+    except FileNotFoundError:
+        pass
     except OSError:
         logger.warning("Preview lease %s not released; it expires on its own", candidate_id)
 
@@ -751,12 +765,13 @@ def _preview_job(
     from app.services import session_videos as sv_service
 
     cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
-    if not _claim(cid, now):
+    lease = _claim(cid, now)
+    if lease is None:
         return None
     try:
         url = sv_service.presign_get(bucket, key, SOURCE_URL_TTL_S, if_match=etag or None)
     except sv_service.SessionsStorageUnavailable:
-        _release(cid)
+        _release(cid, lease)
         raise
     hit = meta.get("t_s") if isinstance(meta, dict) else None
     personal = (
@@ -775,6 +790,7 @@ def _preview_job(
         "color_transfer": transfer,
         "source_etag": etag,
         "source_url": url,
+        "lease": lease,  # echoed on upload so only this render releases it
         **(
             {
                 "personal": personal,
@@ -821,7 +837,8 @@ def _probe_h264(path: Path) -> int:
 
 
 def publish_preview(
-    db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path
+    db: Session, *, candidate_id: int, start_s: float, end_s: float, staged: Path,
+    lease: Optional[str] = None,
 ) -> Optional[Path]:
     """Validate a staged upload and atomically publish it for the candidate's window.
 
@@ -869,7 +886,7 @@ def publish_preview(
         return target
     finally:
         staged.unlink(missing_ok=True)
-        _release(candidate_id)
+        _release(candidate_id, lease)
 
 
 def cleanup_previews(db: Session, *, limit: int = CLEANUP_BATCH) -> int:
