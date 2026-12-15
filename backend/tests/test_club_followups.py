@@ -92,6 +92,11 @@ def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
         return client.post('/api/v1/email-actions/reaction', json={'token': token, 'dive_id': dives[dive], 'kind': 'vote'})
 
     assert vote('bob-public').status_code == 409
+    # Only someone who got that session's vote email can vote.
+    carol_token = dive_reactions.mint_email_token(db, users['viewer'].id)
+    db.commit()
+    assert client.post('/api/v1/email-actions/reaction', json={
+        'token': carol_token, 'dive_id': dives['alice-public'], 'kind': 'vote'}).status_code == 404
     assert vote('alice-private').status_code == 404
     for _ in range(2):
         response = vote('alice-public')

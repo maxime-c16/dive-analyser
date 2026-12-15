@@ -196,6 +196,11 @@ def vote(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Du
     return None
 
 
+def vote_sent(db: Session, user_id: int, session_id: int) -> bool:
+    """Whether ``user_id`` got the vote email of that session (the only way to vote)."""
+    return _sent(db, user_id, "vote", session_id)
+
+
 def cast_vote(db: Session, user: AppUser, dive: Dive) -> None:
     """One vote per member and session; voting again moves it."""
     row = db.get(SessionVote, (dive.session_id, user.id))

@@ -124,6 +124,8 @@ def react_from_email(payload: EmailReactionInput, background_tasks: BackgroundTa
         raise HTTPException(404, 'Link not found')
     if dive_reactions.is_own(db, user, dive):
         raise HTTPException(409, 'You cannot react to your own dive')
+    if payload.kind == VOTE and not club_followups.vote_sent(db, user.id, dive.session_id):
+        raise HTTPException(404, 'Link not found')  # a vote answers that session's vote email only
     rows = []
     with unscoped_reads(db):
         if payload.kind == VOTE:
