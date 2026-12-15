@@ -44,7 +44,6 @@ ids/outcomes/TTL only) plus the in-process playback metrics feed the P6
 cohort observation.
 """
 
-import mimetypes
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -64,9 +63,6 @@ from app.models.user_auth import AppUser, MediaPlaybackGrant
 from app.api.v1.auth import get_current_user
 from app.services import b2_presign, hls_index, legacy_media, playback_metrics
 from app.services.user_access import (
-    DENY_NO_DIVER_CHAIN,
-    DENY_NO_OWNER_ACCESS,
-    DENY_UNKNOWN_REVISION,
     batch_dive_decisions,
     can_user_access_media,
 )

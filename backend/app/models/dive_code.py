@@ -1,7 +1,5 @@
 """Dive code metadata model (FINA codes reference)"""
 
-from datetime import datetime
-from typing import Optional
 from sqlalchemy import Column, String, Text, Integer, Numeric, DateTime
 
 from app.database import Base

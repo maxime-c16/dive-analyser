@@ -1,5 +1,5 @@
 """Player evaluation tab: one vote per member and dive, routed to one circuit."""
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 from app.models.evaluation import EvaluationRating
 from app.models.matchmaking import AutomaticRating
 

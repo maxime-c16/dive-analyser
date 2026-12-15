@@ -3,9 +3,7 @@
 from typing import List, Dict, Tuple, Optional
 from datetime import datetime
 from decimal import Decimal
-import json
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
 
 from app.models import Dive, MigrationLog, DDLookup
 from app.services.dd_calculator import DDCalculator
@@ -194,7 +192,6 @@ class MigrationService:
         calculator = DDCalculator(self.db)
         success_count = 0
         failed_count = 0
-        missing_count = 0
         error_details = []
         rollback_snapshot = []
 

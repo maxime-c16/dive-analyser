@@ -309,7 +309,7 @@ class TestMilestoneEdgeCases:
         ]
 
         detector = MilestoneDetector(attempts)
-        milestones = detector.detect_all()
+        detector.detect_all()
         # Should still process
         assert detector is not None
 
@@ -322,7 +322,7 @@ class TestMilestoneEdgeCases:
         ]
 
         detector = MilestoneDetector(attempts)
-        milestones = detector.detect_all()
+        detector.detect_all()
         # Should handle gracefully
         assert detector is not None
 

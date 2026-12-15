@@ -928,7 +928,7 @@ def validate_package_outputs(
             checks[f"{role}.audio"] = "ok" if has_aac else f"FAIL audio={audios}"
             ok = ok and has_aac
         else:
-            checks[f"{role}.audio"] = "ok" if not audios else f"FAIL unexpected-audio"
+            checks[f"{role}.audio"] = "ok" if not audios else "FAIL unexpected-audio"
             ok = ok and not audios
         _ = is_hq
         return ok

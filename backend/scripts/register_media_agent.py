@@ -13,6 +13,7 @@ so the agent never leases poster/proxy/Photos work. ``disable`` turns leasing
 off and deactivates the agent (history kept).
 """
 import argparse
+import importlib
 import hashlib
 import json
 import os
@@ -21,8 +22,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app.models  # noqa: E402,F401
-from app.models.media import MediaAgent  # noqa: E402
+importlib.import_module("app.models")  # register every mapped table
+from app.models.media import MediaAgent
 
 PACKAGE_ONLY = ["web_package"]
 

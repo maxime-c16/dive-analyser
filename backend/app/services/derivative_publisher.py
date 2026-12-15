@@ -404,7 +404,7 @@ def build_publication_context(db, *, video_uuid: str, role: str, transform_versi
     Explicit non-goal: no ``media_jobs`` lease-token check. D3b2 adds it
     here; callers must not assume fencing from this slice.
     """
-    from app.services.media_backbone import _validate_sha  # noqa: SLF — shared fail-closed SHA check
+    from app.services.media_backbone import _validate_sha  # shared fail-closed SHA check
     from app.services.media_backbone import environment_bucket
 
     _require_clean_session(db)
@@ -788,8 +788,6 @@ def publish_derivative(
     the committing unit: a fencing rejection there rolls back without
     promoting anything (D3b2 lease-token + source recheck + slot commit).
     """
-    from app.services.media_backbone import DERIVATIVE_ROLE_TO_SEMANTICS
-    from app.services.media_backbone import commit_verified_ingest
 
     if not isinstance(ctx, PublicationContext) or getattr(ctx, "_factory_token", None) is not _CTX_FACTORY_TOKEN:
         raise DerivativePublishError("publish_derivative requires a validated PublicationContext")

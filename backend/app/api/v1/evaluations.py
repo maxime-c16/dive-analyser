@@ -202,7 +202,7 @@ def get_evaluation_media_play(
     # Authorization above remains evaluation-specific: an active request does
     # not make this private dive visible in the Library or its media routes.
     if rendition in (None, 'original'):
-        from app.api.v1.media_playback import _flags_enabled, _resolve_verified_prod_location, DENY_STORAGE_AMBIGUOUS
+        from app.api.v1.media_playback import _resolve_verified_prod_location, DENY_STORAGE_AMBIGUOUS
         from app.models.media_backbone import MediaRevision
         from app.services import b2_presign
         from fastapi.responses import RedirectResponse

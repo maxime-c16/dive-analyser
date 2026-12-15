@@ -18,7 +18,6 @@ Supports:
 import re
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
-from datetime import datetime
 
 
 @dataclass
@@ -176,7 +175,7 @@ def parse_dive_caption(caption: Optional[str]) -> Optional[DiveMetadata]:
             modifiers=modifiers,
         )
 
-    except Exception as e:
+    except Exception:
         # Log parsing error but don't crash
         # print(f"Error parsing caption '{caption}': {e}")
         return None

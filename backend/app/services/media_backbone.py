@@ -384,7 +384,6 @@ def commit_verified_ingest(
         db.add(media_revision)
 
     caption_revision_existed = False
-    caption_revision_id: int | None = None
     caption_revision: CaptionRevision | None = None
     if not media_only:
         caption_revision = (

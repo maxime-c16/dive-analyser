@@ -104,9 +104,6 @@ v1_router.include_router(admin_support.router, tags=["admin-support"])
 from app.api.v1 import dive_series
 v1_router.include_router(dive_series.router, tags=["dive-series"])
 
-from app.api.v1 import judge_rooms
-v1_router.include_router(judge_rooms.router, tags=["judge-rooms"])
-
 from app.api.v1 import technique_history
 v1_router.include_router(technique_history.router)
 

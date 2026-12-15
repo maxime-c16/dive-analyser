@@ -95,7 +95,6 @@ const loadMessages = () => import("./pages/Messages");
 const Messages = lazy(() => loadChunk(loadMessages));
 const loadCommunity = () => import("./pages/Community");
 const Community = lazy(() => loadChunk(loadCommunity));
-const JudgeRoom = lazy(() => loadChunk(() => import("./pages/JudgeRoom")));
 const loadMemberProfile = () => import("./pages/MemberProfile");
 const MemberProfile = lazy(() => loadChunk(loadMemberProfile));
 const loadEvaluations = () => import("./pages/Evaluations");
@@ -256,7 +255,6 @@ export function breadcrumbTrail(
   pathname: string,
   translate: (key: string) => string = (key) => key,
 ): Crumb[] {
-  if (/^\/room(?:\/|$)/.test(pathname)) return [{ labelKey: "nav.evaluations", href: "/evaluations" }, { labelKey: "room.title", href: pathname === "/room" ? undefined : "/room" }];
   if (/^\/calendar(?:\/|$)/.test(pathname)) {
     return pathname === "/calendar"
       ? [{ labelKey: "nav.calendar" }]
@@ -682,17 +680,9 @@ function CalendarGate() {
   return user?.features?.calendar === true ? <CalendarPage key={user.user_id} /> : <Navigate to="/dives" replace />;
 }
 
-function RoomEntry() {
-  const { checking } = useAuth();
-  if (checking) return <PageLoading fullscreen />;
-  const room = <RouteErrorBoundary><Suspense fallback={<PageLoading />}><JudgeRoom /></Suspense></RouteErrorBoundary>;
-  return room;
-}
-
 function Router() {
   return (
     <Routes>
-      <Route path="/room/:code" element={<RoomEntry />} />
       <Route path="/share/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedDive /></Suspense></RouteErrorBoundary>} />
       <Route path="/share/session/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedSession /></Suspense></RouteErrorBoundary>} />
       {/* Design-review mock (fixture data, no backend, no auth): dev build only. */}
@@ -768,7 +758,6 @@ function Router() {
                   <Route path="/messages" element={<Messages />} />
                   <Route path="/messages/:conversationId" element={<Messages />} />
                   <Route path="/community" element={<Community />} />
-                  <Route path="/room" element={<JudgeRoom />} />
                   <Route path="/users/:userId" element={<MemberProfile />} />
                   <Route path="/sessions" element={<OwnerGuard><Sessions /></OwnerGuard>} />
                   <Route path="/session-videos" element={<Navigate to="/dives" replace />} />

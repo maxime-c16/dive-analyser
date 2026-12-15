@@ -46,12 +46,17 @@ unset GIT_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORI
 # Path selection is shared with GitHub through ci/select-tiers.py.
 
 # ===========================================================================
-# Tier: fast — static guards. No dependency installation, sub-second.
+# Tier: fast — static guards. Only dependency: pinned ruff (cached venv).
 # ===========================================================================
 tier_fast() {
     ci_step "fast: static guards"
     local failures=0 warns=0
-    ci_run gate-self-tests python3 -m unittest discover -s "$ROOT/ci/tests" -q || failures=$((failures+1))
+    if ci_ruff; then
+        ci_run python-lint "$CI_RUFF" check --no-cache --ignore-noqa "$ROOT" || failures=$((failures+1))
+    else
+        failures=$((failures+1))
+    fi
+    DIVE_CI_RUFF="$CI_RUFF" ci_run gate-self-tests python3 -m unittest discover -s "$ROOT/ci/tests" -q || failures=$((failures+1))
     set -- validate
     if [ -n "${DIVE_CI_PR_BASE:-}" ]; then
         set -- "$@" --base "$DIVE_CI_PR_BASE"

@@ -800,10 +800,8 @@ def _owner_covered_as_member(db: Session, video: SessionVideo) -> bool:
 
 
 def notify_owner(db: Session, video: SessionVideo) -> None:
-    from app.services import notification_service, push_service, telegram
+    from app.services import notification_service, push_service
 
-    settings = get_settings()
-    base = settings.app_public_url.rstrip("/")
     member_path = f"/sessions/shared/{video.session_id}"
     summary = describe(video)
     row = notification_service.create(

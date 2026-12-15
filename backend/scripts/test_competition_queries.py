@@ -18,8 +18,6 @@ Exit Codes:
 
 import argparse
 import sys
-from datetime import datetime
-from collections import defaultdict
 
 # Add backend to path
 import os
@@ -32,8 +30,6 @@ from app.models import (
     CompetitionRound,
     CompetitionCompetitor,
     CompetitionDiveEntry,
-    FINAScoringRule,
-    DDLookup,
 )
 
 
@@ -188,7 +184,7 @@ def main():
 
     except Exception as e:
         print(f"\n{'=' * 70}")
-        print(f"  ERROR")
+        print("  ERROR")
         print(f"{'=' * 70}\n")
         print(f"✗ {str(e)}")
         import traceback

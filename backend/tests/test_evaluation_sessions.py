@@ -87,7 +87,7 @@ def test_sessions_idempotent_expired_and_foreign(workspace):
     assert _queue(db, bob2, session_id, 5).json()['detail'] == 'SESSION_EXPIRED'
 
 
-from datetime import timedelta  # noqa: E402
+from datetime import timedelta
 
 
 def _third_ready_request(db, client):
@@ -170,7 +170,6 @@ def test_queue_basics_exclusions_order_and_batches(workspace):
 
     # Deterministic batch retry: reuse the exact first batch id.
     bob = login('bob')
-    rows = db.query(EvaluationSessionRequest).filter_by(session_id=session_id, batch_id=payload['batch_id']).all()
     retried = _queue(db, bob, session_id, limit=2, batch_id=payload['batch_id'])
     assert retried.status_code == 200
     per_request = {item['request_id']: item for item in retried.json()['items']}
@@ -192,7 +191,6 @@ def test_queue_never_presents_unready_media_and_bounds(workspace):
     from app.models.session import Session as TrainingSession
     from sqlalchemy.orm import sessionmaker
 
-    settings = get_settings()
     diver_id = db.query(Diver.id).filter_by(display_name='alice').scalar()
     session_id_t = db.query(TrainingSession.id).order_by(TrainingSession.id).first()[0]
     dive = Dive(
@@ -347,7 +345,7 @@ def test_ratings_validation_and_immutable_votes(workspace):
 
 def test_results_visibility_countries_scores_untouched(workspace):
     db, login, dives, users, _ = workspace
-    alice, bob, viewer = login('alice'), login('bob'), login('viewer')
+    alice, _bob, _viewer = login('alice'), login('bob'), login('viewer')
     from app.models.evaluation import EvaluationRating
     from app.models.judge_score import JudgeScore
     from app.models.user_auth import AppUser

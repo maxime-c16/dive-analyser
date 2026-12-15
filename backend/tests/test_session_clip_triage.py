@@ -26,7 +26,7 @@ from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import browser_upload, session_detection, session_videos as sv_service
 from app.models.matchmaking import ReviewExclusion
-from tests.test_member_dive_visibility import workspace  # noqa: F401
+from tests.test_member_dive_visibility import workspace
 
 API_KEY = "test-api-key-1234567890abcdef"
 WORKER_KEY = "test-media-worker-key-abcdef123456"
@@ -824,7 +824,6 @@ def test_worker_auth_fencing_confirm_invalidation_recut_and_guardrails(clip_env,
 
     # Verify old staging folder exists, then trim to trigger re-cut -> replaces cache & removes old dir!
     db.expire_all()
-    cand_row = db.get(SessionClipCandidate, cand["id"])
     old_entry = db.query(MediaCacheEntry).filter_by(rendition="original").one()
     old_dir = Path(old_entry.storage_path).parent
     assert old_dir.is_dir()
@@ -2746,7 +2745,6 @@ def test_detection_time_reads_detector_meta(meta, expected):
 def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     from app.services import clip_previews
 
-    clip_previews._claims.clear()
     db = clip_env["db"]
     video_id = clip_env["video_id"]
     api_client = TestClient(app)
@@ -2789,7 +2787,11 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=worker, content=mp4).status_code == 422
     assert alice.get("/api/v1/clip-triage/candidates").json()["items"][0]["preview_url"] is None
 
-    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=upload_headers, content=mp4).status_code == 204
+    lease_file = clip_previews._claims_dir() / str(cand["id"])
+    assert lease_file.read_text() == jobs[0]["lease"]
+    leased = {**upload_headers, "X-Preview-Lease": jobs[0]["lease"]}
+    assert api_client.put(url, params={"start_s": 500, "end_s": 514}, headers=leased, content=mp4).status_code == 204
+    assert not lease_file.exists()  # the render's own upload releases its lease
     item = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
     assert item["preview_url"].startswith(f"/api/v1/clip-triage/candidates/{cand['id']}/preview?w=500000-514000-v")
     assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)
@@ -2835,7 +2837,6 @@ def test_preview_window_covers_trims_beyond_the_detected_window(window, trim, ex
 def test_trimmed_clip_gets_a_preview_covering_its_new_bounds(clip_env):
     from app.services import clip_previews
 
-    clip_previews._claims.clear()
     video_id = clip_env["video_id"]
     api_client = TestClient(app)
     alice = clip_env["as_user"]("alice")
@@ -2855,7 +2856,7 @@ def test_trimmed_clip_gets_a_preview_covering_its_new_bounds(clip_env):
     url = f"/api/v1/media/clip-previews/{cand_id}"
 
     def poll():
-        clip_previews._claims.clear()
+        shutil.rmtree(clip_previews._claims_dir(), ignore_errors=True)
         return [
             (j["candidate_id"], j["start_s"], j["end_s"])
             for j in api_client.post(
@@ -2904,7 +2905,6 @@ def test_preview_url_keeps_serving_the_window_its_seconds_belong_to(clip_env):
     """
     from app.services import clip_previews
 
-    clip_previews._claims.clear()
     tmp_path = Path(clip_env["tmp_path"])
     api_client = TestClient(app)
     alice = clip_env["as_user"]("alice")
@@ -2968,7 +2968,6 @@ def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monk
 
     db = clip_env["db"]
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
-    monkeypatch.setattr(clip_previews, "_claims", {})
     video_id = clip_env["video_id"]
     diver_id = clip_env["alice_diver_id"]
     assigned = SessionClipCandidate(
@@ -2995,7 +2994,6 @@ def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monk
 def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
     from app.services import clip_previews
 
-    clip_previews._claims.clear()
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
     monkeypatch.setattr(clip_previews, "JOB_SCAN_ROWS", 1)
     monkeypatch.setattr(clip_previews, "JOB_SCAN_PAGES", 2)
@@ -3022,7 +3020,7 @@ def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
     jobs = clip_previews.next_preview_jobs(db)
     assert [j["candidate_id"] for j in jobs] == [cands[2].id]
     # At the end the cursor wraps instead of stalling.
-    clip_previews._claims.clear()
+    shutil.rmtree(clip_previews._claims_dir(), ignore_errors=True)
     path = clip_previews.preview_path(cands[2].id, cands[2].start_s, cands[2].end_s)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"mp4")
@@ -4006,13 +4004,12 @@ def test_preview_poll_waits_for_staging_space(clip_env, monkeypatch):
 
     db = clip_env["db"]
     monkeypatch.setattr(clip_previews, "_scan_offset", 0)
-    monkeypatch.setattr(clip_previews, "_claims", {})
     db.add(SessionClipCandidate(session_video_id=clip_env["video_id"], start_s=5, end_s=11))
     db.commit()
     with monkeypatch.context() as low_disk:
         low_disk.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(1000, 999, 1))
         assert clip_previews.next_preview_jobs(db) == []
-        assert not clip_previews._claims
+        assert list(clip_previews._claims_dir().glob("*")) == []
     assert len(clip_previews.next_preview_jobs(db)) == 1
 
 

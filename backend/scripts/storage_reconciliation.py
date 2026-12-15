@@ -34,7 +34,7 @@ from sqlalchemy import select
 from app.database import init_db
 from app.database import SessionLocal
 from app.models.dive import Dive
-from app.models.media_backbone import MediaBlob, MediaBlobLocation, MediaRevision
+from app.models.media_backbone import MediaBlobLocation, MediaRevision
 from app.models.user_auth import UserDiverAccess
 
 CONTENT_KEY_PREFIX = "blobs/sha256"

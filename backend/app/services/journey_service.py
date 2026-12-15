@@ -2,14 +2,14 @@
 
 import asyncio
 import logging
-from typing import List, Optional, Dict
+from typing import List, Dict
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.models.dive import Dive
 from app.models.journey import Journey, JourneyMilestone
-from app.models.emotional_state import RecoveryPlan, EmotionalState
+from app.models.emotional_state import RecoveryPlan
 from app.services.milestones import MilestoneDetector, DiveAttempt
 from app.services.audit_log import get_audit_logger
 from app.services.fear_analyzer import FearAnalyzer

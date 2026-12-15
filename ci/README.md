@@ -23,7 +23,7 @@ reports are retained as Actions artifacts for seven days.
 ```bash
 ci/install-hooks.sh      # install/update the shared Git pre-push hook
 ci/gate.sh               # all correctness checks (no image builds)
-ci/gate.sh fast          # cheapest checks only
+ci/gate.sh fast          # cheapest checks only, including the Python lint
 ci/gate.sh frontend      # frontend tests + TypeScript + production bundle
 ci/gate.sh playback      # clip player in desktop + iPhone WebKit (needs ffmpeg)
 ci/gate.sh backend       # API/service tests against isolated SQLite
@@ -32,6 +32,15 @@ ci/gate.sh images        # parse both nginx configs + build production images
 CALENDAR_TEST_DATABASE_URL=postgresql://.../calendar_test_ci ci/postgres.sh
 ci/gate.sh all           # correctness checks + images
 ```
+
+## Python lint
+
+`fast` runs ruff (pinned in `ci/requirements-lint.txt`) with the rules in
+`ruff.toml`: undefined names, unused imports and variables, mutable defaults,
+`pytest.raises(Exception)` and loop-variable closures. Every rule stays at
+zero: the gate runs with `--ignore-noqa`, so a `noqa` comment cannot hide a
+violation, and one that suppresses nothing fails too. Write side-effect
+imports as `importlib.import_module(...)` calls.
 
 ## What the app needs tested
 

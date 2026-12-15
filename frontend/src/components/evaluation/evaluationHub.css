@@ -159,9 +159,6 @@
 .evaluations-page { display:grid; gap:20px; min-width:0; }
 .evaluations-navigation { display:flex; align-items:center; gap:16px; min-width:0; border-bottom:1px solid var(--app-border); }
 .evaluations-navigation .evaluations-tabs { flex:1; min-width:0; border:0; }
-.eval-room-link { flex:none; display:inline-flex; align-items:center; min-height:44px; padding:0 16px; border:1px solid var(--app-border); border-radius:999px; background:var(--app-panel); color:var(--app-text); font-size:14px; font-weight:500; text-decoration:none; transition:border-color 150ms, background-color 150ms; }
-.eval-room-link:hover { border-color:var(--app-border-strong); background:var(--app-panel-elevated); color:var(--app-text); }
-.eval-room-short { display:none; }
 .eval-board { gap:16px; }
 .eval-board-head { gap:12px; }
 .eval-sort { border:0; border-radius:10px; padding:4px; gap:4px; }
@@ -186,9 +183,6 @@
   .evaluations-page { gap:16px; }
   .evaluations-navigation { gap:4px; }
   .evaluations-page .evaluations-tabs button { padding:10px 8px; font-size:13px; }
-  .eval-room-full { display:none; }
-  .eval-room-short { display:inline; }
-  .eval-room-link { padding:0 10px; font-size:13px; }
   .eval-board-head { align-items:flex-start; }
   .eval-sort { width:100%; }
   .eval-sort button { flex:1; padding:6px; }
@@ -229,9 +223,6 @@
   .evaluations-navigation { border-bottom:1px solid var(--app-border); }
   .evaluations-navigation .evaluations-tabs { flex:1 1 100%; border-bottom:0; }
   .evaluations-page .evaluations-tabs button { overflow:visible; text-overflow:clip; font-size:14px; padding:10px 6px; }
-  .eval-room-link { min-height:44px; padding:0 12px; font-size:13px; }
-  .eval-room-short { display:inline; }
-  .eval-room-full { display:none; }
   .evaluations-page { padding-bottom:24px; }
 }
 

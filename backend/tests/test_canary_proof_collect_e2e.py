@@ -379,7 +379,7 @@ def test_signed_query_never_persisted_success_and_failure(capsys, tmp_path, monk
             return _FakeResp(302, {"Location": _grant}, b"")
 
         opener._library = _planted_library
-        monkeypatch.setattr(_urllib_request, "build_opener", lambda *a, **k: opener)
+        monkeypatch.setattr(_urllib_request, "build_opener", lambda *a, _opener=opener, **k: _opener)
         monkeypatch.setattr(mod, "_ffprobe", lambda *a, **k: (True, True, {"format": "mp4"}))
         src_argv = _stub_video_match(mod, monkeypatch, tmp_path)
         cookie = tmp_path / "cookies.txt"
@@ -406,7 +406,7 @@ def test_signed_query_never_persisted_success_and_failure(capsys, tmp_path, monk
         # Failure path: corrupt full GET, still no leak.
         opener2 = _FakeOpener(data, ctype="video/mp4", mode="corrupt_full")
         opener2._library = _planted_library
-        monkeypatch.setattr(_urllib_request, "build_opener", lambda *a, **k: opener2)
+        monkeypatch.setattr(_urllib_request, "build_opener", lambda *a, _opener=opener2, **k: _opener)
         monkeypatch.setattr(mod, "_ffprobe", lambda *a, **k: (True, True, {"format": "mp4"}))
         monkeypatch.setattr(mod, "_ffprobe_video_info",
                             lambda *a, **k: {"frames": 600, "avg_fps": 60.0, "r_fps": 60.0,

@@ -17,8 +17,8 @@ Milestones we detect:
 - AVOIDED_DIVE_ATTEMPTED: Facing what you've been avoiding
 """
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 from enum import Enum
 from collections import defaultdict

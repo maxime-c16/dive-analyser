@@ -5,7 +5,6 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Any, Dict
-from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 

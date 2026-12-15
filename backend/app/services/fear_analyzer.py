@@ -1,15 +1,13 @@
 """Fear analysis and psychological plateau detection for athlete development."""
 
 import logging
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
 from datetime import datetime, timedelta
 from collections import defaultdict
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.models.dive import Dive
-from app.models.session import Session as SessionModel
-from app.models.journey import Journey, JourneyMilestone
 from app.models.emotional_state import EmotionalState
 from app.services.dive_eligibility import is_performance_attempt
 

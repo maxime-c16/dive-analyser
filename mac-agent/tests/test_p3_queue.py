@@ -409,7 +409,6 @@ def test_unchanged_rerun_after_full_completion_is_zero_op(ctx, monkeypatch):
     options = base_options(commit_transport_cmd="true", allowlist=ALL_UUIDS)
     p3_queue.run_queue(ctx["cfg"], options)
     puts_before = sum(ctx["store"].put_counts.values())
-    heads_before = sum(ctx["store"].head_counts.values()) if False else None
     rc = p3_queue.run_queue(ctx["cfg"], options)
     assert rc == 0
     assert sum(ctx["store"].put_counts.values()) == puts_before

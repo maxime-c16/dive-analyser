@@ -189,7 +189,7 @@ def put_dive_fediverse(
         # Idempotent OFF without requiring the migration tables.
         _secure_headers(response)
         return {"dive_id": dive.id, **_eligibility(db, user, dive)}
-    enabled = fediverse_service.set_per_dive_enabled(db, dive.id, payload.federate_enabled)
+    fediverse_service.set_per_dive_enabled(db, dive.id, payload.federate_enabled)
     _secure_headers(response)
     return {"dive_id": dive.id, **_eligibility(db, user, dive)}
 

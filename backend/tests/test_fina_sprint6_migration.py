@@ -277,7 +277,7 @@ class TestMigrationBatchPopulation:
         assert dd_exists is not None, "DD lookup for 101B at 7.5m should be seeded"
 
         # Run migration
-        result = migration_svc.populate_official_dd_batch(
+        migration_svc.populate_official_dd_batch(
             batch_size=10,
             dry_run=False,
             created_by="test",
@@ -343,7 +343,7 @@ class TestMigrationLogCreation:
 
         # Seed dives
         from tests.fixtures import seed_test_database
-        stats = seed_test_database(test_db, num_sessions=5, dives_per_session=10)
+        seed_test_database(test_db, num_sessions=5, dives_per_session=10)
 
         result = migration_svc.populate_official_dd_batch(
             batch_size=50,
@@ -458,7 +458,7 @@ class TestRollbackCapability:
         test_db, stats = seeded_database
 
         # Run dry run
-        result = migration_svc.populate_official_dd_batch(
+        migration_svc.populate_official_dd_batch(
             batch_size=50,
             dry_run=True,
             created_by="test",

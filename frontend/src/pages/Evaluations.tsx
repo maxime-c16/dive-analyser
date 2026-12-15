@@ -8,7 +8,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { loadChunk, loadChunkPrefetch } from '../utils/chunkLoad'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useEvaluationDrawSize } from '../hooks/useEvaluationDrawSize'
 import { useAuth } from '../contexts/AuthContext'
@@ -71,10 +71,6 @@ export default function Evaluations() {
     <div className="evaluations-page" data-judging={judging ? 'true' : undefined}>
       <div className="evaluations-heading">
         <h1 className="evaluations-title">{t('evaluations.title')}</h1>
-        <Link className="eval-room-link" to="/room" aria-label={t("room.title")}>
-          <span className="eval-room-full">{t("room.title")}</span>
-          <span className="eval-room-short" aria-hidden>{t("evaluations.roomShort")}</span>
-        </Link>
         <MobileShellActions />
       </div>
       <div className="evaluations-navigation"><Tabs tab={tab} onTab={setTab} /></div>

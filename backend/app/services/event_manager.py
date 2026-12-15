@@ -10,7 +10,6 @@ from app.models.competition_event import (
     CompetitionCompetitor,
     CompetitionDiveEntry,
 )
-from app.models.fina_scoring_rule import FINAScoringRule
 from app.models.fina_dive_code import FINADiveCode
 from app.services.dd_calculator import DDCalculator
 

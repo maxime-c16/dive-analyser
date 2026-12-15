@@ -1,8 +1,5 @@
 """Propose review clips from downward crossings and nearby sound changes."""
 
-import argparse
-import json
-import math
 import subprocess
 import sys
 from bisect import bisect_right
@@ -13,7 +10,7 @@ import numpy as np
 from scipy.ndimage import maximum_filter1d, median_filter
 from scipy.signal import find_peaks
 
-from .camera_match import SIZE, UnknownCamera, match_recording
+from .camera_match import SIZE
 from .forest import probabilities
 from .occlusion import SAMPLE_STEP, event_score, is_obstructed
 

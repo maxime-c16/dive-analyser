@@ -65,6 +65,7 @@ from .canary import (
     utcnow,
 )
 from .content_addr import object_key_for_sha, sha256_bytes
+from .dual_write import DEFAULT_COMMIT_ENDPOINT_PATH
 from .errors import (
     ConfigValidationError,
     ObjectStoreUnavailable,

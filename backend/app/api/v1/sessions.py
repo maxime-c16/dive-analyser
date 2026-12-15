@@ -1,6 +1,6 @@
 """Session CRUD endpoints"""
 
-from typing import Any, List, Optional
+from typing import Any, Optional
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_

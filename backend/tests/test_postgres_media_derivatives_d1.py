@@ -83,7 +83,7 @@ def _ensure_pre_d1_baseline(engine):
     any ALTER COLUMN is removed, the parity test below fails.
     Only D1-owned objects are dropped; no other test owns them.
     """
-    from app.main import app  # noqa: F401  register the complete mapper set
+    from app.main import app  # register the complete mapper set
     from app.database import Base
 
     seed = {
@@ -467,7 +467,7 @@ def test_original_selectors_preserve_legitimate_semantics_and_exclude_derived(pg
 
     # Commit order: edited rendition, raw browser original, playable browser
     # transcode (newest non-derived), then a future derived row (newest).
-    edited = _verified_revision(session, prefix, video_uuid, "photos_edited_rendition", bucket)
+    _verified_revision(session, prefix, video_uuid, "photos_edited_rendition", bucket)
     raw = _verified_revision(session, prefix, video_uuid, "browser_original", bucket)
     playable = _verified_revision(session, prefix, video_uuid, "browser_playback", bucket)
     derived = _verified_revision(session, prefix, video_uuid, "derived_hq", bucket)
