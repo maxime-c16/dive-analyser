@@ -563,7 +563,8 @@ backend and frontend, then apply
 dive public, because the old default and a diver's own choice were stored the
 same way, and keeps the flipped ids in `dives_visibility_backfill_2026_12`.
 That table also marks the migration as done: running it again changes nothing.
-The backout statement is at the top of the file.
+The backout statement at the top of the file only restores dives nobody has
+edited since the migration.
 
 ### Automatic personal clip suggestions
 

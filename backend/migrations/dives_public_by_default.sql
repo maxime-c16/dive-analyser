@@ -5,9 +5,12 @@
 -- column tells those apart from a diver's own choice: all of them go public.
 -- One-time: the backup table doubles as the completion marker, so running
 -- the file again changes nothing and never overrides a later private choice.
--- Backout (restores exactly the dives this run flipped):
---   UPDATE dives SET visibility = 'private', updated_at = now()
---   WHERE id IN (SELECT dive_id FROM dives_visibility_backfill_2026_12);
+-- Backout: restores the dives this run flipped that nobody has edited since
+-- (the flip stamps updated_at = flipped_at, both now() in one transaction),
+-- so a later choice by the diver is never overwritten:
+--   UPDATE dives d SET visibility = 'private', updated_at = now()
+--   FROM dives_visibility_backfill_2026_12 b
+--   WHERE d.id = b.dive_id AND d.visibility = 'public' AND d.updated_at <= b.flipped_at;
 DO $$
 BEGIN
     IF to_regclass('public.dives_visibility_backfill_2026_12') IS NOT NULL THEN
