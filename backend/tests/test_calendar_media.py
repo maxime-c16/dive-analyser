@@ -8,7 +8,12 @@ from tests.test_calendar_domain import TODAY, cal, flags
 
 
 def test_media_counts_and_library_share_scope(cal, flags, monkeypatch):
+    from app.services import evaluation_access
+
     monkeypatch.setattr(flags, 'shared_sessions_enabled', True)
+    # The calendar schema has no evaluation_requests table; don't inherit the
+    # process-wide "migrated" cache another test may have set.
+    monkeypatch.setattr(evaluation_access, '_table_state', False)
     db = cal['db']
     owner = cal['users']['bob'].id
     diver = Diver(display_name='Member', canonical_name='member')
