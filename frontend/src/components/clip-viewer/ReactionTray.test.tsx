@@ -43,6 +43,21 @@ it('browses the whole set by group', () => {
   expect(within(screen.getByRole('tabpanel', { name: 'Mental' })).getAllByRole('button')).toHaveLength(6)
 })
 
+it('moves between groups with the arrow keys and closes on Escape', () => {
+  const onClose = vi.fn()
+  render(<ReactionTray social={social} performance={null} busy={false} onReact={vi.fn()} onSay={vi.fn()} onClose={onClose} />)
+  const tabs = screen.getAllByRole('tab')
+  expect(tabs[0]).toHaveAttribute('tabindex', '0')
+  tabs[0].focus()
+  fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+  expect(tabs[1]).toHaveAttribute('aria-selected', 'true')
+  expect(tabs[1]).toHaveFocus()
+  fireEvent.keyDown(tabs[1], { key: 'ArrowLeft' })
+  expect(tabs[0]).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(onClose).toHaveBeenCalled()
+})
+
 const recent: RecentItem[] = [
   { type: 'reaction', kind: 'trou', user_id: 2, name: 'Tom', at: '2026-12-15T10:02:00Z' },
   { type: 'comment', comment_id: 9, body: 'le soleil 🤩', user_id: 3, name: 'Jade', at: '2026-12-15T10:01:00Z' },

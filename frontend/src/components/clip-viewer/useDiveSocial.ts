@@ -106,8 +106,17 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
     },
     [id, basePath, social, t],
   );
+  // Re-read counts and the who-reacted bandeau after a comment changed.
+  // Best effort: the change itself already succeeded.
+  const refresh = useCallback(async () => {
+    try {
+      const { data } = await api.get<Social>(`${basePath}/social`);
+      if (activeId.current === id) setSocial(data);
+    } catch { /* the next open refreshes */ }
+  }, [id, basePath]);
   // A free word ("le soleil 🤩") is a top-level comment; the refreshed
-  // social puts it in the bandeau and the comment count.
+  // social puts it in the bandeau and the comment count. Only the post can
+  // fail the word: a failed refresh must not invite a duplicate.
   const say = useCallback(
     async (body: string) => {
       const text = body.trim();
@@ -117,18 +126,18 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
       setError("");
       try {
         await api.post(`${basePath}/comments`, { body: text });
-        const { data } = await api.get<Social>(`${basePath}/social`);
-        if (activeId.current === id) setSocial(data);
-        return true;
       } catch {
         if (activeId.current === id) setError(t("reactions.wordFailed"));
-        return false;
-      } finally {
         pending.current = false;
         setBusy(false);
+        return false;
       }
+      await refresh();
+      pending.current = false;
+      setBusy(false);
+      return true;
     },
-    [id, basePath, t],
+    [id, basePath, t, refresh],
   );
   return {
     social,
@@ -136,6 +145,7 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
     like,
     react,
     say,
+    refresh,
     error,
     busy,
     retry: () => setEpoch((value) => value + 1),

@@ -3768,3 +3768,81 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 /* Round actions start on the search field's edge; labels centre under them. */
 .clip-share-sheet.is-reels .clip-share-copy { width: 60px; align-items: center; }
 .clip-share-sheet.is-reels .clip-share-copy > span:last-child { width: 84px; margin: 0 -12px; }
+
+/* Round 2 (council): sheets reach full height on phones; the small video
+   keeps its sound button beside it, as on Instagram. */
+.clip-viewer.is-reels .clip-panel.is-open { max-height: none; }
+.reels-sheet-mute-slot {
+  position: absolute;
+  right: 12px;
+  bottom: calc(60% + 10px);
+  z-index: 13;
+}
+.reels-sheet-mute {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px !important;
+  border-radius: 50%;
+  background: rgba(38, 38, 38, 0.8);
+  color: #fff;
+}
+.reels-sheet-mute::before { content: ""; position: absolute; inset: -6px; }
+@media (prefers-reduced-motion: reduce) {
+  .clip-viewer.is-reels .clip-panel.is-open,
+  .clip-viewer.is-reels.is-sheet-expanded .clip-stage-viewport,
+  .clip-viewer.is-reels.is-sheet-open .clip-header,
+  .clip-viewer.is-reels.is-sheet-open .reels-rail,
+  .clip-viewer.is-reels.is-sheet-open .reels-caption,
+  .clip-viewer.is-reels.is-sheet-open .reels-progress { transition: none; }
+}
+.reels-sheet-mute { position: relative; }
+
+/* Sharing: a tap selects (a check on the avatar), the button sends. */
+.clip-share-sheet.is-reels .msg-pick-row { position: relative; }
+.clip-share-sheet.is-reels .msg-pick-check {
+  position: absolute;
+  top: 50px;
+  left: calc(50% + 14px);
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border: 2px solid var(--reels-sheet);
+  background: transparent;
+  opacity: 0;
+}
+.clip-share-sheet.is-reels .msg-pick-row[aria-pressed=true] .msg-pick-check { opacity: 1; background: var(--app-accent); border-color: var(--reels-sheet); }
+.clip-share-sheet.is-reels .msg-pick-row[aria-pressed=true] .member-avatar { opacity: 0.85; }
+.clip-share-sheet.is-reels .clip-share-send {
+  order: 3;
+  width: 100%;
+  min-height: 48px;
+  margin: 12px 0 0;
+  border-radius: 12px;
+  background: var(--app-accent);
+  color: #06201b;
+  font-size: 16px;
+  font-weight: 600;
+}
+.clip-share-sheet.is-reels .clip-share-send:disabled { opacity: 0.6; }
+.clip-share-sheet.is-reels:has(.clip-share-send) .clip-share-link-section { display: none; }
+/* The hidden heading's close button shows when a keyboard reaches it. */
+.clip-share-sheet.is-reels .clip-share-sheet-heading:focus-within { top: 10px; right: 10px; width: auto; height: auto; overflow: visible; clip: auto; z-index: 2; }
+.clip-share-sheet.is-reels .clip-share-sheet-heading:focus-within > div { display: none; }
+
+/* Rail: every action keeps the same box (icon + count line) whether or not
+   it has a count, so targets never move between dives; hit areas ≥ 44px. */
+.clip-viewer.is-reels .clip-actions > button,
+.clip-viewer.is-reels .clip-actions > .reels-rail-item { min-height: 49px; justify-content: flex-start; }
+.clip-viewer.is-reels .clip-actions > .reels-more { min-height: 28px; position: relative; }
+.clip-viewer.is-reels .clip-actions > .reels-more::before { content: ""; position: absolute; inset: -8px 0; }
+.clip-viewer.is-reels .clip-actions span:empty { display: block; visibility: hidden; height: 16px; }
+.clip-viewer.is-reels .clip-actions .reels-rail-item { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.clip-viewer.is-reels .clip-actions .reels-rail-item > button { min-height: 0; min-width: 44px; padding: 0; }
+.clip-viewer.is-reels .clip-actions .reels-rail-count { height: 16px; line-height: 16px; position: relative; }
+.clip-viewer.is-reels .clip-actions .reels-rail-count::before { content: ""; position: absolute; inset: -8px 0 -10px; }
+.clip-viewer.is-reels .clip-actions .reels-rail-count:disabled { visibility: hidden; }
+/* Avatars without a photo read as a round face in every Reels sheet. */
+.clip-viewer.is-reels .clip-panel .member-avatar:not([data-hud]) .member-avatar-face,
+.reaction-overlay .member-avatar:not([data-hud]) .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field, #2a3439); }

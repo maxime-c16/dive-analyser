@@ -33,6 +33,8 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   useEffect(() => {
     setTurn(0);
     if (people.length < 2) return;
+    // Reduced motion: the stack holds still on the latest person.
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const timer = setInterval(() => setTurn((value) => value + 1), TICKER_INTERVAL_MS);
     return () => clearInterval(timer);
     // Restart only when the list itself changes.

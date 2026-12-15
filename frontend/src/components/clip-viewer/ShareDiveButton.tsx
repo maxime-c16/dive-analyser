@@ -5,8 +5,10 @@ import { api } from '../../services/api';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import MemberPicker from '../messages/MemberPicker';
+import type { MemberIdentity } from '../../services/communityApi';
 import { sendMessage, startConversation } from '../../services/messagesApi';
 import { useModalOverlay } from '../../utils/overlays';
+import { useSheetDrag } from './useSheetDrag';
 
 /**
  * Share outcome states are semantic (`mode`), never compared against
@@ -44,6 +46,25 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
   const [sendError, setSendError] = useState(false);
   const [sent, setSent] = useState<number | null>(null);
   const sendPending = useRef(false);
+  const [picked, setPicked] = useState<MemberIdentity[]>([]);
+  const sendTo = async (members: MemberIdentity[]) => {
+    if (sendPending.current || !members.length) return;
+    sendPending.current = true;
+    setSending(true); setSendError(false);
+    let last = 0;
+    try {
+      for (const member of members) {
+        if (!keys.current.has(member.user_id)) keys.current.set(member.user_id, crypto.randomUUID());
+        const conversation = await startConversation(member.user_id);
+        await sendMessage(conversation.id, { client_id: keys.current.get(member.user_id)!, dive_id: id });
+        keys.current.delete(member.user_id);
+        last = conversation.id;
+        if (mounted.current) setPicked(current => current.filter(item => item.user_id !== member.user_id));
+      }
+      if (mounted.current) setSent(members.length === 1 ? last : -1);
+    } catch { if (mounted.current) setSendError(true); }
+    finally { sendPending.current = false; if (mounted.current) setSending(false); }
+  };
   const keys = useRef(new Map<number, string>());
   const pending = useRef(false);
   const mutationVersion = useRef(0);
@@ -72,6 +93,7 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     setMode('idle');
     setMenuOpen(false);
   };
+  const sheetDrag = useSheetDrag({ onClose: dismiss });
   useModalOverlay(sheet, { enabled: menuOpen, layer: 70, extraRef: backdrop, onClose: dismiss, returnFocus: () => shareButton.current });
   // Parent keys this component by dive ID, so each dive has its own link.
   const share = async () => {
@@ -109,12 +131,12 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
   const message = modeMessage(t, mode);
   return <>
     <button ref={shareButton} type="button" aria-label={label ?? t('clipViewer.shareDive')} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => {
-      setMenuOpen(true); setMode('idle'); setSendError(false); setSent(null);
+      setMenuOpen(true); setMode('idle'); setSendError(false); setSent(null); setPicked([]);
     }}>
       {reels ? <Send size={28} /> : <Share2 size={25} />}<span className={reels ? 'sr-only' : undefined}>{t('clipViewer.share')}</span>
     </button>
     {menuOpen && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
-      <div ref={sheet} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
+      <div ref={sheet} {...(reels ? sheetDrag : {})} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
         <header className="clip-share-sheet-heading">
           <div><h2>{t('clipViewer.shareVideo')}</h2><p>{t('clipViewer.shareChoose')}</p></div>
@@ -142,19 +164,14 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
         {allowDm && <section className="clip-share-dm-section" aria-label={t('messages.sendDive')}>
           <h3><Send size={17} />{t('clipViewer.shareDm')}</h3>
           <p className="clip-share-dm-hint">{t('clipViewer.shareDmHint')}</p>
-          {sent ? <div className="clip-share-sent" role="status"><Check size={20} /><span>{t('messages.diveSent')}</span><Link to={`/messages/${sent}`}>{t('messages.open')}</Link></div> : <MemberPicker disabled={sending} onSelect={async member => {
-            if (sendPending.current) return;
-            sendPending.current = true;
-            setSending(true); setSendError(false);
-            if (!keys.current.has(member.user_id)) keys.current.set(member.user_id, crypto.randomUUID());
-            try {
-              const conversation = await startConversation(member.user_id);
-              await sendMessage(conversation.id, { client_id: keys.current.get(member.user_id)!, dive_id: id });
-              keys.current.delete(member.user_id);
-              if (mounted.current) setSent(conversation.id);
-            } catch { if (mounted.current) setSendError(true); }
-            finally { sendPending.current = false; if (mounted.current) setSending(false); }
+          {sent ? <div className="clip-share-sent" role="status"><Check size={20} /><span>{t('messages.diveSent')}</span><Link to={sent > 0 ? `/messages/${sent}` : '/messages'}>{sent > 0 ? t('messages.open') : t('messages.title')}</Link></div> : <MemberPicker disabled={sending} selected={reels ? picked.map(member => member.user_id) : undefined} onSelect={member => {
+            // Reels: a tap selects (Instagram), the Send button commits.
+            if (reels) setPicked(current => current.some(item => item.user_id === member.user_id) ? current.filter(item => item.user_id !== member.user_id) : [...current, member]);
+            else void sendTo([member]);
           }} />}
+          {reels && !sent && picked.length > 0 && <button type="button" className="clip-share-send" disabled={sending} onClick={() => void sendTo(picked)}>
+            {picked.length === 1 ? t('clipViewer.sendTo', { name: picked[0].display_name }) : t('clipViewer.sendToCount', { count: picked.length })}
+          </button>}
           {sending && <p role="status" className="clip-share-feedback">{t('clipViewer.sharing')}</p>}
           {sendError && <p role="alert" className="clip-share-feedback">{t('messages.sendDiveError')}</p>}
         </section>}

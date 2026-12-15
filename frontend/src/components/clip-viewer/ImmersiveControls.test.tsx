@@ -635,3 +635,35 @@ it('under the owner\'s recovery layer a paused clip shows a wait icon, not ▶, 
   fireEvent.click(document.querySelector('.clip-transport button')!);
   expect(m.play).not.toHaveBeenCalled();
 });
+
+it('Reels auto-scroll turns the native loop off and moves on at the end', () => {
+  const video = document.createElement("video");
+  video.loop = true;
+  const videoRef = createRef<HTMLVideoElement>();
+  Object.assign(videoRef, { current: video });
+  const onNavigate = vi.fn();
+  const view = render(<ImmersiveControls videoRef={videoRef} playbackRate={1} onNavigate={onNavigate} reels autoScroll />);
+  expect(video.loop).toBe(false);
+  fireEvent(video, new Event("ended"));
+  expect(onNavigate).toHaveBeenCalledWith(1);
+  view.rerender(<ImmersiveControls videoRef={videoRef} playbackRate={1} onNavigate={onNavigate} reels autoScroll={false} />);
+  expect(video.loop).toBe(true);
+});
+
+it('a deliberate Reels mute follows the viewer to the next clip', async () => {
+  const { reelsSound } = await import("./reelsSound");
+  reelsSound.muted = false;
+  const first = document.createElement("video");
+  const firstRef = createRef<HTMLVideoElement>();
+  Object.assign(firstRef, { current: first });
+  const view = render(<ImmersiveControls videoRef={firstRef} playbackRate={1} reels />);
+  fireEvent.keyDown(view.container.querySelector(".clip-gesture")!, { key: "m" });
+  expect(first.muted).toBe(true);
+  view.unmount();
+  const next = document.createElement("video");
+  const nextRef = createRef<HTMLVideoElement>();
+  Object.assign(nextRef, { current: next });
+  render(<ImmersiveControls videoRef={nextRef} playbackRate={1} reels />);
+  expect(next.muted).toBe(true);
+  reelsSound.muted = false;
+});

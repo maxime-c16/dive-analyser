@@ -98,7 +98,7 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
           else lastTap.current = now;
         }}><MentionText body={comment.body} mentions={comment.mentions} /></p>
         <div className="clip-comment-actions">
-          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => setLiked(!comment.liked)}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ?? 0}</button>
+          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => setLiked(!comment.liked)}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ? comment.like_count : null}</button>
           <button type="button" disabled={busy} aria-expanded={nested ? undefined : open} onClick={() => {
             if (nested) { onReply?.(comment); return; }
             setOpen(true);

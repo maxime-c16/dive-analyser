@@ -1,3 +1,4 @@
+import { useSheetDrag } from "./useSheetDrag";
 import { fmtRate } from '../../utils/formatNumber'
 import { scoreNumber } from '../evaluation/scoreFormatting'
 import ReactionChips from "./ReactionChips";
@@ -251,6 +252,8 @@ export default function ClipViewer({
   const [captionSheet, setCaptionSheet] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [qualitySlot, setQualitySlot] = useState<HTMLElement | null>(null);
+  const [sheetMuteSlot, setSheetMuteSlot] = useState<HTMLElement | null>(null);
+  const reactButtonRef = useRef<HTMLButtonElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
   // Auto-scroll (Reels "Défilement auto"): the next dive starts when one ends.
   const [autoScroll, setAutoScrollState] = useState(() => {
@@ -263,49 +266,12 @@ export default function ClipViewer({
   // Reels sheets follow the finger from their top edge: down closes (or
   // leaves full height), up opens to full height, as on Instagram.
   const [sheetExpanded, setSheetExpanded] = useState(false);
-  const sheetDrag = useRef<{ id: number; y: number; t: number; dy: number; live: boolean } | null>(null);
-  const SHEET_GRAB_PX = 64;
-  const sheetDragHandlers = {
-    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
-      const rect = event.currentTarget.getBoundingClientRect();
-      if (event.clientY - rect.top > SHEET_GRAB_PX) return;
-      sheetDrag.current = { id: event.pointerId, y: event.clientY, t: performance.now(), dy: 0, live: false };
-    },
-    onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
-      const drag = sheetDrag.current;
-      if (!drag || drag.id !== event.pointerId) return;
-      drag.dy = event.clientY - drag.y;
-      if (!drag.live && Math.abs(drag.dy) < 6) return;
-      if (!drag.live) {
-        drag.live = true;
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-        event.currentTarget.classList.add("is-dragging");
-      }
-      const panel = event.currentTarget;
-      panel.style.transform = drag.dy > 0 ? `translateY(${drag.dy}px)` : "";
-      panel.style.height = drag.dy < 0 ? `calc(${sheetExpanded ? 92 : 60}% + ${-drag.dy}px)` : "";
-    },
-    onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
-      const drag = sheetDrag.current;
-      sheetDrag.current = null;
-      if (!drag?.live) return;
-      const panel = event.currentTarget;
-      panel.classList.remove("is-dragging");
-      panel.style.transform = "";
-      panel.style.height = "";
-      const velocity = drag.dy / Math.max(1, performance.now() - drag.t);
-      if (drag.dy > 90 || velocity > 0.6) {
-        if (sheetExpanded) setSheetExpanded(false);
-        else closePanel();
-      } else if (drag.dy < -50) setSheetExpanded(true);
-    },
-    onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {
-      sheetDrag.current = null;
-      event.currentTarget.classList.remove("is-dragging");
-      event.currentTarget.style.transform = "";
-      event.currentTarget.style.height = "";
-    },
-  };
+  const sheetDragHandlers = useSheetDrag({
+    onClose: () => closePanel(),
+    expanded: sheetExpanded,
+    onExpandedChange: setSheetExpanded,
+    heights: { rest: 60, expanded: 92 },
+  });
   const openSheet = (next: PanelTab) => {
     setTab(next);
     setCaptionSheet(false);
@@ -399,6 +365,7 @@ export default function ClipViewer({
     like,
     react,
     say,
+    refresh: refreshSocial,
     error: socialError,
     busy: socialBusy,
     retry,
@@ -726,7 +693,7 @@ export default function ClipViewer({
   useEffect(() => () => preparePlaybackWindow([]), [])
 
   // Contain-fit picture box inside the stage, and the zoom that makes it
-  // fill the stage like `cover` (1 for landscape clips, which stay contained).
+  // fill the stage like `cover` (1 for landscape clips or a landscape stage).
   useEffect(() => {
     const stage = currentRef.current;
     if (!stage) return;
@@ -741,7 +708,8 @@ export default function ClipViewer({
       setPicture({
         width,
         height,
-        cover: aspectRatio > 1 ? 1 : Math.max(w / width, h / height),
+        // A turned phone shows the whole dive: no crop of the trajectory.
+        cover: aspectRatio > 1 || w > h ? 1 : Math.max(w / width, h / height),
       });
     };
     measure();
@@ -1012,7 +980,7 @@ export default function ClipViewer({
   const ownDive = social?.own ?? Boolean(attempt.can_manage);
   const received = REACTIONS.filter((reaction) => (social?.reactions?.[reaction.kind]?.count ?? 0) > 0);
   const reactionTotal = received.reduce((sum, reaction) => sum + (social?.reactions?.[reaction.kind]?.count ?? 0), 0);
-  const topReaction = [...received].sort((a, b) => (social?.reactions?.[b.kind]?.count ?? 0) - (social?.reactions?.[a.kind]?.count ?? 0))[0];
+  const myReaction = received.find((reaction) => social?.reactions?.[reaction.kind]?.mine);
   const pickReaction = (kind: ReactionKind) => {
     const adding = !social?.reactions?.[kind]?.mine;
     if (adding) {
@@ -1031,12 +999,15 @@ export default function ClipViewer({
     const timer = setTimeout(() => setBurst(null), 1400);
     return () => clearTimeout(timer);
   }, [burst]);
-  const updateCommentCount = (delta: number) =>
+  // The count moves at once; the bandeau catches up from the server.
+  const updateCommentCount = (delta: number) => {
     setSocial((value) =>
       value
         ? { ...value, comment_count: Math.max(0, value.comment_count + delta) }
         : value,
     );
+    void refreshSocial();
+  };
   const speedSelect = (
     <label className="clip-speed">
       <span className="sr-only">{t("clipNav.speed")}</span>
@@ -1161,12 +1132,13 @@ export default function ClipViewer({
                 intentRef={userIntentRef}
                 reels={reels}
                 qualitySlot={qualitySlot}
-                autoScroll={reels && autoScroll && pagerEnabled && !navigationBlocked && index < total - 1}
+                sheetMuteSlot={sheetMuteSlot}
+                autoScroll={reels && autoScroll && !navigationBlocked && index < total - 1}
               />
             ) : (
               <div className="clip-no-media">
                 {t("clipViewer.noLinkedClip")}
-                {workflow && <ImmersiveControls videoRef={noMediaVideo} playbackRate={playbackRate} mediaPresented={false} onNavigate={navigate} dragEnabled={pagerEnabled && !navigationBlocked} onDragUpdate={applyDrag} onDragEnd={endDrag} />}
+                {(workflow || reels) && <ImmersiveControls videoRef={noMediaVideo} playbackRate={playbackRate} mediaPresented={false} onNavigate={navigate} dragEnabled={pagerEnabled && !navigationBlocked} onDragUpdate={applyDrag} onDragEnd={endDrag} />}
               </div>
             )}
             {!studio && !reels && (
@@ -1227,8 +1199,10 @@ export default function ClipViewer({
                 <span>{social?.comment_count || ""}</span>
               </button>
               {social?.reactions && (!ownDive || reactionTotal > 0) && (
+                <div className="reels-rail-item">
                 <button
                   type="button"
+                  ref={reactButtonRef}
                   className="clip-action-react"
                   aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
                   aria-expanded={ownDive ? reactionsOpen : trayOpen}
@@ -1240,9 +1214,22 @@ export default function ClipViewer({
                     } else setTrayOpen((open) => !open);
                   }}
                 >
-                  {topReaction ? <i aria-hidden="true">{topReaction.emoji}</i> : <SmilePlus size={28} />}
-                  <span>{reactionTotal || ""}</span>
+                  {/* Like the heart that fills once liked: the viewer's own pick,
+                      otherwise the same white glyph on every dive. */}
+                  {myReaction ? <i aria-hidden="true">{myReaction.emoji}</i> : <SmilePlus size={28} />}
                 </button>
+                {/* Like Instagram's like count: the number opens who reacted. */}
+                <button
+                  type="button"
+                  className="reels-rail-count"
+                  aria-label={t("reactions.whoCount", { count: reactionTotal })}
+                  aria-expanded={reactionsOpen}
+                  disabled={!reactionTotal}
+                  onClick={() => (reactionsOpen ? closePanel() : openSheet("reactions"))}
+                >
+                  {reactionTotal || ""}
+                </button>
+                </div>
               )}
               {canShare && (
                 <ShareDiveButton key={attempt.id} id={attempt.id} reels onOpenChange={setShareOpen} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
@@ -1319,6 +1306,8 @@ export default function ClipViewer({
             />
           )}
           </div>
+          {/* Outside the scaled video card, beside it (Instagram). */}
+          {reels && (sheetOpen || shareOpen) && !sheetExpanded && <div className="reels-sheet-mute-slot" ref={setSheetMuteSlot} />}
           {studio && (
             <button
               type="button"
@@ -1581,6 +1570,7 @@ export default function ClipViewer({
               return sent;
             }}
             onClose={closeTray}
+            returnFocus={() => reactButtonRef.current}
           />
         )}
       </section>

@@ -156,3 +156,22 @@ it('retries a failed DM with the same client key and blocks repeated sends', asy
   await screen.findByText('Dive sent.');
   expect(sendMessage).toHaveBeenLastCalledWith(12, { dive_id: 42, client_id: firstKey });
 });
+
+it('on Reels a tap selects a recipient and only Send delivers the dive', async () => {
+  vi.mocked(searchMembers).mockResolvedValue({ items: [member], next_after: null });
+  vi.mocked(startConversation).mockResolvedValue({ id: 12 });
+  vi.mocked(sendMessage).mockResolvedValue({} as never);
+  render(<MemoryRouter><ShareDiveButton id={42} allowDm reels /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Share dive' }));
+  const recipient = await screen.findByRole('button', { name: /Camille/ });
+  fireEvent.click(recipient);
+  expect(recipient).toHaveAttribute('aria-pressed', 'true');
+  expect(startConversation).not.toHaveBeenCalled();
+  fireEvent.click(recipient);
+  expect(recipient).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByRole('button', { name: /^Send to/ })).not.toBeInTheDocument();
+  fireEvent.click(recipient);
+  fireEvent.click(screen.getByRole('button', { name: /^Send to Camille/ }));
+  await screen.findByText('Dive sent.');
+  expect(sendMessage).toHaveBeenCalledWith(12, { dive_id: 42, client_id: expect.any(String) });
+});

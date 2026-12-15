@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUp } from "lucide-react";
 import { REACTION_GROUPS, quickReactions, type ReactionKind } from "./reactionCatalog";
 import type { Social } from "./useDiveSocial";
 import MemberAvatar from "../MemberAvatar";
+import { useModalOverlay } from "../../utils/overlays";
 
 export const WORD_MAX = 120;
 
@@ -13,7 +14,7 @@ export const WORD_MAX = 120;
  * group, and a free word at the bottom (posted as a comment). A pick sends
  * and closes; a tap on the dimmed video closes.
  */
-export default function ReactionTray({ social, performance, busy, me, onReact, onSay, onClose }: {
+export default function ReactionTray({ social, performance, busy, me, onReact, onSay, onClose, returnFocus }: {
   social: Social | null;
   performance?: string | null;
   /** The viewer, shown beside the word field like a story reply. */
@@ -22,6 +23,8 @@ export default function ReactionTray({ social, performance, busy, me, onReact, o
   onReact: (kind: ReactionKind) => void;
   onSay: (body: string) => Promise<boolean>;
   onClose: () => void;
+  /** The opener (Safari never focuses a tapped button). */
+  returnFocus?: () => HTMLElement | null;
 }) {
   const { t } = useTranslation();
   const quick = useMemo(() => quickReactions(performance), [performance]);
@@ -29,16 +32,9 @@ export default function ReactionTray({ social, performance, busy, me, onReact, o
   const [word, setWord] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
   const reactions = social?.reactions ?? {};
-  useEffect(() => {
-    dialogRef.current?.focus({ preventScroll: true });
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  // A real modal layer above the viewer: focus stays inside, Escape closes,
+  // focus returns to the opener.
+  useModalOverlay(dialogRef, { layer: 52, onClose, returnFocus });
   const send = async () => {
     if (await onSay(word)) {
       setWord("");
@@ -62,15 +58,26 @@ export default function ReactionTray({ social, performance, busy, me, onReact, o
           {quick.map(({ kind, emoji, label }, index) => button(kind, emoji, label, index))}
         </div>
         <div className="reaction-overlay-groups" role="tablist" aria-label={t("reactions.allReactions")}>
-          {REACTION_GROUPS.map((item) => (
+          {REACTION_GROUPS.map((item, index) => (
             <button key={item.key} type="button" role="tab" aria-selected={item.key === group}
+              aria-controls={item.key === group ? "reaction-overlay-panel" : undefined}
+              tabIndex={item.key === group || (!group && index === 0) ? 0 : -1}
+              onKeyDown={(event) => {
+                const step = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: REACTION_GROUPS.length - 1 - index }[event.key];
+                if (step === undefined) return;
+                event.preventDefault();
+                const next = REACTION_GROUPS[(index + step + REACTION_GROUPS.length) % REACTION_GROUPS.length];
+                setGroup(next.key);
+                const tabs = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=tab]");
+                tabs?.[REACTION_GROUPS.indexOf(next)]?.focus();
+              }}
               onClick={() => setGroup((open) => (open === item.key ? null : item.key))}>
               {item.label}
             </button>
           ))}
         </div>
         {current && (
-          <div className="reaction-overlay-grid" role="tabpanel" aria-label={current.label}>
+          <div id="reaction-overlay-panel" className="reaction-overlay-grid" role="tabpanel" aria-label={current.label}>
             {current.reactions.map(({ kind, emoji, label }, index) => button(kind, emoji, label, index))}
           </div>
         )}

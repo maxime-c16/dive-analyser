@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw } from "lucide-react";
 import { fmtRate } from "../../utils/formatNumber";
 import { useModalOverlay } from "../../utils/overlays";
+import { useSheetDrag } from "./useSheetDrag";
 
 /** The Reels speed control: five stops, slow motion first (it is a diving app). */
 export const REELS_RATES = [0.25, 0.5, 1, 1.5, 2] as const;
@@ -46,6 +47,7 @@ export default function ClipMoreSheet({
   const sheet = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose });
+  const drag = useSheetDrag({ onClose });
   const row = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode) => (
     <button type="button" className="reels-sheet-row" onClick={onClick}>
       <span className="reels-sheet-icon" aria-hidden="true">{icon}</span>
@@ -55,7 +57,7 @@ export default function ClipMoreSheet({
   );
   return createPortal(
     <div ref={backdrop} className="clip-share-backdrop reels-more-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={sheet} className="clip-share-sheet is-reels reels-more-sheet" role="dialog" aria-modal="true"
+      <div ref={sheet} {...drag} className="clip-share-sheet is-reels reels-more-sheet" role="dialog" aria-modal="true"
         aria-label={view === "menu" ? t("clipViewer.moreOptions") : t("clipViewer.playback")} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
         {view === "menu" ? (

@@ -1,9 +1,11 @@
 import { fmtRate } from '../../utils/formatNumber'
 import React, { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { createPortal } from "react-dom";
 import { Heart, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 
 import { PLAYBACK_RATES } from "./ClipViewerNavigation";
+import { reelsSound } from "./reelsSound";
 import { useMediaPlaybackState } from "../../hooks/useMediaPlaybackState";
 
 type FullscreenVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void; webkitExitFullscreen?: () => void; webkitDisplayingFullscreen?: boolean };
@@ -49,6 +51,7 @@ export default function ImmersiveControls({
   onHudPressChange,
   reels = false,
   autoScroll = false,
+  sheetMuteSlot = null,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   soundRef?: RefObject<HTMLVideoElement>;
@@ -116,6 +119,8 @@ export default function ImmersiveControls({
   reels?: boolean;
   /** Reels: at the end, go to the next clip instead of looping. */
   autoScroll?: boolean;
+  /** Reels: beside the small video while a sheet is open (Instagram). */
+  sheetMuteSlot?: HTMLElement | null;
 }) {
   const { t } = useTranslation();
   const [muted, setMuted] = useState(false);
@@ -219,11 +224,17 @@ export default function ImmersiveControls({
       video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + direction * 5));
     } else if (event.key.toLowerCase() === 'm') {
       event.preventDefault(); event.stopPropagation();
-      const sound = soundRef?.current || video;
-      sound.muted = !sound.muted;
+      toggleMute();
     } else if (event.key.toLowerCase() === 'f') {
       event.preventDefault(); event.stopPropagation(); toggleFullscreen();
     }
+  };
+  // A deliberate mute on Reels holds for the whole session, like Instagram.
+  const toggleMute = () => {
+    const sound = soundRef?.current || videoRef.current;
+    if (!sound) return;
+    sound.muted = !sound.muted;
+    if (reelsRef.current) reelsSound.muted = sound.muted;
   };
   const toggle = () => {
     const video = videoRef.current;
@@ -327,11 +338,18 @@ export default function ImmersiveControls({
   };
   useEffect(() => {
     const video = videoRef.current;
+    if (video && reels) video.loop = !autoScroll;
+  }, [reels, autoScroll, videoRef]);
+  useEffect(() => {
+    const video = videoRef.current;
     if (!video) return;
     // The parent holds its HUD up while the clip is paused and arms the hide
     // timer when playback resumes. Announce the state on mount as well, so a
     // still-loading or autoplay-blocked element keeps the HUD up.
     let announcedPaused: boolean | null = null;
+    if (reelsRef.current && reelsSound.muted) (soundRef?.current || video).muted = true;
+    // Auto-scroll needs the end of the clip: the native loop never ends.
+    video.loop = !(reelsRef.current && autoScrollRef.current);
     const sync = () => {
       setMuted((soundRef?.current || video).muted);
       setDuration(Number.isFinite(video.duration) ? video.duration : 0);
@@ -564,9 +582,15 @@ export default function ImmersiveControls({
       {reels && mediaPresented && (muted || (showPlay && holdKind !== 'pause')) && (
         <button type="button" className={`reels-mute${showPlay && holdKind !== 'pause' ? ' is-paused' : ''}`}
           aria-label={muted ? t('clipViewer.unmute') : t('clipViewer.mute')} data-sound-toggle
-          onClick={() => { const sound = soundRef?.current || videoRef.current; if (sound) sound.muted = !sound.muted; }}>
+          onClick={toggleMute}>
           {muted ? <VolumeX size={showPlay ? 22 : 16} /> : <Volume2 size={22} />}
         </button>
+      )}
+      {reels && mediaPresented && sheetMuteSlot && createPortal(
+        <button type="button" className="reels-sheet-mute" aria-label={muted ? t('clipViewer.unmute') : t('clipViewer.mute')} data-sound-toggle onClick={toggleMute}>
+          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>,
+        sheetMuteSlot,
       )}
       {reels && mediaPresented && (
         <div className={`reels-progress${scrubbing ? ' is-scrubbing' : ''}`}>
@@ -655,10 +679,7 @@ export default function ImmersiveControls({
             className="clip-hud-button"
             aria-label={muted ? t('clipViewer.unmute') : t('clipViewer.mute')}
             data-sound-toggle
-            onClick={() => {
-              if (videoRef.current)
-                (soundRef?.current || videoRef.current).muted = !(soundRef?.current || videoRef.current).muted;
-            }}
+            onClick={toggleMute}
           >
             {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
           </button>
