@@ -2143,6 +2143,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
       hidden_one: '+{{count}} diver with fewer than 3 graded attempts',
       hidden_other: '+{{count}} divers with fewer than 3 graded attempts',
       backToMine: 'My analysis',
+      variants: 'Other positions',
+      openVariant: 'Open {{name}} on {{code}}, median {{median}}',
     },
     relation: { position: 'other position', twists: 'more or fewer twists', noTwist: 'without twist', group: 'same group' },
     details: 'Detailed analysis',

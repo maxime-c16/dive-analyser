@@ -369,7 +369,7 @@ def library_code_community(
     height: str = Query("", max_length=20),
 ):
     """Other divers' public attempts on one code: ranking stats, recent series, best dive."""
-    from app.services.code_community import community_for_code
+    from app.services.code_community import community_for_code, variants_for_code
     from app.services.dive_access import CONTEXT_KEY
     code = dive_code.strip().upper()
     if not code or len(code) > 12:
@@ -388,6 +388,7 @@ def library_code_community(
         if row:
             row.update(visuals.get(row.get("video_uuid"), {}))
         member["best"] = row
+    payload["variants"] = variants_for_code(db, query, code, own)
     return payload
 
 

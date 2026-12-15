@@ -85,3 +85,29 @@ def test_histogram_quantiles_match_the_row_definition():
             assert abs(_quantile(items, p) - expected) < 1e-9
         if len(values) > 1:
             assert abs(_quantile(items, 0.5) - quantiles(values, n=4, method="inclusive")[1]) < 1e-9
+
+
+def test_lists_other_divers_on_the_other_positions_without_pooling_them(workspace):
+    db, login, _, users, session_id = workspace
+    alice, bob = _diver(db, "alice"), _diver(db, "bob")
+    _add(db, session_id, bob, ["G"] * 3, code="301C")
+    _add(db, session_id, bob, ["M", "M", "M"], code="301A", start=datetime(2026, 3, 1))
+    _add(db, session_id, bob, ["P", "P", "P", "P"], code="301B", start=datetime(2026, 2, 1))
+    _add(db, session_id, bob, ["P"] * 5, code="301D", visibility="private")
+    _add(db, session_id, bob, ["P"] * 2, code="301D")  # under the three-graded floor
+    _add(db, session_id, bob, ["P"] * 5, code="302C")  # another dive, not a position variant
+    _add(db, session_id, alice, ["G"] * 5, code="301B")  # the viewer's own diver
+
+    payload = login("alice").get("/api/v1/dives/library/codes/301C/community").json()
+    assert [m["diver_id"] for m in payload["members"]] == [bob]
+    variants = payload["variants"]
+    # Most recently active first, one row per code, never mixed with 301C.
+    assert [(v["diver_id"], v["dive_code"], v["scored_count"], v["median"]) for v in variants] == [
+        (bob, "301A", 3, 4.5), (bob, "301B", 4, 10.0),
+    ]
+    assert variants[0]["account"]["user_id"] == users["bob"].id
+    assert variants[0]["last_attempt_at"].startswith("2026-03-03")
+
+    # Height filter applies to the variants too; codes without a position have none.
+    assert login("alice").get("/api/v1/dives/library/codes/301C/community", params={"height": "3m"}).json()["variants"] == []
+    assert login("alice").get("/api/v1/dives/library/codes/5122D/community").json()["variants"] == []

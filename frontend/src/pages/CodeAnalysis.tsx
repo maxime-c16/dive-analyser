@@ -271,11 +271,12 @@ export default function CodeAnalysis() {
   const back = () => diverId
     ? ((location.state as { codeDiverOpened?: boolean } | null)?.codeDiverOpened ? navigate(-1) : update({ diver: null, clip: null, sel: null }))
     : returnTo ? navigate(returnTo) : navigate(`/dives?view=codes${scope !== 'self' ? `&scope=${scope}` : ''}`)
-  const openDiver = (id: number, clip?: number) => navigate(`/dives/analysis/${encodeURIComponent(code)}?diver=${id}${clip ? `&clip=${clip}` : ''}`,
+  const openDiver = (id: number, clip?: number, onCode = code) => navigate(`/dives/analysis/${encodeURIComponent(onCode)}?diver=${id}${clip ? `&clip=${clip}` : ''}${onCode !== code && communityHeight ? `&h=${encodeURIComponent(communityHeight)}` : ''}`,
     { state: { ...(location.state as object | null), codeDiverOpened: true } })
-  const communityPanel = !diverId && meRow && community && community.members.length > 0
-    ? <CommunityPanel me={meRow} members={community.members} hidden={community.hidden_count} height={communityHeight}
-        onWatch={(member, id) => openDiver(member.diver_id, id)} onAnalysis={member => openDiver(member.diver_id)} />
+  const communityPanel = !diverId && meRow && community && (community.members.length > 0 || (community.variants?.length ?? 0) > 0)
+    ? <CommunityPanel me={meRow} members={community.members} hidden={community.hidden_count} height={communityHeight} variants={community.variants}
+        onWatch={(member, id) => openDiver(member.diver_id, id)} onAnalysis={member => openDiver(member.diver_id)}
+        onVariant={variant => openDiver(variant.diver_id, undefined, variant.dive_code)} />
     : null
 
   // Same title row as the other pages: back pill, then the shell's notifications + account on mobile.
