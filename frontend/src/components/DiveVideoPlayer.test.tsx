@@ -2210,6 +2210,21 @@ it('repeated stalls step Auto down one rendition at the same moment', async () =
   expect(throughputEstimate()).not.toBeNull()
 })
 
+it('repeated stalls on Light step down to Lite, the metro rendition, before the proxy', async () => {
+  const base = durableChoices('stalls-lite')
+  vi.mocked(getMediaStatus).mockResolvedValue({ ...base, preview_url: '/proxy.mp4', cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }], derivatives: { ...base.derivatives!, transform_version: 'ffmpeg-h264-web-v2', lite: { state: 'ready', playback_url: '/api/v1/media/revisions/4/play', revision_id: 4, aliased_to: null, hls_url: null } } })
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="stalls-lite" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/3/play'))
+  await presentFirstFrame(video)
+  setMediaState(video, { time: 3, paused: false, readyState: 0 })
+  for (let stall = 0; stall < 2; stall += 1) {
+    fireEvent.waiting(video)
+    fireEvent.playing(video)
+  }
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/4/play'))
+})
+
 it('plays a clip already on the phone from memory at once, without climbing or stepping down', async () => {
   recordThroughput(40) // headroom that would otherwise prepare HQ
   local.keys.set('on-phone', '/api/v1/media/on-phone/play/light')
@@ -2653,6 +2668,40 @@ it('a weak network keeps the small proxy even when a stream exists', async () =>
   render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="hls-weak" immersive />)
   const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
   await waitFor(() => expect(video).toHaveAttribute('src', '/proxy.mp4'))
+})
+
+const withLite = (status: MediaStatus): MediaStatus => ({
+  ...status,
+  preview_url: '/proxy.mp4',
+  cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }],
+  derivatives: { ...status.derivatives!, lite: { state: 'ready', playback_url: '/api/v1/media/revisions/4/play', revision_id: 4, aliased_to: null, hls_url: '/api/v1/media/revisions/4/hls.m3u8' } },
+})
+
+it('a weak network starts the stream on Lite when the clip has it (metro)', async () => {
+  resetHlsPlayback({ apple: true })
+  recordThroughput(1)
+  vi.mocked(getMediaStatus).mockResolvedValue(withLite(adaptiveStatus('hls-metro')))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="hls-metro" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/hls-metro/hls.m3u8?start=lite'))
+})
+
+it('a stalled stream leaves for Lite, lighter than the proxy', async () => {
+  resetHlsPlayback({ apple: true })
+  vi.mocked(getMediaStatus).mockResolvedValue(withLite(adaptiveStatus('hls-stall')))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="hls-stall" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/hls-stall/hls.m3u8'))
+  await presentFirstFrame(video)
+  setMediaState(video, { time: 3, paused: false, readyState: 0 })
+  vi.useFakeTimers()
+  try {
+    fireEvent.waiting(video)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * LONG_STALL_MS + 10) })
+  } finally {
+    vi.useRealTimers()
+  }
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/4/hls.m3u8'))
 })
 
 it('a remembered Light choice starts the next dive on its playlist on Apple', async () => {

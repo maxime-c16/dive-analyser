@@ -1415,8 +1415,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     if (!autoQuality || phase.kind !== 'ready' || localObjectUrl(phase.src)) return
     const adaptive = isHlsUrl(phase.src)
     // Give adaptive playback its own recovery window before leaving the
-    // stream. Only a separate local proxy can rescue a stalled master.
-    const lower = adaptive ? previewSrc
+    // stream. Only a separate lighter file (Lite, else the proxy) can rescue
+    // a stalled master.
+    const lower = adaptive ? liteSrc ?? previewSrc
       : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
       : currentQuality === 'light' ? liteSrc ?? previewSrc : null
     if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
