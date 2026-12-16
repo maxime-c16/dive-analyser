@@ -98,3 +98,17 @@ def test_a_small_source_lite_is_its_light(v5):
     assert lite.state == "ready" and lite.aliased_to == "light"
     assert lite.revision_id == clip.roles["light"].revision_id
     assert "lite" not in [role.role for role in hls_roles(clip)]
+
+
+def test_an_older_small_light_is_never_offered_as_lite(env, monkeypatch):
+    # A v4 Light keeps its own bitrate: the weak-link start stays the proxy.
+    v4 = "ffmpeg-h264-web-v4"
+    settings = get_settings()
+    monkeypatch.setattr(settings, "media_derivative_transform_version", v4)
+    monkeypatch.setattr(settings, "media_derivative_served_transform_versions", v4)
+    asset, sha = _clip(env, 4, width=640, height=360)
+    _ledger(env, asset.video_uuid, sha, roles=("light", "poster"))
+    clip = resolve_clip_derivatives(env, asset.video_uuid)
+    assert clip.roles["light"].state == "ready"
+    assert clip.roles["lite"].state != "ready"
+    assert clip.to_status_payload()["lite"]["playback_url"] is None

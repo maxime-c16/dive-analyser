@@ -45,7 +45,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from app.config import get_settings
-from app.services.media_keys import LITE_SHORT_SIDE
+from app.services.media_keys import LITE_SHORT_SIDE, LITE_TRANSFORM_VERSIONS
 
 DERIVATIVE_ROLES = ("hq", "light", "lite", "poster")
 
@@ -430,8 +430,13 @@ def resolve_clip_derivatives(
 
     # Small-source lite alias: a source at or below the lite size has no
     # distinct lite (the encoder makes none); its Light is already that small.
+    # Only a Light from a Lite-capable version (v5+, capped like Lite): an
+    # older Light keeps its own bitrate, so the weak-link start stays the proxy.
     lite = decisions["lite"]
-    if lite.reason == "no_derivative_row" and light.state == "ready":
+    if (
+        lite.reason == "no_derivative_row" and light.state == "ready"
+        and light.transform_version in LITE_TRANSFORM_VERSIONS
+    ):
         if short_side is not None and short_side <= LITE_SHORT_SIDE:
             decisions["lite"] = DerivativeDecision(
                 role="lite",
