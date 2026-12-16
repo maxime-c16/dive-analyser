@@ -20,8 +20,9 @@ vi.mock('../DiveVideoPlayer', () => ({
     onPinchEnd?: (cancelled: boolean) => void
     onHudPauseChange?: (paused: boolean) => void
     onHudPressChange?: (pressing: boolean) => void
+    autoScroll?: boolean
   }) => (
-    <div data-testid="player">
+    <div data-testid="player" data-auto-scroll={String(Boolean(props.autoScroll))}>
       {props.diveCode}:{props.videoUuid}:{props.playbackRate}
       <video data-testid="player-video" />
       {/* Stands in for the two-finger pinch reported by ImmersiveControls. */}
@@ -401,6 +402,28 @@ it('tapping the caption opens it whole above the comments', async () => {
   await userEvent.click(within(sheet).getByRole('button', { name: 'Close panel' }))
   await userEvent.click(screen.getAllByRole('button', { name: /comment/i }).find((b) => b.getAttribute('aria-controls') === 'clip-review-panel')!)
   expect(sheet.querySelector('.reels-caption-sheet')).toBeNull()
+})
+
+it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {
+  onTestFinished(stubPhoneLayout())
+  localStorage.setItem('clip-auto-scroll', '1')
+  onTestFinished(() => localStorage.removeItem('clip-auto-scroll'))
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderClipViewer(1)
+  expect(screen.getByTestId('player')).toHaveAttribute('data-auto-scroll', 'true')
+  const caption = document.querySelector<HTMLButtonElement>('.reels-text')!
+  await userEvent.click(caption)
+  // The clip loops under a sheet: the feed never moves under a draft.
+  expect(screen.getByTestId('player')).toHaveAttribute('data-auto-scroll', 'false')
+  const sheet = document.getElementById('clip-review-panel')!
+  // Inside the open sheet (the modal), so it is never behind its scrim.
+  expect(sheet).toContainElement(document.querySelector('.reels-sheet-mute-slot') as HTMLElement)
+  await userEvent.keyboard('{Escape}')
+  await act(async () => {})
+  expect(screen.getByTestId('player')).toHaveAttribute('data-auto-scroll', 'true')
+  expect(document.activeElement).toBe(caption)
 })
 
 // ---- Mobile feed-pager: the dive follows the finger (TikTok/Reels-like) ----

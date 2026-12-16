@@ -83,7 +83,7 @@ it('stacks who reacted and turns the stack, one person and their latest reaction
   act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
   expect(line()).toHaveTextContent('You Propre')
   fireEvent.click(ticker)
-  expect(onOpen).toHaveBeenCalledWith(recent[2])
+  expect(onOpen).toHaveBeenCalledWith(recent[2], ticker)
 })
 
 it('keeps one face still when one person reacted', () => {

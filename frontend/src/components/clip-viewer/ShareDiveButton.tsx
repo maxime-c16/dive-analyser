@@ -31,7 +31,7 @@ export function modeMessage(t: (key: string) => string, mode: ShareMode): string
 }
 
 /** `sharesPath` reuses the same link UI for other shareable media (session videos). */
-export default function ShareDiveButton({ id, allowLink = true, allowDm = false, sharesPath, label, reels = false, onOpenChange }: { id: number; allowLink?: boolean; allowDm?: boolean; sharesPath?: string; label?: string; reels?: boolean; onOpenChange?: (open: boolean) => void }) {
+export default function ShareDiveButton({ id, allowLink = true, allowDm = false, sharesPath, label, reels = false, onOpenChange, muteSlotRef }: { id: number; allowLink?: boolean; allowDm?: boolean; sharesPath?: string; label?: string; reels?: boolean; onOpenChange?: (open: boolean) => void; /** Reels: where the player puts the small video's sound button, above the sheet. */ muteSlotRef?: (node: HTMLDivElement | null) => void }) {
   const { t } = useTranslation()
   const sharesUrl = sharesPath ?? `/api/v1/dives/${id}/shares`
   const [busy, setBusy] = useState(false);
@@ -138,6 +138,7 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
       {reels ? <Send size={28} /> : <Share2 size={25} />}<span className={reels ? 'sr-only' : undefined}>{t('clipViewer.share')}</span>
     </button>
     {menuOpen && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+      {reels && muteSlotRef && <div className="reels-sheet-mute-slot" ref={muteSlotRef} />}
       <div ref={sheet} {...(reels ? sheetDrag : {})} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
         <header className="clip-share-sheet-heading">

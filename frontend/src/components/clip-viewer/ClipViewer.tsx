@@ -274,12 +274,17 @@ export default function ClipViewer({
     onExpandedChange: setSheetExpanded,
     heights: { rest: 60, expanded: 92 },
   });
-  const openSheet = (next: PanelTab) => {
+  // Focus goes back to whatever opened the sheet (Safari never focuses a
+  // tapped button, so openers are passed in rather than read from focus).
+  const sheetOpener = useRef<HTMLElement | null>(null);
+  const openSheet = (next: PanelTab, opener?: HTMLElement | null) => {
+    if (opener) sheetOpener.current = opener;
     setTab(next);
     setCaptionSheet(false);
     setSheetOpen(true);
   };
-  const openCaptionSheet = () => {
+  const openCaptionSheet = (opener?: HTMLElement | null) => {
+    if (opener) sheetOpener.current = opener;
     setTab("comments");
     setCaptionSheet(true);
     setSheetOpen(true);
@@ -288,6 +293,7 @@ export default function ClipViewer({
   // Instagram. Per-dive: moving to another clip restores the overlays.
   const [cleanView, setCleanView] = useState(false);
   const [pinching, setPinching] = useState(false);
+  const [pinchEnds, setPinchEnds] = useState(0);
 
   // Auto-hiding HUD (TikTok-style): the overlay cluster — header gradient,
   // shade, action rail, caption, transport and footer navigation — shows,
@@ -386,8 +392,6 @@ export default function ClipViewer({
       return Promise.resolve();
     },
   );
-  const descriptionGesture = useRef<number | null>(null);
-  const descriptionSwiped = useRef(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLDivElement>(null);
   const prevFrameRef = useRef<HTMLDivElement>(null);
@@ -408,7 +412,6 @@ export default function ClipViewer({
   const nextAttempt = index < total - 1 ? attempts[index + 1] : null;
   const panelOpen = sheetOpen;
   const panelRef = useRef<HTMLElement>(null);
-  const detailsButtonRef = useRef<HTMLButtonElement>(null);
   const commentsButtonRef = useRef<HTMLButtonElement>(null);
   const scrimRef = useRef<HTMLButtonElement>(null);
   const closePanel = () => {
@@ -785,6 +788,9 @@ export default function ClipViewer({
     if (clean && !startClean) navigator.vibrate?.(10);
     setCleanView(clean);
     setPinching(false);
+    // A pinch that starts and ends within one commit never flips `pinching`:
+    // this still runs the cleanup below.
+    setPinchEnds((count) => count + 1);
   };
   // The live pose is dropped in the same commit that flips the classes, so
   // the transition starts from where the fingers left the video.
@@ -795,7 +801,7 @@ export default function ClipViewer({
     style?.removeProperty("--clip-pinch-shrink");
     style?.removeProperty("--clip-pinch-radius");
     style?.removeProperty("--reels-zoom");
-  }, [pinching]);
+  }, [pinching, pinchEnds]);
 
   useEffect(() => {
     const media = window.matchMedia?.(STUDIO_QUERY);
@@ -811,7 +817,7 @@ export default function ClipViewer({
     fallbackFocus: () => document.querySelector<HTMLInputElement>('input[data-dives-search]'),
   });
   useModalOverlay(panelRef, { enabled: panelOpen && !studio, layer: 51, extraRef: scrimRef, onClose: closePanel,
-    returnFocus: () => (commentsOpen ? commentsButtonRef : detailsButtonRef).current,
+    returnFocus: () => sheetOpener.current ?? commentsButtonRef.current,
   });
 
   // Slide the rolling warm window so Previous/Next feel instant: status
@@ -1136,7 +1142,10 @@ export default function ClipViewer({
                 reels={reels}
                 qualitySlot={qualitySlot}
                 sheetMuteSlot={sheetMuteSlot}
-                autoScroll={reels && autoScroll && !navigationBlocked && index < total - 1}
+                // Instagram loops the clip while a sheet or overlay is up:
+                // the feed never moves under a comment being written.
+                autoScroll={reels && autoScroll && !navigationBlocked && index < total - 1
+                  && !(sheetOpen || shareOpen || moreOpen || trayOpen)}
               />
             ) : (
               <div className="clip-no-media">
@@ -1192,7 +1201,7 @@ export default function ClipViewer({
                 aria-label={t("clipViewer.comments")}
                 aria-expanded={commentsOpen}
                 aria-controls="clip-review-panel"
-                onClick={() => (commentsOpen ? closePanel() : openSheet("comments"))}
+                onClick={(event) => (commentsOpen ? closePanel() : openSheet("comments", event.currentTarget))}
               >
                 <MessageCircle size={28} />
                 <span>{social?.comment_count || ""}</span>
@@ -1209,7 +1218,7 @@ export default function ClipViewer({
                   onClick={() => {
                     if (ownDive) {
                       if (reactionsOpen) closePanel();
-                      else openSheet("reactions");
+                      else openSheet("reactions", reactButtonRef.current);
                     } else setTrayOpen((open) => !open);
                   }}
                 >
@@ -1225,14 +1234,14 @@ export default function ClipViewer({
                   aria-label={t("reactions.whoCount", { count: reactionTotal })}
                   aria-expanded={reactionsOpen}
                   disabled={!reactionTotal}
-                  onClick={() => (reactionsOpen ? closePanel() : openSheet("reactions"))}
+                  onClick={(event) => (reactionsOpen ? closePanel() : openSheet("reactions", event.currentTarget))}
                 >
                   {reactionTotal || ""}
                 </button>
                 </div>
               )}
               {canShare && (
-                <ShareDiveButton key={attempt.id} id={attempt.id} reels onOpenChange={setShareOpen} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
+                <ShareDiveButton key={attempt.id} id={attempt.id} reels onOpenChange={setShareOpen} muteSlotRef={setSheetMuteSlot} allowLink={!!(attempt.can_manage && attempt.video_uuid)} allowDm={!!user} />
               )}
               <button
                 type="button"
@@ -1251,7 +1260,7 @@ export default function ClipViewer({
               <ReactionTicker
                 recent={social?.recent}
                 meId={user?.user_id}
-                onOpen={(item) => openSheet(item.type === "comment" ? "comments" : "reactions")}
+                onOpen={(item, opener) => openSheet(item.type === "comment" ? "comments" : "reactions", opener)}
               />
               <div className="reels-author">
                 <MemberAvatar member={authorIdentity} size={40} />
@@ -1275,7 +1284,7 @@ export default function ClipViewer({
                 className="reels-text"
                 aria-haspopup="dialog"
                 aria-expanded={captionSheet && sheetOpen}
-                onClick={openCaptionSheet}
+                onClick={(event) => openCaptionSheet(event.currentTarget)}
               >
                 {description && description !== captionLine ? description : captionLine}
               </button>
@@ -1307,8 +1316,6 @@ export default function ClipViewer({
             />
           )}
           </div>
-          {/* Outside the scaled video card, beside it (Instagram). */}
-          {reels && (sheetOpen || shareOpen) && !sheetExpanded && <div className="reels-sheet-mute-slot" ref={setSheetMuteSlot} />}
           {studio && (
             <button
               type="button"
@@ -1339,9 +1346,14 @@ export default function ClipViewer({
             tabIndex={-1}
             id="clip-review-panel"
             className={`clip-panel ${panelOpen ? "is-open" : ""}${reels && sheetExpanded ? " is-expanded" : ""}`}
-            aria-label={t("clipViewer.diveDetails")}
+            aria-label={reels
+              ? (captionSheet && panelTab === "comments" ? attempt.dive_code : tabs.find(([key]) => key === panelTab)?.[1] ?? t("clipViewer.diveDetails"))
+              : t("clipViewer.diveDetails")}
             {...(reels && panelOpen ? sheetDragHandlers : {})}
           >
+            {/* The small video's sound button sits just above the sheet, inside
+                it so the open sheet (a modal) keeps it reachable (Instagram). */}
+            {reels && panelOpen && !sheetExpanded && <div className="reels-sheet-mute-slot" ref={setSheetMuteSlot} />}
             {studio ? (
               <>
                 <div className="clip-panel-summary">
@@ -1546,8 +1558,8 @@ export default function ClipViewer({
           <ClipMoreSheet
             onClose={() => setMoreOpen(false)}
             returnFocus={() => moreButtonRef.current}
-            onOpenDetails={() => { setMoreOpen(false); openSheet("details"); }}
-            onOpenEvaluation={user ? () => { setMoreOpen(false); openSheet("evaluation"); } : undefined}
+            onOpenDetails={() => { setMoreOpen(false); openSheet("details", moreButtonRef.current); }}
+            onOpenEvaluation={user ? () => { setMoreOpen(false); openSheet("evaluation", moreButtonRef.current); } : undefined}
             evaluationPending={evaluation.data?.state === "open"}
             playbackRate={playbackRate}
             onPlaybackRateChange={onPlaybackRateChange}

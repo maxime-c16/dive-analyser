@@ -25,7 +25,8 @@ export function useSheetDrag({ onClose, expanded = false, onExpandedChange, heig
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       if (event.button > 0) return;
       const rect = event.currentTarget.getBoundingClientRect();
-      if (event.clientY - rect.top > GRAB_PX) return;
+      // Above the sheet (its small video's sound button) or below the grab zone.
+      if (event.clientY < rect.top || event.clientY - rect.top > GRAB_PX) return;
       drag.current = { id: event.pointerId, y: event.clientY, t: performance.now(), dy: 0, live: false };
     },
     onPointerMove: (event: PointerEvent<HTMLElement>) => {

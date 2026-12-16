@@ -3775,12 +3775,19 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 /* Round 2 (council): sheets reach full height on phones; the small video
    keeps its sound button beside it, as on Instagram. */
 .clip-viewer.is-reels .clip-panel.is-open { max-height: none; }
-.reels-sheet-mute-slot {
+/* Inside the open sheet (so the modal keeps it reachable), 10px above it. */
+.clip-panel > .reels-sheet-mute-slot {
   position: absolute;
   right: 12px;
-  bottom: calc(60% + 10px);
-  z-index: 13;
+  bottom: calc(100% + 10px);
+  z-index: 1;
 }
+body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+.clip-share-backdrop > .reels-sheet-mute-slot { align-self: flex-end; margin: 0 12px 10px; }
 .reels-sheet-mute {
   display: grid;
   place-items: center;
@@ -3847,8 +3854,10 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 .clip-viewer.is-reels .clip-actions .reels-rail-count::before { content: ""; position: absolute; inset: -8px 0 -10px; }
 .clip-viewer.is-reels .clip-actions .reels-rail-count:disabled { visibility: hidden; }
 /* Avatars without a photo read as a round face in every Reels sheet. */
-.clip-viewer.is-reels .clip-panel .member-avatar:not([data-hud]) .member-avatar-face,
-.reaction-overlay .member-avatar:not([data-hud]) .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field, #2a3439); }
+/* Instagram sheets draw plain filled circles: no HUD ring, every face filled. */
+.clip-viewer.is-reels .clip-panel .member-avatar-hud { display: none; }
+.clip-viewer.is-reels .clip-panel .member-avatar .member-avatar-face,
+.reaction-overlay .member-avatar .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field, #2a3439); }
 
 /* Round 2 (council, cont.) ------------------------------------------------ */
 /* Round buttons stay round: the phones' 44px button minimum (index.css)
@@ -3858,7 +3867,7 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 .clip-viewer.is-reels .reels-mute::before,
 .clip-viewer.is-reels .reels-exit-clean::before { content: ""; position: absolute; inset: -6px; }
 /* Scrubbing: the time stands alone over the video (Instagram). */
-.clip-viewer.is-reels:has(.reels-progress.is-scrubbing) :is(.reels-caption, .reels-rail, .reels-mute) {
+.clip-viewer.is-reels:has(.reels-progress.is-scrubbing) :is(.clip-header, .reels-caption, .reels-rail, .reels-mute) {
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.15s ease, visibility 0s linear 0.15s;
@@ -3917,7 +3926,7 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 .reels-quality-slot .clip-quality-list { top: auto; bottom: calc(100% + 6px); z-index: 2; }
 /* Download from "more": its own Reels sheet replaces the menu, never stacks. */
 body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sheet)) { visibility: hidden; }
-.reels-sheet-title { margin: -6px 0 0; padding: 0 4px; font-size: 17px; font-weight: 600; color: #fff; }
+.clip-share-sheet .reels-sheet-title { margin: -6px 0 0; padding: 0 4px; font-size: 17px; font-weight: 600; color: #fff; }
 .reels-sheet-hint { margin: 0; padding: 0 4px; font-size: 14px; color: var(--reels-muted); }
 /* Share: copy feedback sits on its own line under the round actions. */
 .clip-share-sheet.is-reels .clip-share-link-section { align-items: flex-start; }
@@ -3968,3 +3977,40 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 .reels-quality-slot { min-width: 0; flex: 0 1 auto; }
 .reels-quality-slot .clip-player-chip { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .reels-quality-slot button { max-width: 100%; white-space: nowrap; }
+/* Dragging a sheet by its top never selects its title. */
+.clip-viewer.is-reels .clip-panel-heading,
+.clip-panel.is-dragging,
+.clip-share-sheet.is-dragging,
+.clip-share-sheet-handle { -webkit-user-select: none; user-select: none; }
+/* Narrow phones: the name keeps ~8 letters; a long rating chip ellipsizes. */
+.clip-viewer.is-reels .reels-author-name { flex: 0 1 auto; min-width: min(8ch, 100%); }
+.clip-viewer.is-reels .reels-rating {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 25px;
+}
+/* One line, like Instagram's audio row: the base caption title wraps. */
+.clip-viewer.is-reels .clip-caption .reels-dive-line { flex-wrap: nowrap; }
+.clip-viewer.is-reels .clip-caption .reels-dive-line span { display: block; flex: 0 1 auto; }
+/* The viewer's pick reads on any emoji, dark ones included. */
+.reels-react-badge { background: rgba(255, 255, 255, 0.92); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+/* The picked ring clears its label. */
+.reaction-overlay-item:has(> span) { gap: 10px; }
+/* Quality and prepare-clip read as one family of filled pills. */
+.reels-quality-slot .clip-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #3a464d;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}

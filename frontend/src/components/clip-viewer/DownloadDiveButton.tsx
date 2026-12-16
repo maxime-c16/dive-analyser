@@ -68,7 +68,8 @@ export default function DownloadDiveButton({ id, videoUuid, reels = false }: { i
       const pointer = (event.nativeEvent as PointerEvent).pointerType
       const touch = pointer ? pointer === 'touch' || pointer === 'pen' : coarsePointer()
       checkLight()
-      if (!touch && !hasLight) triggerDownload(clip)
+      // Reels: the sheet's rows own the choice (file, Photos, light version).
+      if (!touch && !hasLight && !reels) triggerDownload(clip)
       setOpen(true)
     }}><Download size={25} /><span>{t('downloads.short')}</span></button>
     {open && reels && createPortal(<div ref={backdrop} className="clip-share-backdrop reels-more-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>

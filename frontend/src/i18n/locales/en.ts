@@ -1927,6 +1927,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     lastFourWeeks_other: '{{count}} dives in 4 weeks',
     share: 'Share profile',
     linkCopied: 'Link copied',
+    shareFailed: 'Could not share',
     ago: { hours: 'h', days: 'd', months_one: 'mo', months_other: 'mo', years_one: 'yr', years_other: 'yr' },
     agoFormat: '{{count}}{{unit}} ago',
     stats: 'Stats',

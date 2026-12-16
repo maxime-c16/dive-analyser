@@ -254,7 +254,21 @@ export default function ImmersiveControls({
     }
   };
   // Instagram: the clip holds still while the finger scrubs, then plays on.
-  const startScrub = () => {
+  // The finger's x on the whole bar sets the time: iOS Safari would only move
+  // a range by its (invisible, 2px) thumb.
+  const seekTo = (event: React.PointerEvent<HTMLInputElement>) => {
+    const video = videoRef.current;
+    const length = video?.duration;
+    if (!video || !length || !Number.isFinite(length)) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width) return;
+    const at = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * length;
+    video.currentTime = at;
+    setProgress(at);
+  };
+  const startScrub = (event: React.PointerEvent<HTMLInputElement>) => {
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
+    seekTo(event);
     const video = videoRef.current;
     if (video && !video.paused) {
       scrubResume.current = true;
@@ -626,6 +640,7 @@ export default function ImmersiveControls({
             disabled={!duration}
             style={{ '--clip-progress': `${duration ? (progress / duration) * 100 : 0}%` } as React.CSSProperties}
             onPointerDown={startScrub}
+            onPointerMove={(event) => { if (scrubbing) seekTo(event); }}
             onPointerUp={endScrub}
             onPointerCancel={endScrub}
             onBlur={endScrub}

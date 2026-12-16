@@ -19,7 +19,7 @@ const VISIBLE_FACES = 3;
 export default function ReactionTicker({ recent, meId, onOpen }: {
   recent: RecentItem[] | undefined;
   meId?: number | null;
-  onOpen: (item: RecentItem) => void;
+  onOpen: (item: RecentItem, opener: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   // One entry per person, their latest reaction or word, newest first.
@@ -47,7 +47,7 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   const name = meId != null && item.user_id === meId ? t("reactions.you") : item.name;
   const reaction = item.type === "reaction" ? REACTION_BY_KIND[item.kind] : null;
   return (
-    <button type="button" className="reaction-ticker" onClick={() => onOpen(item)}>
+    <button type="button" className="reaction-ticker" onClick={(event) => onOpen(item, event.currentTarget)}>
       <span className="reaction-orbit" aria-hidden="true"
         style={{ "--faces": Math.min(count, VISIBLE_FACES) } as CSSProperties}>
         {people.map((person, index) => {

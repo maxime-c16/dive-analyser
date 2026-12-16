@@ -203,8 +203,8 @@ def visible_to(db: Session, user: AppUser, dive_id: int) -> Optional[Dive]:
         return db.query(Dive).filter(Dive.id == dive_id, clause).first()
 
 
-def is_own(db: Session, user: AppUser, dive: Dive) -> bool:
-    if dive.diver_id is None:
+def is_own(db: Session, user: AppUser, dive: Dive | None) -> bool:
+    if dive is None or dive.diver_id is None:
         return False
     return db.query(UserDiverAccess.id).filter_by(user_id=user.id, diver_id=dive.diver_id).first() is not None
 

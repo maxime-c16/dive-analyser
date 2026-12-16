@@ -145,7 +145,7 @@ describe("MemberProfile", () => {
     expect(screen.getByText(/Member since/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Message" })).toBeInTheDocument();
     expect(screen.queryByText("diver")).not.toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Activity" }));
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Activity" }));
     expect(await screen.findByText("Great entry!")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /103B/ })[0]).toHaveAttribute("href", "/dives?clip=5&scope=all");
   });
@@ -174,7 +174,7 @@ describe("MemberProfile", () => {
     const user = userEvent.setup();
     renderAt("/users/9");
     const tile = await screen.findByRole("button", { name: /105B/ });
-    expect(screen.getByRole("button", { name: "Dives" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: "Dives" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("@bob_marlin")).toBeInTheDocument();
     expect(screen.getByText("Diving together")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit profile" })).not.toBeInTheDocument();
@@ -198,6 +198,42 @@ describe("MemberProfile", () => {
     expect(await screen.findByRole("button", { name: "Link copied" })).toBeInTheDocument();
   });
 
+  it("says so when the profile link cannot be copied", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(input => {
+      const url = String(input);
+      if (url.endsWith("/users/9")) return fetchJson(profile);
+      return fetchJson({ items: [], next_before: null });
+    });
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    renderAt("/users/9");
+    await user.click(await screen.findByRole("button", { name: "Share profile" }));
+    expect(await screen.findByRole("button", { name: "Could not share" })).toBeInTheDocument();
+  });
+
+  it("moves between profile tabs with the arrow keys, like any tab list", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(input => {
+      const url = String(input);
+      if (url.endsWith("/users/9")) return fetchJson(profile);
+      return fetchJson({ items: [], next_before: null });
+    });
+    const user = userEvent.setup();
+    renderAt("/users/9");
+    const dives = await screen.findByRole("tab", { name: "Dives" });
+    expect(screen.getByRole("tablist", { name: /./ })).toContainElement(dives);
+    expect(dives).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("tabindex", "-1");
+    dives.focus();
+    await user.keyboard("{ArrowRight}");
+    const next = screen.getAllByRole("tab")[1];
+    expect(next).toHaveAttribute("aria-selected", "true");
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", next.id);
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveFocus();
+  });
+
   it("opens the achievements tab from the toast link and lists what the member unlocked", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(input => {
       const url = String(input);
@@ -208,8 +244,8 @@ describe("MemberProfile", () => {
     const user = userEvent.setup();
     renderAt("/users/9?tab=achievements");
     expect(await screen.findByText("First comment")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Achievements" })).toHaveAttribute("aria-pressed", "true");
-    await user.click(screen.getByRole("button", { name: "Dives" }));
+    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("tab", { name: "Dives" }));
     expect(screen.getByText("First comment")).not.toBeVisible();
   });
 
@@ -229,10 +265,10 @@ describe("MemberProfile", () => {
       </I18nProvider>,
     );
     await screen.findByRole("heading", { name: "Bob Marlin" });
-    expect(screen.getByRole("button", { name: "Dives" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: "Dives" })).toHaveAttribute("aria-selected", "true");
     await userEvent.setup().click(screen.getByRole("link", { name: "Go achievements" }));
     expect(await screen.findByText("First comment")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Achievements" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("lets the owner edit their bio and keeps the form after a handle conflict", async () => {

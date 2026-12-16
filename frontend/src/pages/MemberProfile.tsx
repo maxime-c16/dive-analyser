@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
-import { Activity, ArrowLeft, Grid3x3, Hash, Heart, MessageCircle, TrendingUp, Trophy } from 'lucide-react'
+import { Activity, ArrowLeft, Grid3x3, Hash, Heart, Layers, MessageCircle, TrendingUp, Trophy } from 'lucide-react'
 import {
   getUserProfile,
   getUserActivity,
@@ -89,7 +89,7 @@ export default function MemberProfile() {
   useEffect(() => setVisited(previous => previous.user === userId ? (previous.tabs.has(tab) ? previous : { user: userId, tabs: new Set(previous.tabs).add(tab) }) : { user: userId, tabs: new Set([tab]) }), [userId, tab])
   const opened = visited.user === userId ? visited.tabs : new Set([tab])
   const [editing, setEditing] = useState(false)
-  const [shared, setShared] = useState(false)
+  const [shared, setShared] = useState<false | 'copied' | 'failed'>(false)
   useEffect(() => {
     if (!shared) return
     const timer = setTimeout(() => setShared(false), 2000)
@@ -99,8 +99,11 @@ export default function MemberProfile() {
     const url = `${window.location.origin}/users/${userId}`
     try {
       if (navigator.share) await navigator.share({ url })
-      else { await navigator.clipboard.writeText(url); setShared(true) }
-    } catch { /* dismissed or no clipboard */ }
+      else { await navigator.clipboard.writeText(url); setShared('copied') }
+    } catch (error) {
+      // Closing the share sheet is not a failure; a refused copy is.
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setShared('failed')
+    }
   }
   const [retry, setRetry] = useState(0)
   const [profile, setProfile] = useState<MemberProfileData | null>(null)
@@ -149,7 +152,6 @@ export default function MemberProfile() {
 
   const analysable = useMemo<CodeSummary[]>(() => (codes?.codes ?? []).filter(code => code.analytics), [codes])
   const weeks = codes?.activity?.weeks ?? []
-  const weekMax = Math.max(1, ...weeks.map(week => week.attempt_count))
 
   if (notFound) return <div className="ca cm-profile"><div className="ca-note">{t('profile.notFoundTitle')} <Link className="ca-btn" to="/community">{t('community.back')}</Link></div></div>
   if (!profile) {
@@ -215,26 +217,35 @@ export default function MemberProfile() {
       {profile.is_self
         ? <>
             <button type="button" className="cm-ig-btn" onClick={() => setEditing(value => !value)} aria-expanded={editing}>{t('community.edit')}</button>
-            <Link to="/series" className="cm-ig-btn">{t('series.mySeries')}</Link>
           </>
-        : <>
-            <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-primary" />
-            {user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn" official />}
-          </>}
-      <button type="button" className="cm-ig-btn" onClick={() => void shareProfile()}>{shared ? t('profile.linkCopied') : t('profile.share')}</button>
+        : <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-primary" />}
+      <button type="button" className="cm-ig-btn" onClick={() => void shareProfile()}>{shared === 'copied' ? t('profile.linkCopied') : shared === 'failed' ? t('profile.shareFailed') : t('profile.share')}</button>
+      {/* Instagram: two equal buttons, then a square icon one. */}
+      {profile.is_self
+        ? <Link to="/series" className="cm-ig-btn is-icon" aria-label={t('series.mySeries')} title={t('series.mySeries')}><Layers size={18} aria-hidden="true" /></Link>
+        : user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-icon" official iconOnly />}
     </div>
     {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
 
-    <div className="cm-ig-tabs" role="group" aria-label={t('community.profileSections')}>
+    <div className="cm-ig-tabs" role="tablist" aria-label={t('community.profileSections')} onKeyDown={event => {
+      const index = PROFILE_TABS.indexOf(tab)
+      const next = event.key === 'ArrowRight' ? (index + 1) % PROFILE_TABS.length
+        : event.key === 'ArrowLeft' ? (index - 1 + PROFILE_TABS.length) % PROFILE_TABS.length
+        : event.key === 'Home' ? 0 : event.key === 'End' ? PROFILE_TABS.length - 1 : -1
+      if (next < 0) return
+      event.preventDefault()
+      setTab(PROFILE_TABS[next])
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
+    }}>
       {PROFILE_TABS.map(value => {
         const Icon = TAB_ICONS[value]
-        return <button key={value} type="button" aria-pressed={value === tab} aria-label={t(`community.${value}`)} title={t(`community.${value}`)} onClick={() => setTab(value)}>
+        return <button key={value} type="button" role="tab" id={`profile-tab-${value}`} aria-selected={value === tab} aria-controls={`profile-panel-${value}`} tabIndex={value === tab ? 0 : -1} aria-label={t(`community.${value}`)} title={t(`community.${value}`)} onClick={() => setTab(value)}>
           <Icon size={24} strokeWidth={value === tab ? 2.25 : 1.75} aria-hidden="true" />
         </button>
       })}
     </div>
 
-    {PROFILE_TABS.filter(key => key === tab || opened.has(key)).map(key => <div key={key} className="cm-tabpanel" role="tabpanel" aria-label={t(`community.${key}`)} hidden={key !== tab}>
+    {PROFILE_TABS.filter(key => key === tab || opened.has(key)).map(key => <div key={key} id={`profile-panel-${key}`} className="cm-tabpanel" role="tabpanel" aria-labelledby={`profile-tab-${key}`} hidden={key !== tab}>
       {key === 'dives' && <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />}
       {key === 'codes' && (codes === null ? <div className="ca-skeleton" style={{ height: 240 }} />
         : analysable.length ? <CodeCards codes={analysable} sort={codeSort} onSort={setCodeSort} diverId={diverId}

@@ -1929,6 +1929,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     lastFourWeeks_other: '{{count}} plongeons sur 4 semaines',
     share: 'Partager le profil',
     linkCopied: 'Lien copié',
+    shareFailed: 'Partage impossible',
     ago: { hours: 'h', days: 'j', months_one: 'mois', months_other: 'mois', years_one: 'an', years_other: 'ans' },
     agoFormat: 'il y a {{count}} {{unit}}',
     stats: 'Statistiques',
