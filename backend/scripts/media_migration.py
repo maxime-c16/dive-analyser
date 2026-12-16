@@ -5,7 +5,7 @@ Run inside the backend container (uses its DATABASE_URL):
 
     inventory [--json]                 read-only exact classification, no writes
     start --budget-gib N [--queue-depth 2] [--priority 70] [--admission-cap N]
-    tick                               one bounded controller pass (timer, every minute),
+    tick                               one bounded controller pass (timer, every 2 minutes),
                                        then copy up to 40 durable posters into the grid cache
                                        and build up to 4 stop-motion library tiles
     status [--json]                    run, items, gates, budget, throughput, failures

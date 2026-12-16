@@ -9,7 +9,7 @@ the D5 read contract (``resolve_clip_derivatives``). This module never
 encodes, uploads, signs URLs, deletes or renames anything; it decides
 WHICH clip gets a job and WHEN, and records the outcome.
 
-One tick (``ops/systemd/dive-media-migration.timer`` every minute):
+One tick (``ops/systemd/dive-media-migration.timer`` every 2 minutes):
 
 1. sync: add an item for every ``dives.video_uuid`` not yet in the run;
 2. refresh: settle queued items from their job (ready -> read-contract
