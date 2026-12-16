@@ -610,6 +610,7 @@ async def run_media_job_loop(
                     should_poll_clips
                     and not stop_event.is_set()
                     and getattr(config.media, "leasing_enabled", True)
+                    and getattr(config.media, "session_work", True)
                     and sync_client is not None
                     and hasattr(sync_client, "lease_clip_cuts")
                 ):
