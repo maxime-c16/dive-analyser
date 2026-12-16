@@ -24,7 +24,7 @@ A server-side controller converts every historical clip to the durable
 that already serves new ingests:
 
 ```
-systemd timer (deb-serv, every minute)
+systemd timer (deb-serv, every 2 minutes)
   -> ops/media-migration.sh -> docker compose exec backend python scripts/media_migration.py tick
      -> app/services/media_migration.py  (DB state: media_migration_runs / _items)
         -> create_or_reuse_media_job(web_package, reason=historical_migration, priority 70, max_attempts 2)
