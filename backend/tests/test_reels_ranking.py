@@ -575,3 +575,98 @@ def test_neutral_view_after_idle_does_not_revive_session_intent(world):
     assert learned.session == history[:1]
     assert learned.seek_codes == learned.seek_divers == set()
     assert len(learned.recent_meta) == 1
+
+
+def test_reciprocal_ties_merge_per_member_and_session_before_the_bound(world, monkeypatch):
+    from app.services import reels_context
+    from app.services.reels_context import decay
+    monkeypatch.setattr(reels_context, "SOCIAL_ROWS", 4)
+    viewer = world.member("viewer")
+    for name in ("prolific", "quiet", "legacy", "both"):
+        world.member(name)
+    day = NOW - timedelta(days=6)
+    mine = [world.dive("viewer", code=CODES[k % len(CODES)], at=day + timedelta(minutes=k)) for k in range(12)]
+    other_session = world.dive("viewer", at=NOW - timedelta(days=40))
+    uid = {n: world.users[n].id for n in ("prolific", "quiet", "legacy", "both")}
+    # One member reacting over and over in one session is one tie, however
+    # many rows it writes; the newest of its likes and reactions dates it.
+    for k, d in enumerate(mine):
+        world.db.add(DiveLike(dive_id=d.id, user_id=uid["prolific"], created_at=NOW - timedelta(days=2, minutes=k)))
+        for kind in ("fire", "clap"):
+            world.db.add(DiveReaction(dive_id=d.id, user_id=uid["prolific"], kind=kind,
+                                      created_at=NOW - timedelta(days=3, minutes=k)))
+    world.db.add(DiveReaction(dive_id=mine[5].id, user_id=uid["prolific"], kind="wow",
+                              created_at=NOW - timedelta(days=1)))
+    world.db.add(DiveLike(dive_id=other_session.id, user_id=uid["prolific"], created_at=NOW - timedelta(days=30)))
+    world.db.add(DiveLike(dive_id=mine[0].id, user_id=uid["quiet"], created_at=NOW - timedelta(days=20)))
+    world.db.add(DiveLike(dive_id=mine[1].id, user_id=uid["legacy"], created_at=None))
+    # A dated interaction outranks an undated legacy like of the same tie.
+    world.db.add(DiveLike(dive_id=mine[2].id, user_id=uid["both"], created_at=None))
+    world.db.add(DiveReaction(dive_id=mine[3].id, user_id=uid["both"], kind="fire",
+                              created_at=NOW - timedelta(days=10)))
+    world.db.flush()
+    world.db.query(DiveLike).filter(DiveLike.user_id.in_([uid["legacy"], uid["both"]])).update(
+        {DiveLike.created_at: None}, synchronize_session=False)  # bypass the model default
+    world.db.commit()
+
+    ctx = reels_ranking.load_context(world.db, viewer, NOW)
+    since = NOW - timedelta(days=reels_context.SOCIAL_DAYS)
+    expected = {
+        "prolific": 0.5 * (decay(timedelta(days=1), 30) + decay(timedelta(days=30), 30)),
+        "quiet": 0.5 * decay(timedelta(days=20), 30),
+        "both": 0.5 * decay(timedelta(days=10), 30),
+    }
+    for name, value in expected.items():
+        assert ctx.affinity[world.divers[name]] == pytest.approx(value)
+    # Four distinct ties fit the bound of four; the oldest (undated) one drops.
+    assert world.divers["legacy"] not in ctx.affinity
+
+    monkeypatch.setattr(reels_context, "SOCIAL_ROWS", 5)
+    ctx = reels_ranking.load_context(world.db, viewer, NOW)
+    assert ctx.affinity[world.divers["legacy"]] == pytest.approx(0.5 * decay(NOW - since, 30))
+
+
+def test_exploration_reads_a_bounded_seeded_slice_of_ids(world, monkeypatch):
+    world.member("viewer", diver=False)
+    pool(world, divers=10, per=6)
+    world.db.commit()
+    all_ids = {d.id for d in world.db.query(Dive.id)}
+    monkeypatch.setattr(reels_ranking, "EXPLORE_ANCHORS", 1)
+    monkeypatch.setattr(reels_ranking, "EXPLORE_WINDOW", 4)
+    seen = set()
+    for n in range(300):
+        sample = reels_ranking._explore_ids(world.db, f"visit-{n}")
+        # A window starting near the highest ID wraps to the lowest ones.
+        assert len(sample) == 4
+        assert sample == reels_ranking._explore_ids(world.db, f"visit-{n}")
+        seen |= set(sample)
+    assert seen == all_ids
+
+    monkeypatch.setattr(reels_ranking, "EXPLORE_ANCHORS", 3)
+    samples = {tuple(reels_ranking._explore_ids(world.db, f"visit-{n}")) for n in range(20)}
+    assert all(len(s) <= 12 for s in samples) and len(samples) > 10
+
+
+def test_exploration_never_sorts_the_whole_pool_and_paging_still_depletes(world, monkeypatch):
+    from sqlalchemy import event as sa_event
+    world.member("viewer", diver=False)
+    pool(world, divers=10, per=6)
+    world.db.commit()
+    for name, value in (("EXPLORE_ANCHORS", 2), ("EXPLORE_WINDOW", 3), ("RECENT", 3), ("ARRIVALS", 2)):
+        monkeypatch.setattr(reels_ranking, name, value)
+    statements = []
+    listener = lambda conn, cursor, sql, *rest: statements.append(sql)
+    sa_event.listen(world.db.get_bind(), "before_cursor_execute", listener)
+    served = []
+    try:
+        while True:
+            query = world.query().filter(Dive.id.not_in(served)) if served else world.query()
+            picks = world.rank(limit=7, seed="one visit", query=query)
+            if not picks:
+                break
+            served += [p.dive.id for p in picks]
+    finally:
+        sa_event.remove(world.db.get_bind(), "before_cursor_execute", listener)
+    seeded = [s for s in statements if "ORDER BY ((dives.id %" in s]
+    assert seeded and all("dives.id IN (" in s for s in seeded)
+    assert sorted(served) == sorted(d.id for d in world.query())

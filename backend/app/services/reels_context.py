@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional, TypeVar
 
-from sqlalchemy import inspect, or_
+from sqlalchemy import func, inspect, or_, select, union_all
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -313,25 +313,35 @@ def _social(db: Session, ctx: ViewerContext, now: datetime) -> None:
 
 
 def _reciprocal(db, ctx, now, since, affinity) -> None:
-    """Members who liked or reacted (in the app) to the viewer's own dives."""
+    """Members who liked or reacted (in the app) to the viewer's own dives.
+
+    One member's many likes and reactions in one session are one tie: rows
+    are merged per member and session (latest interaction wins) before the
+    bound, so a prolific member cannot crowd out other members."""
     own = list(ctx.own_divers)
-    seen: dict[tuple[int, int], datetime] = {}
-    sources = []
+    parts = []
     if has_tables(db, "dive_likes"):
-        sources.append(db.query(DiveLike.user_id, Dive.session_id, DiveLike.created_at).join(
-            Dive, Dive.id == DiveLike.dive_id).filter(
+        parts.append(select(DiveLike.user_id.label("user_id"), Dive.session_id.label("session_id"),
+                            DiveLike.created_at.label("at")).join(Dive, Dive.id == DiveLike.dive_id).where(
             Dive.diver_id.in_(own), DiveLike.user_id != ctx.user_id,
-            or_(DiveLike.created_at.is_(None), DiveLike.created_at >= since)).order_by(DiveLike.created_at.desc().nullslast(), DiveLike.dive_id))
+            or_(DiveLike.created_at.is_(None), DiveLike.created_at >= since)))
     if has_tables(db, "dive_reactions"):
-        sources.append(db.query(DiveReaction.user_id, Dive.session_id, DiveReaction.created_at).join(
-            Dive, Dive.id == DiveReaction.dive_id).filter(
+        parts.append(select(DiveReaction.user_id, Dive.session_id, DiveReaction.created_at).join(
+            Dive, Dive.id == DiveReaction.dive_id).where(
             Dive.diver_id.in_(own), DiveReaction.user_id != ctx.user_id, DiveReaction.source == "app",
-            DiveReaction.created_at >= since).order_by(DiveReaction.created_at.desc(), DiveReaction.dive_id))
-    for q in sources:
-        for user_id, session_id, at in q.limit(SOCIAL_ROWS).all():
-            at, key = at or since, (user_id, session_id)
-            if at > seen.get(key, datetime.min):
-                seen[key] = at
+            DiveReaction.created_at >= since))
+    if not parts:
+        return
+    rows = union_all(*parts).subquery()
+    # max() skips undated legacy likes; a tie with only those counts as old.
+    latest = func.max(rows.c.at)
+    seen: dict[tuple[int, int], datetime] = {
+        (user_id, session_id): at or since
+        for user_id, session_id, at in db.execute(
+            select(rows.c.user_id, rows.c.session_id, latest).group_by(rows.c.user_id, rows.c.session_id)
+            .order_by(latest.desc().nullslast(), rows.c.user_id, rows.c.session_id.nullsfirst())
+            .limit(SOCIAL_ROWS)).all()
+    }
     if not seen:
         return
     divers = _divers_for_users(db, {u for u, _ in seen})

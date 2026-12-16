@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session, load_only
 
 from app.models.dive import Dive
@@ -40,6 +40,9 @@ MAX_HISTORY = 300
 # Retrieval bounds control cost only; they never decide how many clips of a
 # source reach the viewer.
 RECENT, ARRIVALS, SOCIAL_ROWS, SESSION_ROWS, CODE_ROWS, ENGAGED_ROWS, EXPLORE_ROWS = 120, 40, 100, 80, 100, 50, 80
+# Exploration reads at most ANCHORS * WINDOW raw dive IDs, from seeded
+# positions in the ID range, before eligibility is checked.
+EXPLORE_ANCHORS, EXPLORE_WINDOW = 8, 64
 SESSION_IDLE = timedelta(minutes=30)
 SESSION_RETAIN = 0.83  # share of the previous in-visit update kept per action
 WINDOW = 4  # recent clips that make a repeat costly
@@ -210,6 +213,32 @@ def _learn(db: Session, history: list[Feedback], now: datetime) -> _Learned:
 
 # --- Retrieval ---------------------------------------------------------------
 
+def _explore_ids(db: Session, seed: str) -> list[int]:
+    """Up to EXPLORE_ANCHORS * EXPLORE_WINDOW dive IDs following seeded
+    anchors in the primary-key order, wrapping past the highest ID. Every ID
+    is reachable from some seed. Gaps make the sample slightly uneven."""
+    lo, hi = db.query(func.min(Dive.id), func.max(Dive.id)).one()
+    if lo is None:
+        return []
+    span = hi - lo + 1
+    anchors = sorted({lo + int(_hash01("explore", seed, i) * span) for i in range(EXPLORE_ANCHORS)})
+
+    def windows(bounds):
+        parts = []
+        for k, (cond, n) in bounds.items():
+            w = select(Dive.id).where(cond).order_by(Dive.id).limit(n).subquery()
+            parts.append(select(literal(k).label("k"), w.c.id))
+        return db.execute(union_all(*parts)).all() if parts else []
+
+    rows = windows({k: (Dive.id >= a, EXPLORE_WINDOW) for k, a in enumerate(anchors)})
+    found: dict[int, int] = {}
+    for k, _id in rows:
+        found[k] = found.get(k, 0) + 1
+    rows += windows({k: (Dive.id < a, EXPLORE_WINDOW - found.get(k, 0))
+                     for k, a in enumerate(anchors) if found.get(k, 0) < EXPLORE_WINDOW})
+    return sorted({dive_id for _k, dive_id in rows})
+
+
 def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: str, now: datetime) -> list[Dive]:
     # Keep private text and clip metadata out of the retrieval pool. The
     # delivery query hydrates only the chosen page through the library serializer.
@@ -239,9 +268,13 @@ def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: s
     if has_tables(db, "dive_likes"):
         engaged = select(DiveLike.dive_id).where(DiveLike.created_at >= now - timedelta(days=60))
         sources.append(base.filter(Dive.id.in_(engaged)).order_by(*newest).limit(ENGAGED_ROWS))
-    # Seeded sample of the whole eligible pool: lightly exposed clips and
-    # unfamiliar divers get a chance, stable within a visit.
-    sources.append(base.order_by(((Dive.id % 104729) * 7919 + _salt(seed)) % 104729, Dive.id).limit(EXPLORE_ROWS))
+    # Seeded sample of the whole catalogue: lightly exposed clips and
+    # unfamiliar divers get a chance, stable within a visit. Eligibility
+    # applies to a bounded set of raw IDs, never to a scan of the pool.
+    sample = _explore_ids(db, seed)
+    if sample:
+        sources.append(base.filter(Dive.id.in_(sample)).order_by(
+            ((Dive.id % 104729) * 7919 + _salt(seed)) % 104729, Dive.id).limit(EXPLORE_ROWS))
 
     out, ids, media = [], set(), set()
     for q in sources:
