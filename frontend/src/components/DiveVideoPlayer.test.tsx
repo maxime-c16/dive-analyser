@@ -16,7 +16,17 @@ import DiveVideoPlayer, {
 import { getMediaStatus, requestMedia, type MediaStatus } from '../services/mediaApi'
 import { getPreview, getPreviewForPlayback, resetMediaPreviews } from '../utils/mediaPreview'
 import { getQualityPreference, recordThroughput, resetPlaybackPolicy, setQualityPreference, throughputEstimate } from '../utils/playbackPolicy'
-import { resetHlsPlayback } from '../utils/hlsPlayback'
+import { resetHlsPlayback, setLocalMediaResolver } from '../utils/hlsPlayback'
+
+// Clips already downloaded whole (utils/reelsMedia): uuid → remote key → blob.
+const local = vi.hoisted(() => ({ keys: new Map<string, string>(), blobs: new Map<string, string>(), pending: new Set<string>(), listeners: new Set<() => void>() }))
+vi.mock('../utils/reelsMedia', () => ({
+  localPlaybackKey: (uuid: string) => local.keys.get(uuid) ?? null,
+  localObjectUrl: (url: string) => local.blobs.get(url) ?? null,
+  localCopyPending: (uuid: string) => local.pending.has(uuid),
+  dropLocalCopy: (url: string) => { local.blobs.delete(url); for (const [uuid, key] of local.keys) if (key === url) local.keys.delete(uuid) },
+  subscribeLocalClips: (listener: () => void) => { local.listeners.add(listener); return () => local.listeners.delete(listener) },
+}))
 
 vi.mock('../services/mediaApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/mediaApi')>()
@@ -441,7 +451,7 @@ it('non-immersive clips never attempt autoplay', async () => {
     playSpy.mockRestore()
   }
 })
-beforeEach(() => { resetPlaybackPolicy(); resetHlsPlayback(); vi.mocked(getMediaStatus).mockResolvedValue(missing); vi.mocked(requestMedia).mockResolvedValue({ ...missing, status: 'queued', created_job: true }) })
+beforeEach(() => { local.keys.clear(); local.blobs.clear(); local.pending.clear(); local.listeners.clear(); setLocalMediaResolver(null); resetPlaybackPolicy(); resetHlsPlayback(); vi.mocked(getMediaStatus).mockResolvedValue(missing); vi.mocked(requestMedia).mockResolvedValue({ ...missing, status: 'queued', created_job: true }) })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('checks status passively without creating a job', async () => { render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="uuid" />); expect(await screen.findByRole('button', { name: /Prepare clip/ })).toBeInTheDocument(); expect(getMediaStatus).toHaveBeenCalledOnce(); expect(requestMedia).not.toHaveBeenCalled() })
@@ -2198,6 +2208,107 @@ it('repeated stalls step Auto down one rendition at the same moment', async () =
   fireEvent.loadedMetadata(video)
   expect(video.currentTime).toBe(3)
   expect(throughputEstimate()).not.toBeNull()
+})
+
+it('plays a clip already on the phone from memory at once, without climbing or stepping down', async () => {
+  recordThroughput(40) // headroom that would otherwise prepare HQ
+  local.keys.set('on-phone', '/api/v1/media/on-phone/play/light')
+  local.blobs.set('/api/v1/media/on-phone/play/light', 'blob:local/1')
+  setLocalMediaResolver(url => local.blobs.get(url) ?? null)
+  vi.mocked(getMediaStatus).mockResolvedValue(durableChoices('on-phone'))
+  const create = vi.spyOn(document, 'createElement')
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="on-phone" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    // No status, grant or storage round trip before the first frame.
+    expect(video).toHaveAttribute('src', 'blob:local/1')
+    await presentFirstFrame(video)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(getMediaStatus).toHaveBeenCalled()
+    expect(video).toHaveAttribute('src', 'blob:local/1')
+    expect(backgroundVideo(create, '/api/v1/media/revisions/2/play')).toBeUndefined()
+    // Waiting on a local copy is decoding, not the network: no step-down.
+    setMediaState(video, { time: 3, paused: false, readyState: 2 })
+    for (let stall = 0; stall < 2; stall += 1) {
+      fireEvent.waiting(video)
+      fireEvent.playing(video)
+    }
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(video).toHaveAttribute('src', 'blob:local/1')
+  } finally {
+    create.mockRestore()
+  }
+})
+
+it('streams the same file at the same moment when the copy on the phone does not decode', async () => {
+  local.keys.set('bad-copy', '/api/v1/media/bad-copy/play/light')
+  local.blobs.set('/api/v1/media/bad-copy/play/light', 'blob:local/9')
+  setLocalMediaResolver(url => local.blobs.get(url) ?? null)
+  vi.mocked(getMediaStatus).mockResolvedValue(durableChoices('bad-copy'))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="bad-copy" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  expect(video).toHaveAttribute('src', 'blob:local/9')
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  Object.defineProperty(video, 'error', { configurable: true, value: { code: 4 } })
+  fireEvent.error(video)
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/bad-copy/play/light'))
+  expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
+})
+
+it('waits for a whole file already on its way instead of streaming a second copy', async () => {
+  local.pending.add('coming')
+  vi.mocked(getMediaStatus).mockResolvedValue(durableChoices('coming'))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="coming" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  // The status landed, but nothing streams while the file comes.
+  expect(getMediaStatus).toHaveBeenCalled()
+  expect(video).not.toHaveAttribute('src')
+  local.pending.delete('coming')
+  local.keys.set('coming', '/api/v1/media/coming/play/light')
+  local.blobs.set('/api/v1/media/coming/play/light', 'blob:local/2')
+  setLocalMediaResolver(url => local.blobs.get(url) ?? null)
+  act(() => { for (const listener of [...local.listeners]) listener() })
+  await waitFor(() => expect(video).toHaveAttribute('src', 'blob:local/2'))
+})
+
+it('streams when a file on its way does not come', async () => {
+  local.pending.add('lost')
+  vi.mocked(getMediaStatus).mockResolvedValue(durableChoices('lost'))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="lost" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(video).not.toHaveAttribute('src')
+  local.pending.delete('lost') // unreadable storage, or a failed download
+  act(() => { for (const listener of [...local.listeners]) listener() })
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/3/play'))
+})
+
+it('dropped frames prepare the lighter file off-screen instead of reloading the clip', async () => {
+  let frames = { totalVideoFrames: 0, droppedVideoFrames: 0 }
+  const proto = HTMLVideoElement.prototype as unknown as { getVideoPlaybackQuality?: () => unknown }
+  proto.getVideoPlaybackQuality = () => ({ ...frames })
+  vi.mocked(getMediaStatus).mockResolvedValue({ ...durableChoices('drops'), preview_url: '/proxy.mp4', cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/proxy.mp4' }], derivatives: { ...durableChoices('drops').derivatives!, transform_version: 'ffmpeg-h264-web-v2' } })
+  const create = vi.spyOn(document, 'createElement')
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="drops" immersive />)
+    const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+    await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/3/play'))
+    await presentFirstFrame(video)
+    setMediaState(video, { time: 2, paused: false, readyState: 4 })
+    for (const total of [60, 120]) {
+      frames = { totalVideoFrames: total, droppedVideoFrames: total / 3 }
+      fireEvent.timeUpdate(video)
+    }
+    const lighter = await waitFor(() => backgroundVideo(create, '/proxy.mp4')!)
+    expect(lighter.isConnected).toBe(false)
+    // The clip keeps playing its current file: no reload, no jump.
+    expect(video).toHaveAttribute('src', '/api/v1/media/revisions/3/play')
+    expect(video.currentTime).toBe(2)
+  } finally {
+    delete proto.getVideoPlaybackQuality
+    create.mockRestore()
+  }
 })
 
 it('swaps prepared HQ in from its first frame when the loop restarts', async () => {

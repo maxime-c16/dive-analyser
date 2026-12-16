@@ -19,9 +19,8 @@ def server_cache_free_bytes():
 
 # Failures caused by the platform, not by the clip: a server restart or
 # network blip kills the in-flight package (lease expiry, transport status 0,
-# gateway 5xx). They never count as a "real" failure for the breaker.
+# gateway 5xx). The clip is retried; a storm of them pauses packages briefly.
 INFRA_ERROR_MARKERS = ("lease_expired", "failed: 0 ", "failed: 502 ", "failed: 503 ", "failed: 504 ")
-BREAKER_WINDOW = 20
 INFRA_STORM_COUNT = 3
 INFRA_STORM_WINDOW = timedelta(minutes=30)
 
@@ -36,40 +35,31 @@ def infra_failure_clause():
     return or_(*(MediaJob.last_error.contains(marker, autoescape=True) for marker in INFRA_ERROR_MARKERS))
 
 
-def package_breaker_job_ids(db, now=None) -> list[int]:
-    """Job ids holding the breaker open, else [].
+def infra_storm_job_ids(db, now=None) -> list[int]:
+    """Job ids of an infra storm in progress, else [].
 
-    Two consecutive REAL terminal failures (infra failures skipped) stop new
-    packages until a ready package resets the streak. A storm of infra
-    failures (>= 3 in 30 min) also stops them, but self-clears once the
-    platform has been quiet for the window: no operator reset needed.
+    >= 3 infra failures in 30 min (a deploy or an outage) pause new packages
+    until the platform has been quiet for the window: no operator reset.
+    A clip that fails on its own never stops the others: it is marked failed
+    after its own attempts (there used to be a breaker on two such failures
+    in a row; two in the same second on 2026-11-10 stopped every package for
+    five weeks).
     """
     now = now or datetime.utcnow()
-    # Storm: its own query over the window, so newer successes can't hide it.
     storm = [int(job_id) for job_id in db.execute(select(MediaJob.id).where(
         MediaJob.rendition == 'web_package',
         MediaJob.status.in_(['failed', 'unavailable']),
         MediaJob.updated_at >= now - INFRA_STORM_WINDOW,
         infra_failure_clause(),
     ).order_by(MediaJob.id.desc()).limit(INFRA_STORM_COUNT)).scalars()]
-    if len(storm) >= INFRA_STORM_COUNT:
-        return storm
-    rows = db.execute(select(MediaJob.id, MediaJob.status, MediaJob.last_error).where(
-        MediaJob.rendition == 'web_package',
-        MediaJob.status.in_(['ready', 'failed', 'unavailable']),
-    ).order_by(MediaJob.id.desc()).limit(BREAKER_WINDOW)).all()
-    real = [(int(job_id), status) for job_id, status, error in rows
-            if status == 'ready' or not is_infra_failure(error)][:2]
-    if len(real) == 2 and all(status in ('failed', 'unavailable') for _, status in real):
-        return [job_id for job_id, _ in real]
-    return []
+    return storm if len(storm) >= INFRA_STORM_COUNT else []
 
 
 def package_resources_available(db) -> bool:
     free = server_cache_free_bytes()
     if free is None or free < MIN_SERVER_FREE_BYTES:
         return False
-    return not package_breaker_job_ids(db)
+    return not infra_storm_job_ids(db)
 
 
 def queue_package(db, asset):

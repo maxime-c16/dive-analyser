@@ -72,9 +72,9 @@ charge and source-change count are recorded per item.
    in `last_tick.blocked_gates`): run active; `MEDIA_WEB_PACKAGES_ENABLED`;
    current derivative transform == run transform; a healthy package-capable
    worker; fresh Mac facts (scratch >= 8 GiB, normal `kern.memorystatus_vm_pressure_level == 1` (reported as `memory_pressure="0"`);
-   unknown or older than 15 min blocks); server cache >= 25 GiB; package
-   breaker closed (two consecutive terminal package failures stop
-   everything, including new-ingest packages); budget; admission cap.
+   unknown or older than 15 min blocks); server cache >= 25 GiB; no infra
+   storm (>= 3 platform failures in 30 min, clears by itself); budget;
+   admission cap.
 6. Admission, under the lease lock `(73125, 1)` shared with every other
    package creator: fill up to `queue_depth` active jobs created by the
    migration, newest dives first. Each candidate is re-classified at
@@ -121,22 +121,23 @@ same measurement as its pre-lease package gate, so the server status names
 a Mac-side pause. The Mac keeps gating its own lease; this is visibility
 plus an admission gate, not a replacement.
 
-### Failures and the breaker
+### Failures
 
-Failures are visible in `status` (reason, job id, error). Nothing retries
-silently; `retry-item` is an explicit per-item operator action and every
-gate, including the breaker, still applies. When the breaker is open (two
-consecutive REAL terminal package failures) all package leasing stops (PR148
-contract) and the migration admits nothing; recovery needs an
-investigation and a reviewed decision, there is no reset command.
+Failures are visible in `status` (reason, job id, error). A clip that fails
+on its own is marked `failed` after its attempts and never stops the others;
+`retry-item` is an explicit per-item operator action. (Until 2026-12-16 two
+consecutive real failures opened a breaker that stopped every package and
+only a ready package could close it: two failures in the same second on
+2026-11-10 stopped the migration and new-ingest packages for five weeks.
+It was removed.)
 
 Infra failures are different: a package killed by the platform (lease
 expiry, transport status 0, gateway 502/503/504, e.g. a backend restart
-during a deploy) says nothing about the clip. They are skipped by the
-breaker streak and the clip is re-admitted automatically with a fresh job,
-at most `INFRA_RETRY_LIMIT` (3) times per clip, after which it stays
-`failed`. A storm of infra failures (>= 3 within 30 min) opens the breaker
-too, and it closes by itself once the platform has been quiet for 30 min.
+during a deploy) says nothing about the clip. The clip is re-admitted
+automatically with a fresh job, at most `INFRA_RETRY_LIMIT` (3) times per
+clip, after which it stays `failed`. A storm of infra failures (>= 3 within
+30 min) pauses packages, and they resume by themselves once the platform has
+been quiet for 30 min.
 
 ## Inventory before activation (PROD, read-only, 2026-10-22)
 

@@ -10,7 +10,8 @@ import { reelsSound } from './clip-viewer/reelsSound'
 import { useAuth } from '../contexts/AuthContext'
 import { cachedPreview } from '../utils/mediaPreview'
 import { releaseDetached, retainedPlaybackSource } from '../utils/preparedPlayback'
-import { appleHls, hlsEngineFailed, isHlsUrl, isPlaylistUrl, reloadMediaSource, type HlsMode } from '../utils/hlsPlayback'
+import { dropLocalCopy, localCopyPending, localObjectUrl, localPlaybackKey, subscribeLocalClips } from '../utils/reelsMedia'
+import { appleHls, hlsEngineFailed, isHlsUrl, isPlaylistUrl, playsLocalCopy, reloadMediaSource, type HlsMode } from '../utils/hlsPlayback'
 import {
   NOMINAL_MBPS,
   autoHlsUrl,
@@ -80,6 +81,11 @@ export const STATUS_DEFER_MS = 2_500
  * `scrollend` event ends it sooner where the browser supports it).
  */
 export const SCROLL_IDLE_MS = 200
+/**
+ * A clip whose whole file is on its way waits for it (streaming it as well
+ * would split the link between two copies). Past this, it streams instead.
+ */
+export const LOCAL_COPY_WAIT_MS = 8_000
 
 type QualityKey = 'preview' | 'light' | 'hq' | 'original'
 /** Where the viewer was when a source is replaced: restored on its metadata. */
@@ -209,12 +215,17 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const initialSeed = playbackSeed(videoUuid)
   // Auto start: the immersive viewer starts on the durable Light by role
   // (no status round-trip) when the library hinted it is ready.
-  const initialRetained = retainedUpgrade(videoUuid, immersive)
-  const initialAutoStart = immersive && !initialRetained ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
+  // A clip already downloaded whole plays from memory, ahead of anything else.
+  const initialLocal = immersive && videoUuid ? localPlaybackKey(videoUuid) : null
+  const initialRetained = initialLocal ?? retainedUpgrade(videoUuid, immersive)
+  const initialAwait = immersive && !!videoUuid && !initialLocal && localCopyPending(videoUuid)
+  const initialAutoStart = immersive && !initialRetained && !initialAwait ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
   const autoStartRef = useRef<string | null>(initialAutoStart)
   const [phase, setPhase] = useState<Phase>(() =>
     initialRetained
       ? { kind: 'ready', src: initialRetained, originalSrc: initialSeed?.originalPlaybackUrl }
+      : initialAwait
+      ? { kind: 'checking' }
       : videoUuid && initialAutoStart
       ? { kind: 'ready', src: initialAutoStart, originalSrc: initialSeed?.originalPlaybackUrl }
       : videoUuid && initialSeed?.playbackUrl
@@ -223,6 +234,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   )
   const phaseRef = useRef(phase)
   phaseRef.current = phase
+  // Waiting for this clip's whole file (see LOCAL_COPY_WAIT_MS); a status that
+  // lands meanwhile is kept for the case where the copy never comes.
+  const [awaitingLocal, setAwaitingLocal] = useState(initialAwait)
+  const awaitingLocalRef = useRef(initialAwait)
+  awaitingLocalRef.current = awaitingLocal
+  const deferredReadyRef = useRef<{ src: string; originalSrc?: string | null } | null>(null)
   const [prepareFailed, setPrepareFailed] = useState(false)
   const stillRef = useRef<HTMLVideoElement>(null)
   useEffect(() => setPrepareFailed(false), [videoUuid])
@@ -247,6 +264,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // A fallback stays put through the rest of this clip. A download burst
   // from a neighboring video must not immediately reverse it.
   const steppedDown = useRef(false)
+  // A lighter rendition prepared off-screen after dropped frames: it takes
+  // over at the next loop or pause, like an upgrade, never by a reload.
+  const [decodeDown, setDecodeDown] = useState<string | null>(null)
   const hlsFailedRef = useRef<string | null>(null)
   // Rendition the adaptive stream currently shows (from the frame size).
   const [hlsLevel, setHlsLevel] = useState<'light' | 'hq'>('light')
@@ -324,11 +344,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const preference = getQualityPreference()
     choiceRef.current = preference === 'auto' ? null : preference
     // A retained upgrade was presented on the earlier visit: revalidation keeps it.
-    const retained = retainedUpgrade(videoUuid, immersive)
+    const retained = (immersive ? localPlaybackKey(videoUuid) : null) ?? retainedUpgrade(videoUuid, immersive)
     presentedSourceRef.current = retained ? { uuid: videoUuid, src: retained } : null
     hlsModeRef.current = seed?.startHls ?? null
     hlsFailedRef.current = null
     steppedDown.current = false
+    setDecodeDown(null)
     setHlsLevel('light')
     cancelBackground()
     resumeRef.current = null
@@ -436,6 +457,8 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       // The role URL already loading IS the durable Light: never reload it,
       // unless this player has Light's faster playlist.
       else if (autoStart && roleOfUrl(autoStart) === 'light' && (autoQuality || choiceRef.current === 'light') && !isPlaylistUrl(lightUrl)) chosen = autoStart
+      const local = immersive ? localPlaybackKey(videoUuid) : null
+      if (local && (autoQuality || chosen === local)) chosen = local
       const presented = presentedSourceRef.current
       const previewChoices = [previewUrl, ...data.cache_entries?.filter(entry => entry.rendition.startsWith('proxy_')).map(entry => entry.playback_url) || []].filter((url): url is string => !!url)
       // Revalidation never replaces an already presented, still available source.
@@ -444,6 +467,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         const preservable = [originalUrl, lightUrl, hqUrl, playbackUrl, ...previewChoices,
           lightUrl ? roleUrl(videoUuid, 'light') : null, hqUrl ? roleUrl(videoUuid, 'hq') : null]
         if (preservable.includes(presented.src) || (hlsStart && isHlsUrl(presented.src))) chosen = presented.src
+      }
+      if (awaitingLocalRef.current) {
+        deferredReadyRef.current = { src: chosen, originalSrc: originalUrl }
+        return
       }
       setPhase({ kind: 'ready', src: chosen, originalSrc: originalUrl })
       return
@@ -511,13 +538,27 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const seed = playbackSeed(videoUuid)
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
     if (seed?.posterUrl) setPosterSrc(seed.posterUrl)
-    const retained = retainedUpgrade(videoUuid, immersive)
-    const autoStart = immersive && !retained ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
+    const local = immersive ? localPlaybackKey(videoUuid) : null
+    const retained = local ?? retainedUpgrade(videoUuid, immersive)
+    const awaiting = immersive && !local && localCopyPending(videoUuid)
+    awaitingLocalRef.current = awaiting
+    deferredReadyRef.current = null
+    setAwaitingLocal(awaiting)
+    const autoStart = immersive && !retained && !awaiting ? autoStartUrl(videoUuid, cachedPreview(videoUuid)?.startRole, cachedPreview(videoUuid)?.startLightVersion, cachedPreview(videoUuid)?.startHls) : null
     autoStartRef.current = autoStart
     if (retained) {
       preparingSinceRef.current = null
       lastPreparingStateRef.current = null
       setPhase({ kind: 'ready', src: retained, originalSrc: seed?.originalPlaybackUrl })
+      if (local) {
+        // Nothing to fetch before the first frame: status (quality menu) waits for it.
+        let release!: () => void
+        const promise = new Promise<void>(done => { release = done })
+        const timer = window.setTimeout(release, STATUS_DEFER_MS)
+        statusGateRef.current = { promise, release: () => { window.clearTimeout(timer); release() } }
+      }
+    } else if (awaiting) {
+      setPhase({ kind: 'checking' })
     } else if (autoStart) {
       preparingSinceRef.current = null
       lastPreparingStateRef.current = null
@@ -605,6 +646,38 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       window.clearInterval(timer)
     }
   }, [isPreparing, pollStopped, videoUuid, applyStatus])
+
+  // The whole file is coming: start on it the moment it lands. If it fails,
+  // turns out unreadable or takes too long, play what the status offered.
+  useEffect(() => {
+    if (!awaitingLocal) return
+    let done = false
+    const stream = () => {
+      done = true
+      awaitingLocalRef.current = false
+      setAwaitingLocal(false)
+      const deferred = deferredReadyRef.current
+      if (deferred) setPhase({ kind: 'ready', ...deferred })
+    }
+    const settle = () => {
+      if (done) return
+      const key = localPlaybackKey(videoUuid)
+      if (key) {
+        done = true
+        awaitingLocalRef.current = false
+        setAwaitingLocal(false)
+        presentedSourceRef.current = null
+        setPhase(prev => ({ kind: 'ready', src: key, originalSrc: deferredReadyRef.current?.originalSrc ?? (prev.kind === 'ready' ? prev.originalSrc : null) }))
+      } else if (!localCopyPending(videoUuid)) stream()
+    }
+    settle()
+    const unsubscribe = subscribeLocalClips(settle)
+    const timer = window.setTimeout(() => { if (!done) stream() }, LOCAL_COPY_WAIT_MS)
+    return () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+    }
+  }, [awaitingLocal, videoUuid])
 
   // A failed poster image only fails once per URL; a corrected status
   // re-arms the image element.
@@ -1004,6 +1077,13 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const code = video?.error?.code
     const presented = presentedSourceRef.current
     const wasPresenting = presented?.uuid === videoUuid && presented.src === phase.src
+    // A copy on the phone that does not decode: stream the same file, same moment.
+    if (video && playsLocalCopy(video)) {
+      dropLocalCopy(phase.src)
+      resumeRef.current = continuity()
+      reloadMediaSource(video)
+      return
+    }
     if (isPlaylistUrl(phase.src)) {
       // A playing stream that lost its connection (or whose grants expired)
       // reloads in place with fresh playlists, a bounded number of times.
@@ -1139,7 +1219,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   useEffect(() => {
     const video = videoRef.current
     // The adaptive stream measures its own segments (hls.js) or none (native).
-    if (!immersive || !gateKey || !video || isHlsUrl(gateKey)) return
+    if (!immersive || !gateKey || !video || isHlsUrl(gateKey) || localObjectUrl(gateKey)) return
     const key = qualityKeyOf(gateKey)
     const mbps = key === 'light' ? lightMbpsRef.current : key === 'preview' ? previewMbpsRef.current : NOMINAL_MBPS[key]
     return sampleBuffering(video, mbps)
@@ -1176,8 +1256,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // Climb one step the network can sustain: proxy → Light, Light/proxy → HQ.
   const upgradeTarget = (() => {
     if (!(immersive && autoQuality && phase.kind === 'ready' && framePresented && !decodeError && !recovering)) return null
-    // The adaptive stream switches renditions itself.
-    if (isHlsUrl(phase.src) || steppedDown.current) return null
+    // The adaptive stream switches renditions itself. A local copy is the
+    // rendition chosen for this link, whole in memory: nothing to climb to
+    // without a second download racing the next clips.
+    if (isHlsUrl(phase.src) || steppedDown.current || localObjectUrl(phase.src)) return null
     const distinctHq = hqSrc && hqSrc !== lightSrc ? hqSrc : null
     if (currentQuality === 'light') return distinctHq && canAffordHq() ? distinctHq : null
     if (currentQuality !== 'preview') return null
@@ -1190,10 +1272,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     if (lightSrc && lightSrc !== phase.src) return canAffordRate(lightMbpsRef.current) ? lightSrc : null
     return distinctHq && canAffordHq() ? distinctHq : null
   })()
+  const backgroundTarget = decodeDown && phase.kind === 'ready' && decodeDown !== phase.src && framePresented
+    && !decodeError && !recovering ? decodeDown : upgradeTarget
   useEffect(() => {
     const active = videoRef.current
-    if (!upgradeTarget || !active || backgroundRef.current) return
-    const target = upgradeTarget
+    if (!backgroundTarget || !active || backgroundRef.current) return
+    const target = backgroundTarget
     const next = document.createElement('video')
     next.muted = true
     next.playsInline = true
@@ -1307,14 +1391,16 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     return () => {
       if (backgroundRef.current?.video === next) cancelBackground()
     }
-  }, [upgradeTarget, videoEpoch, videoUuid, cancelBackground])
+  }, [backgroundTarget, videoEpoch, videoUuid, cancelBackground])
 
   // Auto steps down one rendition after repeated or long stalls, at the
   // same moment and play state (continuity), and lowers the estimate so it
   // does not climb straight back.
   const stepDownRef = useRef<(reason?: 'decode') => void>(() => {})
   stepDownRef.current = (reason) => {
-    if (!autoQuality || phase.kind !== 'ready') return
+    // A local copy never waits on the network; stepping down would reload a
+    // remote file in its place.
+    if (!autoQuality || phase.kind !== 'ready' || localObjectUrl(phase.src)) return
     const adaptive = isHlsUrl(phase.src)
     // Give adaptive playback its own recovery window before leaving the
     // stream. Only a separate local proxy can rescue a stalled master.
@@ -1322,8 +1408,17 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
       : currentQuality === 'light' ? previewSrc : null
     if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
+    // Already preparing that lighter file: let it finish.
+    if (reason === 'decode' && !adaptive && decodeDown === lower) return
     if (adaptive) hlsFailedRef.current = videoUuid
     steppedDown.current = true
+    if (reason === 'decode' && !adaptive) {
+      // Frames drop but the clip still plays: a reload here would freeze and
+      // jump it. Prepare the lighter file and swap at a natural boundary.
+      cancelBackground()
+      setDecodeDown(lower)
+      return
+    }
     if (reason !== 'decode') recordUnderrun(currentQuality === 'light' ? lightMbpsRef.current : NOMINAL_MBPS[currentQuality])
     cancelBackground()
     autoStartRef.current = null
