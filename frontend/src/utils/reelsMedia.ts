@@ -53,6 +53,8 @@ const plans = new Map<string, string>()
 let wanted: string[] = []
 let generation = 0
 let remoteBlockedUntil = 0
+/** Storage has let this page read a file: a remote copy is worth waiting for. */
+let remoteProven = false
 const pendingRevoke = new Set<string>()
 /** Copies the player could not decode: those clips stream from now on. */
 const broken = new Set<string>()
@@ -103,6 +105,7 @@ function onStoreChange() {
     if (entry?.status === 'failed' && entry.loaded === 0 && !sameOrigin(url)) {
       remoteBlockedUntil = Date.now() + REMOTE_RETRY_MS
     }
+    if (entry && entry.loaded > 0 && !sameOrigin(url)) remoteProven = true
   }
   notify()
 }
@@ -219,8 +222,12 @@ export function localCopyPending(uuid: string): boolean {
   const entry = entryFor(uuid)
   if (!entry || !wanted.includes(entry.url) || !readable(entry.url) || broken.has(entry.url)) return false
   if (entry.status !== 'queued' && entry.status !== 'loading') return false
+  if (entry.loaded > 0) return true
+  // Until storage has let this page read one file, a remote copy may still be
+  // refused (no CORS) after its grant: stream rather than wait on it.
+  if (!sameOrigin(entry.url) && !remoteProven) return false
   // An attempt failed before any byte (grant or storage trouble): stream, never wait through retries.
-  return entry.loaded > 0 || (!entry.waiting && entry.attempts <= 1)
+  return !entry.waiting && entry.attempts <= 1
 }
 
 /**
@@ -251,6 +258,7 @@ export function resetLocalClips() {
   plans.clear()
   wanted = []
   remoteBlockedUntil = 0
+  remoteProven = false
   broken.clear()
   for (const objectUrl of [...pendingRevoke]) {
     if (objectUrlInUse(objectUrl)) continue

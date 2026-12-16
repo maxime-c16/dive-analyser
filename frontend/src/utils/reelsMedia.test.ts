@@ -102,6 +102,32 @@ it('downloads the clips around the viewer next-first, and plays them from memory
   expect(playsLocalCopy(video)).toBe(false)
 })
 
+it('waits for a storage copy only once storage has let the page read one', async () => {
+  // The first storage copy may be refused after its grant: the player streams.
+  let release: () => void = () => {}
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const realFetch = globalThis.fetch
+  let asked = false
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/7/play')) {
+      asked = true
+      await slow
+    }
+    return realFetch(input, init)
+  }))
+  statuses.set('first', original('first', 7))
+  wantLocalClips(['first'])
+  await vi.waitFor(() => expect(asked).toBe(true))
+  await settle()
+  expect(localCopyPending('first')).toBe(false)
+  release()
+  await vi.waitFor(() => expect(localPlaybackKey('first')).not.toBeNull())
+  // Storage proved readable: the next copy in flight is worth waiting for.
+  statuses.set('second', original('second', 8))
+  wantLocalClips(['first', 'second'])
+  await vi.waitFor(() => expect(localCopyPending('second') || localPlaybackKey('second') !== null).toBe(true))
+})
+
 it('never frees a copy an element still plays', async () => {
   statuses.set('a', proxy('a'))
   wantLocalClips(['a'])
