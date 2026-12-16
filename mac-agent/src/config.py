@@ -92,6 +92,12 @@ class SyncConfig:
     max_retries: int = 3
 
 
+def _strict_bool(value, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false")
+    return value
+
+
 @dataclass
 class MediaConfig:
     enabled: bool = False
@@ -126,6 +132,10 @@ class MediaConfig:
     source_vault: SourceVaultConfig = None
     capabilities: List[str] = None
     local_asset_overrides: Dict[str, str] = None
+    # Session work (clip cuts, session detection, review previews) is leased
+    # without a capability check. A package-only agent that cannot read the
+    # session sources sets this false so it only takes its capabilities.
+    session_work: bool = True
 
     def __post_init__(self):
         if self.capabilities is None:
@@ -411,6 +421,7 @@ class Config:
                 source_vault=source_vault,
                 capabilities=media_data.get('capabilities'),
                 local_asset_overrides=media_data.get('local_asset_overrides', {}),
+                session_work=_strict_bool(media_data.get('session_work', True), 'media.session_work'),
             )
 
             object_store_data = data.get('object_store', {})
