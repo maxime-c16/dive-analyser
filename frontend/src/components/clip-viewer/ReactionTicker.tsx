@@ -22,11 +22,13 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   onOpen: (item: RecentItem, opener: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
-  // One entry per person, their latest reaction or word, newest first.
+  // One entry per person, their latest reaction or word, newest first. The
+  // server already keeps one per person; guests (no account) stay apart even
+  // under the same name.
   const people: RecentItem[] = [];
   for (const item of recent ?? []) {
     if (item.type === "reaction" && !REACTION_BY_KIND[item.kind]) continue;
-    if (!people.some((other) => other.user_id === item.user_id && other.name === item.name)) people.push(item);
+    if (!people.some((other) => personKey(other) === personKey(item))) people.push(item);
   }
   const [turn, setTurn] = useState(0);
   const signature = people.map((item) => `${item.type}:${item.user_id}:${item.at}`).join("|");
@@ -47,13 +49,14 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   const name = meId != null && item.user_id === meId ? t("reactions.you") : item.name;
   const reaction = item.type === "reaction" ? REACTION_BY_KIND[item.kind] : null;
   return (
-    <button type="button" className="reaction-ticker" onClick={(event) => onOpen(item, event.currentTarget)}>
+    // A fixed name: the visible line turns every few seconds.
+    <button type="button" className="reaction-ticker" aria-label={t("reactions.recentAria", { count })} onClick={(event) => onOpen(item, event.currentTarget)}>
       <span className="reaction-orbit" aria-hidden="true"
         style={{ "--faces": Math.min(count, VISIBLE_FACES) } as CSSProperties}>
         {people.map((person, index) => {
           const slot = (index - front + count) % count;
           return (
-            <span key={`${person.user_id}:${person.name}`} className="reaction-orbit-face"
+            <span key={personKey(person)} className="reaction-orbit-face"
               data-slot={slot < VISIBLE_FACES ? slot : "away"}>
               <MemberAvatar member={{ display_name: person.name, avatar_url: person.avatar_url, avatar_hud: person.avatar_hud }} size={32} />
             </span>
@@ -70,4 +73,9 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
       </span>
     </button>
   );
+}
+
+function personKey(item: RecentItem): string {
+  if (item.user_id != null) return `member:${item.user_id}`;
+  return item.type === "comment" ? `guest-comment:${item.comment_id}` : `guest:${item.name}`;
 }

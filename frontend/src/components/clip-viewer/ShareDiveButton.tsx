@@ -96,7 +96,10 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     setMenuOpen(false);
   };
   const sheetDrag = useSheetDrag({ onClose: dismiss });
-  useModalOverlay(sheet, { enabled: menuOpen, layer: 70, extraRef: backdrop, onClose: dismiss, returnFocus: () => shareButton.current });
+  // Reels: the dialog spans the backdrop so the small video's sound button,
+  // just above the sheet, stays inside it (reachable, never inert).
+  useModalOverlay(reels ? backdrop : sheet, { enabled: menuOpen, layer: 70, extraRef: reels ? undefined : backdrop,
+    initialFocus: () => sheet.current, onClose: dismiss, returnFocus: () => shareButton.current });
   // Parent keys this component by dive ID, so each dive has its own link.
   const share = async () => {
     if (pending.current) return;
@@ -137,9 +140,10 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     }}>
       {reels ? <Send size={28} /> : <Share2 size={25} />}<span className={reels ? 'sr-only' : undefined}>{t('clipViewer.share')}</span>
     </button>
-    {menuOpen && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    {menuOpen && createPortal(<div ref={backdrop} className="clip-share-backdrop" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}
+      {...(reels ? { role: 'dialog', 'aria-modal': true, 'aria-label': t('clipViewer.videoSharing'), tabIndex: -1 } : {})}>
       {reels && muteSlotRef && <div className="reels-sheet-mute-slot" ref={muteSlotRef} />}
-      <div ref={sheet} {...(reels ? sheetDrag : {})} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} role="dialog" aria-modal="true" aria-label={t('clipViewer.videoSharing')} tabIndex={-1}>
+      <div ref={sheet} {...(reels ? sheetDrag : {})} className={reels ? 'clip-share-sheet is-reels' : 'clip-share-sheet'} {...(reels ? {} : { role: 'dialog', 'aria-modal': true, 'aria-label': t('clipViewer.videoSharing') })} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
         <header className="clip-share-sheet-heading">
           <div><h2>{t('clipViewer.shareVideo')}</h2><p>{t('clipViewer.shareChoose')}</p></div>

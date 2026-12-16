@@ -941,6 +941,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     who: 'Who reacted',
     whoCount_one: 'Who reacted · {{count}} reaction',
     whoCount_other: 'Who reacted · {{count}} reactions',
+    recentAria_one: 'Recent reactions · {{count}} person',
+    recentAria_other: 'Recent reactions · {{count}} people',
     noneYet: 'No one has reacted yet. Go first!',
     noneYetOwn: 'No one has reacted to this dive yet.',
   },

@@ -76,6 +76,7 @@ export default function DownloadDiveButton({ id, videoUuid, reels = false }: { i
       {/* Reels: the same grouped rows as the "more" sheet it replaces. */}
       <div ref={sheet} {...drag} className="clip-share-sheet is-reels reels-more-sheet reels-download-sheet" role="dialog" aria-modal="true" aria-label={t('downloads.download')} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
+        <button type="button" className="reels-sheet-close" aria-label={t('downloads.close')} onClick={close}><X size={20} /></button>
         <h2 className="reels-sheet-title">{t(started ? 'downloads.requested' : 'downloads.download')}</h2>
         {started && <p className="reels-sheet-hint">{t('downloads.deviceHint')}</p>}
         <div className="reels-sheet-card">

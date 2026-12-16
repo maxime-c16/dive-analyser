@@ -267,3 +267,19 @@ def test_reaction_catalog_is_shared_and_every_emoji_can_be_drawn():
         label = reaction_catalog.label(kind) if kind else '👏 Bravo'
         picture, words = email_art.split_emoji(label)
         assert picture is not None and words, label
+
+
+def test_two_guests_with_the_same_name_stay_two_people(workspace):
+    from app.models.dive_share import DiveGuest
+    from app.models.dive_social import DiveComment
+    db, login, dives, users, _ = workspace
+    guests = [DiveGuest(token_hash=f'same-name-{n}', display_name='Camille') for n in range(2)]
+    db.add_all(guests)
+    db.flush()
+    for n, guest in enumerate(guests):
+        db.add(DiveComment(dive_id=dives['alice-public'], guest_id=guest.id, body=f'bravo {n}',
+                           created_at=datetime.now() - timedelta(minutes=n)))
+    db.commit()
+    recent = dive_reactions.recent(db, dives['alice-public'])
+    assert [(item['name'], item['body']) for item in recent] == [('Camille', 'bravo 0'), ('Camille', 'bravo 1')]
+    assert 'guest_id' not in str(recent)

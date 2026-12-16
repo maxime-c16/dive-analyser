@@ -480,7 +480,8 @@ export default function ImmersiveControls({
             tapTimer.current = undefined;
             gesture.current.held = true;
             const video = videoRef.current;
-            if (edge) {
+            // Reels: a paused clip has nothing to speed up; the hold just clears.
+            if (edge && !(reels && video?.paused)) {
               if (video) video.playbackRate = 2;
               setHoldKind('speed');
             } else {

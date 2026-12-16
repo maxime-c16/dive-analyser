@@ -87,11 +87,13 @@ def recent(db: Session, dive_id: int) -> list[dict]:
         .limit(RECENT_SCAN)
         .all()
     )
+    # The person key stays internal: a guest's id tells apart two guests who
+    # chose the same name, without sending the id to viewers.
     items = [
-        (row.created_at, {"type": "reaction", "kind": row.kind, **_member(user)})
+        (row.created_at, user.id, {"type": "reaction", "kind": row.kind, **_member(user)})
         for row, user in reactions
     ] + [
-        (row.created_at, {
+        (row.created_at, user.id if user is not None else ("guest", row.guest_id or row.id), {
             "type": "comment", "comment_id": row.id, "body": row.body[:140],
             **(_member(user) if user is not None else {"user_id": None, "name": guest or "Invité", **NO_AVATAR}),
         })
@@ -100,8 +102,7 @@ def recent(db: Session, dive_id: int) -> list[dict]:
     items.sort(key=lambda item: item[0], reverse=True)
     latest: list[tuple] = []
     seen: set = set()
-    for at, item in items:
-        person = item["user_id"] if item["user_id"] is not None else ("guest", item["name"])
+    for at, person, item in items:
         if person in seen:
             continue
         seen.add(person)

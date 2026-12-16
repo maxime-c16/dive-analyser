@@ -59,9 +59,9 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact, c
                 {person.kinds.map((kind) => REACTION_BY_KIND[kind]).filter(Boolean)
                   .map((reaction) => `${reaction.emoji} ${reaction.label}`).join(" · ")}
               </span>
-              <time dateTime={person.at}>
+              {Number.isFinite(Date.parse(person.at)) && <time dateTime={person.at}>
                 {formatDistanceStrict(Math.min(now, Date.parse(person.at)), now, { locale: appLocale() })}
-              </time>
+              </time>}
             </li>
           ))}
         </ul>

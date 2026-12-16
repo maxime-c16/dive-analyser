@@ -3087,11 +3087,12 @@
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  /* A 16px touch target drawing a 2px line (the padding is left unpainted). */
-  height: 16px;
+  /* A 22px touch target drawing a 2px line at its foot (the padding is left
+     unpainted); it grows upward, clear of the caption. */
+  height: 22px;
   min-height: 0;
   margin: 0;
-  padding: 7px 0;
+  padding: 13px 0 7px;
   box-sizing: border-box;
   border: 0;
   border-radius: 2px;
@@ -3107,7 +3108,7 @@
   background: transparent;
 }
 .reels-progress input::-moz-range-thumb { width: 0; height: 0; border: 0; }
-.reels-progress.is-scrubbing input { padding: 5px 0; }
+.reels-progress.is-scrubbing input { padding: 11px 0 5px; }
 /* Beats the phones' 44px minimum for fields (index.css). */
 .clip-viewer.is-reels .reels-progress input { min-height: 0; }
 .reels-progress.is-scrubbing input::-webkit-slider-thumb {
@@ -3851,7 +3852,8 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 .clip-viewer.is-reels .clip-actions .reels-rail-item { display: flex; flex-direction: column; align-items: center; gap: 5px; }
 .clip-viewer.is-reels .clip-actions .reels-rail-item > button { min-height: 0; min-width: 44px; padding: 0; }
 .clip-viewer.is-reels .clip-actions .reels-rail-count { height: 16px; line-height: 16px; position: relative; }
-.clip-viewer.is-reels .clip-actions .reels-rail-count::before { content: ""; position: absolute; inset: -8px 0 -10px; }
+/* The count's extra hit area grows downward only: the glyph above keeps all of its own. */
+.clip-viewer.is-reels .clip-actions .reels-rail-count::before { content: ""; position: absolute; inset: 0 0 -10px; }
 .clip-viewer.is-reels .clip-actions .reels-rail-count:disabled { visibility: hidden; }
 /* Avatars without a photo read as a round face in every Reels sheet. */
 /* Instagram sheets draw plain filled circles: no HUD ring, every face filled. */
@@ -3982,17 +3984,22 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 .clip-panel.is-dragging,
 .clip-share-sheet.is-dragging,
 .clip-share-sheet-handle { -webkit-user-select: none; user-select: none; }
-/* Narrow phones: the name keeps ~8 letters; a long rating chip ellipsizes. */
-.clip-viewer.is-reels .reels-author-name { flex: 0 1 auto; min-width: min(8ch, 100%); }
+/* The lines take the row's free width: the rating chip stays whole and the
+   name ellipsizes first. On the narrowest phones a long rating may shrink too,
+   never below ~4 letters. */
+.clip-viewer.is-reels .reels-author-lines { flex: 1; }
+.clip-viewer.is-reels .reels-author-name { flex: 0 1 auto; min-width: 0; }
 .clip-viewer.is-reels .reels-rating {
   display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 50%;
+  flex: none;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   line-height: 25px;
+}
+@media (max-width: 380px) {
+  .clip-viewer.is-reels .reels-author-name { min-width: min(6ch, 50%); }
+  .clip-viewer.is-reels .reels-rating { flex: 0 1 auto; min-width: 4.5em; }
 }
 /* One line, like Instagram's audio row: the base caption title wraps. */
 .clip-viewer.is-reels .clip-caption .reels-dive-line { flex-wrap: nowrap; }
@@ -4014,3 +4021,33 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   font-size: 14px;
   font-weight: 600;
 }
+/* Close control for screen readers and keyboards; Instagram shows none, so it
+   only appears when focused. */
+.reels-sheet-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-height: 40px !important;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  opacity: 0;
+  pointer-events: none;
+}
+.reels-sheet-close:focus-visible { opacity: 1; pointer-events: auto; outline: 2px solid var(--app-accent); }
+.clip-share-sheet.is-reels { position: relative; }
+.reaction-overlay > .reels-sheet-close { top: max(12px, env(safe-area-inset-top)); right: 12px; }
+.reaction-overlay-error { margin: 0 0 8px; padding: 0 4px; color: #ffb4a8; font-size: 13px; text-align: center; }
+/* Landscape: the smaller glyph takes a smaller badge, clear of the count. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .reels-react-badge { top: 12px; left: calc(50% + 3px); width: 16px; height: 16px; font-size: 10px; }
+}
+/* Narrow phones: a row's label keeps its words; its control wraps below. */
+.reels-sheet-row.is-static .reels-sheet-label { flex: 1 0 auto; white-space: nowrap; }

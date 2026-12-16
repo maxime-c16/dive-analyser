@@ -234,7 +234,6 @@
 }
 .cm-ig-card > div:first-child { min-width: 0; }
 .cm-ig-card h2 span { font-weight: 400; color: var(--ig-muted); }
-.cm-ig-card p { white-space: nowrap; }
 .cm-ig-tile > :first-child, .cm-ig-tile > :first-child * { border-radius: 0 !important; }
 .cm-ig-rating { font-size: 10px; line-height: 17px; }
 @media (min-width: 1024px) {
@@ -245,3 +244,9 @@
   .cm-ig-id h1 { margin-bottom: 14px; }
   .cm-ig-actions { max-width: 560px; }
 }
+/* Narrow phones: the training line wraps beside its bars; counts size to their words. */
+.cm-ig-card p { white-space: normal; }
+.cm-ig-counts { grid-template-columns: repeat(3, auto); justify-content: space-between; }
+@media (max-width: 380px) { .cm-ig-card .cm-weeks { flex-basis: 84px; } }
+/* Desktop: the grid has no edge inset, nor do its day headers. */
+@media (min-width: 1024px) { .cm-ig-day-head { padding-inline: 0; } }

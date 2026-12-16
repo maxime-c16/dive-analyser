@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw } from "lucide-react";
+import { ChevronLeft, ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw, X } from "lucide-react";
 import { fmtRate } from "../../utils/formatNumber";
 import { useModalOverlay } from "../../utils/overlays";
 import { useSheetDrag } from "./useSheetDrag";
@@ -67,6 +67,7 @@ export default function ClipMoreSheet({
       <div ref={sheet} {...drag} className="clip-share-sheet is-reels reels-more-sheet" role="dialog" aria-modal="true"
         aria-label={view === "menu" ? t("clipViewer.moreOptions") : t("clipViewer.playback")} tabIndex={-1}>
         <div className="clip-share-sheet-handle" aria-hidden="true" />
+        <button type="button" className="reels-sheet-close" aria-label={t("common.close")} onClick={onClose}><X size={20} /></button>
         {view === "menu" ? (
           <>
             <div className="reels-sheet-card">

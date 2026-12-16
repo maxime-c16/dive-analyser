@@ -245,7 +245,8 @@ export default function MemberProfile() {
       })}
     </div>
 
-    {PROFILE_TABS.filter(key => key === tab || opened.has(key)).map(key => <div key={key} id={`profile-panel-${key}`} className="cm-tabpanel" role="tabpanel" aria-labelledby={`profile-tab-${key}`} hidden={key !== tab}>
+    {/* Every panel exists (tabs point at it); its content loads on first visit. */}
+    {PROFILE_TABS.map(key => <div key={key} id={`profile-panel-${key}`} className="cm-tabpanel" role="tabpanel" aria-labelledby={`profile-tab-${key}`} hidden={key !== tab}>{(key === tab || opened.has(key)) && <>
       {key === 'dives' && <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />}
       {key === 'codes' && (codes === null ? <div className="ca-skeleton" style={{ height: 240 }} />
         : analysable.length ? <CodeCards codes={analysable} sort={codeSort} onSort={setCodeSort} diverId={diverId}
@@ -261,6 +262,6 @@ export default function MemberProfile() {
             </>}
       </section>}
       {key === 'achievements' && <AchievementsPanel key={profile.user_id} userId={profile.user_id} isSelf={profile.is_self} />}
-    </div>)}
+    </>}</div>)}
   </div>
 }

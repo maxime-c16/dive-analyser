@@ -1224,7 +1224,7 @@ export default function ClipViewer({
                 >
                   {/* Instagram's rail stays monochrome: a white glyph, with the
                       viewer's own pick as a small badge once they reacted. */}
-                  {myReaction ? <Smile size={28} /> : <SmilePlus size={28} />}
+                  {myReaction || ownDive ? <Smile size={28} /> : <SmilePlus size={28} />}
                   {myReaction && <b className="reels-react-badge" aria-hidden="true">{myReaction.emoji}</b>}
                 </button>
                 {/* Like Instagram's like count: the number opens who reacted. */}
@@ -1345,6 +1345,7 @@ export default function ClipViewer({
             ref={panelRef}
             tabIndex={-1}
             id="clip-review-panel"
+            {...(panelOpen && !studio ? { role: "dialog", "aria-modal": true } : {})}
             className={`clip-panel ${panelOpen ? "is-open" : ""}${reels && sheetExpanded ? " is-expanded" : ""}`}
             aria-label={reels
               ? (captionSheet && panelTab === "comments" ? attempt.dive_code : tabs.find(([key]) => key === panelTab)?.[1] ?? t("clipViewer.diveDetails"))

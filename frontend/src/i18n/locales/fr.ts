@@ -941,6 +941,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     who: 'Qui a réagi',
     whoCount_one: 'Qui a réagi · {{count}} réaction',
     whoCount_other: 'Qui a réagi · {{count}} réactions',
+    recentAria_one: 'Réactions récentes · {{count}} personne',
+    recentAria_other: 'Réactions récentes · {{count}} personnes',
     noneYet: 'Personne n’a encore réagi. Lance-toi !',
     noneYetOwn: 'Personne n’a encore réagi à ce plongeon.',
   },

@@ -69,7 +69,13 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
           const dive = byId.get(attempt.id)
           return <button key={attempt.id} type="button" className="cm-ig-tile" data-attempt-id={attempt.id}
             onClick={() => navigate(`/dives?clip=${attempt.id}&scope=all`)}
-            aria-label={t('dives.openAttemptAria', { code: attempt.dive_code, date: format(parseISO(attempt.dive_datetime), 'd MMM yyyy', { locale: appLocale() }) })}>
+            // Distinct per dive (time of day) and saying what the tile shows.
+            aria-label={[
+              t('dives.openAttemptAria', { code: attempt.dive_code, date: format(parseISO(attempt.dive_datetime), 'd MMM yyyy · HH:mm', { locale: appLocale() }) }),
+              attempt.height,
+              attempt.performance ? ratingText(attempt) : null,
+              dive?.visibility === 'private' ? t('community.privateDive') : null,
+            ].filter(Boolean).join(' · ')}>
             {/* Poster, else a ready local web preview: never a B2 original from a tile. */}
             <MediaThumbnail posterUrl={dive?.poster_url} playbackUrl={dive?.playback_url} />
             {attempt.performance && <span className={`cm-ig-rating ${RATING_BADGE[attempt.performance] ?? 'bg-app-muted'}`} title={ratingText(attempt)}>{ratingShort(attempt.performance)}</span>}

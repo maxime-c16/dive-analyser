@@ -98,3 +98,35 @@ it('shows nothing before anyone reacted', () => {
   const { container } = render(<ReactionTicker recent={[]} onOpen={vi.fn()} />)
   expect(container).toBeEmptyDOMElement()
 })
+
+it('a word that fails stays in the field with a visible error, and a close control is there for screen readers', async () => {
+  const onSay = vi.fn().mockResolvedValue(false)
+  const onClose = vi.fn()
+  render(<ReactionTray social={social} performance="G" busy={false} onReact={vi.fn()} onSay={onSay} onClose={onClose} />)
+  const field = screen.getByRole('textbox', { name: 'A word' })
+  fireEvent.change(field, { target: { value: 'le soleil' } })
+  await act(async () => { fireEvent.submit(field.closest('form')!) })
+  expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('Word not sent. Try again.')
+  expect(field).toHaveValue('le soleil')
+  expect(onClose).not.toHaveBeenCalled()
+  fireEvent.change(field, { target: { value: 'le soleil 🤩' } })
+  expect(screen.queryByRole('alert')).toBeNull()
+  // Not the scrim (out of the tab order): a real, focusable close button.
+  const close = screen.getAllByRole('button', { name: 'Close' }).find((button) => button.tabIndex === 0)!
+  fireEvent.click(close)
+  expect(onClose).toHaveBeenCalled()
+})
+
+it('the who-reacted line keeps one accessible name while it turns', () => {
+  vi.useFakeTimers()
+  const recent: RecentItem[] = [
+    { type: 'reaction', kind: 'trou', user_id: 2, name: 'Léa Martin', avatar_url: null, at: '2026-12-01T10:00:00Z' },
+    { type: 'reaction', kind: 'propre', user_id: 3, name: 'Tom Bernard', avatar_url: null, at: '2026-12-01T09:00:00Z' },
+    { type: 'comment', comment_id: 9, body: 'bravo', user_id: null, name: 'Camille', avatar_url: null, at: '2026-12-01T08:00:00Z' },
+    { type: 'comment', comment_id: 10, body: 'top', user_id: null, name: 'Camille', avatar_url: null, at: '2026-12-01T07:00:00Z' },
+  ]
+  render(<ReactionTicker recent={recent} onOpen={vi.fn()} />)
+  const ticker = screen.getByRole('button', { name: 'Recent reactions · 4 people' })
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
+  expect(ticker).toHaveAccessibleName('Recent reactions · 4 people')
+})
