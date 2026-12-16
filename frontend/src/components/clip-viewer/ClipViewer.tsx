@@ -5,6 +5,7 @@ import ReactionChips from "./ReactionChips";
 import ReactionTray from "./ReactionTray";
 import ReactionTicker from "./ReactionTicker";
 import ReactionPeople from "./ReactionPeople";
+import ReactHint, { retireReactHint } from "./ReactHint";
 import ClipMoreSheet from "./ClipMoreSheet";
 import { format, formatDistanceToNow } from "date-fns";
 import { appLocale } from "../../utils/dateLocale";
@@ -69,6 +70,8 @@ const INTERACTIVE_TARGET =
 /** How long the overlay HUD stays up after the last activity before it fades. */
 export const HUD_HIDE_DELAY_MS = 1500;
 const AUTO_SCROLL_KEY = "clip-auto-scroll";
+/** How long the heart is held before it opens every reaction instead of liking. */
+const HEART_HOLD_MS = 450;
 
 // Feed-pager navigation (TikTok/Reels-style drag-follow), mobile only.
 //
@@ -1016,9 +1019,6 @@ export default function ClipViewer({
     ...(social?.reactions ? [["reactions", t("clipViewer.reactions"), false] as [PanelTab, string, boolean]] : []),
     ["details", t("clipViewer.details"), false],
   ];
-  // The server says whose plongeon it is (an admin may manage one that is not theirs).
-  // Before the server says, an admin's can_manage is no proof of ownership.
-  const ownDive = social?.own ?? (!user?.is_admin && Boolean(attempt.can_manage));
   const received = REACTIONS.filter((reaction) => (social?.reactions?.[reaction.kind]?.count ?? 0) > 0);
   const reactionTotal = received.reduce((sum, reaction) => sum + (social?.reactions?.[reaction.kind]?.count ?? 0), 0);
   const myReaction = received.find((reaction) => social?.reactions?.[reaction.kind]?.mine);
@@ -1031,6 +1031,35 @@ export default function ClipViewer({
     setTrayOpen(false);
     void react(kind);
   };
+  const openTray = () => {
+    retireReactHint();
+    setTrayOpen(true);
+  };
+  // Long-press the heart for every reaction (Facebook's gesture); a tap still likes.
+  const heartPress = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean }>({ x: 0, y: 0, fired: false });
+  const heartHold = {
+    onPointerDown: (event: React.PointerEvent) => {
+      if (!social?.reactions || (event.pointerType === "mouse" && event.button !== 0)) return;
+      const press = heartPress.current;
+      clearTimeout(press.timer);
+      Object.assign(press, { x: event.clientX, y: event.clientY, fired: false });
+      press.timer = setTimeout(() => {
+        press.fired = true;
+        navigator.vibrate?.(10);
+        openTray();
+      }, HEART_HOLD_MS);
+    },
+    onPointerMove: (event: React.PointerEvent) => {
+      const press = heartPress.current;
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) clearTimeout(press.timer);
+    },
+    onPointerUp: () => clearTimeout(heartPress.current.timer),
+    onPointerCancel: () => clearTimeout(heartPress.current.timer),
+    onPointerLeave: () => clearTimeout(heartPress.current.timer),
+    // No iOS callout or desktop menu over the held heart.
+    onContextMenu: (event: React.MouseEvent) => event.preventDefault(),
+  };
+  useEffect(() => () => clearTimeout(heartPress.current.timer), []);
   const closeTray = useCallback(() => {
     setTrayOpen(false);
     revealHud();
@@ -1223,7 +1252,12 @@ export default function ClipViewer({
                 aria-label={withCount(t("clipViewer.likeDive"), social?.like_count)}
                 aria-pressed={social?.liked ?? false}
                 disabled={!social || socialBusy}
-                onClick={() => void like(!social?.liked)}
+                {...heartHold}
+                onClick={() => {
+                  // The hold already opened the reactions: its release is not a like.
+                  if (heartPress.current.fired) { heartPress.current.fired = false; return; }
+                  void like(!social?.liked);
+                }}
               >
                 <Heart size={28} fill={social?.liked ? "currentColor" : "none"} />
                 <span>{social?.like_count || ""}</span>
@@ -1247,21 +1281,17 @@ export default function ClipViewer({
                   type="button"
                   ref={reactButtonRef}
                   className="clip-action-react"
-                  aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
-                  aria-expanded={ownDive ? reactionsOpen : trayOpen}
-                  disabled={!social?.reactions || (socialBusy && !ownDive)}
-                  onClick={() => {
-                    if (ownDive) {
-                      if (reactionsOpen) closePanel();
-                      else openSheet("reactions", reactButtonRef.current);
-                    } else setTrayOpen((open) => !open);
-                  }}
+                  aria-label={t("reactions.trayTitle")}
+                  aria-expanded={trayOpen}
+                  disabled={!social?.reactions || socialBusy}
+                  onClick={() => (trayOpen ? setTrayOpen(false) : openTray())}
                 >
                   {/* Instagram's rail stays monochrome: a white glyph, with the
                       viewer's own pick as a small badge once they reacted. */}
-                  {myReaction || ownDive ? <Smile size={28} /> : <SmilePlus size={28} />}
+                  {myReaction ? <Smile size={28} /> : <SmilePlus size={28} />}
                   {myReaction && <b className="reels-react-badge" aria-hidden="true">{myReaction.emoji}</b>}
                 </button>
+                <ReactHint active={Boolean(social?.reactions) && !trayOpen && !sheetOpen && !shareOpen && !moreOpen && !cleanView} />
                 {/* Like Instagram's like count: the number opens who reacted. */}
                 <button
                   type="button"
@@ -1422,7 +1452,7 @@ export default function ClipViewer({
                   {downloadButton}
                   {analysisLink}
                 </div>
-                <ReactionChips social={social} own={ownDive} busy={socialBusy} onReact={(kind) => void react(kind)} />
+                <ReactionChips social={social} busy={socialBusy} onReact={(kind) => void react(kind)} />
                 {socialError && (
                   <p className="clip-social-error" role="alert">
                     {socialError} <button onClick={retry}>{t("common.retry")}</button>
@@ -1528,7 +1558,7 @@ export default function ClipViewer({
                 <ClipComments key={attempt.id} id={attempt.id} onCountChange={updateCommentCount} quickEmojis={reels ? COMMENT_EMOJIS : undefined} me={reels ? user ?? undefined : undefined} />
                 </>
               ) : panelTab === "reactions" ? (
-                <ReactionPeople key={attempt.id} id={attempt.id} social={social} own={ownDive} busy={socialBusy}
+                <ReactionPeople key={attempt.id} id={attempt.id} social={social} busy={socialBusy}
                   meId={user?.user_id} onReact={(kind) => void react(kind)} chips={!studio} />
               ) : (
                 <div className="clip-details-tab">
@@ -1607,7 +1637,7 @@ export default function ClipViewer({
           />
         )}
         {/* Over the whole viewer (header and footer too), like a story reply. */}
-        {!studio && trayOpen && !ownDive && (
+        {!studio && trayOpen && (
           <ReactionTray
             social={social}
             performance={attempt.performance}

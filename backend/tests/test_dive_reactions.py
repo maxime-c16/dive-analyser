@@ -29,7 +29,10 @@ def test_reaction_is_idempotent_scoped_and_tells_the_owner_once(workspace):
     assert bob.put(url + '/reactions/sparkle', json={'on': True}).status_code == 404
     assert bob.put(url + '/reactions/entry', json={'on': True}).status_code == 404  # an old kind is gone
     assert bob.put(f"/api/v1/dives/{dives['alice-private']}/reactions/propre", json={'on': True}).status_code == 404
-    assert bob.put(f"/api/v1/dives/{dives['bob-public']}/reactions/propre", json={'on': True}).status_code == 409
+    # A diver may react to their own plongeon, without being told about it.
+    before = len(_notifications(db, users['bob']))
+    assert bob.put(f"/api/v1/dives/{dives['bob-public']}/reactions/propre", json={'on': True}).json()['reactions'] == {'propre': {'count': 1, 'mine': True}}
+    assert len(_notifications(db, users['bob'])) == before
     assert login('alice').get(url + '/social').json()['reactions'] == {'plat_espace': {'count': 1, 'mine': False}}
 
 
@@ -50,8 +53,7 @@ def test_social_shows_who_reacted_and_the_latest_words(workspace):
         ('reaction', 'bob', 'hauteur'),
     ]
     assert {'user_id', 'avatar_url', 'avatar_hud', 'at'} <= set(recent[0])
-    assert response.json()['own'] is False
-    assert login('alice').get(url + '/social').json()['own'] is True
+    assert 'own' not in response.json()
     assert 'email' not in str(recent)
 
     people = login('alice').get(url + '/reactions').json()['people']

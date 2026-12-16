@@ -946,7 +946,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     tickerWordAria_one: '{{name}} : {{what}} · voir les commentaires',
     tickerWordAria_other: '{{name}} : {{what}} · {{count}} personnes · voir les commentaires',
     noneYet: 'Personne n’a encore réagi. Lancez-vous !',
-    noneYetOwn: 'Personne n’a encore réagi à ce plongeon.',
+    hint: 'Réagissez ici, ou appui long sur ❤️',
   },
   emailReaction: {
     sentTo: 'Envoyé à {{name}} pour son {{code}}.',

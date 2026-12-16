@@ -393,9 +393,52 @@ it('keeps the rail still while the social counts load: react is there, disabled,
   const rail = () => [...document.querySelectorAll('.reels-rail > button, .reels-rail > .reels-rail-item')].map((element) => element.className)
   const before = rail()
   expect(screen.getByRole('button', { name: 'React to this dive' })).toBeDisabled()
-  await act(async () => { answer({ data: { liked: false, like_count: 0, comment_count: 0, reactions: {}, own: false } }) })
+  await act(async () => { answer({ data: { liked: false, like_count: 0, comment_count: 0, reactions: {} } }) })
   expect(rail()).toEqual(before)
   expect(screen.getByRole('button', { name: 'React to this dive' })).toBeEnabled()
+})
+
+function stubSocial() {
+  vi.mocked(api.get).mockImplementation(((url: string) => Promise.resolve({ data: url.endsWith('/comments')
+    ? { items: [], next_before: null }
+    : { liked: false, like_count: 0, comment_count: 0, reactions: {} } })) as never)
+  vi.mocked(api.put).mockResolvedValue({ data: { liked: true, like_count: 1, comment_count: 0, reactions: {} } } as never)
+}
+
+it('a held heart opens every reaction instead of liking; a tap still likes', async () => {
+  onTestFinished(stubPhoneLayout())
+  stubSocial()
+  vi.mocked(api.put).mockClear()
+  renderClipViewer(1)
+  const heart = screen.getByRole('button', { name: /^Like dive/ })
+  await act(async () => {})
+  expect(heart).toBeEnabled()
+  fireEvent.pointerDown(heart)
+  await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+  fireEvent.pointerUp(heart)
+  fireEvent.click(heart)
+  expect(screen.getByRole('dialog', { name: 'React to this dive' })).toBeInTheDocument()
+  expect(api.put).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  // A short press is a like, as before.
+  fireEvent.pointerDown(heart)
+  fireEvent.pointerUp(heart)
+  await act(async () => { fireEvent.click(heart) })
+  expect(api.put).toHaveBeenCalledWith(expect.stringMatching(/\/like$/), expect.anything())
+})
+
+it('points new viewers at reactions once, and never again after they react', async () => {
+  onTestFinished(stubPhoneLayout())
+  localStorage.removeItem('dive-react-hint')
+  onTestFinished(() => localStorage.removeItem('dive-react-hint'))
+  stubSocial()
+  renderClipViewer(1)
+  await vi.waitFor(() => expect(document.querySelector('.reels-react-hint')).toHaveTextContent('React here, or long-press ❤️'), { timeout: 3000 })
+  fireEvent.click(screen.getByRole('button', { name: 'React to this dive' }))
+  expect(document.querySelector('.reels-react-hint')).toBeNull()
+  expect(localStorage.getItem('dive-react-hint')).toBe('3')
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(document.querySelector('.reels-react-hint')).toBeNull()
 })
 
 it('tapping the caption opens it whole above the comments', async () => {

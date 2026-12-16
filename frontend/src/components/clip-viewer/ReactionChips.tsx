@@ -5,12 +5,11 @@ import type { ReactionKind, Social } from "./useDiveSocial";
 
 /**
  * The club's reactions. The plongeon shows what it received (tap one to add
- * yours); "Réagir" opens the whole set by group. On your own plongeon they
- * are read-only.
+ * yours); "Réagir" opens the whole set by group. Divers may react to their
+ * own plongeons too.
  */
-export default function ReactionChips({ social, own, busy, onReact }: {
+export default function ReactionChips({ social, busy, onReact }: {
   social: Social | null;
-  own: boolean;
   busy: boolean;
   onReact: (kind: ReactionKind) => void;
 }) {
@@ -19,7 +18,6 @@ export default function ReactionChips({ social, own, busy, onReact }: {
   const reactions = social?.reactions;
   if (!reactions) return null;
   const received = REACTIONS.filter((reaction) => (reactions[reaction.kind]?.count ?? 0) > 0);
-  if (own && !received.length) return null;
   const pick = (kind: ReactionKind) => {
     setPicking(false);
     onReact(kind);
@@ -29,21 +27,17 @@ export default function ReactionChips({ social, own, busy, onReact }: {
       <div className="clip-reactions" role="group" aria-label={t("clipViewer.reactions")}>
         {received.map(({ kind, emoji, label }) => {
           const { count, mine } = reactions[kind]!;
-          return own ? (
-            <span key={kind} className="clip-reaction" title={label}>{emoji} {label} <b>{count}</b></span>
-          ) : (
+          return (
             <button key={kind} type="button" className="clip-reaction" aria-pressed={mine} disabled={busy} onClick={() => onReact(kind)}>
               {emoji} {label} <b>{count}</b>
             </button>
           );
         })}
-        {!own && (
-          <button type="button" className="clip-reaction clip-reaction-add" aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
-            {picking ? t("reactions.close") : t("reactions.add")}
-          </button>
-        )}
+        <button type="button" className="clip-reaction clip-reaction-add" aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
+          {picking ? t("reactions.close") : t("reactions.add")}
+        </button>
       </div>
-      {!own && picking && (
+      {picking && (
         <div className="clip-reaction-picker">
           {REACTION_GROUPS.map((group) => (
             <section key={group.key} className="clip-reaction-group" aria-label={group.label}>

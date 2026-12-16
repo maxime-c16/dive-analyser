@@ -3874,6 +3874,43 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 /* The count's extra hit area grows downward only: the glyph above keeps all of its own. */
 .clip-viewer.is-reels .clip-actions .reels-rail-count::before { content: ""; position: absolute; inset: 0 0 -10px; }
 .clip-viewer.is-reels .clip-actions .reels-rail-count:disabled { visibility: hidden; }
+/* A long press on the heart opens every reaction: no iOS callout or text selection over it. */
+.clip-viewer.is-reels .clip-actions .reels-like { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.clip-viewer.is-reels .clip-actions .reels-rail-item { position: relative; }
+/* One-line tip pointing at the react glyph, like Instagram's feature tooltips.
+   Scoped like the rail's own buttons, so their reset does not apply. */
+.clip-viewer.is-reels .clip-actions .reels-rail-item > .reels-react-hint {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 14px;
+  transform: translateY(-50%);
+  min-height: 0;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  color: #111;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-shadow: none;
+  filter: none;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  animation: reels-hint-in 0.25s ease-out;
+}
+.clip-viewer.is-reels .clip-actions .reels-rail-item > .reels-react-hint::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 6px solid transparent;
+  border-left-color: #fff;
+}
+@keyframes reels-hint-in { from { opacity: 0; transform: translate(6px, -50%); } }
+@media (prefers-reduced-motion: reduce) { .clip-viewer.is-reels .clip-actions .reels-rail-item > .reels-react-hint { animation: none; } }
 /* Avatars without a photo read as a round face in every Reels sheet. */
 /* Instagram sheets draw plain filled circles: no HUD ring, every face filled. */
 .clip-viewer.is-reels .clip-panel .member-avatar-hud { display: none; }

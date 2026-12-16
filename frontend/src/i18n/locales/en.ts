@@ -946,7 +946,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     tickerWordAria_one: '{{name}}: {{what}} · see comments',
     tickerWordAria_other: '{{name}}: {{what}} · {{count}} people · see comments',
     noneYet: 'No one has reacted yet. Go first!',
-    noneYetOwn: 'No one has reacted to this dive yet.',
+    hint: 'React here, or long-press ❤️',
   },
   emailReaction: {
     sentTo: 'Sent to {{name}} for the {{code}}.',

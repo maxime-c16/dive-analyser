@@ -8,7 +8,7 @@ const social = (reactions: Social['reactions']): Social => ({ liked: false, like
 
 it('shows what the plongeon received and lets you add the same one in a tap', () => {
   const onReact = vi.fn()
-  render(<ReactionChips social={social({ propre: { count: 2, mine: true }, plat_espace: { count: 1, mine: false } })} own={false} busy={false} onReact={onReact} />)
+  render(<ReactionChips social={social({ propre: { count: 2, mine: true }, plat_espace: { count: 1, mine: false } })} busy={false} onReact={onReact} />)
   const propre = screen.getByRole('button', { name: /Propre/ })
   expect(propre).toHaveAttribute('aria-pressed', 'true')
   expect(propre).toHaveTextContent('✨ Propre 2')
@@ -18,7 +18,7 @@ it('shows what the plongeon received and lets you add the same one in a tap', ()
 
 it('opens the whole set by group and closes after a pick', () => {
   const onReact = vi.fn()
-  render(<ReactionChips social={social({})} own={false} busy={false} onReact={onReact} />)
+  render(<ReactionChips social={social({})} busy={false} onReact={onReact} />)
   fireEvent.click(screen.getByRole('button', { name: '+ React' }))
   const mental = screen.getByRole('region', { name: 'Mental' })
   expect(within(mental).getAllByRole('button')).toHaveLength(6)
@@ -28,12 +28,7 @@ it('opens the whole set by group and closes after a pick', () => {
   expect(screen.queryByRole('region', { name: 'Mental' })).toBeNull()
 })
 
-it('shows the owner only what they received, without buttons', () => {
-  const { rerender, container } = render(<ReactionChips social={social({ trou: { count: 3, mine: false } })} own busy={false} onReact={vi.fn()} />)
-  expect(screen.queryByRole('button')).toBeNull()
-  expect(screen.getByText(/Un trou/)).toHaveTextContent('🕳️ Un trou 3')
-  rerender(<ReactionChips social={social({})} own busy={false} onReact={vi.fn()} />)
-  expect(container).toBeEmptyDOMElement()
-  rerender(<ReactionChips social={{ liked: false, like_count: 0, comment_count: 0 }} own={false} busy={false} onReact={vi.fn()} />)
+it('renders nothing on a shared-link page, where reactions are not offered', () => {
+  const { container } = render(<ReactionChips social={{ liked: false, like_count: 0, comment_count: 0 }} busy={false} onReact={vi.fn()} />)
   expect(container).toBeEmptyDOMElement()
 })
