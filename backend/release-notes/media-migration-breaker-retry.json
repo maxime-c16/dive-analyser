@@ -1,0 +1,8 @@
+{
+  "id": "media-migration-breaker-retry",
+  "date": "2026-12-16",
+  "title": "Light and HQ versions no longer stop on two failed clips",
+  "body": "Two clips failing in a row used to stop the preparation of every light and HQ version until someone reset it. A failed clip now only fails itself; the others keep going. Platform outages still pause it for 30 minutes at most.",
+  "audience": "admin",
+  "components": ["backend"]
+}

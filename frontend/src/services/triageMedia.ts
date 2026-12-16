@@ -63,6 +63,13 @@ export type TriageMediaOptions = {
   maxBytes?: number
   /** Zero-byte attempts in a row, while online, before giving up (e.g. a blocked redirect). */
   maxEmptyAttempts?: number
+  /**
+   * Follow redirects (to storage that allows this page to read it). Off by
+   * default: a redirect then marks the file 'remote' at once.
+   */
+  followRedirects?: boolean
+  /** A file larger than this is left to streaming ('remote') instead of memory. */
+  maxFileBytes?: number
   onFetched?: (info: MediaFetchInfo) => void
   isOnline?: () => boolean
   createObjectURL?: (blob: Blob) => string
@@ -111,6 +118,12 @@ const DEFAULT_BACKOFF = [500, 1_000, 2_000, 4_000, 8_000] as const
 const DEFAULT_MAX_BYTES = 80 * 1024 * 1024
 const CACHE_LOOKUP_MS = 3_000
 
+/** Video files and untyped bytes; never text, HTML or JSON. */
+function isMediaType(header: string | null): boolean {
+  const type = header?.split(';')[0].trim().toLowerCase()
+  return !type || type.startsWith('video/') || type === 'application/octet-stream' || type === 'binary/octet-stream'
+}
+
 function contentTotal(response: Response, offset: number): number | null {
   const range = response.headers.get('Content-Range')
   const whole = range ? /\/(\d+)\s*$/.exec(range)?.[1] : null
@@ -128,6 +141,8 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
   const maxCached = options.maxCached ?? 80
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxEmptyAttempts = options.maxEmptyAttempts ?? 4
+  const followRedirects = options.followRedirects ?? false
+  const maxFileBytes = options.maxFileBytes ?? Infinity
   const isOnline = options.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine !== false)
   const createObjectURL = options.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob))
   const revokeObjectURL = options.revokeObjectURL ?? ((url: string) => URL.revokeObjectURL(url))
@@ -325,7 +340,7 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
         entry.chunks = []
         entry.loaded = 0
       }
-      const response = await fetchImpl(entry.url, { credentials: 'same-origin', headers, signal: controller.signal, cache: 'no-store', redirect: 'manual' })
+      const response = await fetchImpl(entry.url, { credentials: 'same-origin', headers, signal: controller.signal, cache: 'no-store', redirect: followRedirects ? 'follow' : 'manual' })
       alive()
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
         entry.status = 'remote'
@@ -366,6 +381,17 @@ export function createTriageMediaStore(options: TriageMediaOptions = {}): Triage
         throw new Error('changed')
       }
       if (entry.loaded === 0) entry.validator = response.headers.get('ETag') ?? response.headers.get('Last-Modified')
+      // A page or JSON answer (error page, captive portal) is no video: keep it out of the store.
+      if (total != null && total > maxFileBytes || !isMediaType(response.headers.get('Content-Type'))) {
+        await response.body?.cancel().catch(() => {})
+        entry.status = 'remote'
+        entry.waiting = false
+        entry.chunks = []
+        entry.loaded = 0
+        entry.validator = null
+        touch(entry)
+        return
+      }
       entry.type = response.headers.get('Content-Type')?.split(';')[0] || entry.type
       entry.total = total
       if (total != null) {

@@ -5,6 +5,9 @@ let mediaServer: http.Server
 let mediaBase = ''
 // Only the warmed-proxy measurement test slows the proxy down (ms per file).
 let proxyPaceMs = 0
+// Storage that lets the page read files (B2 with CORS): the viewer keeps the
+// next clips on the phone. Off by default, as storage answers today.
+let storageCors = false
 
 // Media from e2e/fixtures/playbackMedia.ts: a 720p proxy and a 1080p HQ
 // file, the latter served as the clip's durable HQ derivative (and its
@@ -14,6 +17,7 @@ const previewPath = process.env.PLAYBACK_PREVIEW_FILE!
 const originalPath = process.env.PLAYBACK_ORIGINAL_FILE!
 test.beforeAll(async () => {
   mediaServer = http.createServer((request, response) => {
+    if (storageCors) response.setHeader('Access-Control-Allow-Origin', '*')
     if (request.url?.includes('/media/revisions/')) {
       setTimeout(() => { response.writeHead(302, { Location: '/original.mov', 'Cache-Control': 'private, no-store' }); response.end() }, 1000)
       return
@@ -60,6 +64,7 @@ const status = (uuid: string) => ({
 })
 test.beforeEach(async ({ page }) => {
   proxyPaceMs = 0
+  storageCors = false
   // Vite serves one module per file: keep every entry so the test can find
   // the exact playbackPolicy URL the app loaded.
   await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000))
@@ -218,6 +223,25 @@ test('prepared next and previous dives start without waiting for the original re
     expect(await measuredFrame(page)).toBeLessThan(1000)
     await expect(page.getByTestId('clip-cover')).toHaveCount(0)
   }
+})
+
+test('with storage open to the page, the next dives play from the phone at once', async ({ page }, info) => {
+  storageCors = true
+  const mobile = info.project.use.isMobile
+  await recordGoodNetwork(page)
+  await page.getByRole('button', { name: 'Open dive' }).click()
+  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2)
+  // Let the next clips arrive whole (each grant waits 1 s here).
+  await page.waitForTimeout(4000)
+  for (const direction of ['Next', 'Next', 'Previous'] as const) {
+    await armFrameTimer(page, [mobile ? 'pointerup' : 'click'], -1)
+    await navigate(page, mobile, direction)
+    expect(await measuredFrame(page)).toBeLessThan(800)
+    await expect(page.locator(visibleVideo)).toHaveAttribute('src', /^blob:/)
+    await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
+    await expect(page.getByTestId('clip-cover')).toHaveCount(0)
+  }
+  await expect(page.locator('[role=dialog] video')).toHaveCount(1)
 })
 
 test('returning to a loaded dive keeps the same HQ element playing', async ({ page }, info) => {

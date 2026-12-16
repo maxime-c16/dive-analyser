@@ -1,6 +1,7 @@
 import { canPrefetch } from '../hooks/useNavigationIntent'
 import { getPreview, getPreviewForPlayback } from './mediaPreview'
-import { clearMediaSource, isHlsUrl, mediaSourceOf, setMediaSource } from './hlsPlayback'
+import { clearMediaSource, isHlsUrl, mediaSourceOf, playsLocalCopy, setMediaSource } from './hlsPlayback'
+import { localCopyPending, localPlaybackKey } from './reelsMedia'
 import { NOMINAL_MBPS, autoStartUrl, lightMbpsForVersion, sampleBuffering } from './playbackPolicy'
 
 // Keep the actual media element, not a fetch of its bytes. A revision URL
@@ -155,7 +156,7 @@ export function holdWarmup(): () => void {
  * Resolve once no clip holds warming. A hold can end and a new one start in
  * the same commit (clip change): waiting warmers re-check before going on.
  */
-async function waitForWarmup() {
+export async function waitForWarmup() {
   while (warmupHold) await warmupHold.promise
 }
 
@@ -164,8 +165,34 @@ export function releaseWarmup() {
   if (warmupHold) endHold(warmupHold)
 }
 
+/**
+ * Park a neighbor on its local copy: the bytes are in memory, so the element
+ * only has to decode. Returns false when the clip has no local copy.
+ */
+function warmFromLocalCopy(uuid: string): boolean {
+  const key = localPlaybackKey(uuid)
+  if (!key) return false
+  const entry = entries.get(uuid) ?? create(uuid)
+  if (entry.active) return true
+  if (!playsLocalCopy(entry.video) || mediaSourceOf(entry.video) !== key) {
+    entry.stopSampling?.()
+    entry.stopSampling = undefined
+    entry.upgraded = undefined
+    // A network source under the same key must not survive: reload from memory.
+    clearMediaSource(entry.video)
+    setMediaSource(entry.video, key)
+  }
+  entry.video.preload = 'auto'
+  if (entry.timer) clearTimeout(entry.timer)
+  park(entry)
+  return true
+}
+
 export function warmPlaybackVideo(uuid: string) {
-  if (!uuid || !canPrefetch()) return
+  if (!uuid) return
+  if (warmFromLocalCopy(uuid)) return
+  // Its bytes are coming whole: a streaming warm would only download them twice.
+  if (localCopyPending(uuid) || !canPrefetch()) return
   const epoch = generation
   // A neighbor that can start on its durable Light by role needs no status
   // lookup at all: warm exactly the URL the player will start on.
@@ -177,6 +204,7 @@ export function warmPlaybackVideo(uuid: string) {
     return getPreviewForPlayback(uuid)
   }).then(preview => {
     if (epoch !== generation || !desired.has(uuid) || !preview.playbackUrl || !preview.playbackResolved) return
+    if (warmFromLocalCopy(uuid) || localCopyPending(uuid)) return
     const entry = entries.get(uuid) ?? create(uuid)
     if (entry.active) return
     // Ready previews are small; anticipate bytes as well as metadata.

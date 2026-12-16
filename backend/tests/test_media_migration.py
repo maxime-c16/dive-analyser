@@ -3,7 +3,7 @@
 Covers inventory, admission gates, the queue bound, budget accounting,
 honest completion through the real read contract, pause/resume, source
 drift, adoption of other paths' jobs, failure visibility (no silent retry,
-breaker respected), crash-before-commit idempotence and legacy isolation.
+infra storm respected), crash-before-commit idempotence and legacy isolation.
 """
 import hashlib
 from datetime import datetime, timedelta
@@ -277,8 +277,8 @@ def test_prior_failed_package_for_same_source_is_not_requeued(env):
     assert item.status == "failed" and item.reason == "prior_package_failed" and len(_jobs(env)) == 1
 
 
-def test_breaker_blocks_admission_and_retry_cannot_bypass(env):
-    for n in (1, 2, 3):
+def test_failed_packages_never_stop_the_other_clips(env):
+    for n in (1, 2, 3, 4):
         _clip(env, n)
     _start(env, queue_depth=2)
     mm.tick(env)
@@ -287,12 +287,9 @@ def test_breaker_blocks_admission_and_retry_cannot_bypass(env):
                 ready=False)
     result = mm.tick(env)
     env.commit()
-    assert "package_breaker" in result["blocked_gates"]
-    mm.retry_item(env, _jobs(env)[0].asset.video_uuid, "operator")
-    assert "package_breaker" in mm.tick(env)["blocked_gates"]
-    env.commit()
-    assert len(_jobs(env)) == 2
-
+    assert "infra_storm" not in result["blocked_gates"]
+    # The two failed clips stay failed; the next two are admitted.
+    assert len([j for j in _jobs(env) if j.status == "queued"]) == 2
 
 @pytest.mark.parametrize("case", [
     "facts_missing", "scratch_low", "pressure", "pressure_unknown", "agent_stale", "server_low",
@@ -718,7 +715,7 @@ def _infra_fail(db, job, error="lease_expired", when=None):
     db.flush()
 
 
-def test_infra_failures_never_open_the_breaker_and_self_heal(env):
+def test_infra_failures_retry_the_clip_and_self_heal(env):
     for n in (1, 2, 3):
         _clip(env, n)
     _start(env, queue_depth=2)
@@ -727,10 +724,10 @@ def test_infra_failures_never_open_the_breaker_and_self_heal(env):
     # A server restart kills both in-flight packages.
     _infra_fail(env, a, "lease_expired")
     _infra_fail(env, b, "heartbeat media job failed: 0 000")
-    assert ap.package_breaker_job_ids(env) == []
+    assert ap.infra_storm_job_ids(env) == []
     result = mm.tick(env)
     env.commit()
-    assert "package_breaker" not in result["blocked_gates"]
+    assert "infra_storm" not in result["blocked_gates"]
     # Both clips were re-admitted automatically with fresh jobs.
     active = [j for j in _jobs(env) if j.status == "queued"]
     assert {j.asset.video_uuid for j in active} == {a.asset.video_uuid, b.asset.video_uuid}
@@ -750,29 +747,16 @@ def test_infra_retry_is_bounded_per_clip(env):
     assert item.status == "failed" and len(_jobs(env)) == mm.INFRA_RETRY_LIMIT
 
 
-def test_infra_storm_opens_breaker_then_clears_by_itself(env):
+def test_infra_storm_pauses_packages_then_clears_by_itself(env):
     for n in (1, 2, 3):
         _clip(env, n)
     _start(env, queue_depth=3)
     mm.tick(env)
     for job in _jobs(env):
         _infra_fail(env, job)
-    assert len(ap.package_breaker_job_ids(env)) == 3
+    assert len(ap.infra_storm_job_ids(env)) == 3
     later = datetime.utcnow() + ap.INFRA_STORM_WINDOW + timedelta(minutes=1)
-    assert ap.package_breaker_job_ids(env, now=later) == []
-
-
-def test_real_failures_still_open_breaker_through_infra_noise(env):
-    for n in (1, 2, 3):
-        _clip(env, n)
-    _start(env, queue_depth=3)
-    mm.tick(env)
-    a, b, c = _jobs(env)
-    sha = lambda j: mm.package_state(env, j.asset.video_uuid, get_derivative_transform_version())["source_sha256"]
-    _finish(env, a, sha(a), ready=False)
-    _infra_fail(env, b)
-    _finish(env, c, sha(c), ready=False)
-    assert ap.package_breaker_job_ids(env) == [c.id, a.id]
+    assert ap.infra_storm_job_ids(env, now=later) == []
 
 
 def test_infra_storm_not_hidden_by_newer_successes(env):
@@ -781,11 +765,11 @@ def test_infra_storm_not_hidden_by_newer_successes(env):
     for _ in range(3):
         env.add(MediaJob(photos_asset_id=a.id, media_key=f"k{_}", rendition="web_package", status="failed",
                          last_error="lease_expired", updated_at=datetime.utcnow()))
-    for n in range(ap.BREAKER_WINDOW + 1):
+    for n in range(21):
         env.add(MediaJob(photos_asset_id=a.id, media_key=f"r{n}", rendition="web_package", status="ready",
                          updated_at=datetime.utcnow()))
     env.flush()
-    assert len(ap.package_breaker_job_ids(env)) == 3
+    assert len(ap.infra_storm_job_ids(env)) == 3
 
 
 def test_infra_retry_count_survives_history_aging(env):

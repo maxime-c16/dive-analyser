@@ -1,4 +1,5 @@
 import { resetPreparedPlayback } from './preparedPlayback'
+import { resetLocalClips } from './reelsMedia'
 // Warming adjacent clip bytes for instant open/swipe.
 //
 // The first warmer used a page-lifetime budget of 12 URLs that never
@@ -474,6 +475,7 @@ function recomputeWindow(
  */
 export function resetPlaybackWarming(): void {
   resetPreparedPlayback()
+  resetLocalClips()
   resetMediaPreviews()
   nativePlayback = false
   for (const job of [...jobs.values()]) dropJob(job);

@@ -10,7 +10,8 @@ import { format, formatDistanceToNow } from "date-fns";
 import { appLocale } from "../../utils/dateLocale";
 import MemberAvatar from "../MemberAvatar";
 import { REACTION_BY_KIND, REACTIONS, rememberReaction, type ReactionKind } from "./reactionCatalog";
-import { preparePlaybackWindow } from '../../utils/preparedPlayback'
+import { preparePlaybackWindow, waitForWarmup } from '../../utils/preparedPlayback'
+import { localClipOrder, localCopyPending, localPlaybackKey, subscribeLocalClips, wantLocalClips } from '../../utils/reelsMedia'
 import { useTranslation } from 'react-i18next'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -700,8 +701,33 @@ export default function ClipViewer({
     const neighbors = [index, index + 1, index - 1, index + 2]
       .map(i => attempts[i]?.video_uuid).filter((uuid): uuid is string => Boolean(uuid))
     preparePlaybackWindow(neighbors)
+    // A neighbor whose bytes just arrived is parked on its local copy at once.
+    let local = neighbors.map(uuid => localPlaybackKey(uuid)).join()
+    const unsubscribe = subscribeLocalClips(() => {
+      const next = neighbors.map(uuid => localPlaybackKey(uuid)).join()
+      if (next === local) return
+      local = next
+      preparePlaybackWindow(neighbors)
+    })
+    // The clips around this one come down whole, next first, once this clip
+    // shows (or after a short hold): a swipe then lands on bytes in memory.
+    let live = true
+    const ahead = localClipOrder(attempts, index)
+      .map(item => item.video_uuid).filter((uuid): uuid is string => Boolean(uuid))
+    const showing = attempt.video_uuid ?? null
+    // A clip playing (or about to play) from memory needs the link for
+    // nothing else: the next ones start at once. A streaming clip goes first.
+    if (showing && (localPlaybackKey(showing) || localCopyPending(showing))) wantLocalClips(ahead, showing)
+    else void waitForWarmup().then(() => { if (live) wantLocalClips(ahead, showing) })
+    return () => {
+      live = false
+      unsubscribe()
+    }
   }, [attempt.id, attempts, index])
-  useEffect(() => () => preparePlaybackWindow([]), [])
+  useEffect(() => () => {
+    preparePlaybackWindow([])
+    wantLocalClips([])
+  }, [])
 
   // Contain-fit picture box inside the stage, and the zoom that makes it
   // fill the stage like `cover` (1 for landscape clips or a landscape stage).

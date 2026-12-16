@@ -98,6 +98,43 @@ function usesHlsJs(): boolean {
 
 type Engine = { src: string; hls: Hls | null; failed: boolean; startHq: boolean; fragments: number }
 const engines = new WeakMap<HTMLVideoElement, Engine>()
+
+// Local copies: a clip already downloaded whole (see reelsMedia) plays from
+// memory under its remote URL. The element keeps that URL as its logical
+// source, so quality logic never sees the blob: URL.
+type LocalResolver = (src: string) => string | null
+let localResolver: LocalResolver | null = null
+const localKeys = new WeakMap<HTMLVideoElement, { key: string; objectUrl: string }>()
+const objectUrlUsers = new Map<string, number>()
+let onObjectUrlReleased: ((objectUrl: string) => void) | null = null
+
+/** Where local copies come from, and who frees a blob no element uses any more. */
+export function setLocalMediaResolver(resolver: LocalResolver | null, released: ((objectUrl: string) => void) | null = null) {
+  localResolver = resolver
+  onObjectUrlReleased = released
+}
+
+/** True while some element plays (or holds) this local copy. */
+export function objectUrlInUse(objectUrl: string): boolean {
+  return (objectUrlUsers.get(objectUrl) ?? 0) > 0
+}
+
+/** True when the element plays a local copy rather than the network. */
+export function playsLocalCopy(video: HTMLVideoElement): boolean {
+  return localKeys.has(video)
+}
+
+function releaseLocal(video: HTMLVideoElement) {
+  const local = localKeys.get(video)
+  if (!local) return
+  localKeys.delete(video)
+  const users = (objectUrlUsers.get(local.objectUrl) ?? 1) - 1
+  if (users > 0) objectUrlUsers.set(local.objectUrl, users)
+  else {
+    objectUrlUsers.delete(local.objectUrl)
+    onObjectUrlReleased?.(local.objectUrl)
+  }
+}
 let loader: Promise<typeof Hls> | null = null
 function loadHls(): Promise<typeof Hls> {
   loader ??= import('hls.js').then(module => module.default)
@@ -106,7 +143,7 @@ function loadHls(): Promise<typeof Hls> {
 
 /** The logical source of an element (its playlist URL under hls.js). */
 export function mediaSourceOf(video: HTMLVideoElement): string | null {
-  return engines.get(video)?.src ?? video.getAttribute('src')
+  return localKeys.get(video)?.key ?? engines.get(video)?.src ?? video.getAttribute('src')
 }
 
 /** True when an element's hls.js engine gave up (it raised an error event). */
@@ -125,6 +162,7 @@ function destroyEngine(video: HTMLVideoElement) {
 export function clearMediaSource(video: HTMLVideoElement) {
   destroyEngine(video)
   video.removeAttribute('src')
+  releaseLocal(video)
   video.load()
 }
 
@@ -132,6 +170,17 @@ export function clearMediaSource(video: HTMLVideoElement) {
 export function setMediaSource(video: HTMLVideoElement, src: string) {
   if (mediaSourceOf(video) === src) return
   destroyEngine(video)
+  const objectUrl = localResolver?.(src) ?? null
+  if (objectUrl) {
+    // Count the new user before releasing the old one: the same blob can
+    // move between keys without being freed in between.
+    objectUrlUsers.set(objectUrl, (objectUrlUsers.get(objectUrl) ?? 0) + 1)
+    releaseLocal(video)
+    localKeys.set(video, { key: src, objectUrl })
+    video.src = objectUrl
+    return
+  }
+  releaseLocal(video)
   if (!isHlsUrl(src) || !usesHlsJs()) {
     video.src = src
     return
@@ -151,6 +200,17 @@ export function setMediaSource(video: HTMLVideoElement, src: string) {
 
 /** Reload the same source from scratch (fresh playlists, fresh grants). */
 export function reloadMediaSource(video: HTMLVideoElement) {
+  const local = localKeys.get(video)
+  if (local) {
+    // A failed local copy goes back to the network under the same key.
+    if (localResolver?.(local.key) === local.objectUrl) {
+      video.load()
+      return
+    }
+    releaseLocal(video)
+    setMediaSource(video, local.key)
+    return
+  }
   const engine = engines.get(video)
   if (!engine) {
     video.load()

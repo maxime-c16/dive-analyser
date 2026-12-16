@@ -41,8 +41,11 @@ Classification: **LAN_ONLY**.
    (port-preserving) so the backend can reconstruct same-origin
    candidates. An external hostname must be added to
    `CORS_ALLOW_ORIGINS` (no wildcards).
-6. B2 CORS: NOT required — playback stays same-origin route → 302 → B2
-   (proved in P5/P6). Do not add B2 CORS rules without new evidence.
+6. B2 CORS: rule `appPlaybackRangeReads` on the prod bucket (GET/HEAD
+   from the app origins, `range` and `if-range` headers). Native playback
+   needs none (same-origin route → 302 → B2); hls.js (2026-11-11) and the
+   phone viewer's whole-file copies of the next clips (2026-12-16, iOS
+   buffers nothing for paused videos) read B2 from script.
 7. Error disclosure: uniform 401/404 denials (no ownership or existence
    oracles); storage identities, bucket names, internal paths and stack
    traces never in external responses.

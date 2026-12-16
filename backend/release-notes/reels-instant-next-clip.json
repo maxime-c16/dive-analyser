@@ -1,0 +1,8 @@
+{
+  "id": "reels-instant-next-clip",
+  "date": "2026-12-16",
+  "title": "The next clips are ready before you swipe",
+  "body": "While you watch a dive, the phone now downloads the next clips in full, so swiping starts the next one at once, even on a weak connection or in the metro. A clip that drops frames switches to a lighter version without jumping back.",
+  "audience": "all",
+  "components": ["frontend"]
+}

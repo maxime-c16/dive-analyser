@@ -58,8 +58,9 @@ def test_original_event_refuses_unqualified(test_db,automatic,monkeypatch,case):
     assert test_db.query(MediaJob).filter_by(rendition='web_package').count()==0
 
 
-@pytest.mark.parametrize('states,allowed',[(['failed','unavailable'],False),(['failed','failed'],False),(['ready','failed'],True),(['failed'],True)])
-def test_two_terminal_failures_pause(test_db,automatic,states,allowed):
+# A clip that fails on its own never pauses the others (no breaker).
+@pytest.mark.parametrize('states,allowed',[(['failed','unavailable'],True),(['failed','failed'],True),(['ready','failed'],True),(['failed'],True)])
+def test_terminal_failures_never_pause(test_db,automatic,states,allowed):
     a,_,_=automatic
     for i,state in enumerate(states):test_db.add(MediaJob(photos_asset_id=a.id,media_key=f'failed-{i}',rendition='web_package',status=state))
     test_db.flush()

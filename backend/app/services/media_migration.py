@@ -27,7 +27,7 @@ One tick (``ops/systemd/dive-media-migration.timer`` every minute):
 Gates (all fail closed): run active, master package flag, run transform ==
 current transform, healthy package-capable worker, fresh Mac facts
 (scratch >= 8 GiB and normal kernel memory pressure (reported as ``memory_pressure == "0"``)), server cache >= 25 GiB,
-package breaker closed (two consecutive terminal package failures),
+no infra storm (>= 3 platform failures in 30 min; clears by itself),
 explicit byte budget, optional admission cap.
 
 Budget: charges are conservative. A queued job owned by the run reserves
@@ -306,8 +306,8 @@ def evaluate_gates(db, run: MediaMigrationRun, now: datetime | None = None) -> l
     free = ap.server_cache_free_bytes()
     add("server_cache", free is not None and free >= ap.MIN_SERVER_FREE_BYTES,
         free_bytes=free, min_bytes=ap.MIN_SERVER_FREE_BYTES)
-    breaker = ap.package_breaker_job_ids(db)
-    add("package_breaker", not breaker, failed_job_ids=breaker)
+    storm = ap.infra_storm_job_ids(db)
+    add("infra_storm", not storm, failed_job_ids=storm)
     accounted = accounted_bytes(db, run)
     add("budget", accounted < int(run.budget_bytes), accounted_bytes=accounted, budget_bytes=int(run.budget_bytes))
     if run.admission_cap is not None:
@@ -504,8 +504,7 @@ def update_run(db, *, budget_bytes=None, queue_depth=None, admission_cap=None, c
 def retry_item(db, video_uuid: str, reason: str) -> dict:
     """Explicit operator retry of ONE failed item (never automatic).
 
-    The item becomes admissible once more; the package breaker and every
-    other gate still apply, so this cannot bypass a repeated-failure stop.
+    The item becomes admissible once more; every gate still applies.
     """
     run = open_run(db, for_update=True)
     if run is None:
