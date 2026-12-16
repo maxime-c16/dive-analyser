@@ -45,7 +45,9 @@ class ConstrainedBoxOpsTest(unittest.TestCase):
 
     def test_media_migration_timer_backed_off(self):
         timer = (ROOT / "ops/systemd/dive-media-migration.timer").read_text()
-        self.assertIn("OnUnitInactiveSec=10min", timer)
+        # A tick is ~6 s wall / 0.2 s CPU; every 2 minutes keeps the Mac fed
+        # (a package job is ~20 s). Never back to every minute.
+        self.assertIn("OnUnitInactiveSec=2min", timer)
         self.assertNotIn("OnUnitInactiveSec=1min", timer)
 
     def test_release_workflow_pushes_ghcr_before_tagging(self):

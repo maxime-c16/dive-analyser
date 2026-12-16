@@ -1,10 +1,10 @@
 [Unit]
-Description=Run the Dive Analyser historical media migration tick every 10 minutes
+Description=Run the Dive Analyser historical media migration tick every 2 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitInactiveSec=10min
-AccuracySec=30s
+OnUnitInactiveSec=2min
+AccuracySec=10s
 Persistent=false
 Unit=dive-media-migration.service
 
