@@ -18,9 +18,16 @@ export type HlsMode = 'apple' | 'all'
 
 const HLS_PATH = /\/api\/v1\/media\/([^/?#]+)\/hls\.m3u8(?:\?|$)/
 
-export function hlsUrl(videoUuid: string, startHq = false): string {
-  return `/api/v1/media/${encodeURIComponent(videoUuid)}/hls.m3u8${startHq ? '?start=hq' : ''}`
+export type HlsStart = 'light' | 'hq' | 'lite'
+
+/** The clip's adaptive master; players start on the variant listed first. */
+export function hlsUrl(videoUuid: string, start: HlsStart | boolean = 'light'): string {
+  const first = start === true ? 'hq' : start === false ? 'light' : start
+  return `/api/v1/media/${encodeURIComponent(videoUuid)}/hls.m3u8${first === 'light' ? '' : `?start=${first}`}`
 }
+
+/** Lite (the metro rendition) is at most 360 px on its short side. */
+const LITE_SHORT_SIDE = 360
 
 export function isHlsUrl(url: string | null | undefined): boolean {
   return !!url && HLS_PATH.test(url)
@@ -96,7 +103,7 @@ function usesHlsJs(): boolean {
 
 // ---- Element source management -----------------------------------------
 
-type Engine = { src: string; hls: Hls | null; failed: boolean; startHq: boolean; fragments: number }
+type Engine = { src: string; hls: Hls | null; failed: boolean; start: HlsStart; fragments: number }
 const engines = new WeakMap<HTMLVideoElement, Engine>()
 
 // Local copies: a clip already downloaded whole (see reelsMedia) plays from
@@ -186,7 +193,8 @@ export function setMediaSource(video: HTMLVideoElement, src: string) {
     return
   }
   video.removeAttribute('src')
-  const engine: Engine = { src, hls: null, failed: false, startHq: src.includes('start=hq'), fragments: 0 }
+  const start: HlsStart = src.includes('start=hq') ? 'hq' : src.includes('start=lite') ? 'lite' : 'light'
+  const engine: Engine = { src, hls: null, failed: false, start, fragments: 0 }
   engines.set(video, engine)
   void loadHls().then(HlsClass => {
     if (engines.get(video) !== engine) return
@@ -252,9 +260,14 @@ function attach(video: HTMLVideoElement, engine: Engine, HlsClass: typeof Hls) {
   engine.hls = hls
   let mediaRecoveries = 0
   hls.on(HlsClass.Events.MANIFEST_PARSED, (_event, data) => {
-    const heights = data.levels.map(level => level.height || 0)
-    const target = engine.startHq ? Math.max(...heights) : Math.min(...heights)
-    const index = heights.indexOf(target)
+    // hls.js sorts levels by bitrate: pick by size. Light is the smallest
+    // level above Lite's 360 px (Lite itself when the source is that small).
+    const sides = data.levels.map(level => Math.min(level.width || 0, level.height || 0) || level.height || 0)
+    const aboveLite = sides.filter(side => side > LITE_SHORT_SIDE)
+    const target = engine.start === 'hq' ? Math.max(...sides)
+      : engine.start === 'lite' || !aboveLite.length ? Math.min(...sides)
+        : Math.min(...aboveLite)
+    const index = sides.indexOf(target)
     if (index >= 0) hls.startLevel = index
   })
   hls.on(HlsClass.Events.FRAG_LOADED, (_event, data) => {

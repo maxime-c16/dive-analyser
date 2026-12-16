@@ -144,6 +144,15 @@ it('never keeps a page or JSON answer as a clip: that clip streams', async () =>
   expect(localPlaybackKey('json')).toBeNull()
 })
 
+it('a weak link banks Lite, the smallest file, when the clip has one', () => {
+  recordThroughput(1)
+  const withLite = durable('m')
+  withLite.derivatives!.lite = derivative(4)
+  expect(planClip('m', withLite)).toBe('/api/v1/media/revisions/4/play')
+  // No Lite yet (older package): Light, as before.
+  expect(planClip('n', durable('n'))).toBe('/api/v1/media/revisions/2/play')
+})
+
 it('banks twice as many clips ahead on a weak link (tunnels), the next one first', async () => {
   const { localClipOrder, LOCAL_CLIPS_AHEAD, LOCAL_CLIPS_AHEAD_WEAK } = await import('./reelsMedia')
   const feed = Array.from({ length: 60 }, (_, i) => i)

@@ -500,3 +500,37 @@ def test_package_threads_setting_is_bounded(threads, ok):
     else:
         with pytest.raises(ValueError, match="package_threads_per_variant"):
             config._validate_media_config()
+
+
+def test_package_v5_publishes_the_lite_slot_before_the_poster(tmp_path, monkeypatch):
+    sync_client = SimpleNamespace(
+        heartbeat_media_job=AsyncMock(return_value={}),
+        fail_media_job=AsyncMock(return_value={}),
+        lease_media_jobs=AsyncMock(return_value={"jobs": []}),
+        publish_package_slot=AsyncMock(side_effect=[
+            {"job_ready": False}, {"job_ready": False}, {"job_ready": False},
+            {"job_ready": True}]),
+    )
+    proc = _processor(sync_client)
+    (tmp_path / "pkg-test").mkdir()
+    result = _fake_result(tmp_path)
+    lite = SimpleNamespace(role="lite", path=tmp_path / "lite.mp4",
+                           sha256="e" * 64, size_bytes=6, width=640, height=360)
+    lite.path.write_bytes(b"x" * lite.size_bytes)
+    result.lite = lite
+    result.cleanup = lambda: None
+    import src.package_jobs as pj
+
+    async def fake_build(*a, **k):
+        return result
+
+    monkeypatch.setattr("src.package_encoder.build_package", fake_build)
+    monkeypatch.setattr("src.b2_source.download_b2_source", AsyncMock(return_value=tmp_path / "src.mov"))
+    (tmp_path / "src.mov").write_bytes(b"camera-bytes")
+    monkeypatch.setattr("src.package_jobs._sha256_file", lambda p: "a" * 64)
+    proc.source_vault = SimpleNamespace(mark_media_ready=MagicMock(), resolve=lambda uuid: None)
+    out = asyncio.run(pj.process_package_job(
+        proc, _package_job(transform_version="ffmpeg-h264-web-v5")))
+    assert out == {"job_ready": True}
+    calls = [c for c in sync_client.publish_package_slot.mock_calls if c and c[0] == ""]
+    assert [c[1][3] for c in calls] == ["hq", "light", "lite", "poster"]

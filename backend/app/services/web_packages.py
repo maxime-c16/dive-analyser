@@ -38,9 +38,14 @@ from pathlib import Path
 from typing import Any
 
 PACKAGE_SLOTS = ("hq", "light", "poster")
+#: Every slot a package may carry: v5+ adds ``lite`` (see media_keys.lite_expected).
+ALL_PACKAGE_SLOTS = ("hq", "light", "lite", "poster")
 
 _SHORT_SIDE_HQ_CAP = 1080
 _SHORT_SIDE_LIGHT_CAP = 720
+_SHORT_SIDE_LITE_CAP = 360
+_SLOT_SHORT_SIDE_CAP = {"hq": _SHORT_SIDE_HQ_CAP, "light": _SHORT_SIDE_LIGHT_CAP, "lite": _SHORT_SIDE_LITE_CAP,
+                        "poster": _SHORT_SIDE_LIGHT_CAP}
 
 
 def _short_side(w: int | None, h: int | None) -> int | None:
@@ -95,10 +100,9 @@ def set_finalized_state(job, state: dict[str, Any]) -> None:
     }
 
 
-def applicable_slots(hq_aliased_to: str | None) -> list[str]:
-    if hq_aliased_to == "light":
-        return ["light", "poster"]
-    return ["hq", "light", "poster"]
+def applicable_slots(hq_aliased_to: str | None, lite: bool = False) -> list[str]:
+    base = ["light", "poster"] if hq_aliased_to == "light" else ["hq", "light", "poster"]
+    return base + (["lite"] if lite else [])
 
 
 def package_worker_available(db) -> bool:
@@ -307,6 +311,29 @@ def check_small_source_alias(
         if _pin_sha:
             return _server_source_dims(db, str(_pin_sha))
         return None, None
+
+    from app.services.media_keys import lite_expected
+
+    try:
+        _pin_version = get_finalized_state(job).get("transform_version")
+    except Exception:
+        _pin_version = None
+    _lite_dims = _known_dims() if _pin_version else (None, None)
+    with_lite = lite_expected(_pin_version, *_lite_dims)
+    if slot == "lite":
+        if not with_lite:
+            raise ValueError("lite slot is not part of this package (transform or source size)")
+        # Exact rotation-aware dims when the server knows the source; the
+        # artifact check already enforced the 360 cap and format.
+        if probed_w is not None and probed_h is not None and _lite_dims[0] and _lite_dims[1]:
+            candidates = _expected_orientations(int(_lite_dims[0]), int(_lite_dims[1]), _SHORT_SIDE_LITE_CAP)
+            if (int(probed_w), int(probed_h)) not in candidates:
+                exp_w, exp_h = _expected_short_side_dims(int(_lite_dims[0]), int(_lite_dims[1]), _SHORT_SIDE_LITE_CAP)
+                raise ValueError(
+                    f"lite dims {probed_w}x{probed_h} != expected {exp_w}x{exp_h} "
+                    f"for source {_lite_dims[0]}x{_lite_dims[1]} (candidates {sorted(candidates)})"
+                )
+        return applicable_slots(hq_aliased_to, lite=True)
     if hq_aliased_to != "light":
         # Non-alias: when server dims + probed dims are both known, enforce
         # rotation-aware exact target dims for hq/light/poster (no up/down
@@ -333,7 +360,7 @@ def check_small_source_alias(
                         f"(rotation-aware candidates {sorted(candidates)}; anamorphic "
                         f"SAR!=1 sources are not provable from coded dims alone — failing closed)"
                     )
-        return list(PACKAGE_SLOTS)
+        return applicable_slots(None, lite=with_lite)
     server_w, server_h = _known_dims()
     if server_w is None or server_h is None:
         raise ValueError("hq_aliased_to rejected: canonical source dims unknown; refusing alias (fail closed)")
@@ -355,7 +382,7 @@ def check_small_source_alias(
                 f"(rotation-aware candidates {sorted(candidates)}; anamorphic "
                 f"SAR!=1 sources are not provable from coded dims alone — failing closed)"
             )
-    return ["light", "poster"]
+    return applicable_slots("light", lite=with_lite)
 
 
 def _ffprobe_streams(path: Path) -> dict:
@@ -435,7 +462,7 @@ def validate_slot_artifact(
     Packages must be SDR BT.709 H.264 High / yuv420p / MP4 faststart; posters
     must be real JPEGs (magic + mjpeg codec) with valid dims.
     """
-    if slot not in PACKAGE_SLOTS:
+    if slot not in ALL_PACKAGE_SLOTS:
         raise ValueError(f"unknown package slot {slot!r}")
     actual_size = path.stat().st_size
     if actual_size != expected_size:
@@ -463,7 +490,7 @@ def validate_slot_artifact(
     if transfer in _HDR_TRANSFERS:
         raise ValueError(f"{slot} is HDR-tagged ({transfer}); packages must be tone-mapped SDR")
     width, height = video.get("width"), video.get("height")
-    if slot in ("hq", "light"):
+    if slot in ("hq", "light", "lite"):
         if video.get("codec_name") != "h264":
             raise ValueError(f"{slot} must be H.264 (got {video.get('codec_name')!r})")
         if video.get("pix_fmt") != "yuv420p":
@@ -486,7 +513,7 @@ def validate_slot_artifact(
         if _fast is not True:
             raise ValueError(f"{slot} is not faststart (moov before mdat required, got {_fast})")
         short = _short_side(int(width), int(height))
-        cap = _SHORT_SIDE_HQ_CAP if slot == "hq" else _SHORT_SIDE_LIGHT_CAP
+        cap = _SLOT_SHORT_SIDE_CAP[slot]
         if short is not None and short > cap:
             raise ValueError(f"{slot} short side {short} exceeds cap {cap}")
         if _ffmpeg_decode_ok(path) is not True:
@@ -581,7 +608,9 @@ def make_slot_guard(
         if _slot not in _applicable:
             raise ValueError(f"slot {_slot!r} is not applicable for this package")
         # Applicable must match the alias (cannot smuggle hq when aliased).
-        _expected_applicable = ["light", "poster"] if hq_aliased_to == "light" else ["hq", "light", "poster"]
+        # lite membership comes from the server's own decision (version +
+        # pinned source dims in check_small_source_alias), never the worker.
+        _expected_applicable = applicable_slots(hq_aliased_to, lite="lite" in _applicable)
         if sorted(_applicable) != sorted(_expected_applicable):
             raise ValueError(f"applicable {sorted(_applicable)} does not match hq_aliased_to={hq_aliased_to!r}")
         # Row-locked authoritative lease recheck: expiry, owner, token. A

@@ -124,11 +124,12 @@ from sqlalchemy import select
 
 from app.config import get_settings
 
-DERIVATIVE_ROLES = ("hq", "light", "poster")
+DERIVATIVE_ROLES = ("hq", "light", "lite", "poster")
 
 DERIVATIVE_CONTENT_TYPES = {
     "hq": "video/mp4",
     "light": "video/mp4",
+    "lite": "video/mp4",
     "poster": "image/jpeg",
 }
 
@@ -839,7 +840,7 @@ def publish_derivative(
     # its own row -- even a same-key retry/racer that also missed the
     # GET. The charge commits before the PUT so orphans/failed PUTs stay
     # counted (monotonic, never refunded).
-    _is_canary_slot = bool(canary_scope and ctx.role in ("hq", "light", "poster"))
+    _is_canary_slot = bool(canary_scope and ctx.role in ("hq", "light", "lite", "poster"))
     if _is_canary_slot:
         try:
             from app.services.canary_budget import validate_canary_slot_size

@@ -76,7 +76,7 @@ from .transcoder import (
 #: ``DERIVATIVE_TRANSFORM_VERSION_DEFAULT`` / ``MEDIA_DERIVATIVE_TRANSFORM_VERSION``.
 DERIVATIVE_TRANSFORM_VERSION_DEFAULT = "ffmpeg-h264-web-v1"
 
-DERIVATIVE_ROLES = frozenset({"hq", "light", "poster"})
+DERIVATIVE_ROLES = frozenset({"hq", "light", "lite", "poster"})
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -90,6 +90,10 @@ UNDECODABLE_AUDIO_CODECS = frozenset({"apac"})
 # Chain constants (bench-measured, annex section 6).
 HQ_SHORT_SIDE = 1080
 LIGHT_SHORT_SIDE = 720
+#: v5 "lite": the metro rendition, ~0.6 Mbps at 360p (a 6 s clip is ~0.5 MB),
+#: so a phone can bank many clips during a good stretch of network.
+LITE_SHORT_SIDE = 360
+LITE_AUDIO_BITRATE = "64k"
 PACKAGE_CRF = 23
 HQ_MAXRATE = "12M"
 HQ_BUFSIZE = "24M"
@@ -109,15 +113,17 @@ TRANSFORM_RATE_PROFILES: dict[str, dict[str, tuple[str, str] | None]] = {
     "ffmpeg-h264-web-v2": {"hq": (HQ_MAXRATE, HQ_BUFSIZE), "light": ("2500k", "5000k")},
     "ffmpeg-h264-web-v3": {"hq": (HQ_MAXRATE, HQ_BUFSIZE), "light": ("2500k", "5000k")},
     "ffmpeg-h264-web-v4": {"hq": (HQ_MAXRATE, HQ_BUFSIZE), "light": ("2500k", "5000k")},
+    # v5 = v4 plus the "lite" rendition (same HQ/Light recipe and layout).
+    "ffmpeg-h264-web-v5": {"hq": (HQ_MAXRATE, HQ_BUFSIZE), "light": ("2500k", "5000k"), "lite": ("600k", "1200k")},
 }
 #: x264 preset per transform version (absent = PACKAGE_PRESET, "medium").
-TRANSFORM_PRESETS: dict[str, str] = {"ffmpeg-h264-web-v3": "faster", "ffmpeg-h264-web-v4": "faster"}
+TRANSFORM_PRESETS: dict[str, str] = {"ffmpeg-h264-web-v3": "faster", "ffmpeg-h264-web-v4": "faster", "ffmpeg-h264-web-v5": "faster"}
 #: MP4 layout per transform version. v4 = v3's encode written as fragmented
 #: MP4 (moov + global sidx up front, one fragment per 1 s GOP): it still
 #: plays progressively everywhere, and the server can build byte-range HLS
 #: playlists from the first few KB.
 FRAGMENTED_MOVFLAGS = "+frag_keyframe+empty_moov+default_base_moof+global_sidx"
-TRANSFORM_MOVFLAGS: dict[str, str] = {"ffmpeg-h264-web-v4": FRAGMENTED_MOVFLAGS}
+TRANSFORM_MOVFLAGS: dict[str, str] = {"ffmpeg-h264-web-v4": FRAGMENTED_MOVFLAGS, "ffmpeg-h264-web-v5": FRAGMENTED_MOVFLAGS}
 
 
 def rate_profile(transform_version: str) -> dict[str, tuple[str, str] | None]:
@@ -126,6 +132,11 @@ def rate_profile(transform_version: str) -> dict[str, tuple[str, str] | None]:
         return TRANSFORM_RATE_PROFILES[transform_version]
     except KeyError:
         raise ValueError(f"no encode recipe for transform_version {transform_version!r}") from None
+
+
+def has_lite(transform_version: str) -> bool:
+    """Whether this transform version's recipe includes the lite rendition."""
+    return "lite" in rate_profile(transform_version)
 PACKAGE_PRESET = "medium"
 PACKAGE_PROFILE = "high"
 AUDIO_BITRATE = "128k"
@@ -573,9 +584,17 @@ class PackagePlan:
     light_dims: tuple[int, int]
     poster_dims: tuple[int, int]  # poster rides the light-scale branch; always first decoded frame
     audio_index: int | None
+    # Lite (v5+): None when the recipe has none. A source at or below the
+    # lite size gets no second small encode: lite is aliased to light.
+    lite_dims: tuple[int, int] | None = None
+    lite_aliased_to: str | None = None
+
+    @property
+    def lite_applicable(self) -> bool:
+        return self.lite_dims is not None
 
 
-def plan_package(info: SourceInfo) -> PackagePlan:
+def plan_package(info: SourceInfo, *, with_lite: bool = False) -> PackagePlan:
     short = min(info.display_w, info.display_h)
     is_hdr = (info.transfer or "") in HDR_TRANSFERS
     wide_sdr = (not is_hdr) and _is_wide_gamut(info)
@@ -592,12 +611,19 @@ def plan_package(info: SourceInfo) -> PackagePlan:
         hq_dims = None
         alias = "light"
     poster_dims = light_dims  # poster rides the light-scale branch size
+    lite_dims: tuple[int, int] | None = None
+    lite_alias: str | None = None
+    if with_lite:
+        lite_dims = short_side_target_dims(info.display_w, info.display_h, LITE_SHORT_SIDE)
+        if lite_dims == light_dims:
+            lite_dims, lite_alias = None, "light"
     return PackagePlan(
         display_w=info.display_w, display_h=info.display_h, is_hdr=is_hdr,
         wide_gamut_sdr=wide_sdr, requires_zscale=(is_hdr or wide_sdr), gop=gop,
         hq_applicable=hq_applicable, hq_dims=hq_dims, hq_aliased_to=alias,
         light_dims=light_dims, poster_dims=poster_dims,
         audio_index=info.audio_index,
+        lite_dims=lite_dims, lite_aliased_to=lite_alias,
     )
 
 
@@ -626,12 +652,12 @@ def _scale_branch(w: int, h: int) -> str:
 ZSCALE_GAMUT_TO_BT709 = "zscale=p=bt709:m=bt709:r=tv"
 
 
-def _x264_args(gop: int, threads: int, hq: bool, transform_version: str = DERIVATIVE_TRANSFORM_VERSION_DEFAULT) -> list[str]:
+def _x264_args(gop: int, threads: int, hq: bool, transform_version: str = DERIVATIVE_TRANSFORM_VERSION_DEFAULT, role: str | None = None) -> list[str]:
     args = [
         "-c:v", "libx264", "-threads", str(threads), "-preset", TRANSFORM_PRESETS.get(transform_version, PACKAGE_PRESET),
         "-profile:v", PACKAGE_PROFILE, "-crf", str(PACKAGE_CRF),
     ]
-    cap = rate_profile(transform_version)["hq" if hq else "light"]
+    cap = rate_profile(transform_version)[role or ("hq" if hq else "light")]
     if cap is not None:
         args += ["-maxrate", cap[0], "-bufsize", cap[1]]
     args += [
@@ -653,13 +679,16 @@ def build_package_cmd(
     ffmpeg_path: str = "ffmpeg",
     threads_per_variant: int = 2,
     transform_version: str = DERIVATIVE_TRANSFORM_VERSION_DEFAULT,
+    lite_out: Path | None = None,
 ) -> list[str]:
     """Single ffmpeg command: one decode, one tone-map, split to outputs."""
     if threads_per_variant < 1:
         raise ValueError("threads_per_variant must be >= 1")
-    n_video = 2 if plan.hq_applicable else 1
+    if plan.lite_applicable and lite_out is None:
+        raise ValueError("plan has a lite rendition but no lite output path")
+    n_video = (2 if plan.hq_applicable else 1) + (1 if plan.lite_applicable else 0)
     n_splits = n_video + 1  # + poster
-    labels = (["[a]", "[b]", "[c]"] if n_splits == 3 else ["[a]", "[b]"])
+    labels = ["[a]", "[b]", "[c]", "[d]"][:n_splits]
     if plan.is_hdr:
         head = "[0:v]" + ",".join(TONEMAP_FILTERS + [f"split={n_splits}"])
     elif plan.wide_gamut_sdr:
@@ -678,6 +707,11 @@ def build_package_cmd(
     lw, lh = plan.light_dims
     graph_parts.append(f"{labels[idx]}{_scale_branch(lw, lh)}[lt]")
     idx += 1
+    if plan.lite_applicable:
+        assert plan.lite_dims is not None
+        iw, ih = plan.lite_dims
+        graph_parts.append(f"{labels[idx]}{_scale_branch(iw, ih)}[li]")
+        idx += 1
     pw, ph = plan.poster_dims
     # Poster is always the first decoded frame: no time-select. Any
     # threshold/backoff can land past the last real frame in VFR sources
@@ -705,6 +739,15 @@ def build_package_cmd(
     cmd += ["-map", "[lt]", *audio, "-sn", "-dn", "-map_metadata", "-1",
             "-fps_mode", "passthrough", *_x264_args(plan.gop, threads_per_variant, hq=False, transform_version=transform_version),
             str(light_out)]
+    if plan.lite_applicable:
+        lite_audio = (
+            ["-map", f"0:{plan.audio_index}", "-c:a", "aac", "-b:a", LITE_AUDIO_BITRATE]
+            if plan.audio_index is not None else ["-an"]
+        )
+        cmd += ["-map", "[li]", *lite_audio, "-sn", "-dn", "-map_metadata", "-1",
+                "-fps_mode", "passthrough",
+                *_x264_args(plan.gop, threads_per_variant, hq=False, transform_version=transform_version, role="lite"),
+                str(lite_out)]
     cmd += ["-map", "[po]", "-an", "-sn", "-dn", "-map_metadata", "-1",
             "-frames:v", "1", "-q:v", str(POSTER_QUALITY), str(poster_out)]
     return cmd
@@ -739,6 +782,8 @@ class PackageResult:
     hq_aliased_to: str | None = None
     light: OutputMeta | None = None  # type: ignore[assignment]
     poster: OutputMeta | None = None  # type: ignore[assignment]
+    lite: OutputMeta | None = None
+    lite_aliased_to: str | None = None
     media_keys: dict[str, str] = field(default_factory=dict)
     encode_seconds: float = 0.0
     validation: dict = field(default_factory=dict)
@@ -867,6 +912,7 @@ def validate_package_outputs(
     source_frames: int,
     source_duration_s: float | None = None,
     ffprobe_path: str = "ffprobe",
+    lite_out: Path | None = None,
 ) -> dict:
     """Probe actual outputs; return ``{"ready": bool, "checks": {...}}``."""
     checks: dict[str, object] = {}
@@ -940,6 +986,15 @@ def validate_package_outputs(
     else:
         checks["hq.applicability"] = f"absent aliased-to={plan.hq_aliased_to}"
     ready = check_mp4("light", light_out, plan.light_dims, False) and ready
+    if plan.lite_applicable:
+        assert plan.lite_dims is not None
+        if lite_out is None:
+            checks["lite.output"] = "FAIL missing"
+            ready = False
+        else:
+            ready = check_mp4("lite", lite_out, plan.lite_dims, False) and ready
+    elif plan.lite_aliased_to:
+        checks["lite.applicability"] = f"absent aliased-to={plan.lite_aliased_to}"
 
     # Poster: JPEG, shared-branch dims, SDR (never HLG/PQ-tagged), decodable.
     try:
@@ -1285,7 +1340,7 @@ async def build_package(
         if _stat_snapshot(src_resolved) != stat_before:
             raise TranscodeError("package_encoder: source changed during probe; refusing to encode")
 
-        plan = plan_package(info)
+        plan = plan_package(info, with_lite=has_lite(version))
         has_zscale_task = asyncio.create_task(asyncio.to_thread(ffmpeg_has_filter, ffmpeg_path, "zscale"))
         try:
             has_zscale = await asyncio.shield(has_zscale_task)
@@ -1302,11 +1357,12 @@ async def build_package(
 
         hq_tmp = attempt_dir / "hq.mp4" if plan.hq_applicable else None
         light_tmp = attempt_dir / "light.mp4"
+        lite_tmp = attempt_dir / "lite.mp4" if plan.lite_applicable else None
         poster_tmp = attempt_dir / "poster.jpg"
         cmd = build_package_cmd(
             src_resolved, hq_tmp, light_tmp, poster_tmp, plan,
             ffmpeg_path=ffmpeg_path, threads_per_variant=threads_per_variant,
-            transform_version=version,
+            transform_version=version, lite_out=lite_tmp,
         )
 
         started = _time.monotonic()
@@ -1343,6 +1399,7 @@ async def build_package(
                 hq_out=hq_tmp, light_out=light_tmp, poster_out=poster_tmp,
                 plan=plan, source_frames=source_frames,
                 source_duration_s=info.duration_s, ffprobe_path=probe_bin,
+                lite_out=lite_tmp,
             ))
             try:
                 report = await _shield_await(val_task)
@@ -1367,10 +1424,11 @@ async def build_package(
                     (_meta_sync("hq", hq_tmp) if (hq_tmp is not None and plan.hq_applicable) else None),
                     _meta_sync("light", light_tmp),
                     _meta_sync("poster", poster_tmp),
+                    (_meta_sync("lite", lite_tmp) if lite_tmp is not None else None),
                 )
             ))
             try:
-                hq_meta_tmp, light_meta_tmp, poster_meta_tmp = await _shield_await(meta_task)
+                hq_meta_tmp, light_meta_tmp, poster_meta_tmp, lite_meta_tmp = await _shield_await(meta_task)
             except BaseException:
                 raise
         except Exception as exc:
@@ -1443,18 +1501,19 @@ async def build_package(
         def _final(role: str, meta: OutputMeta | None) -> OutputMeta | None:
             if meta is None:
                 return None
-            name = "hq.mp4" if role == "hq" else ("light.mp4" if role == "light" else "poster.jpg")
+            name = "poster.jpg" if role == "poster" else f"{role}.mp4"
             return OutputMeta(role=meta.role, path=result_dir / name, sha256=meta.sha256,
                               size_bytes=meta.size_bytes, width=meta.width, height=meta.height)
 
         keys = {
             role: build_derivative_media_key(video_uuid, role, actual_sha, version)
-            for role in (["hq", "light", "poster"] if plan.hq_applicable else ["light", "poster"])
+            for role in (["hq"] if plan.hq_applicable else []) + ["light", "poster"] + (["lite"] if plan.lite_applicable else [])
         }
 
         hq_meta = _final("hq", hq_meta_tmp) if plan.hq_applicable else None
         light_meta = _final("light", light_meta_tmp)
         poster_meta = _final("poster", poster_meta_tmp)
+        lite_meta = _final("lite", lite_meta_tmp) if plan.lite_applicable else None
         assert light_meta is not None and poster_meta is not None
         result = PackageResult(
             video_uuid=video_uuid, source_sha256=actual_sha, transform_version=version,
@@ -1462,6 +1521,7 @@ async def build_package(
             nominal_fps=info.nominal_fps, avg_fps=info.avg_fps, transfer_in=info.transfer,
             hq=hq_meta, hq_aliased_to=plan.hq_aliased_to,
             light=light_meta, poster=poster_meta, media_keys=keys,
+            lite=lite_meta, lite_aliased_to=plan.lite_aliased_to,
             encode_seconds=round(elapsed, 2), validation=report, ready=True,
             result_dir=result_dir,
         )

@@ -29,7 +29,30 @@ def build_media_key(video_uuid: str, rendition: str) -> str:
 # their own version, resolved from
 # `Settings.media_derivative_transform_version` (env
 # `MEDIA_DERIVATIVE_TRANSFORM_VERSION`, same default).
-DERIVATIVE_ROLES = frozenset({"hq", "light", "poster"})
+DERIVATIVE_ROLES = frozenset({"hq", "light", "lite", "poster"})
+
+# The "lite" rendition (v5+): a ~0.6 Mbps 360p file a phone can bank many of
+# during a good stretch of network (metro stations) and play through tunnels.
+# A source whose short side is at or below LITE_SHORT_SIDE gets no lite: it
+# would equal its Light.
+LITE_TRANSFORM_VERSIONS = frozenset({"ffmpeg-h264-web-v5"})
+LITE_SHORT_SIDE = 360
+
+
+def lite_expected(transform_version: str | None, width: int | None, height: int | None) -> bool:
+    """Whether a package of this version for a source of these dims has a lite slot.
+
+    Unknown dims count as expected: the encoder makes lite for every source
+    above 360p, and nearly every source is.
+    """
+    if transform_version not in LITE_TRANSFORM_VERSIONS:
+        return False
+    try:
+        if width and height and int(width) > 0 and int(height) > 0:
+            return min(int(width), int(height)) > LITE_SHORT_SIDE
+    except (TypeError, ValueError):
+        pass
+    return True
 
 DERIVATIVE_TRANSFORM_VERSION_DEFAULT = "ffmpeg-h264-web-v1"
 

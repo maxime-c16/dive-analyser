@@ -153,3 +153,17 @@ it('a source replaced before hls.js loads never attaches the stale engine', asyn
   expect(instances).toHaveLength(0)
   expect(video.getAttribute('src')).toBe('/api/v1/media/old/play/light')
 })
+
+it('with a Lite variant, hls.js starts on Light unless start=lite (the metro start)', async () => {
+  resetHlsPlayback({ apple: false, mse: true })
+  // hls.js sorts levels by bitrate: Lite 360, Light 720, HQ 1080 (portrait).
+  const levels = [{ width: 360, height: 640 }, { width: 720, height: 1280 }, { width: 1080, height: 1920 }]
+  setMediaSource(document.createElement('video'), hlsUrl('l'))
+  setMediaSource(document.createElement('video'), hlsUrl('k', 'lite'))
+  await flush()
+  instances[0].emit('manifestParsed', { levels })
+  expect(instances[0].startLevel).toBe(1)
+  expect(instances[1].source).toBe('/api/v1/media/k/hls.m3u8?start=lite')
+  instances[1].emit('manifestParsed', { levels })
+  expect(instances[1].startLevel).toBe(0)
+})

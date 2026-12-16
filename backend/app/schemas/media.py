@@ -60,6 +60,8 @@ class DerivativeStatusBlock(BaseModel):
     hls: Optional[str] = None
     hq: DerivativeRoleStatus = Field(default_factory=DerivativeRoleStatus)
     light: DerivativeRoleStatus = Field(default_factory=DerivativeRoleStatus)
+    # v5+: ~0.6 Mbps 360p, for weak links (metro); missing on older packages.
+    lite: DerivativeRoleStatus = Field(default_factory=DerivativeRoleStatus)
     poster: DerivativeRoleStatus = Field(default_factory=DerivativeRoleStatus)
 
 
@@ -198,7 +200,7 @@ class MediaPackageSlotFinalizeRequest(BaseModel):
     """
 
     agent_id: str = Field(..., min_length=1, max_length=100)
-    slot: str = Field(..., pattern="^(hq|light|poster)$")
+    slot: str = Field(..., pattern="^(hq|light|lite|poster)$")
     checksum_sha256: str = Field(..., min_length=64, max_length=64)
     size_bytes: int = Field(..., ge=1)
     content_type: str = Field("application/octet-stream", max_length=100)

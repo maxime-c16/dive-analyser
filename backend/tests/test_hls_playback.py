@@ -133,6 +133,9 @@ def test_master_lists_light_then_hq_without_signed_urls(client, hls, fake_presig
     light_first = uris
     hq_first = [line for line in _master(client, start="hq").text.splitlines() if line and not line.startswith("#")]
     assert hq_first == list(reversed(light_first))
+    # A clip without Lite keeps Light first on a metro start.
+    lite_start = [line for line in _master(client, start="lite").text.splitlines() if line and not line.startswith("#")]
+    assert lite_start == light_first
     # Headers are content addressed: the second master reads nothing.
     assert len(hls["reads"]) == 2
 

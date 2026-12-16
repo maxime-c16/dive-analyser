@@ -117,8 +117,8 @@ function statusOf(uuid: string): Promise<MediaStatus | null> {
 
 /**
  * The rendition to keep on the phone: the viewer's pinned quality, else HQ
- * when the link carries it comfortably, else Light, else what the player
- * would start on (the small proxy, or a short original).
+ * when the link carries it comfortably, else Light; on a weak link the
+ * smallest file (Lite, else the proxy), so more clips fit between stations.
  */
 export function planClip(uuid: string, status: MediaStatus): string | null {
   if (status.status !== 'ready') return null
@@ -134,7 +134,7 @@ export function planClip(uuid: string, status: MediaStatus): string | null {
   const estimate = throughputEstimate()
   if (hq && estimate !== null && estimate >= LOCAL_HQ_MBPS) return hq
   // A weak link (metro, tunnel) banks the smallest file: more clips ahead.
-  if (networkIsWeak()) return getPreviewPlaybackUrl(status) ?? light ?? fallback
+  if (networkIsWeak()) return getDerivativePlaybackUrl(status, 'lite') ?? getPreviewPlaybackUrl(status) ?? light ?? fallback
   return light ?? fallback
 }
 

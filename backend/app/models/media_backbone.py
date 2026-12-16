@@ -279,7 +279,7 @@ class MediaDerivative(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('hq', 'light', 'poster')", name="ck_media_derivative_role"
+            "role IN ('hq', 'light', 'lite', 'poster')", name="ck_media_derivative_role"
         ),
         CheckConstraint(
             "status IN ('verifying', 'ready', 'stale', 'superseded')",

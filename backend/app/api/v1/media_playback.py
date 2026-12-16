@@ -778,7 +778,7 @@ def play_media_revision(
     return _grant_revision(revision_id, request, db, user, _StageTimer())
 
 
-PLAYABLE_ROLES = ("light", "hq")
+PLAYABLE_ROLES = ("light", "hq", "lite")
 
 
 @router.get("/{video_uuid}/play/{role}")
@@ -878,7 +878,7 @@ def play_media_hls(
     """Adaptive master playlist over a clip's current Light and HQ packages.
 
     Light is listed first (players start on the first variant) unless
-    ``start=hq``. Each variant points at its revision's media playlist, which
+    ``start=hq`` or ``start=lite``. Each variant points at its revision's media playlist, which
     re-runs the full grant. A clip without a ready fragmented Light is a
     uniform 404: the player falls back to the progressive files.
     """
@@ -927,8 +927,10 @@ def play_media_hls(
             continue
         variants.append((role, index, f"/api/v1/media/revisions/{revision_id}/hls.m3u8"))
     timer.lap("index")
-    if start == "hq":
-        variants.sort(key=lambda variant: variant[0] != "hq")
+    # start=hq (fast link) or start=lite (metro) lists that variant first;
+    # a clip without it keeps Light first.
+    if start in ("hq", "lite"):
+        variants.sort(key=lambda variant: variant[0] != start)
     return _playlist_response(
         hls_index.master_playlist([(index, uri) for _role, index, uri in variants]), timer,
     )

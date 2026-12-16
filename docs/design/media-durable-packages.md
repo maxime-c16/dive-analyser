@@ -81,6 +81,18 @@ durable derivative replaces them.
   faststart); source short side < 1080 gets no distinct `hq` (reported
   honestly as absent-aliased-to-light, never a duplicate encode).
 
+### Lite (v5, the metro rendition)
+
+`ffmpeg-h264-web-v5` is v4 plus a fourth role, `lite`: 360 px short side,
+600 kbit/s video (1.2 Mbit buffer), 64 kbit/s AAC, fragmented like v4. It is
+the floor of the HLS master (listed last; first with `?start=lite`), the
+weak-link start, and what the phone keeps ahead on a weak link so clips
+play between stations. A source at or below 360 px gets no distinct Lite
+(aliased to Light). Apply `backend/migrations/add_media_derivative_lite.sql`
+(adds `lite` to `ck_media_derivative_role`) before the deploy that serves
+it, and deploy the Mac agent with it. v4 packages stay served; a migration
+run on v5 adds Lite to them.
+
 ## 2. Schema (additive; manual SQL, see §7)
 
 New table `media_derivatives` — the durable-derivative ledger. One row per

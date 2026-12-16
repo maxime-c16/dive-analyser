@@ -1,0 +1,8 @@
+{
+  "id": "metro-lite-rendition",
+  "date": "2026-12-16",
+  "title": "Dives keep playing in the metro",
+  "body": "On a weak connection, dives start on a light version and the next ones are kept on your phone while the signal is good, so they play between stations.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

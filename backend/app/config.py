@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # Transform versions packaged as fragmented MP4: their Light/HQ are also
     # served as byte-range HLS (adaptive). Empty turns HLS off.
     media_hls_transform_versions: str = os.getenv(
-        "MEDIA_HLS_TRANSFORM_VERSIONS", "ffmpeg-h264-web-v4"
+        "MEDIA_HLS_TRANSFORM_VERSIONS", "ffmpeg-h264-web-v5,ffmpeg-h264-web-v4"
     )
     # Only Apple's native HLS player (Safari, every iOS browser) reads B2
     # segments without CORS; Chrome's native player and hls.js need the PROD

@@ -85,3 +85,15 @@ it('responds to sustained dropped frames, excluding seeks and isolated bursts', 
   advance()
   expect(overload).toHaveBeenCalledTimes(1)
 })
+
+it('on a weak link, the adaptive stream starts on Lite only for clips that have it', async () => {
+  const { autoHlsUrl, recordThroughput } = await import('./playbackPolicy')
+  const { resetHlsPlayback } = await import('./hlsPlayback')
+  resetHlsPlayback({ apple: true, mse: true })
+  recordThroughput(8)
+  expect(autoHlsUrl('a', 'apple', true)).toBe('/api/v1/media/a/hls.m3u8')
+  resetPlaybackPolicy()
+  recordThroughput(1)
+  expect(autoHlsUrl('a', 'apple', true)).toBe('/api/v1/media/a/hls.m3u8?start=lite')
+  expect(autoHlsUrl('a', 'apple', false)).toBeNull()
+})
