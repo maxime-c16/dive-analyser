@@ -2225,6 +2225,35 @@ it('repeated stalls on Light step down to Lite, the metro rendition, before the 
   await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/4/play'))
 })
 
+it('a seeded proxy start that stalls on a weak link steps down to Lite', async () => {
+  recordThroughput(1)
+  resetMediaPreviews()
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+    ok: true,
+    json: async () => ({ 'stalls-proxy': { status: 'ready', poster_url: '/seeded.jpg', playback_url: '/api/v1/media/cache/1/play', preview_rendition: 'proxy_720p', start_role: 'light', start_light_version: 'ffmpeg-h264-web-v5' } }),
+  })))
+  await act(async () => { await getPreview('stalls-proxy') })
+  const base = durableChoices('stalls-proxy')
+  const status: MediaStatus = { ...base, preview_url: '/api/v1/media/cache/1/play', playback_url: '/api/v1/media/cache/1/play', cache_entries: [{ id: 1, rendition: 'proxy_720p', playback_url: '/api/v1/media/cache/1/play' }], derivatives: { ...base.derivatives!, transform_version: 'ffmpeg-h264-web-v5', lite: { state: 'ready', playback_url: '/api/v1/media/revisions/4/play', revision_id: 4, aliased_to: null, hls_url: null } } }
+  let answer: (value: MediaStatus) => void = () => {}
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise<MediaStatus>(resolve => { answer = resolve }))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="stalls-proxy" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/cache/1/play'))
+  await presentFirstFrame(video)
+  // The status arrives once the proxy already plays.
+  await waitFor(() => expect(getMediaStatus).toHaveBeenCalledWith('stalls-proxy'))
+  await act(async () => { answer(status) })
+  // The presented proxy is kept when the status arrives (no swap mid-motion).
+  expect(video).toHaveAttribute('src', '/api/v1/media/cache/1/play')
+  setMediaState(video, { time: 3, paused: false, readyState: 0 })
+  for (let stall = 0; stall < 2; stall += 1) {
+    fireEvent.waiting(video)
+    fireEvent.playing(video)
+  }
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/4/play'))
+})
+
 it('plays a clip already on the phone from memory at once, without climbing or stepping down', async () => {
   recordThroughput(40) // headroom that would otherwise prepare HQ
   local.keys.set('on-phone', '/api/v1/media/on-phone/play/light')

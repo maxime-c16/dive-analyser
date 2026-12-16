@@ -1421,7 +1421,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const distinctLite = liteSrc && liteSrc !== lightSrc && liteSrc !== hqSrc ? liteSrc : null
     const lower = adaptive ? distinctLite ?? previewSrc
       : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
-      : currentQuality === 'light' ? distinctLite ?? previewSrc : null
+      : currentQuality === 'light' ? distinctLite ?? previewSrc
+      // The proxy (a seeded start) stalling on a weak link: Lite is lighter.
+      : phase.src === previewSrc ? distinctLite : null
     if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
     // Already preparing that lighter file: let it finish.
     if (reason === 'decode' && !adaptive && decodeDown === lower) return
