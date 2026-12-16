@@ -40,12 +40,13 @@ MATERIALIZATION_LEASE_HEARTBEAT_SECONDS = LEASE_KEEPALIVE_SECONDS
 PACKAGE_MIN_SCRATCH_FREE_BYTES = 8 * 1024**3
 
 
-def package_resource_facts(temp_dir: str) -> dict:
+def package_resource_facts(temp_dir: str, max_memory_pressure: str = "normal") -> dict:
     """Measured package gate: scratch free bytes + kernel pressure level.
 
     Used before every lease and reported in the heartbeat so the server's
     migration status can name the Mac-side pause. Unknown facts are
-    unavailable (fail closed).
+    unavailable (fail closed). ``max_memory_pressure="warning"`` lets a
+    helper Mac in daily use keep encoding at warning; critical always stops.
     """
     facts = {
         "available": False,
@@ -75,7 +76,7 @@ def package_resource_facts(temp_dir: str) -> dict:
     facts["available"] = (
         facts["scratch_free_bytes"] is not None
         and facts["scratch_free_bytes"] >= PACKAGE_MIN_SCRATCH_FREE_BYTES
-        and facts["memory_pressure"] == "0"
+        and facts["memory_pressure"] in (("0", "warning") if max_memory_pressure == "warning" else ("0",))
     )
     return facts
 
@@ -144,7 +145,10 @@ class MediaJobProcessor:
             )
 
     def _package_resources_available(self) -> bool:
-        return package_resource_facts(self.config.media.temp_dir)["available"]
+        return package_resource_facts(
+            self.config.media.temp_dir,
+            getattr(self.config.media, "package_max_memory_pressure", "normal"),
+        )["available"]
 
     async def process_once(self) -> int:
         """Lease at most configured jobs and mark them not implemented."""

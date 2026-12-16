@@ -54,6 +54,9 @@ media:
   # false: only lease the capabilities below (no clip cuts, session
   # detection or review previews), e.g. a package-only helper Mac.
   session_work: true
+  # normal (default) or warning: a helper Mac in daily use keeps encoding at
+  # warning memory pressure. Critical always pauses packages.
+  package_max_memory_pressure: normal
   fail_unimplemented_jobs: true
   allow_original: false
   allow_icloud_download: false
