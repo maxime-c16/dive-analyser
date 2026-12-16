@@ -88,7 +88,12 @@ async def run_agent_heartbeat_loop(config: Config, sync_client: SyncClient, stop
             # server's migration status can name a Mac-side pause.
             try:
                 facts = await asyncio.wait_for(
-                    asyncio.to_thread(package_resource_facts, config.media.temp_dir), timeout=5
+                    asyncio.to_thread(
+                        package_resource_facts,
+                        config.media.temp_dir,
+                        getattr(config.media, "package_max_memory_pressure", "normal"),
+                    ),
+                    timeout=5,
                 )
             except Exception:
                 facts = {"available": False, "scratch_free_bytes": None, "memory_pressure": None,

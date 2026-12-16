@@ -98,6 +98,12 @@ def _strict_bool(value, name: str) -> bool:
     return value
 
 
+def _memory_pressure_level(value) -> str:
+    if value not in ("normal", "warning"):
+        raise ValueError("media.package_max_memory_pressure must be normal or warning")
+    return value
+
+
 @dataclass
 class MediaConfig:
     enabled: bool = False
@@ -136,6 +142,10 @@ class MediaConfig:
     # without a capability check. A package-only agent that cannot read the
     # session sources sets this false so it only takes its capabilities.
     session_work: bool = True
+    # Highest kernel memory pressure at which packages are still leased:
+    # "normal" (default) or "warning" for a helper Mac in daily use.
+    # Critical always pauses.
+    package_max_memory_pressure: str = "normal"
 
     def __post_init__(self):
         if self.capabilities is None:
@@ -422,6 +432,9 @@ class Config:
                 capabilities=media_data.get('capabilities'),
                 local_asset_overrides=media_data.get('local_asset_overrides', {}),
                 session_work=_strict_bool(media_data.get('session_work', True), 'media.session_work'),
+                package_max_memory_pressure=_memory_pressure_level(
+                    media_data.get('package_max_memory_pressure', 'normal')
+                ),
             )
 
             object_store_data = data.get('object_store', {})

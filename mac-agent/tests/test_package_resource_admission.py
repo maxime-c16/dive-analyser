@@ -66,10 +66,41 @@ def test_heartbeat_reports_package_facts_without_dropping_vault_status(tmp_path,
                               source_vault=SimpleNamespace(enabled=False)),
         agent=SimpleNamespace(id='mac-media-01',hostname='mac'))
     monkeypatch.setattr(main,'_probe_photos_database',lambda _:1)
-    monkeypatch.setattr(main,'package_resource_facts',lambda d:{'available':True,'scratch_free_bytes':1,'memory_pressure':'0','measured_at':'t'})
+    levels=[]
+    monkeypatch.setattr(main,'package_resource_facts',lambda d,level:(levels.append(level) or {'available':True,'scratch_free_bytes':1,'memory_pressure':'0','measured_at':'t'}))
     asyncio.run(main.run_agent_heartbeat_loop(config,SimpleNamespace(heartbeat_media_agent=heartbeat),stop))
     assert sent[0]['storage_status']=={'package_resources':{'available':True,'scratch_free_bytes':1,'memory_pressure':'0','measured_at':'t'}}
+    assert levels==['normal']
     config.media.capabilities=['poster']
     sent.clear();stop.clear()
     asyncio.run(main.run_agent_heartbeat_loop(config,SimpleNamespace(heartbeat_media_agent=heartbeat),stop))
     assert sent[0]['storage_status'] is None
+
+
+@pytest.mark.parametrize('pressure,expected',[('1',True),('2',True),('4',False),('0',False),('unknown',False)])
+def test_warning_threshold_keeps_encoding_at_warning_but_never_critical(tmp_path,monkeypatch,pressure,expected):
+    import src.media_jobs as m
+    monkeypatch.setattr(m.shutil,'disk_usage',lambda _:SimpleNamespace(free=9*1024**3))
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k:SimpleNamespace(stdout=pressure))
+    p=processor(tmp_path)
+    p.config.media.package_max_memory_pressure='warning'
+    assert p._package_resources_available()==expected
+    facts=m.package_resource_facts(str(tmp_path),'warning')
+    assert facts['available']==expected
+    assert facts['memory_pressure']=={'1':'0','2':'warning','4':'critical'}.get(pressure,'unknown')
+
+
+def test_memory_threshold_config_defaults_normal_and_rejects_critical(tmp_path):
+    from src.config import Config
+
+    def load(media):
+        return Config._from_dict({
+            "server": {"url": "https://s.local", "api_key": "k" * 48},
+            "agent": {}, "photos": {"library_path": str(tmp_path)}, "sync": {}, "media": media, "logging": {},
+        }).media.package_max_memory_pressure
+
+    assert load({}) == 'normal'
+    assert load({'package_max_memory_pressure': 'warning'}) == 'warning'
+    for bad in ('critical', 'Warning', 2, None):
+        with pytest.raises(ValueError, match='package_max_memory_pressure'):
+            load({'package_max_memory_pressure': bad})
