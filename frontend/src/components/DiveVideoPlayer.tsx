@@ -1191,7 +1191,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       bumpPolicy()
       // Back to the adaptive stream where the clip has one.
       const adaptive = immersive && phase.kind === 'ready' && lightSrc && hlsFailedRef.current !== videoUuid
-        ? autoHlsUrl(videoUuid, hlsModeRef.current) : null
+        ? autoHlsUrl(videoUuid, hlsModeRef.current, Boolean(liteSrc)) : null
       if (phase.kind === 'ready' && adaptive && !isHlsUrl(phase.src)) {
         cancelBackground()
         autoStartRef.current = null
@@ -1417,9 +1417,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     // Give adaptive playback its own recovery window before leaving the
     // stream. Only a separate lighter file (Lite, else the proxy) can rescue
     // a stalled master.
-    const lower = adaptive ? liteSrc ?? previewSrc
+    // A small source's Lite IS its Light: then the proxy is the lighter file.
+    const distinctLite = liteSrc && liteSrc !== lightSrc && liteSrc !== hqSrc ? liteSrc : null
+    const lower = adaptive ? distinctLite ?? previewSrc
       : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
-      : currentQuality === 'light' ? liteSrc ?? previewSrc : null
+      : currentQuality === 'light' ? distinctLite ?? previewSrc : null
     if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
     // Already preparing that lighter file: let it finish.
     if (reason === 'decode' && !adaptive && decodeDown === lower) return

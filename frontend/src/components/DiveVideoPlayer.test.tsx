@@ -60,7 +60,7 @@ class Pointer extends MouseEvent {
 }
 
 /** Open the quality menu and pick one rendition by its visible name. */
-function chooseQuality(name: string) {
+function chooseQuality(name: string | RegExp) {
   fireEvent.click(screen.getByRole('button', { name: 'Change video quality' }))
   fireEvent.click(screen.getByRole('menuitemradio', { name }))
 }
@@ -2702,6 +2702,41 @@ it('a stalled stream leaves for Lite, lighter than the proxy', async () => {
     vi.useRealTimers()
   }
   await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/revisions/4/hls.m3u8'))
+})
+
+it('a stalled stream of a small source (Lite is its Light) leaves for the proxy', async () => {
+  resetHlsPlayback({ apple: true })
+  const status = withLite(adaptiveStatus('hls-small'))
+  const light = status.derivatives!.light
+  status.derivatives!.lite = { ...light, aliased_to: 'light' }
+  vi.mocked(getMediaStatus).mockResolvedValue(status)
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="hls-small" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/hls-small/hls.m3u8'))
+  await presentFirstFrame(video)
+  setMediaState(video, { time: 3, paused: false, readyState: 0 })
+  vi.useFakeTimers()
+  try {
+    fireEvent.waiting(video)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * LONG_STALL_MS + 10) })
+  } finally {
+    vi.useRealTimers()
+  }
+  await waitFor(() => expect(video).toHaveAttribute('src', '/proxy.mp4'))
+})
+
+it('back to Auto on a weak link returns to the stream on Lite', async () => {
+  resetHlsPlayback({ apple: true })
+  recordThroughput(1)
+  setQualityPreference('hq')
+  vi.mocked(getMediaStatus).mockResolvedValue(withLite(adaptiveStatus('hls-auto-weak')))
+  render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="hls-auto-weak" immersive />)
+  const video = await screen.findByLabelText('103B 1m dive video') as HTMLVideoElement
+  await waitFor(() => expect(video.getAttribute('src')).toBeTruthy())
+  expect(video.getAttribute('src')).not.toContain('start=lite')
+  await presentFirstFrame(video)
+  chooseQuality(/^Auto/)
+  await waitFor(() => expect(video).toHaveAttribute('src', '/api/v1/media/hls-auto-weak/hls.m3u8?start=lite'))
 })
 
 it('a remembered Light choice starts the next dive on its playlist on Apple', async () => {
