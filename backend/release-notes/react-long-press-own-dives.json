@@ -1,0 +1,8 @@
+{
+  "id": "react-long-press-own-dives",
+  "date": "2026-12-16",
+  "title": "Hold the heart to react, on your own dives too",
+  "body": "On phones, hold the heart to open every reaction; a tap still likes. A short tip points at reactions the first few times. You can now react to your own dives as well.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

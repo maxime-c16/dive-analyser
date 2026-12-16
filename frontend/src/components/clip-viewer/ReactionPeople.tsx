@@ -19,10 +19,9 @@ type Person = {
 };
 
 /** The "Réactions" tab: the totals (tap to add yours), then who reacted with what. */
-export default function ReactionPeople({ id, social, own, busy, meId, onReact, chips = true }: {
+export default function ReactionPeople({ id, social, busy, meId, onReact, chips = true }: {
   id: number;
   social: Social | null;
-  own: boolean;
   busy: boolean;
   meId?: number | null;
   onReact: (kind: ReactionKind) => void;
@@ -51,7 +50,7 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact, c
   const now = Date.now();
   return (
     <div className="reaction-people">
-      {chips && <ReactionChips social={social} own={own} busy={busy} onReact={onReact} />}
+      {chips && <ReactionChips social={social} busy={busy} onReact={onReact} />}
       {failed ? (
         <p className="clip-social-error" role="alert">
           {t("clipViewer.reactionsUnavailable")}{" "}
@@ -60,7 +59,7 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact, c
       ) : people === null ? (
         <p className="reaction-people-empty" role="status">{t("common.loading")}</p>
       ) : !people.length ? (
-        <p className="reaction-people-empty">{own ? t("reactions.noneYetOwn") : t("reactions.noneYet")}</p>
+        <p className="reaction-people-empty">{t("reactions.noneYet")}</p>
       ) : (
         <ul aria-label={t("reactions.who")}>
           {people.map((person) => (

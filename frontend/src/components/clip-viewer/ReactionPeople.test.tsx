@@ -15,9 +15,9 @@ const people = [
 
 afterEach(() => { get.mockReset() })
 
-function show(own = false) {
+function show() {
   return render(<MemoryRouter>
-    <ReactionPeople id={42} social={social} own={own} busy={false} meId={7} onReact={vi.fn()} chips={false} />
+    <ReactionPeople id={42} social={social} busy={false} meId={7} onReact={vi.fn()} chips={false} />
   </MemoryRouter>)
 }
 
@@ -35,13 +35,10 @@ it('says it is loading, then lists who reacted with what, each name a profile li
   expect(get).toHaveBeenCalledWith('/api/v1/dives/42/reactions')
 })
 
-it('invites a first reaction, or says none yet on your own dive', async () => {
+it('invites a first reaction, your own dive included', async () => {
   get.mockResolvedValue({ data: { people: [] } })
-  const { unmount } = show()
+  show()
   expect(await screen.findByText('No one has reacted yet. Go first!')).toBeInTheDocument()
-  unmount()
-  show(true)
-  expect(await screen.findByText('No one has reacted to this dive yet.')).toBeInTheDocument()
 })
 
 it('offers a retry when the list cannot load', async () => {

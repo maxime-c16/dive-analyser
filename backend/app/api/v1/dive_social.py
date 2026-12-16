@@ -84,8 +84,6 @@ def social(dive_id: int, user=Depends(visible_dive), db: Session = Depends(get_d
         comment_count=db.query(func.count(DiveComment.id)).filter_by(dive_id=dive_id).scalar(),
         reactions=dive_reactions.summary(db, dive_id, user.id),
         recent=dive_reactions.recent(db, dive_id),
-        # Your own plongeon: you see its reactions but cannot add one.
-        own=dive_reactions.is_own(db, user, db.query(Dive).filter(Dive.id == dive_id).first()),
     )
 
 
@@ -102,12 +100,10 @@ class ReactionInput(BaseModel):
 @router.put('/{dive_id}/reactions/{kind}')
 def react(dive_id: int, kind: str, payload: ReactionInput, background_tasks: BackgroundTasks,
           user=Depends(visible_dive), db: Session = Depends(get_db)):
-    """One-tap reaction from the club's catalog ("✨ Propre"). Idempotent; never on your own plongeon."""
+    """One-tap reaction from the club's catalog ("✨ Propre"). Idempotent; divers may react to their own plongeon."""
     if kind not in REACTION_KINDS:
         raise HTTPException(404, 'Unknown reaction')
     dive = db.query(Dive).filter(Dive.id == dive_id).first()
-    if payload.on and dive_reactions.is_own(db, user, dive):
-        raise HTTPException(409, 'You cannot react to your own dive')
     rows = dive_reactions.set_reaction(db, user=user, dive=dive, kind=kind, on=payload.on)
     notification_service.schedule_push(background_tasks, rows)
     return social(dive_id, user, db)

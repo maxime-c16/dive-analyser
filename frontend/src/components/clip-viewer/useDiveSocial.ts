@@ -10,8 +10,6 @@ export type Social = {
   reactions?: Partial<Record<ReactionKind, { count: number; mine: boolean }>>;
   /** Newest reactions and words, newest first (members only). */
   recent?: RecentItem[];
-  /** Your own plongeon: reactions are shown, not added (members only). */
-  own?: boolean;
 };
 type RecentAuthor = {
   user_id: number | null;
