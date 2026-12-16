@@ -83,7 +83,11 @@ it('stacks who reacted and turns the stack, one person and their latest reaction
   act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
   expect(line()).toHaveTextContent('You Propre')
   fireEvent.click(ticker)
-  expect(onOpen).toHaveBeenCalledWith(recent[2], ticker)
+  expect(onOpen).toHaveBeenCalledWith(recent[2], ticker)  // One full turn, then it rests on the latest person.
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
+  expect(line()).toHaveTextContent('Tom Un trou +2')
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS * 5) })
+  expect(line()).toHaveTextContent('Tom Un trou +2')
 })
 
 it('keeps one face still when one person reacted', () => {

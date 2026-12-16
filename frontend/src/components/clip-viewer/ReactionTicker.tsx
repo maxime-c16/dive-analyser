@@ -13,7 +13,8 @@ const VISIBLE_FACES = 3;
  * stack of faces, the front one badged with its reaction (or a bubble for a
  * word), and one line naming them. With several people the stack turns
  * slowly — the front face slides to the back and the next one comes forward
- * — so the space stays one line however many reacted. A tap opens the
+ * — so the space stays one line however many reacted. It turns once
+ * through everyone, then rests on the latest person. A tap opens the
  * matching tab (reactions or comments). Keyboard focus holds the stack still,
  * and the button's name says who is in front, so the destination is known.
  */
@@ -36,15 +37,17 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
   const signature = people.map((item) => `${item.type}:${item.user_id}:${item.at}`).join("|");
   // A new list starts again from its latest person.
   useEffect(() => setTurn(0), [signature]);
+  // One full turn, then rest (moving content stops on its own).
+  const done = turn >= people.length;
   useEffect(() => {
-    if (people.length < 2 || held) return;
+    if (people.length < 2 || held || done) return;
     // Reduced motion: the stack holds still on the latest person.
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const timer = setInterval(() => setTurn((value) => value + 1), TICKER_INTERVAL_MS);
     return () => clearInterval(timer);
     // Restart only when the list itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, held]);
+  }, [signature, held, done]);
   if (!people.length) return null;
   const count = people.length;
   const front = turn % count;

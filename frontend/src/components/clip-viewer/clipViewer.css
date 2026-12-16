@@ -2168,6 +2168,10 @@
   color: #fff;
   pointer-events: auto;
 }
+/* Reels: swipes pass through the card to the clip under it; its buttons
+   stay tappable. */
+.clip-viewer.is-reels .clip-state-card { pointer-events: none; }
+.clip-viewer.is-reels .clip-state-card :is(button, a) { pointer-events: auto; }
 .clip-state-card > svg {
   color: var(--app-accent);
 }
@@ -3248,8 +3252,11 @@ body.reels-open {
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
+  pointer-events: none;
 }
-.clip-viewer.is-reels .clip-panel-close:focus-visible { opacity: 1; }
+/* Instagram shows no close button: it appears only for keyboards and
+   screen readers that move focus to it. */
+.clip-viewer.is-reels .clip-panel-close:focus { opacity: 1; pointer-events: auto; }
 .clip-viewer.is-reels .clip-panel-tabs { display: none; }
 .clip-viewer.is-reels .clip-panel-scroll { padding: 6px 16px 0; }
 .clip-viewer.is-reels .clip-panel:focus,
@@ -3407,7 +3414,15 @@ body.reels-open .clip-share-backdrop:has(.clip-share-sheet.is-reels:not(.reels-m
   flex-direction: column;
   height: 60dvh;
   max-height: 60dvh;
+  /* The sheet follows the finger: Safari must not take the drag (it would
+     cancel the pointer). The people list keeps its own vertical scroll. */
+  touch-action: none;
 }
+.clip-share-sheet.is-reels .msg-pick-list { touch-action: pan-y; }
+/* Menus may scroll as a whole, so only their grip (handle, widened) is
+   reserved for the drag. */
+.reels-more-sheet .clip-share-sheet-handle { position: relative; touch-action: none; }
+.reels-more-sheet .clip-share-sheet-handle::before { content: ""; position: absolute; inset: -10px -96px -14px; }
 .clip-share-sheet.is-reels .clip-share-sheet-heading {
   position: absolute;
   width: 1px;
@@ -3898,6 +3913,11 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 .clip-viewer.is-reels .reels-text::before { content: ""; position: absolute; inset: -12px 0; }
 .clip-viewer.is-reels .clip-comment .clip-comment-actions button { position: relative; }
 .clip-viewer.is-reels .clip-comment .clip-comment-actions button::before { content: ""; position: absolute; inset: -8px -4px; }
+/* The heart's area stops short of the delete button under it, which gets
+   its own: they never share a pixel. */
+.clip-viewer.is-reels .clip-comment .clip-comment-actions button:first-child::before { inset: -8px -4px -2px; }
+.clip-viewer.is-reels .clip-comment > button:last-child { position: relative; min-width: 36px; }
+.clip-viewer.is-reels .clip-comment > button:last-child::before { content: ""; position: absolute; inset: 0 -4px -8px; }
 /* Reply: one composer at a time, pill-shaped, no square focus ring inside. */
 /* Replying takes the bottom field's place, under a "Répondre à X ×" bar. */
 .clip-viewer.is-reels .clip-comments:has(> .clip-reply-dock > form) > form { display: none; }
@@ -3969,7 +3989,9 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   /* Too short for a video card above a sheet: the sheet takes the height. */
   .clip-viewer.is-reels .clip-panel.is-open { height: 88%; }
   .clip-viewer.is-reels.is-sheet-open .clip-stage-viewport { opacity: 0; }
-  .clip-panel > .reels-sheet-mute-slot { display: none; }
+  .clip-panel > .reels-sheet-mute-slot,
+  .clip-share-backdrop > .reels-sheet-mute-slot { display: none; }
+  .clip-share-sheet.is-reels:not(.reels-more-sheet) { height: 88dvh; max-height: 88dvh; }
   /* The emoji shortcuts give their row to the comments; the field remains. */
   .clip-viewer.is-reels .clip-comment-emojis { display: none; }
 }
@@ -4048,7 +4070,7 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   opacity: 0;
   pointer-events: none;
 }
-.reels-sheet-close:focus-visible { opacity: 1; pointer-events: auto; outline: 2px solid var(--app-accent); }
+.reels-sheet-close:focus { opacity: 1; pointer-events: auto; outline: 2px solid var(--app-accent); }
 .clip-share-sheet.is-reels { position: relative; }
 .reaction-overlay > .reels-sheet-close { top: max(12px, env(safe-area-inset-top)); right: 12px; }
 .reaction-overlay-error { margin: 0 0 8px; padding: 0 4px; color: #ffb4a8; font-size: 13px; text-align: center; }

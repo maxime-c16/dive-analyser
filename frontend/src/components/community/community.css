@@ -199,6 +199,13 @@
 .cm-ig-actions > * { flex: 1 1 0; min-width: 0; }
 .cm-ig-actions > div { display: flex; flex-direction: column; gap: 4px; }
 .cm-ig-actions > .is-icon, .cm-ig-actions > div:has(> .is-icon) { flex: 0 0 34px; }
+/* A failed message start shows its alert on its own line under the row,
+   not squeezed into the button's column. */
+.cm-ig-actions:has([role=alert]) { flex-wrap: wrap; }
+.cm-ig-actions > div:has(> [role=alert]) { display: contents; }
+.cm-ig-actions > div > .cm-ig-btn { flex: 1 1 0; min-width: 0; }
+.cm-ig-actions > div > .cm-ig-btn.is-icon { flex: 0 0 34px; }
+.cm-ig-actions > div > [role=alert] { flex: 1 0 100%; order: 9; margin: 0; }
 .cm-ig-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 34px; min-height: 34px !important; padding: 0; border: 0; border-radius: 8px; background: var(--ig-btn); color: var(--app-text); font-size: 13px; font-weight: 600; white-space: nowrap; text-decoration: none; }
 .cm-ig-btn > svg { display: none; }
 .cm-ig-btn.is-icon { width: 34px; padding: 0; }
@@ -209,13 +216,15 @@
 .cm-ig-btn.is-primary { background: var(--app-accent); color: #06201b; }
 .cm-ig-btn:active { filter: brightness(.9); }
 .cm-ig-btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
-.cm-ig-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 4px calc(-1 * var(--ig-edge)) -14px; }
+.cm-ig-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 4px calc(-1 * var(--ig-edge)) 0; }
 .cm-ig-tabs button { position: relative; display: grid; place-items: center; height: 46px; border: 0; background: none; color: var(--ig-muted); }
 .cm-ig-tabs button[aria-selected=true] { color: var(--app-text); }
 .cm-ig-tabs button::after { content: ""; position: absolute; bottom: 0; left: 50%; width: 64px; height: 2px; border-radius: 1px; background: currentColor; opacity: 0; transform: translateX(-50%) scaleX(.6); transition: opacity .2s, transform .2s; }
 .cm-ig-tabs button[aria-selected=true]::after { opacity: 1; transform: translateX(-50%); }
 .cm-ig-tabs button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -4px; }
-.cm-ig .cm-tabpanel:has(.cm-ig-grid-wrap) { margin: 0 calc(-1 * var(--ig-edge)); }
+/* Only the grid sits right under the tabs (its day header is the gap);
+   the other panels keep the page's 14px. */
+.cm-ig .cm-tabpanel:has(.cm-ig-grid-wrap) { margin: -14px calc(-1 * var(--ig-edge)) 0; }
 .cm-ig-day-head { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px var(--ig-edge) 2px; }
 .cm-ig-day-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ig-muted); }
 .cm-ig-day-head h2::first-letter { text-transform: uppercase; }
@@ -246,8 +255,8 @@
   .cm-ig-counts > div { flex-direction: row-reverse; justify-content: flex-end; gap: 5px; }
   .cm-ig-counts dd, .cm-ig-counts dt { font-size: 16px; line-height: 22px; }
   .cm-ig-actions { max-width: 560px; }
-  .cm-ig .cm-tabpanel:has(.cm-ig-grid-wrap) { margin: 0; }
+  .cm-ig .cm-tabpanel:has(.cm-ig-grid-wrap) { margin: -14px 0 0; }
   .cm-ig-day-head { padding-inline: 0; }
-  .cm-ig-tabs { margin: 4px 0 -14px; border-top: 1px solid var(--app-border); }
+  .cm-ig-tabs { margin: 4px 0 0; border-top: 1px solid var(--app-border); }
   .cm-ig-tabs button::after { top: -1px; bottom: auto; }
 }

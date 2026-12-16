@@ -85,3 +85,19 @@ it('keeps a usable clip link without submitting preparation work when no media e
   expect(container.querySelector('video, img')).toBeNull()
   expect(screen.getByRole('button', { name: /102C/ })).toBeInTheDocument()
 })
+
+it('waits for a day split across pages before offering its download', async () => {
+  const dive = (id: number, at: string) => ({ id, dive_code: '102C', height: '1m', dive_datetime: at, visibility: 'public' as const, has_video: true, poster_url: null, playback_url: null })
+  vi.mocked(getProfileDives)
+    .mockResolvedValueOnce({ items: [dive(3, '2025-04-30T10:00:00Z'), dive(2, '2025-04-29T18:00:00Z')], next_before: 'cursor' })
+    .mockResolvedValueOnce({ items: [dive(1, '2025-04-29T09:00:00Z')], next_before: null })
+  const { container } = render(<MemoryRouter><ProfileDiveGrid userId={20} /></MemoryRouter>)
+  await waitFor(() => expect(container.querySelectorAll('.cm-ig-day')).toHaveLength(2))
+  const head = (index: number) => container.querySelectorAll('.cm-ig-day-head')[index]
+  expect(head(0).querySelector('button')).not.toBeNull()
+  expect(head(1).querySelector('button')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Load more dives' }))
+  await waitFor(() => expect(container.querySelectorAll('.cm-ig-day')[1].querySelectorAll('.cm-ig-tile')).toHaveLength(2))
+  expect(head(1).querySelector('button')).not.toBeNull()
+  expect(head(1)).toHaveTextContent('2')
+})

@@ -61,11 +61,15 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
   const groups = useMemo(() => groupByDay(dives.map(asAttempt)), [dives])
   const byId = useMemo(() => new Map(dives.map(dive => [dive.id, dive])), [dives])
   return <section className="cm-ig-grid-wrap" aria-label={t('community.dives')}>
-    {groups.map(group => <section key={group.key} className="cm-ig-day" aria-label={group.label}>
+    {groups.map((group, index) => {
+      // The last day may continue on the next page: its count and download
+      // wait until it is complete, so neither silently misses clips.
+      const partial = !!cursor && index === groups.length - 1
+      return <section key={group.key} className="cm-ig-day" aria-label={group.label}>
       <div className="cm-ig-day-head">
         <h2>{group.label}</h2>
-        <span>{group.items.length}</span>
-        <DateGroupActions sessions={[]} dives={group.items} />
+        <span>{partial ? null : group.items.length}</span>
+        {!partial && <DateGroupActions sessions={[]} dives={group.items} />}
       </div>
       <div className="cm-ig-grid">
         {group.items.map(attempt => {
@@ -87,7 +91,8 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
           </button>
         })}
       </div>
-    </section>)}
+    </section>
+    })}
     {loading && dives.length === 0 && <PageLoading />}
     {loading && dives.length > 0 && <p role="status" className="cm-empty">{t('common.loading')}</p>}
     {error && <p role="alert" className="cm-alert">{t('community.divesError')} <button type="button" onClick={() => { if (cursor) void more(); else setRetry(previous => previous + 1) }}>{t('common.retry')}</button></p>}

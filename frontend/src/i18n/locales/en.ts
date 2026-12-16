@@ -479,7 +479,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   comments: {
     addEmoji: 'Add {{emoji}}',
-    viewProfileBy: 'View {author}’s profile',
+    viewProfileBy: 'View {{author}}’s profile',
     errorLoad: 'Could not load comments.',
     errorLoadReplies: 'Could not load replies. Try again.',
     errorSaveReply: 'Could not save your change. Try again.',
@@ -1937,7 +1937,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     agoFormat: '{{count}}{{unit}} ago',
     stats: 'Stats',
     kpi: { dives: 'Dives', codes: 'Codes', sessions: 'Sessions', last: 'Last active' },
-    weeksAria: 'Dives per week over {{count}} weeks',
+    weeksAria: 'Dives per week over {{count}} weeks, oldest to latest: {{values}}',
     thisWeek: 'this week',
     breadcrumb: 'Member profile',
     memberSince: 'Member since {{date}}',

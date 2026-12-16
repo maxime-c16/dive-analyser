@@ -690,6 +690,12 @@ export default function ClipViewer({
     revealHud();
   }, [attempt.id, revealHud]);
 
+  // Reels' full screen belongs to the phone layout: leaving it (a rotated
+  // tablet, a wider window) brings the studio's own controls back.
+  useEffect(() => {
+    if (!reels) setCleanView(false);
+  }, [reels]);
+
   useEffect(() => {
     const neighbors = [index, index + 1, index - 1, index + 2]
       .map(i => attempts[i]?.video_uuid).filter((uuid): uuid is string => Boolean(uuid))

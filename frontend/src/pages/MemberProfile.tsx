@@ -215,7 +215,7 @@ export default function MemberProfile() {
         <h2>{t('profile.training')}{last && <span> · {t('profile.agoFormat', { count: last.count, unit: last.unit })}</span>}</h2>
         <p><TrendingUp size={14} aria-hidden="true" />{t('profile.lastFourWeeks', { count: lastFour })}</p>
       </div>
-      {recentWeeks.length > 0 && <div className="cm-weeks" role="img" aria-label={t('profile.weeksAria', { count: recentWeeks.length })}>
+      {recentWeeks.length > 0 && <div className="cm-weeks" role="img" aria-label={t('profile.weeksAria', { count: recentWeeks.length, values: recentWeeks.map(week => week.attempt_count).join(', ') })}>
         {recentWeeks.map((week, index) => <i key={week.start} className={week.attempt_count ? '' : 'is-empty'} title={`${week.start} · ${week.attempt_count}`}
           style={{ height: `${Math.max(6, (week.attempt_count / recentMax) * 100)}%`, '--i': index } as CSSProperties} />)}
       </div>}
