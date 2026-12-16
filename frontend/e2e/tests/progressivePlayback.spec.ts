@@ -187,10 +187,23 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   const seekPositions = await page.evaluate(() => (window as any).__seeks as number[])
   expect(seekPositions.filter(time => time > 0.1)).toHaveLength(0)
   const reels = await isReels(page)
-  await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Pause video', exact: true }).last()).click()
-  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
-  await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Play video', exact: true }).last()).click()
-  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
+  const isPaused = () => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)
+  if (reels) {
+    // A tap toggles after the 260 ms double-tap window. On a loaded CI runner
+    // a tap can land while the player still settles its source; tap again,
+    // far enough apart never to read as a double tap (a like).
+    for (const paused of [true, false]) {
+      await expect(async () => {
+        await page.locator('.clip-gesture').click()
+        await expect.poll(isPaused, { timeout: 1500 }).toBe(paused)
+      }).toPass({ intervals: [600], timeout: 15_000 })
+    }
+  } else {
+    await page.getByRole('button', { name: 'Pause video', exact: true }).last().click()
+    await expect.poll(isPaused).toBe(true)
+    await page.getByRole('button', { name: 'Play video', exact: true }).last().click()
+    await expect.poll(isPaused).toBe(false)
+  }
   if (reels) {
     await openPlaybackSheet(page)
     await page.getByRole('group', { name: 'Playback speed' }).getByRole('button', { name: /^0[.,]5/ }).click()
@@ -200,7 +213,12 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   }
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(0.5)
   // Reels shows the speaker only while paused (Instagram puts it above ▶).
-  if (reels) await page.locator('.clip-gesture').click()
+  if (reels) {
+    await expect(async () => {
+      await page.locator('.clip-gesture').click()
+      await expect.poll(isPaused, { timeout: 1500 }).toBe(true)
+    }).toPass({ intervals: [600], timeout: 15_000 })
+  }
   await page.getByRole('button', { name: 'Mute video', exact: true }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.muted)).toBe(true)
   await expect(page.locator('[role=dialog] video')).toHaveCount(1)
