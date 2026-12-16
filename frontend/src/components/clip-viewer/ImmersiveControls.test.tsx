@@ -721,6 +721,12 @@ it("suppresses the native pointer seek while keeping the slider focused", () => 
   fireEvent(slider, pointer);
   expect(pointer.defaultPrevented).toBe(true);
   expect(slider).toHaveFocus();
+  // Chromium on touch can still emit a range input while a scrub is active.
+  fireEvent.input(slider, { target: { value: '2.98' } });
+  expect(video.currentTime).toBe(3);
+  fireEvent.pointerUp(slider);
+  fireEvent.change(slider, { target: { value: '2.97' } });
+  expect(video.currentTime).toBe(3);
   expect(onUserSeek).toHaveBeenCalledOnce();
   expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
 });

@@ -221,6 +221,10 @@ export default function ImmersiveControls({
     }
   };
   const scrubStart = useRef<number | null>(null);
+  const scrubRelease = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrubRelease.current !== null) cancelAnimationFrame(scrubRelease.current);
+  }, []);
   const seek = (video: HTMLVideoElement, target: number, source = video.currentTime) => {
     if (video.currentTime === target) return;
     onUserSeek?.(video, target, source);
@@ -286,6 +290,8 @@ export default function ImmersiveControls({
     event.currentTarget.focus({ preventScroll: true });
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
     const video = videoRef.current;
+    if (scrubRelease.current !== null) cancelAnimationFrame(scrubRelease.current);
+    scrubRelease.current = null;
     scrubStart.current = video?.currentTime ?? null;
     seekTo(event);
     if (video && !video.paused) {
@@ -295,7 +301,13 @@ export default function ImmersiveControls({
     setScrubbing(true);
   };
   const endScrub = () => {
-    scrubStart.current = null;
+    // A native range change can arrive after pointerup in the same frame.
+    if (scrubStart.current !== null && scrubRelease.current === null) {
+      scrubRelease.current = requestAnimationFrame(() => {
+        scrubStart.current = null;
+        scrubRelease.current = null;
+      });
+    }
     if (scrubResume.current) {
       scrubResume.current = false;
       void videoRef.current?.play().catch(() => {});
@@ -669,8 +681,12 @@ export default function ImmersiveControls({
             onPointerUp={endScrub}
             onPointerCancel={endScrub}
             onBlur={endScrub}
+            onKeyDown={() => { scrubStart.current = null; }}
             onChange={(event) => {
-              if (videoRef.current) seek(videoRef.current, Number(event.target.value));
+              // Touch browsers may still emit native input during a custom scrub.
+              if (videoRef.current && scrubStart.current === null) {
+                seek(videoRef.current, Number(event.target.value));
+              }
             }}
           />
         </div>

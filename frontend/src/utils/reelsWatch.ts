@@ -60,7 +60,7 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
   let replayed = false
   let reachedEnd = false
   let knownLength: number | null = null
-  let rewound = false
+  let replayRanges: Array<[number, number]> | null = null
   let afterRewind = 0
   let userSeek: { source: number; target: number; until: number } | null = null
   let disposed = false
@@ -99,8 +99,10 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
     }
     ranges = addRange(ranges, previous, time)
     furthest = Math.max(furthest, time)
-    if (rewound && !replayed) {
-      afterRewind += step
+    if (replayRanges && !replayed) {
+      for (const [start, end] of replayRanges) {
+        afterRewind += Math.max(0, Math.min(time, end) - Math.max(previous, start))
+      }
       if (afterRewind >= REPLAY_WATCH_S) {
         replayed = true
         callbacks.onReplay?.()
@@ -120,7 +122,8 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
     if (!deliberate && last === target) return
     // A seek interrupts the pending replay. Use where the control began,
     // since the furthest watched frame may be from an earlier lap.
-    rewound = deliberate && foreground() && viewed && target < Math.min(seek.source, furthest) - REWIND_MIN_S
+    replayRanges = deliberate && foreground() && viewed && target < Math.min(seek.source, furthest) - REWIND_MIN_S
+      ? ranges : null
     afterRewind = 0
     // The player's own loop restart: this lap reached the end.
     const length = duration()
@@ -166,7 +169,7 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
       if (disposed || next === video) return
       unbind()
       userSeek = null
-      rewound = false
+      replayRanges = null
       afterRewind = 0
       video = next
       last = next ? next.currentTime : null
