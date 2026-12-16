@@ -1156,7 +1156,7 @@ export default function ClipViewer({
             ) : (
               <div className="clip-no-media">
                 {t("clipViewer.noLinkedClip")}
-                {(workflow || reels) && <ImmersiveControls videoRef={noMediaVideo} playbackRate={playbackRate} mediaPresented={false} onNavigate={navigate} dragEnabled={pagerEnabled && !navigationBlocked} onDragUpdate={applyDrag} onDragEnd={endDrag} />}
+                {(workflow || reels) && <ImmersiveControls videoRef={noMediaVideo} playbackRate={playbackRate} mediaPresented={false} gestureOnly onNavigate={navigate} dragEnabled={pagerEnabled && !navigationBlocked} onDragUpdate={applyDrag} onDragEnd={endDrag} />}
               </div>
             )}
             {!studio && !reels && (
@@ -1213,7 +1213,9 @@ export default function ClipViewer({
                 <MessageCircle size={28} />
                 <span>{social?.comment_count || ""}</span>
               </button>
-              {social?.reactions && (!ownDive || reactionTotal > 0) && (
+              {/* Always in the rail (disabled until the counts arrive), so
+                  like and comments never move under a finger. */}
+              {(
                 <div className="reels-rail-item">
                 <button
                   type="button"
@@ -1221,7 +1223,7 @@ export default function ClipViewer({
                   className="clip-action-react"
                   aria-label={ownDive ? t("clipViewer.reactions") : t("reactions.trayTitle")}
                   aria-expanded={ownDive ? reactionsOpen : trayOpen}
-                  disabled={socialBusy && !ownDive}
+                  disabled={!social?.reactions || (socialBusy && !ownDive)}
                   onClick={() => {
                     if (ownDive) {
                       if (reactionsOpen) closePanel();
@@ -1277,7 +1279,7 @@ export default function ClipViewer({
                     {attempt.visibility === "private" && (
                       <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                     )}
-                    <span className={`reels-rating is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
+                    {attempt.performance && <span className={`reels-rating is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>}
                   </div>
                   <h2 id="clip-viewer-title" className="reels-dive-line">
                     <DiveGlyph />
@@ -1488,7 +1490,7 @@ export default function ClipViewer({
                     {ratingPhases(attempt) ? <p className="reels-caption-body">{ratingPhases(attempt)}</p> : null}
                     <time className="reels-caption-time" dateTime={attempt.dive_datetime}>{diveWhen(attempt.dive_datetime)}</time>
                     <div className="reels-caption-chips">
-                      <span className={`reels-chip is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
+                      {attempt.performance && <span className={`reels-chip is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>}
                       {facts.slice(0, -1).map((fact) => <span key={String(fact)} className="reels-chip">{fact}</span>)}
                       <button type="button" className="reels-chip" onClick={() => openSheet("details")}>
                         <Info size={15} aria-hidden="true" />{t("clipViewer.diveDetails")}

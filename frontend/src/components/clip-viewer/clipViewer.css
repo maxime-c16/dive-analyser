@@ -3994,18 +3994,23 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   .clip-share-sheet.is-reels:not(.reels-more-sheet) { height: 88dvh; max-height: 88dvh; }
   /* The emoji shortcuts give their row to the comments; the field remains. */
   .clip-viewer.is-reels .clip-comment-emojis { display: none; }
+  /* The list uses the sheet's width, in line with its heading. */
+  .clip-viewer.is-reels .clip-comments { max-width: none; margin-inline: 0; }
+  /* The who-reacted line stays left of the video. */
+  .clip-viewer.is-reels .reaction-ticker { max-width: min(100%, 36vw); }
 }
 /* The viewer's own reaction: a small badge on the white rail glyph. */
 .reels-react-badge {
   position: absolute;
-  top: 18px;
+  /* Low on the glyph but clear of the count underneath (two digits too). */
+  top: 12px;
   left: calc(50% + 4px);
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 400;
   line-height: 1;
   pointer-events: none;
@@ -4029,8 +4034,10 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 .clip-viewer.is-reels .reels-author-lines { flex: 1; }
 .clip-viewer.is-reels .reels-author-name { flex: 0 1 auto; min-width: 0; }
 @media (max-width: 380px) {
-  .clip-viewer.is-reels .reels-author-name { min-width: min(6ch, 50%); }
-  .clip-viewer.is-reels .reels-rating { flex: 0 0.2 auto; min-width: 0; }
+  /* Shrink factors of at least 1, so the row always fits (a factor under 1
+     only absorbs part of the overflow). */
+  .clip-viewer.is-reels .reels-author-name { flex: 0 5 auto; min-width: min(6ch, 50%); }
+  .clip-viewer.is-reels .reels-rating { flex: 0 1 auto; min-width: 0; }
 }
 /* One line, like Instagram's audio row: the base caption title wraps. */
 .clip-viewer.is-reels .clip-caption .reels-dive-line { flex-wrap: nowrap; }

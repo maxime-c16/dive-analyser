@@ -228,6 +228,8 @@ export default function MemberProfile() {
           </>
         : <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-primary" />}
       <button type="button" className="cm-ig-btn" onClick={() => void shareProfile()}>{shared === 'copied' ? t('profile.linkCopied') : shared === 'failed' ? t('profile.shareFailed') : t('profile.share')}</button>
+      {/* The button's text changes for a moment; screen readers hear it here. */}
+      <span role="status" className="sr-only">{shared === 'copied' ? t('profile.linkCopied') : shared === 'failed' ? t('profile.shareFailed') : ''}</span>
       {/* Instagram: two equal buttons, then a square icon one. */}
       {profile.is_self
         ? <Link to="/series" className="cm-ig-btn is-icon" aria-label={t('series.mySeries')} title={t('series.mySeries')}><Layers size={18} aria-hidden="true" /></Link>

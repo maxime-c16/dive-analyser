@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDistanceStrict } from "date-fns";
 import { api } from "../../services/api";
@@ -35,10 +35,14 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact, c
   const [retry, setRetry] = useState(0);
   // Reload whenever the totals change (your own tap included).
   const signature = JSON.stringify(social?.reactions ?? {});
+  const listedFor = useRef(id);
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    setPeople(null);
+    // Another dive starts empty; the same dive keeps its list while it
+    // refreshes (no flicker after your own tap).
+    if (listedFor.current !== id) setPeople(null);
+    listedFor.current = id;
     api.get<{ people: Person[] }>(`/api/v1/dives/${id}/reactions`)
       .then(({ data }) => { if (alive) setPeople(data.people); })
       .catch(() => { if (alive) setFailed(true); });

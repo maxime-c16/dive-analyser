@@ -373,7 +373,10 @@ export default function ImmersiveControls({
   };
   useEffect(() => {
     const video = videoRef.current;
-    if (video && reels) video.loop = !autoScroll;
+    if (!video || !reels) return;
+    video.loop = !autoScroll;
+    // Leaving Reels (a wider window) restores the immersive player's loop.
+    return () => { video.loop = true; };
   }, [reels, autoScroll, videoRef]);
   useEffect(() => {
     const video = videoRef.current;

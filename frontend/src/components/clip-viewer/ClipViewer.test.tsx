@@ -383,6 +383,21 @@ it('hidden Details content is never a Tab target', () => {
 })
 
 
+it('keeps the rail still while the social counts load: react is there, disabled, from the start', async () => {
+  onTestFinished(stubPhoneLayout())
+  let answer: (value: unknown) => void = () => {}
+  vi.mocked(api.get).mockImplementation((url: string) => url.endsWith('/comments')
+    ? Promise.resolve({ data: { items: [], next_before: null } })
+    : new Promise((resolve) => { answer = resolve }) as never)
+  renderClipViewer(1)
+  const rail = () => [...document.querySelectorAll('.reels-rail > button, .reels-rail > .reels-rail-item')].map((element) => element.className)
+  const before = rail()
+  expect(screen.getByRole('button', { name: 'React to this dive' })).toBeDisabled()
+  await act(async () => { answer({ data: { liked: false, like_count: 0, comment_count: 0, reactions: {}, own: false } }) })
+  expect(rail()).toEqual(before)
+  expect(screen.getByRole('button', { name: 'React to this dive' })).toBeEnabled()
+})
+
 it('tapping the caption opens it whole above the comments', async () => {
   onTestFinished(stubPhoneLayout())
   vi.mocked(api.get).mockImplementation(async (url: string) => ({

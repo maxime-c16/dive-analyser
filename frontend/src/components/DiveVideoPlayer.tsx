@@ -1690,8 +1690,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
           className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/80 px-6"
           role="status"
         >
-          {/* Only the card takes taps: a swipe beside it still pages the feed. */}
-          <div className="pointer-events-auto max-w-sm text-center">
+          {/* Only the card's buttons take taps: a swipe anywhere else, the
+              card's text included, still pages the feed. */}
+          <div className="max-w-sm text-center [&_button]:pointer-events-auto">
             <Clock className="mx-auto mb-3 h-10 w-10 text-app-accent" />
             <p className="mb-4 font-semibold text-app-text">
               {t('videoPlayer.notCached')}

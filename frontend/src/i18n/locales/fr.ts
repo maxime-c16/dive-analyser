@@ -1943,7 +1943,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     thisWeek: 'cette semaine',
     breadcrumb: 'Profil du membre',
     memberSince: 'Membre depuis {{date}}',
-    diverOf: 'Plongeur :',
+    diverOf: 'Plongeur\u00a0:',
     emptyActivity: 'Aucune activité à afficher pour le moment.',
     errorLoad: 'Profil du membre indisponible.',
     notFoundTitle: 'Membre introuvable',
