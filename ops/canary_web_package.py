@@ -278,8 +278,15 @@ def clip_readiness(db, video_uuid: str) -> dict:
             raise ImportError("check_small_source_alias")
         from app.services.derivative_read import resolve_clip_derivatives
 
+        from app.config import get_settings
+        from app.services.media_keys import lite_expected
+
         clip = resolve_clip_derivatives(db, video_uuid)
-        states = {r: (clip.roles.get(r).state if clip.roles.get(r) else "?") for r in ("hq", "light", "poster")}
+        # v5+: Lite is applicable unless the source is already that small.
+        roles = ("hq", "light", "poster")
+        if lite_expected(get_settings().media_derivative_transform_version, w, h):
+            roles += ("lite",)
+        states = {r: (clip.roles.get(r).state if clip.roles.get(r) else "?") for r in roles}
     except Exception as exc:
         out.update(status="read_error", reason=f"{type(exc).__name__}")
         return out
@@ -490,7 +497,7 @@ def _validate_source_integrity_evidence(proof: dict, slots: dict) -> dict:
     - Secret-bearing keys (url, presigned, location, query, signature,
       credential, token, cookie, authorization) are refused as leaks.
     """
-    video_roles = {r for r in slots if r in ("hq", "light")}
+    video_roles = {r for r in slots if r in ("hq", "light", "lite")}
     ev = proof.get("source_integrity_evidence")
     if not video_roles:
         if ev is not None:
@@ -566,7 +573,7 @@ def _validate_cadence_evidence(proof: dict, slots: dict) -> dict:
       NOT proven by the bounded count census (would need a PTS series);
       claiming true is refused as fabrication.
     """
-    video_roles = {r for r in slots if r in ("hq", "light")}
+    video_roles = {r for r in slots if r in ("hq", "light", "lite")}
     ev = proof.get("cadence_evidence")
     if not video_roles:
         if ev is not None:
@@ -668,11 +675,15 @@ def validate_proof_record(proof: dict) -> dict:
     slots = proof.get("slots")
     if not isinstance(slots, dict) or not slots:
         raise ValueError("proof: slots must be a non-empty object")
-    allowed_roles = {"hq", "light", "poster"}
+    allowed_roles = {"hq", "light", "lite", "poster"}
     if set(slots) - allowed_roles:
         raise ValueError(f"proof: unknown slot roles {sorted(set(slots) - allowed_roles)}")
-    if set(slots) not in ({"hq", "light", "poster"}, {"light", "poster"}):
-        raise ValueError("proof: slots must be hq+light+poster or light+poster (aliased)")
+    if set(slots) - {"lite"} not in ({"hq", "light", "poster"}, {"light", "poster"}):
+        raise ValueError("proof: slots must be hq+light+poster or light+poster (aliased), plus lite on v5")
+    from app.services.media_keys import LITE_TRANSFORM_VERSIONS
+
+    if "lite" in slots and tv.strip() not in LITE_TRANSFORM_VERSIONS:
+        raise ValueError(f"proof: lite slot is not part of {tv.strip()}")
     for role, entry in slots.items():
         if not isinstance(entry, dict):
             raise ValueError(f"proof: slots.{role} must be an object")
@@ -845,9 +856,10 @@ def crosscheck_proof_db(db, proof_norm: dict) -> None:
 
     uuid = proof_norm["video_uuid"]
     roles = set(proof_norm.get("slots", {}))
-    if roles == {"light", "poster"}:
+    base = roles - {"lite"}
+    if base == {"light", "poster"}:
         _require_server_alias_for_light_poster(db, proof_norm)
-    elif roles != {"hq", "light", "poster"}:
+    elif base != {"hq", "light", "poster"}:
         raise ValueError(
             f"proof DB mismatch: HQ proof required for {uuid[:8]}... "
             f"(unexpected slots {sorted(roles)})"
@@ -900,6 +912,11 @@ def crosscheck_proof_db(db, proof_norm: dict) -> None:
             raise ValueError(f"proof DB check failed: {type(exc).__name__}")
         if src_blob is None:
             raise ValueError(f"proof DB mismatch: canonical source bytes missing for {uuid[:8]}...")
+        from app.services.media_keys import lite_expected
+
+        # v5+: a package without its Lite is not complete (unknown dims: required).
+        if "lite" not in roles and lite_expected(proof_norm["transform_version"], src_blob.width, src_blob.height):
+            raise ValueError(f"proof DB mismatch: Lite proof required for {uuid[:8]}...")
         try:
             blob_size = int(src_blob.byte_size)
         except (TypeError, ValueError):

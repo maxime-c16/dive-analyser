@@ -47,13 +47,14 @@ SUPPORTED_ENVIRONMENTS = ("dev", "prod")
 # they map from. All derivative semantics share the `derived_` prefix; the
 # shared original-selector policy excludes that prefix (never an allowlist
 # of camera originals, which differs per selector — see below).
-DERIVED_RENDITION_SEMANTICS = ("derived_hq", "derived_light", "derived_poster")
+DERIVED_RENDITION_SEMANTICS = ("derived_hq", "derived_light", "derived_lite", "derived_poster")
 
-DERIVATIVE_ROLES = ("hq", "light", "poster")
+DERIVATIVE_ROLES = ("hq", "light", "lite", "poster")
 
 DERIVATIVE_ROLE_TO_SEMANTICS = {
     "hq": "derived_hq",
     "light": "derived_light",
+    "lite": "derived_lite",
     "poster": "derived_poster",
 }
 

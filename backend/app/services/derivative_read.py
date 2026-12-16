@@ -45,8 +45,9 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from app.config import get_settings
+from app.services.media_keys import LITE_SHORT_SIDE, LITE_TRANSFORM_VERSIONS
 
-DERIVATIVE_ROLES = ("hq", "light", "poster")
+DERIVATIVE_ROLES = ("hq", "light", "lite", "poster")
 
 # Source short side below this floor means the encoder never produced a
 # distinct HQ (no upscale); the HQ choice aliases the durable light proof.
@@ -105,6 +106,7 @@ class ClipDerivatives:
             "hls": hls_mode(self),
             "hq": _role_payload(self.roles.get("hq"), hls_revisions),
             "light": _role_payload(self.roles.get("light"), hls_revisions),
+            "lite": _role_payload(self.roles.get("lite"), hls_revisions),
             "poster": _role_payload(self.roles.get("poster")),
         }
 
@@ -156,7 +158,8 @@ def hls_roles(clip: Optional["ClipDerivatives"]) -> list["DerivativeDecision"]:
 
     Light must be ready in an HLS version (it is the safe start). HQ joins
     when it is a distinct ready rendition in an HLS version; an HQ aliased to
-    Light adds nothing.
+    Light adds nothing. Lite (v5+) joins last the same way: the player's
+    floor on a weak link (metro tunnels) instead of a stall.
     """
     if clip is None:
         return []
@@ -171,6 +174,12 @@ def hls_roles(clip: Optional["ClipDerivatives"]) -> list["DerivativeDecision"]:
         and not hq.aliased_to and hq.transform_version in versions
     ):
         roles.append(hq)
+    lite = clip.roles.get("lite")
+    if (
+        lite is not None and lite.state == "ready" and lite.revision_id is not None
+        and not lite.aliased_to and lite.transform_version in versions
+    ):
+        roles.append(lite)
     return roles
 
 
@@ -411,6 +420,26 @@ def resolve_clip_derivatives(
         if short_side is not None and short_side < HQ_SHORT_SIDE_FLOOR:
             decisions["hq"] = DerivativeDecision(
                 role="hq",
+                state="ready",
+                revision_id=light.revision_id,
+                playback_url=light.playback_url,
+                derivative_id=light.derivative_id,
+                source_revision_id=source_revision_id,
+                aliased_to="light",
+            )
+
+    # Small-source lite alias: a source at or below the lite size has no
+    # distinct lite (the encoder makes none); its Light is already that small.
+    # Only a Light from a Lite-capable version (v5+, capped like Lite): an
+    # older Light keeps its own bitrate, so the weak-link start stays the proxy.
+    lite = decisions["lite"]
+    if (
+        lite.reason == "no_derivative_row" and light.state == "ready"
+        and light.transform_version in LITE_TRANSFORM_VERSIONS
+    ):
+        if short_side is not None and short_side <= LITE_SHORT_SIDE:
+            decisions["lite"] = DerivativeDecision(
+                role="lite",
                 state="ready",
                 revision_id=light.revision_id,
                 playback_url=light.playback_url,

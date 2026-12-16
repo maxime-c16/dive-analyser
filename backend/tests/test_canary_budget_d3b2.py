@@ -232,3 +232,24 @@ def test_dims_unknown_skips_clip(test_db, monkeypatch):
     r = ops.clip_readiness(test_db, "clip-nodims")
     assert r["ok"] is False
     assert r["status"] in ("dims_unknown", "source_unknown")
+
+
+def test_v5_clip_without_lite_is_not_already_ready(test_db, monkeypatch):
+    ops = _load_ops()
+    v5 = "ffmpeg-h264-web-v5"
+    monkeypatch.setattr(get_settings(), "media_derivative_transform_version", v5)
+    src = _seed_source(test_db, "clip-v5-ready", width=1920, height=1080)
+    for role, nbytes in (("hq", 2000), ("light", 1000), ("poster", 500)):
+        _seed_ready_derivative(test_db, "clip-v5-ready", src, role, nbytes)
+    test_db.query(MediaDerivative).filter(MediaDerivative.video_uuid == "clip-v5-ready").update(
+        {MediaDerivative.transform_version: v5})
+    test_db.commit()
+    r = ops.clip_readiness(test_db, "clip-v5-ready")
+    assert "lite" in r["derivative_states"]
+    assert r.get("status") != "already_ready"
+    _seed_ready_derivative(test_db, "clip-v5-ready", src, "lite", 300)
+    test_db.query(MediaDerivative).filter(MediaDerivative.video_uuid == "clip-v5-ready").update(
+        {MediaDerivative.transform_version: v5})
+    test_db.commit()
+    r = ops.clip_readiness(test_db, "clip-v5-ready")
+    assert r["status"] == "already_ready", r

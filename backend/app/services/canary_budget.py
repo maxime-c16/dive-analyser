@@ -119,6 +119,7 @@ _SLOT_OVERHEAD_FACTOR = 1.10
 CANARY_SLOT_MAX_BYTES = {
     "hq": 1_200_000_000,
     "light": 700_000_000,
+    "lite": 200_000_000,
     "poster": 8 * 1024 * 1024,
 }
 

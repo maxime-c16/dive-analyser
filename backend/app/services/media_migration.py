@@ -160,8 +160,12 @@ def package_state(db, video_uuid: str, version: str) -> dict[str, Any]:
     except ValueError:
         return {"state": "no_source", "invalid": True}
     clip = resolve_clip_derivatives(db, video_uuid, transform_version=version)
+    from app.services.media_keys import lite_expected
+
+    required = ("hq", "light", "poster") + (
+        ("lite",) if lite_expected(version, getattr(blob, "width", None), getattr(blob, "height", None)) else ())
     states = {role: (clip.roles[role].state if clip.roles.get(role) else "missing")
-              for role in ("hq", "light", "poster")}
+              for role in required}
     out: dict[str, Any] = {
         "state": "incomplete",
         "revision": rev,
@@ -173,7 +177,7 @@ def package_state(db, video_uuid: str, version: str) -> dict[str, Any]:
     }
     if clip.source_revision_id != int(rev.id):
         return out
-    if all(states[r] == "ready" for r in ("hq", "light", "poster")):
+    if all(states[r] == "ready" for r in required):
         alias = clip.roles["hq"].aliased_to
         if alias == "light":
             if _producer_alias(db, video_uuid, rev.blob_sha256, version) != "light":
@@ -1019,6 +1023,7 @@ def _bulk_package_complete(db, sources: dict[str, Any], version: str) -> dict[st
     from app.models.media_backbone import MediaBlobLocation, MediaDerivative, MediaRevision
     from app.services.derivative_read import HQ_SHORT_SIDE_FLOOR
     from app.services.media_backbone import DERIVATIVE_ROLE_TO_SEMANTICS
+    from app.services.media_keys import lite_expected
 
     if not sources:
         return {}
@@ -1078,7 +1083,10 @@ def _bulk_package_complete(db, sources: dict[str, Any], version: str) -> dict[st
             if short is not None and 0 < short < HQ_SHORT_SIDE_FLOOR:
                 if pins.get((uuid, sha.lower())) == "light":
                     hq, alias = True, "light"
-        out[uuid] = {"complete": bool(hq and light and poster), "hq_aliased_to": alias}
+        lite = True
+        if lite_expected(version, getattr(blob, "width", None), getattr(blob, "height", None)):
+            lite = servable(uuid, "lite")
+        out[uuid] = {"complete": bool(hq and light and poster and lite), "hq_aliased_to": alias}
     return out
 
 

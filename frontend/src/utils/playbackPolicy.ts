@@ -12,7 +12,8 @@ export type QualityPreference = 'auto' | 'preview' | 'light' | 'hq' | 'original'
 export type PlaybackRole = 'light' | 'hq'
 
 /** Nominal bitrates (Mbps) used to turn buffering speed into throughput. */
-export const NOMINAL_MBPS: Record<'preview' | 'preview360' | 'light' | 'hq' | 'original', number> = {
+export const NOMINAL_MBPS: Record<'lite' | 'preview' | 'preview360' | 'light' | 'hq' | 'original', number> = {
+  lite: 0.7,
   preview: 1.1,
   preview360: 0.25,
   light: 4.5,
@@ -204,12 +205,13 @@ export function canAffordHq(): boolean {
 /**
  * Auto's adaptive source: the clip's HLS master when this browser can play
  * it and the network can carry its Light, listing HQ first when the network
- * already carries HQ. Null otherwise (progressive files).
+ * already carries HQ. On a weak link (metro) a clip with Lite starts on Lite
+ * and climbs back as the link allows. Null otherwise (progressive files).
  */
-export function autoHlsUrl(videoUuid: string, mode: HlsMode | null | undefined): string | null {
+export function autoHlsUrl(videoUuid: string, mode: HlsMode | null | undefined, hasLite = false): string | null {
   if (!videoUuid || preference !== 'auto' || !canPlayHls(mode)) return null
-  if (!canStartOn(lightMbpsForVersion('ffmpeg-h264-web-v4'))) return null
-  return hlsUrl(videoUuid, canStartOn(NOMINAL_MBPS.hq))
+  if (!canStartOn(lightMbpsForVersion('ffmpeg-h264-web-v4'))) return hasLite ? hlsUrl(videoUuid, 'lite') : null
+  return hlsUrl(videoUuid, canStartOn(NOMINAL_MBPS.hq) ? 'hq' : 'light')
 }
 
 /**

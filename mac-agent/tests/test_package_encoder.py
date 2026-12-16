@@ -1496,3 +1496,37 @@ def test_v4_output_has_moov_and_sidx_before_media(tmp_path):
     from src.package_encoder import _atom_order
     atoms = _atom_order(out)
     assert atoms[:3] == ["ftyp", "moov", "sidx"] and "moof" in atoms
+
+
+def test_v5_recipe_is_v4_plus_a_capped_360p_lite():
+    info = _mk_info(1920, 1080)
+    v4_plan = plan_package(info)
+    plan = plan_package(info, with_lite=True)
+    assert v4_plan.lite_dims is None and plan.lite_dims == (640, 360)
+    cmd = build_package_cmd(Path("s.mov"), Path("hq.mp4"), Path("lt.mp4"), Path("p.jpg"), plan,
+                            transform_version="ffmpeg-h264-web-v5", lite_out=Path("li.mp4"))
+    joined = " ".join(cmd)
+    assert "split=4" in joined and "scale=640:360" in joined
+    lite = cmd[cmd.index("[li]"):cmd.index("li.mp4")]
+    assert lite[lite.index("-maxrate") + 1] == "600k" and lite[lite.index("-bufsize") + 1] == "1200k"
+    assert "+frag_keyframe+empty_moov+default_base_moof+global_sidx" in lite
+    with pytest.raises(ValueError):
+        build_package_cmd(Path("s.mov"), Path("hq.mp4"), Path("lt.mp4"), Path("p.jpg"), plan,
+                          transform_version="ffmpeg-h264-web-v5")
+
+
+def test_v5_lite_is_aliased_to_light_for_sources_at_or_below_360p():
+    plan = plan_package(_mk_info(640, 360), with_lite=True)
+    assert plan.lite_dims is None and plan.lite_aliased_to == "light"
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_artifact_v5_portrait_adds_a_small_lite(tmp_path):
+    src = tmp_path / "src.mp4"
+    _gen_source(src, 720, 1280, 60, 1.5, audio=True)
+    r = _run_pkg(src, tmp_path / "pkg", "v5-portrait", transform_version="ffmpeg-h264-web-v5")
+    assert r.lite is not None and (r.lite.width, r.lite.height) == (360, 640)
+    assert r.lite.size_bytes < r.light.size_bytes
+    assert r.lite.path.name == "lite.mp4" and r.lite.path.exists()
+    assert set(r.media_keys) == {"light", "lite", "poster"}
+    assert r.validation["checks"]["lite.frames"] == "ok"

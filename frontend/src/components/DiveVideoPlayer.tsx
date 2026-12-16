@@ -256,6 +256,8 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     }
   }, [immersive, phase.kind, decodeError, onHudPauseChange])
   const [previewSrc, setPreviewSrc] = useState<string | null>(() => initialSeed?.previewPlaybackUrl ?? null)
+  // Lite: the metro rendition, the floor when Light stalls.
+  const [liteSrc, setLiteSrc] = useState<string | null>(null)
   const [lightSrc, setLightSrc] = useState<string | null>(null)
   const [hqSrc, setHqSrc] = useState<string | null>(null)
   // Adaptive HLS for this clip: the server's mode (null = none), and whether
@@ -269,7 +271,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const [decodeDown, setDecodeDown] = useState<string | null>(null)
   const hlsFailedRef = useRef<string | null>(null)
   // Rendition the adaptive stream currently shows (from the frame size).
-  const [hlsLevel, setHlsLevel] = useState<'light' | 'hq'>('light')
+  const [hlsLevel, setHlsLevel] = useState<'preview' | 'light' | 'hq'>('light')
   // The viewer's explicit rendition choice; null = the backend's start source.
   const choiceRef = useRef<QualityKey | null>(null)
   const presentedSourceRef = useRef<{ uuid: string; src: string } | null>(null)
@@ -358,6 +360,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     recoveriesRef.current = 0
     setRecovering(false)
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
+    setLiteSrc(null)
     setLightSrc(null)
     setHqSrc(null)
   }, [videoUuid, immersive, cancelBackground])
@@ -427,8 +430,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const previewUrl = forPlayer(getPreviewPlaybackUrl(data))
     const hqUrl = forPlayer(getDerivativePlaybackUrl(data, 'hq'))
     const lightUrl = forPlayer(getDerivativePlaybackUrl(data, 'light'))
+    const liteUrl = forPlayer(getDerivativePlaybackUrl(data, 'lite'))
     const originalUrl = getOriginalPlaybackUrl(data)
     setPreviewSrc(previewUrl)
+    setLiteSrc(liteUrl)
     setLightSrc(lightUrl)
     setHqSrc(hqUrl)
     setPosterSrc(getPosterUrlFromStatus(data))
@@ -446,9 +451,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       // Auto prefers the adaptive stream (the browser switches Light/HQ
       // mid-play); otherwise it starts on durable Light when the network can
       // carry THIS Light's bitrate. The small proxy stays the weak-network start.
+      // A weak link (metro) starts on Lite when the clip has one.
       const hlsStart = immersive && autoQuality && lightUrl && hlsFailedRef.current !== videoUuid
-        ? autoHlsUrl(videoUuid, hlsModeRef.current) : null
-      const startUrl = hlsStart ?? (immersive && autoQuality && lightUrl && canStartOn(lightMbpsRef.current) ? lightUrl : playbackUrl)
+        ? autoHlsUrl(videoUuid, hlsModeRef.current, Boolean(liteUrl)) : null
+      const startUrl = hlsStart ?? (immersive && autoQuality && lightUrl && canStartOn(lightMbpsRef.current) ? lightUrl
+        : immersive && autoQuality && liteUrl ? liteUrl : playbackUrl)
       let chosen = (choiceRef.current && choiceUrls[choiceRef.current]) || startUrl
       const autoStart = autoStartRef.current
       if (autoStart && !lightUrl) autoStartRef.current = null
@@ -464,7 +471,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       // Revalidation never replaces an already presented, still available source.
       // D5 is an explicit quality option: no risky mid-playback automatic swap.
       if (presented?.uuid === videoUuid) {
-        const preservable = [originalUrl, lightUrl, hqUrl, playbackUrl, ...previewChoices,
+        const preservable = [originalUrl, lightUrl, hqUrl, liteUrl, playbackUrl, ...previewChoices,
           lightUrl ? roleUrl(videoUuid, 'light') : null, hqUrl ? roleUrl(videoUuid, 'hq') : null]
         if (preservable.includes(presented.src) || (hlsStart && isHlsUrl(presented.src))) chosen = presented.src
       }
@@ -537,6 +544,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
 
     const seed = playbackSeed(videoUuid)
     setPreviewSrc(seed?.previewPlaybackUrl ?? null)
+    setLiteSrc(null)
     if (seed?.posterUrl) setPosterSrc(seed.posterUrl)
     const local = immersive ? localPlaybackKey(videoUuid) : null
     const retained = local ?? retainedUpgrade(videoUuid, immersive)
@@ -1152,6 +1160,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
 
   // Explicit local preview → Light → HQ → Original; aliases are deduplicated.
   const originalSrc = phase.kind === 'ready' ? phase.originalSrc ?? null : null
+  // Lite counts as the bottom step (like the proxy): Auto climbs from it.
   const qualityKeyOf = (url: string): QualityKey =>
     isHlsUrl(url) ? hlsLevel : roleOfUrl(url) ?? (url === hqSrc ? 'hq' : url === originalSrc ? 'original' : url === lightSrc ? 'light' : 'preview')
   const qualityLabels: Record<QualityKey, string> = {
@@ -1182,7 +1191,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       bumpPolicy()
       // Back to the adaptive stream where the clip has one.
       const adaptive = immersive && phase.kind === 'ready' && lightSrc && hlsFailedRef.current !== videoUuid
-        ? autoHlsUrl(videoUuid, hlsModeRef.current) : null
+        ? autoHlsUrl(videoUuid, hlsModeRef.current, Boolean(liteSrc)) : null
       if (phase.kind === 'ready' && adaptive && !isHlsUrl(phase.src)) {
         cancelBackground()
         autoStartRef.current = null
@@ -1230,7 +1239,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     const video = videoRef.current
     if (!gateKey || !video || !isHlsUrl(gateKey)) return
     const onSize = () => {
-      if (video.videoWidth && video.videoHeight) setHlsLevel(Math.min(video.videoWidth, video.videoHeight) >= 900 ? 'hq' : 'light')
+      if (!video.videoWidth || !video.videoHeight) return
+      // Short side: HQ ≥ 900 px, Lite (the metro rendition) ≤ 360 px.
+      const side = Math.min(video.videoWidth, video.videoHeight)
+      setHlsLevel(side >= 900 ? 'hq' : side <= 360 && liteSrc ? 'preview' : 'light')
     }
     onSize()
     video.addEventListener('resize', onSize)
@@ -1239,7 +1251,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       video.removeEventListener('resize', onSize)
       video.removeEventListener('loadedmetadata', onSize)
     }
-  }, [gateKey, videoEpoch])
+  }, [gateKey, videoEpoch, liteSrc])
   // Same-origin media downloads (proxies) are measured exactly as they
   // finish; any new sample, from any source, re-evaluates this clip's Auto.
   useEffect(() => {
@@ -1403,10 +1415,15 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     if (!autoQuality || phase.kind !== 'ready' || localObjectUrl(phase.src)) return
     const adaptive = isHlsUrl(phase.src)
     // Give adaptive playback its own recovery window before leaving the
-    // stream. Only a separate local proxy can rescue a stalled master.
-    const lower = adaptive ? previewSrc
+    // stream. Only a separate lighter file (Lite, else the proxy) can rescue
+    // a stalled master.
+    // A small source's Lite IS its Light: then the proxy is the lighter file.
+    const distinctLite = liteSrc && liteSrc !== lightSrc && liteSrc !== hqSrc ? liteSrc : null
+    const lower = adaptive ? distinctLite ?? previewSrc
       : currentQuality === 'hq' || currentQuality === 'original' ? lightSrc ?? previewSrc
-      : currentQuality === 'light' ? previewSrc : null
+      : currentQuality === 'light' ? distinctLite ?? previewSrc
+      // The proxy (a seeded start) stalling on a weak link: Lite is lighter.
+      : phase.src === previewSrc ? distinctLite : null
     if (!lower || lower === phase.src || (adaptive && (lower === lightSrc || lower === hqSrc))) return
     // Already preparing that lighter file: let it finish.
     if (reason === 'decode' && !adaptive && decodeDown === lower) return

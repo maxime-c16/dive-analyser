@@ -134,6 +134,10 @@ async def process_package_job(processor, job: dict) -> dict:
         if result.hq is not None:
             slots.append(("hq", result.hq))
         slots.append(("light", result.light))
+        # v5+: the small metro rendition, unless the source is that small.
+        lite = getattr(result, "lite", None)
+        if lite is not None:
+            slots.append(("lite", lite))
         slots.append(("poster", result.poster))
         last: dict | None = None
         for slot, meta in slots:

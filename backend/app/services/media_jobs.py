@@ -755,16 +755,20 @@ def _package_lease_payload_for_rev(db: Session, job: MediaJob, rev, blob, versio
     """Build lease payload from an already-resolved canonical revision."""
     from app.services.media_keys import build_derivative_media_key
 
+    from app.services.media_keys import lite_expected
+
     source_sha = rev.blob_sha256
+    slots = list(PACKAGE_SLOTS) + (
+        ["lite"] if lite_expected(version, getattr(blob, "width", None), getattr(blob, "height", None)) else [])
     keys: dict[str, str] = {}
-    for slot in PACKAGE_SLOTS:
+    for slot in slots:
         try:
             keys[slot] = build_derivative_media_key(job.asset.video_uuid, slot, source_sha, version)
         except ValueError:
             continue
     return {
         "transform_version": version,
-        "expected_slots": list(PACKAGE_SLOTS),
+        "expected_slots": slots,
         "package_media_keys": keys,
     }
 

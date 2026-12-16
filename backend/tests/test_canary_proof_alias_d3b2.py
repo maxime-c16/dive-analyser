@@ -100,7 +100,7 @@ def _proof_for(db, video_uuid, source_sha, rev_id, roles_sizes):
         "recorded_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "operator": "op",
     }
-    video_roles = [r for r in slots if r in ("hq", "light")]
+    video_roles = [r for r in slots if r in ("hq", "light", "lite")]
     if video_roles:
         proof["cadence_evidence"] = {
             "source_sha256": source_sha,
@@ -176,6 +176,38 @@ def test_full_hq_light_poster_accepted(test_db):
                           {"hq": (hq, 2000), "light": (light, 1000), "poster": (poster, 500)})
     norm = ops.validate_proof_record(proof)
     ops.crosscheck_proof_db(test_db, norm)
+
+
+def test_v5_proof_requires_lite_for_sources_above_360p(test_db, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "TV", "ffmpeg-h264-web-v5")
+    ops = _load_ops()
+    src = _seed_source(test_db, "clip-v5-1", width=1920, height=1080)
+    hq = _seed_ready_derivative(test_db, "clip-v5-1", src, "hq", 2000)
+    light = _seed_ready_derivative(test_db, "clip-v5-1", src, "light", 1000)
+    lite = _seed_ready_derivative(test_db, "clip-v5-1", src, "lite", 300)
+    poster = _seed_ready_derivative(test_db, "clip-v5-1", src, "poster", 500)
+    from app.services.derivative_publisher import resolve_canonical_source_revision as _rcr5
+    rev, _, _ = _rcr5(test_db, "clip-v5-1")
+    base = {"hq": (hq, 2000), "light": (light, 1000), "poster": (poster, 500)}
+    _, without = _proof_for(test_db, "clip-v5-1", src, int(rev.id), base)
+    with pytest.raises(ValueError, match="Lite proof required"):
+        ops.crosscheck_proof_db(test_db, ops.validate_proof_record(without))
+    _, full = _proof_for(test_db, "clip-v5-1", src, int(rev.id), {**base, "lite": (lite, 300)})
+    ops.crosscheck_proof_db(test_db, ops.validate_proof_record(full))
+
+
+def test_lite_slot_refused_outside_v5(test_db):
+    ops = _load_ops()
+    src = _seed_source(test_db, "clip-v1-lite", width=1920, height=1080)
+    from app.services.derivative_publisher import resolve_canonical_source_revision as _rcr1
+    rev, _, _ = _rcr1(test_db, "clip-v1-lite")
+    sha = "a" * 64
+    _, proof = _proof_for(test_db, "clip-v1-lite", src, int(rev.id),
+                          {"hq": (sha, 2000), "light": (sha, 1000), "lite": (sha, 300), "poster": (sha, 500)})
+    with pytest.raises(ValueError, match="lite slot is not part of"):
+        ops.validate_proof_record(proof)
 
 
 def test_true_producer_alias_accepted_only_valid_current_pin(test_db):

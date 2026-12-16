@@ -1,6 +1,6 @@
 export type MediaRendition = 'poster' | 'proxy_360p' | 'proxy_720p'
 
-export type DerivativeRole = 'hq' | 'light' | 'poster'
+export type DerivativeRole = 'hq' | 'light' | 'lite' | 'poster'
 
 export type DerivativeRoleStatus = {
   state: string
@@ -20,6 +20,8 @@ export type DerivativeStatusBlock = {
   hls?: 'apple' | 'all' | null
   hq: DerivativeRoleStatus
   light: DerivativeRoleStatus
+  /** Small metro rendition (v5+ packages); absent on older servers. */
+  lite?: DerivativeRoleStatus
   poster: DerivativeRoleStatus
 }
 
@@ -97,7 +99,7 @@ export function getDerivativePlaybackUrl(status: MediaStatus, role: DerivativeRo
  */
 export function derivativeHlsUrls(status: MediaStatus): Map<string, string> {
   const urls = new Map<string, string>()
-  for (const role of ['light', 'hq'] as const) {
+  for (const role of ['light', 'hq', 'lite'] as const) {
     const entry = status.derivatives?.[role]
     if (entry?.state === 'ready' && entry.playback_url && entry.hls_url) urls.set(entry.playback_url, entry.hls_url)
   }

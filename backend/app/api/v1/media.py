@@ -1203,7 +1203,7 @@ def get_media_status_batch(
 
 
 # Transform versions whose Light is rate-capped (2.5 Mbps); others are not.
-CAPPED_LIGHT_VERSIONS = frozenset({"ffmpeg-h264-web-v2", "ffmpeg-h264-web-v3", "ffmpeg-h264-web-v4"})
+CAPPED_LIGHT_VERSIONS = frozenset({"ffmpeg-h264-web-v2", "ffmpeg-h264-web-v3", "ffmpeg-h264-web-v4", "ffmpeg-h264-web-v5"})
 
 
 def _add_start_role_hints(db: Session, result: dict, video_uuids: list[str]) -> None:
@@ -1753,7 +1753,7 @@ async def publish_package_slot(
     _agent_auth(db, agent_id, api_key)
     if not get_settings().media_web_packages_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="media_web_packages_disabled")
-    if slot not in ("hq", "light", "poster"):
+    if slot not in ("hq", "light", "lite", "poster"):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="unknown package slot")
     if hq_aliased_to is not None and hq_aliased_to != "light":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="hq_aliased_to must be 'light'")
