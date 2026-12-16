@@ -196,9 +196,16 @@ interface DiveVideoPlayerProps {
   autoScroll?: boolean
   /** Reels: where the sound button goes while a sheet is open. */
   sheetMuteSlot?: HTMLElement | null
+  /**
+   * The element on screen once it has presented this clip's first frame (and
+   * again after a source swap), then null when it goes. Lets a feed measure
+   * actual exposure instead of delivery.
+   */
+  onUserSeek?: (video: HTMLVideoElement, target: number) => void
+  onPresentedVideo?: (video: HTMLVideoElement | null) => void
 }
 
-function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false, sheetMuteSlot = null }: DiveVideoPlayerProps) {
+function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false, sheetMuteSlot = null, onPresentedVideo, onUserSeek }: DiveVideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const soundRef = useRef<HTMLVideoElement>(null)
@@ -329,6 +336,14 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     setGate({ key: gateKey, presented: false })
   }
   const framePresented = phase.kind === 'ready' && gate.presented && gate.key === gateKey
+  const presentedVideoRef = useRef(onPresentedVideo)
+  presentedVideoRef.current = onPresentedVideo
+  useEffect(() => {
+    const report = presentedVideoRef.current
+    if (!report) return
+    report(framePresented ? videoRef.current : null)
+    return () => report(null)
+  }, [framePresented, videoEpoch])
   useEffect(() => {
     if (phase.kind === 'ready' && framePresented) presentedSourceRef.current = { uuid: videoUuid, src: phase.src }
   }, [videoUuid, phase, framePresented])
@@ -1600,7 +1615,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserSeek={onUserSeek} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}

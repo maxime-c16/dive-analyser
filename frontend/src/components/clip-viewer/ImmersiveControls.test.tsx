@@ -690,3 +690,21 @@ it("Reels: scrubbing holds the clip still and plays on at release; a paused clip
   expect(pause).toHaveBeenCalledTimes(1);
   expect(play).toHaveBeenCalledTimes(1);
 });
+
+it("reports the exact media seek from transport keys and ignores keys on other controls", () => {
+  const video = document.createElement("video");
+  Object.defineProperty(video, "duration", { value: 12 });
+  video.currentTime = 8;
+  const onUserSeek = vi.fn();
+  render(<>
+    <button role="tab">Details</button>
+    <ImmersiveControls videoRef={{ current: video }} playbackRate={1} onUserSeek={onUserSeek} />
+  </>);
+  fireEvent.keyDown(screen.getByRole("tab"), { key: "ArrowLeft" });
+  expect(onUserSeek).not.toHaveBeenCalled();
+  expect(video.currentTime).toBe(8);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Play video" }), { key: "ArrowLeft" });
+  expect(onUserSeek).toHaveBeenCalledOnce();
+  expect(onUserSeek).toHaveBeenCalledWith(video, 3);
+  expect(video.currentTime).toBe(3);
+});

@@ -112,3 +112,6 @@ v1_router.include_router(technique_adjustments.router)
 
 from app.api.v1 import bootstrap
 v1_router.include_router(bootstrap.router, tags=['bootstrap'])
+
+from app.api.v1 import reels
+v1_router.include_router(reels.router, tags=["reels"])

@@ -1,0 +1,8 @@
+{
+  "id": "reels-for-you",
+  "date": "2026-12-16",
+  "title": "A For You feed that learns from your swipes",
+  "body": "Open For You in the library to see dives from teammates, attempts related to your training and meet list, and divers you haven't watched yet. Ask for more like a clip or hide it. In Account, you can reset your feed history or keep your own dives out of recommendations without changing their library visibility.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

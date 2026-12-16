@@ -4087,3 +4087,99 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 }
 /* Narrow phones: a row's label keeps its words; its control wraps below. */
 .reels-sheet-row.is-static .reels-sheet-label { flex: 1 0 auto; white-space: nowrap; }
+
+/* For You: the feed's name where the position would be, a status pill over
+   the video (loading more, end, offline, confirmations) and the explicit
+   feedback row in the studio panel. */
+.clip-feed-status {
+  position: absolute;
+  top: calc(max(16px, env(safe-area-inset-top)) + 56px);
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  max-width: calc(100% - 32px);
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.clip-viewer.is-studio .clip-feed-status { top: 88px; }
+.clip-feed-status:empty { display: none; }
+.clip-feed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(10, 16, 18, 0.82);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.clip-feed-pill button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 4px;
+  color: var(--app-accent);
+  font-weight: 600;
+  pointer-events: auto;
+}
+.clip-feed-pill.is-loading::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: clip-feed-spin 0.9s linear infinite;
+}
+@keyframes clip-feed-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .clip-feed-pill.is-loading::before { animation: none; }
+}
+.clip-viewer.is-reels .clip-header-end:has(> .clip-feed-title) {
+  display: flex;
+}
+.clip-viewer:not(.is-studio) .clip-header-end .clip-counter.clip-feed-title {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  font: 600 17px/1.2 ui-sans-serif, system-ui, sans-serif;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+.clip-viewer.is-studio .clip-feed-title {
+  color: var(--app-text);
+  font-weight: 600;
+}
+.clip-feed-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 10px 22px 12px;
+  border-bottom: 1px solid var(--app-border);
+}
+.clip-feed-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-panel);
+  color: var(--app-text);
+  font-size: 13px;
+}
+.clip-feed-actions button:hover { border-color: var(--app-border-strong); }
+.clip-feed-actions button:disabled {
+  border-color: var(--app-accent);
+  color: var(--app-accent);
+}

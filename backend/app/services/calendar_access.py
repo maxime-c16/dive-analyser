@@ -41,7 +41,7 @@ def openings_schema_ready(db: Session) -> bool:
             return True
     except TypeError:
         engine = None
-    ready = inspect(bind).has_table("club_training_openings")
+    ready = inspect(db.connection()).has_table("club_training_openings")
     if ready and engine is not None:
         _OPENINGS_READY_ENGINES.add(engine)
     return ready

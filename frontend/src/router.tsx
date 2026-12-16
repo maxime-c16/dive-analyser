@@ -105,6 +105,8 @@ const loadEvaluationDemo = (): Promise<{ default: React.ComponentType }> =>
     ? loadChunk(() => import("./pages/EvaluationDemo"))
     : Promise.resolve({ default: () => null })) as unknown as Promise<{ default: React.ComponentType }>;
 const EvaluationDemo = lazy(loadEvaluationDemo);
+const loadForYou = () => import("./pages/ForYou");
+const ForYou = lazy(() => loadChunk(loadForYou));
 const loadNotifications = () => import("./pages/Notifications");
 const Notifications = lazy(() => loadChunk(loadNotifications));
 
@@ -114,7 +116,7 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/media/representatives': loadRepresentativeMedia, '/media/recall': loadMediaRecall,
   '/admin': loadAdmin, '/account': loadAccount, '/users': loadMemberProfile, '/notifications': loadNotifications,
   '/messages': loadMessages, '/evaluations': loadEvaluations, '/community': loadCommunity,
-  '/calendar': loadCalendar, '/triage': loadClipTriage,
+  '/calendar': loadCalendar, '/triage': loadClipTriage, '/dives/for-you': loadForYou,
 };
 
 function IntentNavLink({ primaryActive, end, caseSensitive, ...props }: React.ComponentProps<typeof NavLink> & { primaryActive?: boolean }) {
@@ -725,6 +727,7 @@ function Router() {
                   <Route path="/journey" element={<OwnerGuard><Journey /></OwnerGuard>} />
                   <Route path="/analytics" element={<OwnerGuard><Analytics /></OwnerGuard>} />
                 <Route path="/dives" element={<Dives />} />
+                <Route path="/dives/for-you" element={<ForYou />} />
                 <Route path="/compare" element={<Compare />} />
                 <Route path="/evaluations" element={<Evaluations />} />
                 <Route path="/series" element={<SeriesPage />} />

@@ -553,6 +553,13 @@ Apply `backend/migrations/add_library_sharing.sql` before deploying the
 backend. The historical publication is a separate operator action after
 members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
 
+### For You recommendations
+
+Apply [add_reels.sql](../backend/migrations/add_reels.sql) before shipping the
+backend and frontend. It adds private visit history, impressions, hides and
+distribution preferences. The [rollout notes](design/reels/OPERATIONS.md)
+cover smoke tests, retention and rollback. No media worker change is needed.
+
 ### Dives public by default
 
 Every dive with a diver is visible to signed-in members unless its diver made

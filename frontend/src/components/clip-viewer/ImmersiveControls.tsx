@@ -37,6 +37,7 @@ export default function ImmersiveControls({
   onPlayRequested,
   onUserPlayIntent,
   onUserPauseIntent,
+  onUserSeek,
   mediaPresented = true,
   gestureOnly = false,
   waitCovered = false,
@@ -67,6 +68,7 @@ export default function ImmersiveControls({
   onUserPlayIntent?: () => void;
   /** A deliberate user pause: latches the player against programmatic re-play. */
   onUserPauseIntent?: () => void;
+  onUserSeek?: (video: HTMLVideoElement, target: number) => void;
   /**
    * False until the video has presented its first real frame: the visible
    * play indicator, transport and scrub wait for that moment, while the
@@ -218,6 +220,11 @@ export default function ImmersiveControls({
       } catch { /* A media reset or iOS presentation restriction can still reject the request. */ }
     }
   };
+  const seek = (video: HTMLVideoElement, target: number) => {
+    if (video.currentTime === target) return;
+    onUserSeek?.(video, target);
+    video.currentTime = target;
+  };
   const handleKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const video = videoRef.current;
@@ -226,7 +233,7 @@ export default function ImmersiveControls({
       if (!Number.isFinite(video.duration) || video.duration <= 0) return;
       event.preventDefault(); event.stopPropagation();
       const direction = event.key === 'ArrowLeft' ? -1 : 1;
-      video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + direction * 5));
+      seek(video, Math.max(0, Math.min(video.duration, video.currentTime + direction * 5)));
     } else if (event.key.toLowerCase() === 'm') {
       event.preventDefault(); event.stopPropagation();
       toggleMute();
@@ -267,7 +274,7 @@ export default function ImmersiveControls({
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
     const at = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * length;
-    video.currentTime = at;
+    seek(video, at);
     setProgress(at);
   };
   const startScrub = (event: React.PointerEvent<HTMLInputElement>) => {
@@ -655,7 +662,7 @@ export default function ImmersiveControls({
             onPointerCancel={endScrub}
             onBlur={endScrub}
             onChange={(event) => {
-              if (videoRef.current) videoRef.current.currentTime = Number(event.target.value);
+              if (videoRef.current) seek(videoRef.current, Number(event.target.value));
             }}
           />
         </div>
@@ -691,7 +698,7 @@ export default function ImmersiveControls({
               style={{ '--clip-progress': `${duration ? (progress / duration) * 100 : 0}%` } as React.CSSProperties}
               onChange={(event) => {
                 if (videoRef.current)
-                  videoRef.current.currentTime = Number(event.target.value);
+                  seek(videoRef.current, Number(event.target.value));
               }}
             />
           </div>

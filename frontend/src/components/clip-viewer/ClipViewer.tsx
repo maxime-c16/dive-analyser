@@ -23,11 +23,13 @@ import {
   MessageCircle,
   X,
   ChevronUp,
+  EyeOff,
   Info,
   Lock,
   Minimize,
   Smile,
   SmilePlus,
+  ThumbsUp,
 } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
@@ -61,6 +63,29 @@ import { getCodeAttempts } from "../../services/codeSummariesApi";
 import { libraryKey } from "../../services/libraryCache";
 import { useAuth } from "../../contexts/AuthContext";
 import "./clipViewer.css";
+
+/**
+ * A recommendation feed playing through the viewer (For You). Everything is
+ * optional and per current clip: without it the viewer is unchanged.
+ */
+export type ClipFeed = {
+  /** Shown in the header in place of the position, which a growing feed does not have. */
+  title: string;
+  /** The current clip's presented video element (see DiveVideoPlayer). */
+  onUserSeek?: (video: HTMLVideoElement, target: number) => void;
+  onVideo?: (attemptId: number, video: HTMLVideoElement | null) => void;
+  /** A sheet, tray or menu covers the clip: playback behind it is not watching. */
+  onCoveredChange?: (covered: boolean) => void;
+  /** A positive social action on the clip: like, new reaction, comment. */
+  onSocial?: (attemptId: number) => void;
+  /** Explicit feedback on the current clip. */
+  saving?: boolean;
+  more: boolean;
+  onMore: () => void;
+  onHide: () => void;
+  /** Feed state over the video (loading more, end, offline, confirmations). */
+  status?: React.ReactNode;
+};
 
 const TYPING_TARGET = 'input, textarea, select, [contenteditable="true"]';
 const INTERACTIVE_TARGET =
@@ -201,6 +226,7 @@ export default function ClipViewer({
   onDelete,
   onAnalyse,
   workflow,
+  feed,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
@@ -212,6 +238,7 @@ export default function ClipViewer({
   onDelete?: () => void;
   onAnalyse?: (attempt: Attempt) => void;
   workflow?: { title: string; backLabel: string; content: React.ReactNode; navigationDisabled?: boolean; positionLabel?: string; history?: { sessionLabel?: string; total: number; previous: boolean; next: boolean; loading: boolean; onPrevious: () => void; onNext: () => void } };
+  feed?: ClipFeed;
 }) {
   const { t, i18n } = useTranslation();
   const navigationBlocked = Boolean(workflow?.navigationDisabled);
@@ -378,8 +405,11 @@ export default function ClipViewer({
     error: socialError,
     busy: socialBusy,
     retry,
-  } = useDiveSocial(attempt.id);
+  } = useDiveSocial(attempt.id, undefined, feed?.onSocial);
   const { user } = useAuth();
+  const feedRef = useRef(feed);
+  feedRef.current = feed;
+  const noteSocial = () => feedRef.current?.onSocial?.(attempt.id);
   const evaluation = useDiveEvaluation(attempt.id, Boolean(user));
   const panelTab: PanelTab = !user && tab === "evaluation" ? "details" : tab;
   // Hover/pointer-down on the Analysis action speculatively prepares the
@@ -1031,10 +1061,18 @@ export default function ClipViewer({
     setTrayOpen(false);
     void react(kind);
   };
+  const reactTo = (kind: ReactionKind) => {
+    void react(kind);
+  };
   const closeTray = useCallback(() => {
     setTrayOpen(false);
     revealHud();
   }, [revealHud]);
+  // Playback behind a sheet, tray or menu is not watching (feeds measure it).
+  const covered = (!studio && sheetOpen) || shareOpen || moreOpen || trayOpen;
+  useEffect(() => {
+    feedRef.current?.onCoveredChange?.(covered);
+  }, [covered]);
   useEffect(() => {
     if (!burst) return;
     const timer = setTimeout(() => setBurst(null), 1400);
@@ -1042,6 +1080,7 @@ export default function ClipViewer({
   }, [burst]);
   // The count moves at once; the bandeau catches up from the server.
   const updateCommentCount = (delta: number) => {
+    if (delta > 0) noteSocial();
     setSocial((value) =>
       value
         ? { ...value, comment_count: Math.max(0, value.comment_count + delta) }
@@ -1100,12 +1139,21 @@ export default function ClipViewer({
           {workflow && <h2 id="clip-viewer-title" className="clip-workflow-title">{workflow.title}</h2>}
           <div className="clip-header-end">
             {studio && speedSelect}
+            {feed ? (
+              <span className="clip-counter clip-feed-title">{feed.title}</span>
+            ) : (
             <span className="clip-counter" aria-live="polite" aria-atomic="true" title={t("clipNav.positionAria", { index: index + 1, total })}>
               <span className="sr-only">{workflow?.positionLabel ?? t("clipNav.positionAria", { index: index + 1, total })}</span>
               <span className="clip-counter-fraction" aria-hidden="true">{workflow?.positionLabel ?? <><b>{index + 1}</b> / {total}</>}</span>
             </span>
+            )}
           </div>
         </header>
+        {feed && (
+          <div className="clip-feed-status" role="status" aria-live="polite" aria-atomic="true">
+            {feed.status}
+          </div>
+        )}
         <div className="clip-layout">
           {(studio || workflow?.history) && (
             <ClipFilmstrip attempt={attempt} attempts={attempts} onSelect={onMove} history={workflow?.history} disabled={navigationBlocked} />
@@ -1174,6 +1222,8 @@ export default function ClipViewer({
                 reels={reels}
                 qualitySlot={qualitySlot}
                 sheetMuteSlot={sheetMuteSlot}
+                onUserSeek={feed?.onUserSeek}
+                onPresentedVideo={feed?.onVideo ? (video) => feedRef.current?.onVideo?.(attempt.id, video) : undefined}
                 // Instagram loops the clip while a sheet or overlay is up:
                 // the feed never moves under a comment being written.
                 autoScroll={reels && autoScroll && !navigationBlocked && index < total - 1
@@ -1422,7 +1472,19 @@ export default function ClipViewer({
                   {downloadButton}
                   {analysisLink}
                 </div>
-                <ReactionChips social={social} own={ownDive} busy={socialBusy} onReact={(kind) => void react(kind)} />
+                <ReactionChips social={social} own={ownDive} busy={socialBusy} onReact={reactTo} />
+                {feed && (
+                  <div className="clip-feed-actions" role="group" aria-label={feed.title}>
+                    <button type="button" disabled={feed.saving || feed.more} onClick={feed.onMore}>
+                      <ThumbsUp size={16} aria-hidden="true" fill={feed.more ? "currentColor" : "none"} />
+                      <span>{t("forYou.more")}</span>
+                    </button>
+                    <button type="button" disabled={feed.saving} onClick={feed.onHide}>
+                      <EyeOff size={16} aria-hidden="true" />
+                      <span>{t("forYou.hide")}</span>
+                    </button>
+                  </div>
+                )}
                 {socialError && (
                   <p className="clip-social-error" role="alert">
                     {socialError} <button onClick={retry}>{t("common.retry")}</button>
@@ -1529,7 +1591,7 @@ export default function ClipViewer({
                 </>
               ) : panelTab === "reactions" ? (
                 <ReactionPeople key={attempt.id} id={attempt.id} social={social} own={ownDive} busy={socialBusy}
-                  meId={user?.user_id} onReact={(kind) => void react(kind)} chips={!studio} />
+                  meId={user?.user_id} onReact={reactTo} chips={!studio} />
               ) : (
                 <div className="clip-details-tab">
                   {attempt.can_manage && onUpdate && onDelete ? (
@@ -1604,6 +1666,12 @@ export default function ClipViewer({
             onFullscreen={() => { setMoreOpen(false); setCleanView(true); }}
             autoScroll={autoScroll}
             onAutoScrollChange={setAutoScroll}
+            feed={feed ? {
+              saving: feed.saving,
+              more: feed.more,
+              onMore: () => { setMoreOpen(false); feed.onMore(); },
+              onHide: () => { setMoreOpen(false); feed.onHide(); },
+            } : undefined}
           />
         )}
         {/* Over the whole viewer (header and footer too), like a story reply. */}
@@ -1616,7 +1684,10 @@ export default function ClipViewer({
             onReact={pickReaction}
             onSay={async (body) => {
               const sent = await say(body);
-              if (sent) setBurst({ id: Date.now(), emoji: "💬" });
+              if (sent) {
+                noteSocial();
+                setBurst({ id: Date.now(), emoji: "💬" });
+              }
               return sent;
             }}
             onClose={closeTray}

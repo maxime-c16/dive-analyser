@@ -41,7 +41,7 @@ export type Comment = {
   reply_count?: number;
 };
 
-export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
+export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`, onPositive?: (id: number) => void) {
   const { t } = useTranslation();
   const [social, setSocial] = useState<Social | null>(null);
   const [error, setError] = useState("");
@@ -77,6 +77,7 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
           liked,
         });
         if (activeId.current === id) setSocial(data);
+        if (liked && data.liked) onPositive?.(id);
       } catch {
         if (activeId.current === id)
           setError(t("clipViewer.likeFailed"));
@@ -85,7 +86,7 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
         setBusy(false);
       }
     },
-    [id, basePath, social, t],
+    [id, basePath, social, t, onPositive],
   );
   const react = useCallback(
     async (kind: ReactionKind) => {
@@ -96,6 +97,7 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
       setError("");
       try {
         const { data } = await api.put<Social>(`${basePath}/reactions/${kind}`, { on: !current.mine });
+        if (!current.mine && data.reactions?.[kind]?.mine) onPositive?.(id);
         if (activeId.current === id) setSocial(data);
       } catch {
         if (activeId.current === id) setError(t("clipViewer.likeFailed"));
@@ -104,7 +106,7 @@ export function useDiveSocial(id: number, basePath = `/api/v1/dives/${id}`) {
         setBusy(false);
       }
     },
-    [id, basePath, social, t],
+    [id, basePath, social, t, onPositive],
   );
   // Re-read counts and the who-reacted bandeau after a comment changed.
   // Best effort: the change itself already succeeded.
