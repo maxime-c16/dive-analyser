@@ -1,6 +1,9 @@
+import { formatDistanceStrict } from "date-fns";
+import { appLocale } from "../../utils/dateLocale";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from 'react-i18next'
-import { Heart, Send, Trash2 } from "lucide-react";
+import { Heart, Send, Trash2, X } from "lucide-react";
 import { api } from "../../services/api";
 import { useAuth } from "../../contexts/AuthContext";
 import { appLanguage } from "../../utils/dateLocale";
@@ -11,7 +14,7 @@ import MemberLink from "../activity/MemberLink";
 import MemberAvatar from '../MemberAvatar'
 import type { Comment } from "./useDiveSocial";
 
-export default function CommentThread({ comment, diveId, basePath = `/api/v1/dives/${diveId}`, guestId, onDelete, onCountChange, onChange, onReply, nested = false }: {
+export default function CommentThread({ comment, diveId, basePath = `/api/v1/dives/${diveId}`, guestId, onDelete, onCountChange, onChange, onReply, nested = false, replyDock, replying = false, onReplyingChange }: {
   comment: Comment;
   diveId: number;
   basePath?: string;
@@ -21,10 +24,16 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
   onChange: (comment: Comment) => void;
   nested?: boolean;
   onReply?: (comment: Comment) => void;
+  /** Reels: replies are written in the sheet's bottom field, under a "Replying to" bar. */
+  replyDock?: HTMLElement | null;
+  /** With replyDock: whether this thread owns the bottom field. */
+  replying?: boolean;
+  onReplyingChange?: (replying: boolean) => void;
 }) {
   const { t } = useTranslation()
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
+  const setReplying = (on: boolean) => onReplyingChange?.(on);
   const [replies, setReplies] = useState<Comment[]>([]);
   const [before, setBefore] = useState<number | null>(null);
   const [body, setBody] = useState(emptyMentionValue);
@@ -40,6 +49,11 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
     return () => { alive.current = false; };
   }, []);
   const input = useRef<HTMLTextAreaElement>(null);
+  // The docked field mounts in a later commit and stays disabled while the
+  // replies load: focus it once it can take text.
+  useEffect(() => {
+    if (replying && replyDock && !busy) input.current?.focus();
+  }, [replying, replyDock, busy]);
   const load = async (cursor?: number) => {
     if (pending.current) return;
     pending.current = true;
@@ -62,6 +76,11 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
     } catch { setError(t('comments.errorLoadReplies')); }
     finally { pending.current = false; setBusy(false); }
   };
+  const lastTap = useRef(0);
+  const setLiked = (liked: boolean) => void mutate(async () => {
+    const { data } = await api.put<Comment>(`${basePath}/comments/${comment.id}/like`, { liked });
+    if (alive.current) onChange({ ...latestComment.current, liked: data.liked, like_count: data.like_count });
+  });
   const mutate = async (action: () => Promise<void>) => {
     if (pending.current) return;
     pending.current = true;
@@ -71,6 +90,32 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
     catch { setError(t('comments.errorSaveReply')); }
     finally { pending.current = false; setBusy(false); }
   };
+  const replyForm = (
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (!body.body.trim()) return;
+          void mutate(async () => {
+            const { data } = await api.post<Comment>(`${basePath}/comments`, { ...mentionPayload(body), parent_id: comment.id });
+            if (!alive.current) return;
+            replyMutations.current.set(data.id, data);
+            setReplies(rows => [data, ...rows]);
+            setBody(emptyMentionValue());
+            onChange({ ...latestComment.current, reply_count: (latestComment.current.reply_count ?? 0) + 1 });
+            onCountChange(1);
+            if (replyDock) setReplying(false);
+          });
+        }}>
+          <div className="clip-reply-to">
+            <label htmlFor={`reply-${comment.id}`}>{t('comments.replyTo')} {comment.author}</label>
+            {replyDock && <button type="button" aria-label={t('comments.cancelReply')} onClick={() => { setReplying(false); setBody(emptyMentionValue()); }}><X size={18} /></button>}
+          </div>
+          <div className="clip-composer">
+            <MentionComposer inputRef={input} id={`reply-${comment.id}`} placeholder={t('comments.replyPlaceholder')}
+              value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
+            <button type="submit" aria-label={t('comments.postReplyTo', { author: comment.author })} disabled={busy || !body.body.trim()}><Send size={18} /></button>
+          </div>
+        </form>
+  );
   return <div className="clip-thread">
     <article className="clip-comment">
       <MemberAvatar member={user && comment.user_id === user.user_id ? { ...user, display_name: user.display_name || comment.author } : { display_name: comment.author, avatar_url: comment.avatar_url, avatar_hud: comment.avatar_hud }} size={36} />
@@ -82,16 +127,20 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
         ) : (
           <strong>{comment.author}</strong>
         )}
-        <time dateTime={comment.created_at}>{new Date(comment.created_at).toLocaleDateString(appLanguage())}</time>
-        <p><MentionText body={comment.body} mentions={comment.mentions} /></p>
+        <time dateTime={comment.created_at}>{commentWhen(comment.created_at)}</time>
+        {/* Double tap on the words likes the comment, as on Instagram. */}
+        <p onPointerUp={(event) => {
+          if (event.pointerType === 'mouse') return;
+          const now = event.timeStamp;
+          if (now - lastTap.current < 320) { lastTap.current = 0; if (!comment.liked) setLiked(true); }
+          else lastTap.current = now;
+        }}><MentionText body={comment.body} mentions={comment.mentions} /></p>
         <div className="clip-comment-actions">
-          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => void mutate(async () => {
-            const { data } = await api.put<Comment>(`${basePath}/comments/${comment.id}/like`, { liked: !comment.liked });
-            if (alive.current) onChange({ ...latestComment.current, liked: data.liked, like_count: data.like_count });
-          })}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ?? 0}</button>
+          <button type="button" aria-label={t('comments.likeBy', { author: comment.author })} aria-pressed={comment.liked ?? false} disabled={busy} onClick={() => setLiked(!comment.liked)}><Heart size={16} fill={comment.liked ? "currentColor" : "none"} />{comment.like_count ? comment.like_count : null}</button>
           <button type="button" disabled={busy} aria-expanded={nested ? undefined : open} onClick={() => {
             if (nested) { onReply?.(comment); return; }
             setOpen(true);
+            setReplying(true);
             if (!open) void load();
             requestAnimationFrame(() => input.current?.focus());
           }}>{t('comments.reply')}</button>
@@ -107,7 +156,7 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
           setBody(previous => previous.body ? previous : {
             body: `@${reply.author} `,
             mentions: guestId === undefined && reply.user_id ? [{ user_id: reply.user_id, start: 0, end: reply.author.length + 1 }] : [],
-          }); input.current?.focus();
+          }); setReplying(true); requestAnimationFrame(() => input.current?.focus());
         }} onCountChange={onCountChange} onChange={updated => {
           replyMutations.current.set(updated.id, updated);
           setReplies(rows => rows.map(row => row.id === updated.id ? updated : row));
@@ -121,27 +170,18 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
         }} />)}
         {busy && <p role="status">{t('comments.savingReplies')}</p>}
         {before && <button type="button" className="clip-load-more" disabled={busy} onClick={() => void load(before)}>{t('comments.olderReplies')}</button>}
-        <form onSubmit={event => {
-          event.preventDefault();
-          if (!body.body.trim()) return;
-          void mutate(async () => {
-            const { data } = await api.post<Comment>(`${basePath}/comments`, { ...mentionPayload(body), parent_id: comment.id });
-            if (!alive.current) return;
-            replyMutations.current.set(data.id, data);
-            setReplies(rows => [data, ...rows]);
-            setBody(emptyMentionValue());
-            onChange({ ...latestComment.current, reply_count: (latestComment.current.reply_count ?? 0) + 1 });
-            onCountChange(1);
-          });
-        }}>
-          <label htmlFor={`reply-${comment.id}`}>{t('comments.replyTo')} {comment.author}</label>
-          <div className="clip-composer">
-            <MentionComposer inputRef={input} id={`reply-${comment.id}`} placeholder={t('comments.replyPlaceholder')}
-              value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
-            <button type="submit" aria-label={t('comments.postReplyTo', { author: comment.author })} disabled={busy || !body.body.trim()}><Send size={18} /></button>
-          </div>
-        </form>
+        {!replyDock && replyForm}
       </div>}
+      {replyDock && replying && createPortal(replyForm, replyDock)}
     </>}
   </div>;
+}
+
+/** "2 heures" for the past week (Instagram's comment time), the date after. */
+function commentWhen(iso: string): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const now = Date.now();
+  if (now - at < 7 * 24 * 3600 * 1000) return formatDistanceStrict(Math.min(at, now), now, { locale: appLocale() });
+  return new Date(at).toLocaleDateString(appLanguage());
 }

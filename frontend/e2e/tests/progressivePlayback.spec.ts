@@ -145,6 +145,23 @@ const navigate = async (page: Page, mobile: boolean | undefined, direction: 'Nex
   await page.mouse.move(x, to, { steps: 6 })
   await page.mouse.up()
 }
+// Phones get the Reels layout: tap the video to pause, and speed and quality
+// live in More options › Playback.
+const isReels = async (page: Page) => (await page.locator('.clip-viewer.is-reels').count()) > 0
+async function openPlaybackSheet(page: Page) {
+  await page.getByRole('button', { name: 'More options' }).click()
+  await page.getByRole('dialog', { name: 'More options' }).getByRole('button', { name: 'Playback', exact: true }).click()
+}
+async function closeSheet(page: Page) {
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.reels-more-sheet')).toHaveCount(0)
+}
+async function expectQuality(page: Page, label: string) {
+  const reels = await isReels(page)
+  if (reels) await openPlaybackSheet(page)
+  await expect(page.getByRole('button', { name: 'Change video quality' })).toContainText(label)
+  if (reels) await closeSheet(page)
+}
 test('starts from the prepared preview, upgrades HQ and keeps sound continuous', async ({ page }) => {
   await recordGoodNetwork(page)
   await page.getByRole('button', { name: 'Open dive' }).focus()
@@ -155,7 +172,7 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   expect(await measuredFrame(page)).toBeLessThan(1500)
   // Auto climbs from the prepared proxy to HQ at a natural boundary.
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(1080)
-  await expect(page.getByRole('button', { name: 'Change video quality' })).toContainText('HQ')
+  await expectQuality(page, 'HQ')
   // Restore browser-blocked startup sound with a genuine control gesture.
   const unmute = page.getByRole('button', { name: 'Unmute video', exact: true })
   if (await unmute.count()) await unmute.click()
@@ -169,12 +186,21 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   await page.waitForTimeout(3000)
   const seekPositions = await page.evaluate(() => (window as any).__seeks as number[])
   expect(seekPositions.filter(time => time > 0.1)).toHaveLength(0)
-  await page.getByRole('button', { name: 'Pause video', exact: true }).last().click()
+  const reels = await isReels(page)
+  await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Pause video', exact: true }).last()).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
-  await page.getByRole('button', { name: 'Play video', exact: true }).last().click()
+  await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Play video', exact: true }).last()).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
-  await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('0.5')
+  if (reels) {
+    await openPlaybackSheet(page)
+    await page.getByRole('group', { name: 'Playback speed' }).getByRole('button', { name: /^0[.,]5/ }).click()
+    await closeSheet(page)
+  } else {
+    await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('0.5')
+  }
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(0.5)
+  // Reels shows the speaker only while paused (Instagram puts it above ▶).
+  if (reels) await page.locator('.clip-gesture').click()
   await page.getByRole('button', { name: 'Mute video', exact: true }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.muted)).toBe(true)
   await expect(page.locator('[role=dialog] video')).toHaveCount(1)
@@ -214,7 +240,7 @@ test('returning to a loaded dive keeps the same HQ element playing', async ({ pa
     const video = document.querySelector<HTMLVideoElement>('[role=dialog] video:not([aria-hidden])')!
     return video === (window as any).__loadedHQ && !video.paused && video.videoWidth === 1080
   })).toBe(true)
-  await expect(page.getByRole('button', { name: 'Change video quality' })).toContainText('HQ')
+  await expectQuality(page, 'HQ')
   await expect(page.locator('[role=dialog] video')).toHaveCount(1)
 })
 

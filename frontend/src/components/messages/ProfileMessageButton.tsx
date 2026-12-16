@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { MessageSquare } from 'lucide-react'
+import { Megaphone, MessageSquare } from 'lucide-react'
 import { startConversation, startOfficialConversation } from '../../services/messagesApi'
-export default function ProfileMessageButton({ userId, className, official = false }: { userId: number; className?: string; official?: boolean }) {
+export default function ProfileMessageButton({ userId, className, official = false, iconOnly = false }: { userId: number; className?: string; official?: boolean; /** A square icon button; the label is its accessible name. */ iconOnly?: boolean }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
@@ -16,5 +16,7 @@ export default function ProfileMessageButton({ userId, className, official = fal
       navigate(`/messages/${c.id}${official ? '?mailbox=team' : ''}`)
     }
     catch { setError(true) } finally { setBusy(false) }
-  }}><MessageSquare className="h-4 w-4" aria-hidden />{t(official ? 'messages.writeAsTeam' : 'messages.message')}</button>{error && <p role="alert" className="text-sm text-red-400">{t('messages.error')}</p>}</div>
+  }} aria-label={iconOnly ? t(official ? 'messages.writeAsTeam' : 'messages.message') : undefined} title={iconOnly ? t(official ? 'messages.writeAsTeam' : 'messages.message') : undefined}>
+    {iconOnly && official ? <Megaphone className="h-[18px] w-[18px]" aria-hidden /> : <MessageSquare className="h-4 w-4" aria-hidden />}
+    {!iconOnly && t(official ? 'messages.writeAsTeam' : 'messages.message')}</button>{error && <p role="alert" className="text-sm text-red-400">{t('messages.error')}</p>}</div>
 }

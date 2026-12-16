@@ -6,16 +6,23 @@ import MentionComposer from '../mentions/MentionComposer';
 import { emptyMentionValue, mentionPayload } from '../mentions/mentionValue';
 import CommentThread from "./CommentThread";
 import type { Comment } from "./useDiveSocial";
+import MemberAvatar from "../MemberAvatar";
 
 export default function ClipComments({
   id,
   onCountChange,
   basePath = `/api/v1/dives/${id}`,
   guestId,
+  quickEmojis,
+  me,
 }: {
   id: number;
   onCountChange: (delta: number) => void;
   basePath?: string;
+  /** Reels: one-tap emojis above the composer, added to the comment. */
+  quickEmojis?: readonly string[];
+  /** Reels: the viewer's avatar beside the field. */
+  me?: Parameters<typeof MemberAvatar>[0]["member"];
   guestId?: number;
 }) {
   const { t } = useTranslation()
@@ -25,6 +32,9 @@ export default function ClipComments({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Reels: a reply is written in the bottom field, one thread at a time.
+  const [replyDock, setReplyDock] = useState<HTMLDivElement | null>(null);
+  const [replyingId, setReplyingId] = useState<number | null>(null);
   const mounted = useRef(true);
   const activeId = useRef(id);
   activeId.current = id;
@@ -104,6 +114,18 @@ export default function ClipComments({
         }}
       >
         <label htmlFor="clip-comment">{t('comments.join')}</label>
+        {quickEmojis && (
+          <div className="clip-comment-emojis">
+            {quickEmojis.map((emoji) => (
+              <button key={emoji} type="button" aria-label={t('comments.addEmoji', { emoji })} disabled={busy}
+                onClick={() => setBody((value) => ({ ...value, body: value.body + emoji }))}>
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="clip-composer-row">
+        {me && <MemberAvatar member={me} size={40} />}
         <div className="clip-composer">
           <MentionComposer id="clip-comment" placeholder={t('comments.placeholder')}
             value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
@@ -111,7 +133,9 @@ export default function ClipComments({
             <Send size={18} />
           </button>
         </div>
+        </div>
       </form>
+      {quickEmojis && <div className="clip-reply-dock" ref={setReplyDock} />}
       {error && (
         <p role="alert">
           {error} <button onClick={() => void load()}>{t('common.retry')}</button>
@@ -126,6 +150,9 @@ export default function ClipComments({
       )}
       {comments.map((comment) => (
         <CommentThread key={comment.id} comment={comment} diveId={id} basePath={basePath} guestId={guestId}
+          replyDock={quickEmojis ? replyDock : undefined}
+          replying={replyingId === comment.id}
+          onReplyingChange={(on) => setReplyingId((current) => (on ? comment.id : current === comment.id ? null : current))}
           onCountChange={onCountChange}
           onChange={updated => {
             pendingMutations.current.set(updated.id, updated);

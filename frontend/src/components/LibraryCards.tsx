@@ -26,7 +26,7 @@ function attemptFacts(attempt: Attempt, language: string, syncLabel: string) {
 }
 
 /** Library rating colours, shared with the code cards. */
-const RATING_BADGE: Record<string, string> = {
+export const RATING_BADGE: Record<string, string> = {
   P: "bg-emerald-400",
   G: "bg-app-accent",
   M: "bg-amber-300",
@@ -34,7 +34,7 @@ const RATING_BADGE: Record<string, string> = {
   F: "bg-red-400",
 };
 
-function groupByDay(attempts: Attempt[]) {
+export function groupByDay(attempts: Attempt[]) {
   const byDay = new Map<string, { key: string; label: string; items: Attempt[] }>();
   for (const attempt of attempts) {
     const key = attempt.session_date || attempt.dive_datetime.slice(0, 10);

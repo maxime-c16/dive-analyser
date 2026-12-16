@@ -184,3 +184,24 @@ it("uses shared routes and guest ownership for thread actions", async () => {
   expect(api.post).toHaveBeenCalledWith(basePath + '/comments', { body: guestReply.body, mentions: [], parent_id: root.id });
   expect(screen.getByRole('button', { name: 'Delete comment by Guest' })).toBeInTheDocument();
 });
+it("Reels: Reply takes the bottom field under a cancellable 'Reply to' bar", async () => {
+  vi.mocked(api.get)
+    .mockResolvedValueOnce({ data: { items: [{ ...comment, reply_count: 0 }], next_before: null } })
+    .mockResolvedValueOnce({ data: { items: [], next_before: null } });
+  const reply = { ...comment, id: 13, body: "Merci !" };
+  vi.mocked(api.post).mockResolvedValueOnce({ data: reply });
+  const { container } = render(<ClipComments id={1} onCountChange={vi.fn()} quickEmojis={["🔥"]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+  const field = await screen.findByLabelText("Reply to Diver");
+  expect(container.querySelector(".clip-reply-dock")).toContainElement(field);
+  expect(container.querySelector(".clip-thread-replies form")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+  expect(screen.queryByLabelText("Reply to Diver")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  fireEvent.change(await screen.findByLabelText("Reply to Diver"), { target: { value: reply.body } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply to Diver" }));
+  await act(async () => {});
+  expect(await screen.findByText(reply.body)).toBeInTheDocument();
+  expect(vi.mocked(api.post)).toHaveBeenCalledWith("/api/v1/dives/1/comments", expect.objectContaining({ body: reply.body, parent_id: 12 }));
+  expect(screen.queryByLabelText("Reply to Diver")).toBeNull();
+});

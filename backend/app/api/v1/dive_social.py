@@ -83,7 +83,16 @@ def social(dive_id: int, user=Depends(visible_dive), db: Session = Depends(get_d
         like_count=db.query(func.count(DiveLike.user_id)).filter_by(dive_id=dive_id).scalar() + db.query(func.count(DiveGuestLike.guest_id)).filter_by(dive_id=dive_id).scalar(),
         comment_count=db.query(func.count(DiveComment.id)).filter_by(dive_id=dive_id).scalar(),
         reactions=dive_reactions.summary(db, dive_id, user.id),
+        recent=dive_reactions.recent(db, dive_id),
+        # Your own plongeon: you see its reactions but cannot add one.
+        own=dive_reactions.is_own(db, user, db.query(Dive).filter(Dive.id == dive_id).first()),
     )
+
+
+@router.get('/{dive_id}/reactions')
+def reactions(dive_id: int, user=Depends(visible_dive), db: Session = Depends(get_db)):
+    """Who reacted to this plongeon, and with what."""
+    return dict(people=dive_reactions.people(db, dive_id))
 
 
 class ReactionInput(BaseModel):

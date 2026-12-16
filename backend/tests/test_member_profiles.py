@@ -108,6 +108,8 @@ def test_grid_ownership_privacy_and_latest_first_cursor(workspace):
         rows = login(viewer).get(f"/api/v1/users/{users['alice'].id}/dives").json()['items']
         assert [row['id'] for row in rows] == [public]
         assert 'notes' not in rows[0] and 'video_uuid' not in rows[0]
+        # The UUID stays private; whether a clip exists does not.
+        assert rows[0]['has_video'] is True
     assert login('alice').get(f"/api/v1/users/{users['viewer'].id}/dives").json()['items'] == []
     assert login('alice').get(f"/api/v1/users/{users['alice'].id}/dives?before=bad").status_code == 422
 

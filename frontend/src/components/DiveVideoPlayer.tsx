@@ -2,9 +2,11 @@ import PreparedVideo, { type SwapVideo } from './PreparedVideo'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Clock, DownloadCloud, LogIn, RefreshCw, Video, WifiOff } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import ImmersiveControls, { type FeedDragEnd } from './clip-viewer/ImmersiveControls'
 import QualityMenu from './clip-viewer/QualityMenu'
+import { reelsSound } from './clip-viewer/reelsSound'
 import { useAuth } from '../contexts/AuthContext'
 import { cachedPreview } from '../utils/mediaPreview'
 import { releaseDetached, retainedPlaybackSource } from '../utils/preparedPlayback'
@@ -163,7 +165,7 @@ interface DiveVideoPlayerProps {
   onDragUpdate?: (dy: number) => void
   onDragEnd?: (result: FeedDragEnd) => void
   onPinchStart?: () => void
-  onPinchUpdate?: (ratio: number) => void
+  onPinchUpdate?: (ratio: number, center: { x: number; y: number }) => void
   onPinchEnd?: (cancelled: boolean) => void
   /** Auto-hiding HUD: real paused-state changes from the immersive player. */
   onHudPauseChange?: (paused: boolean) => void
@@ -177,9 +179,20 @@ interface DiveVideoPlayerProps {
    * player supports.
    */
   intentRef?: MutableRefObject<UserPlaybackIntent | null>
+  /** Instagram Reels layout for the phone clip viewer (see ImmersiveControls). */
+  reels?: boolean
+  /**
+   * Reels: the quality and prepare-clip controls live in the viewer's "more"
+   * sheet. While that sheet is open it passes its slot; otherwise they hide.
+   */
+  qualitySlot?: HTMLElement | null
+  /** Reels: the next clip starts at the end instead of a loop. */
+  autoScroll?: boolean
+  /** Reels: where the sound button goes while a sheet is open. */
+  sheetMuteSlot?: HTMLElement | null
 }
 
-function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef }: DiveVideoPlayerProps) {
+function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false, sheetMuteSlot = null }: DiveVideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const soundRef = useRef<HTMLVideoElement>(null)
@@ -210,6 +223,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   )
   const phaseRef = useRef(phase)
   phaseRef.current = phase
+  const [prepareFailed, setPrepareFailed] = useState(false)
+  const stillRef = useRef<HTMLVideoElement>(null)
+  useEffect(() => setPrepareFailed(false), [videoUuid])
   const [stale, setStale] = useState(false)
   const [posterSrc, setPosterSrc] = useState<string | null>(() =>
     videoUuid ? initialSeed?.posterUrl ?? null : null,
@@ -700,6 +716,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   // submission from double-click, rerender, or repeated retries.
   const requestMedia = async () => {
     if (requestingRef.current) return
+    setPrepareFailed(false)
     requestingRef.current = true
     setIsRequesting(true)
     const uuid = videoUuid
@@ -709,6 +726,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       if (uuidRef.current === uuid) applyStatus(data)
     } catch {
       if (uuidRef.current !== uuid) return
+      // An optional lighter rendition failed: the playing original stays.
+      if (phaseRef.current.kind === 'ready') {
+        setPrepareFailed(true)
+        return
+      }
       setPhase({
         kind: 'prepare-failed',
         message: null,
@@ -871,6 +893,11 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       const target = event.target as HTMLElement | null
       if (target?.closest?.('[data-sound-toggle]')) return
       const current = soundRef.current || videoRef.current
+      // A viewer who muted Reels on purpose stays muted.
+      if (reels && reelsSound.muted) {
+        setAutoMuted(false)
+        return
+      }
       if (current && current.muted) {
         current.muted = false
         // Sound only — never start playback here (see the rationale above):
@@ -1351,7 +1378,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   const canPrepareProxy = Boolean(originalSrc && canRequest && (!previewSrc || previewSrc === originalSrc))
   const qualityControl = phase.kind === 'ready' && !decodeError && (qualityOptions.length > 1 || reducedQuality || canPrepareProxy)
     ? <div className={immersive ? 'clip-player-chip clip-quality' : 'clip-player-chip clip-quality is-embedded'}>
-        {canPrepareProxy && <button type="button" className="clip-quality-pill" onClick={requestMedia} disabled={isRequesting}>{isRequesting ? t('videoPlayer.requesting') : t('videoPlayer.prepareClip')}</button>}
+        {canPrepareProxy && <button type="button" className="clip-quality-pill" onClick={requestMedia} disabled={isRequesting}>{isRequesting ? t('videoPlayer.requesting') : prepareFailed ? t('videoPlayer.prepareClipRetry') : t('videoPlayer.prepareClip')}</button>}
         <QualityMenu options={menuOptions} current={autoQuality && menuOptions[0]?.key === 'auto' ? 'auto' : currentQuality} reduced={reducedQuality} onSelect={selectQuality} />
       </div>
     : null
@@ -1461,7 +1488,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}
@@ -1557,6 +1584,10 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
+      {/* Reels: a clip that cannot play still swipes to its neighbors. */}
+      {immersive && reels && !(phase.kind === 'ready' && !decodeError) && (
+        <ImmersiveControls videoRef={stillRef} playbackRate={playbackRate} mediaPresented={false} gestureOnly onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} />
+      )}
       {immersive && (phase.kind === 'transport-failed' || phase.kind === 'prepare-failed' || (phase.kind === 'ready' && decodeError)) && (
         <div className="clip-state" role="alert">
           <div className="clip-state-card">
@@ -1618,7 +1649,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {qualityControl}
+      {reels ? (qualitySlot && qualityControl ? createPortal(qualityControl, qualitySlot) : null) : qualityControl}
       {/* Video decode/load failure of an otherwise ready clip. */}
       {!immersive && phase.kind === 'ready' && decodeError && (
         <div
@@ -1656,10 +1687,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       {/* Clip exists but no rendition is prepared yet — explicit action. */}
       {phase.kind === 'not-cached' && canRequest && (
         <div
-          className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/80 px-6"
+          className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/80 px-6"
           role="status"
         >
-          <div className="max-w-sm text-center">
+          {/* Only the card's buttons take taps: a swipe anywhere else, the
+              card's text included, still pages the feed. */}
+          <div className="max-w-sm text-center [&_button]:pointer-events-auto">
             <Clock className="mx-auto mb-3 h-10 w-10 text-app-accent" />
             <p className="mb-4 font-semibold text-app-text">
               {t('videoPlayer.notCached')}

@@ -11,7 +11,7 @@ export type MemberSummary = MemberIdentity & {
   /** Shares one of my own divers (a second login, a test account). */
   linked?: boolean
 }
-export type ProfileDive = { id: number; dive_code: string; height: string; dive_datetime: string; visibility: 'public' | 'private'; poster_url: string | null; playback_url?: string | null; performance?: string | null; phase1_performance?: string | null; phase2_performance?: string | null }
+export type ProfileDive = { id: number; dive_code: string; height: string; dive_datetime: string; visibility: 'public' | 'private'; has_video?: boolean; poster_url: string | null; playback_url?: string | null; performance?: string | null; phase1_performance?: string | null; phase2_performance?: string | null }
 export type DivePage = { items: ProfileDive[]; next_before: string | null }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {

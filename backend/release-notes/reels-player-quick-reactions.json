@@ -1,0 +1,8 @@
+{
+  "id": "reels-player-quick-reactions",
+  "date": "2026-12-16",
+  "title": "A Reels-style player, quick reactions and a new profile",
+  "body": "On phones, clips now play like Reels: tap to pause, hold an edge for 2×, double tap to like, swipe to the next dive, pinch for full screen. React in one tap or with your own words, and see who reacted at the bottom of the video. Profiles show your dives in a grid, grouped by day.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

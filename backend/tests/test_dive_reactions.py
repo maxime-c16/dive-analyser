@@ -33,6 +33,33 @@ def test_reaction_is_idempotent_scoped_and_tells_the_owner_once(workspace):
     assert login('alice').get(url + '/social').json()['reactions'] == {'plat_espace': {'count': 1, 'mine': False}}
 
 
+def test_social_shows_who_reacted_and_the_latest_words(workspace):
+    db, login, dives, users, _ = workspace
+    url = f"/api/v1/dives/{dives['alice-public']}"
+    bob, viewer = login('bob'), None
+    assert bob.put(url + '/reactions/trou', json={'on': True}).status_code == 200
+    assert bob.put(url + '/reactions/hauteur', json={'on': True}).status_code == 200
+    viewer = login('viewer')
+    assert viewer.post(url + '/comments', json={'body': 'le soleil 🤩'}).status_code == 201
+    response = viewer.put(url + '/reactions/trou', json={'on': True})
+    assert response.status_code == 200, response.text
+    recent = response.json()['recent']
+    # One item per person, their latest: a busy member never hides the others.
+    assert [(item['type'], item['name'], item.get('kind') or item.get('body')) for item in recent] == [
+        ('reaction', 'viewer', 'trou'),
+        ('reaction', 'bob', 'hauteur'),
+    ]
+    assert {'user_id', 'avatar_url', 'avatar_hud', 'at'} <= set(recent[0])
+    assert response.json()['own'] is False
+    assert login('alice').get(url + '/social').json()['own'] is True
+    assert 'email' not in str(recent)
+
+    people = login('alice').get(url + '/reactions').json()['people']
+    assert [(person['name'], person['kinds']) for person in people] == [('viewer', ['trou']), ('bob', ['trou', 'hauteur'])]
+    # A private plongeon's reactions stay as hidden as the plongeon.
+    assert login('bob').get(f"/api/v1/dives/{dives['alice-private']}/reactions").status_code == 404
+
+
 def test_a_like_tells_the_owner(workspace):
     db, login, dives, users, _ = workspace
     url = f"/api/v1/dives/{dives['alice-public']}/like"
@@ -240,3 +267,41 @@ def test_reaction_catalog_is_shared_and_every_emoji_can_be_drawn():
         label = reaction_catalog.label(kind) if kind else '👏 Bravo'
         picture, words = email_art.split_emoji(label)
         assert picture is not None and words, label
+
+
+def test_two_guests_with_the_same_name_stay_two_people(workspace):
+    from app.models.dive_share import DiveGuest
+    from app.models.dive_social import DiveComment
+    db, login, dives, users, _ = workspace
+    guests = [DiveGuest(token_hash=f'same-name-{n}', display_name='Camille') for n in range(2)]
+    db.add_all(guests)
+    db.flush()
+    for n, guest in enumerate(guests):
+        db.add(DiveComment(dive_id=dives['alice-public'], guest_id=guest.id, body=f'bravo {n}',
+                           created_at=datetime.now() - timedelta(minutes=n)))
+    db.commit()
+    recent = dive_reactions.recent(db, dives['alice-public'])
+    assert [(item['name'], item['body']) for item in recent] == [('Camille', 'bravo 0'), ('Camille', 'bravo 1')]
+    assert 'guest_id' not in str(recent)
+
+
+def test_a_busy_member_never_hides_the_others(workspace):
+    from app.models.dive_social import DiveComment
+    db, login, dives, users, _ = workspace
+    dive_id = dives['alice-public']
+    start = datetime.now() - timedelta(hours=3)
+    db.add(DiveComment(dive_id=dive_id, user_id=users['viewer'].id, body='première', created_at=start))
+    db.add(DiveReaction(dive_id=dive_id, user_id=users['alice'].id, kind='propre', created_at=start - timedelta(minutes=1)))
+    # Sixty newer comments by one member, more than any per-source page.
+    db.add_all(DiveComment(dive_id=dive_id, user_id=users['bob'].id, body=f'encore {n}',
+                           created_at=start + timedelta(minutes=n + 1)) for n in range(60))
+    db.add_all(DiveReaction(dive_id=dive_id, user_id=users['bob'].id, kind=kind,
+                            created_at=start + timedelta(minutes=n + 1))
+               for n, kind in enumerate(dive_reactions.REACTION_KINDS))
+    db.commit()
+    recent = dive_reactions.recent(db, dive_id)
+    assert [item['name'] for item in recent] == ['bob', 'viewer', 'alice']
+    assert recent[0]['body'] == 'encore 59'
+    people = dive_reactions.people(db, dive_id)
+    assert [person['name'] for person in people] == ['bob', 'alice']
+    assert people[0]['kinds'] == list(dive_reactions.REACTION_KINDS)
