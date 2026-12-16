@@ -124,10 +124,10 @@ services:
       MEDIA_PLAYBACK_HEAD_CACHE_SECONDS: "${MEDIA_PLAYBACK_HEAD_CACHE_SECONDS:-300}"
       # Revision playback grants only (capped at 300 s in b2_presign).
       MEDIA_PLAYBACK_GRANT_TTL_SECONDS: "${MEDIA_PLAYBACK_GRANT_TTL_SECONDS:-300}"
-      # Durable web packages: new jobs produce v4 (v3's encode as fragmented
-      # MP4 with a front index, ready for byte-range HLS). Ship the Mac agent
-      # that knows v4 BEFORE this server change. The read path serves v4,
-      # v3, v2, then v1; drop older versions after backfill coverage.
+      # Durable web packages: new jobs produce v5 (v4's fragmented MP4 plus
+      # a 360p Lite for weak links). Ship the Mac agent that knows v5 BEFORE
+      # this server change. The read path serves v5, v4, v3, v2, then v1;
+      # drop older versions after backfill coverage.
       MEDIA_DERIVATIVE_TRANSFORM_VERSION: "${MEDIA_DERIVATIVE_TRANSFORM_VERSION:-ffmpeg-h264-web-v5}"
       MEDIA_DERIVATIVE_SERVED_TRANSFORM_VERSIONS: "${MEDIA_DERIVATIVE_SERVED_TRANSFORM_VERSIONS:-ffmpeg-h264-web-v5,ffmpeg-h264-web-v4,ffmpeg-h264-web-v3,ffmpeg-h264-web-v2,ffmpeg-h264-web-v1}"
       # v4 packages also stream as byte-range HLS. The PROD bucket answers CORS
