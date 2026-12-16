@@ -131,6 +131,7 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(resumedAt + 0.5)
   await expect(ring).toHaveCount(0)
   await expect(playIndicator).toHaveCount(0)
-  await expect(transport.locator('.lucide-pause')).toHaveCount(1)
+  // Reels has no pause button (a tap pauses, as on Instagram); elsewhere ⏸ returns.
+  if (!(await page.locator('.clip-viewer.is-reels').count())) await expect(transport.locator('.lucide-pause')).toHaveCount(1)
   expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc)).toBe(src)
 })
