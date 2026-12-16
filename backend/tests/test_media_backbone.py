@@ -90,6 +90,14 @@ class TestCommitService:
         assert db.query(MediaRevision).count() == 1
         assert db.query(CaptionRevision).count() == 1
 
+    def test_recommit_fills_an_unknown_duration_never_overwrites(self, db):
+        _commit(db, duration_seconds=None)
+        assert db.get(MediaBlob, BLOB_SHA).duration_seconds is None
+        _commit(db, duration_seconds=12.5)
+        assert float(db.get(MediaBlob, BLOB_SHA).duration_seconds) == 12.5
+        _commit(db, duration_seconds=99.0)
+        assert float(db.get(MediaBlob, BLOB_SHA).duration_seconds) == 12.5
+
     def test_recommit_same_content_is_idempotent(self, db):
         first = _commit(db)
         second = _commit(db)

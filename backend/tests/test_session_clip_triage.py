@@ -882,6 +882,10 @@ def test_worker_auth_fencing_confirm_invalidation_recut_and_guardrails(clip_env,
         blob_sha256=clip_env["persisted_uploads"][-1]["blob_sha256"],
         verified=True,
     ).count() == 1
+    # The probed length is recorded: the media migration sizes Light/HQ from it.
+    from app.models.media_backbone import MediaBlob
+    blob = db.get(MediaBlob, clip_env["persisted_uploads"][-1]["blob_sha256"])
+    assert blob.duration_seconds is not None and float(blob.duration_seconds) > 0
 
     # Simulate prior sent batch -> publish allocates fresh batch suffix, then second clip reuses that held batch!
     db.add(

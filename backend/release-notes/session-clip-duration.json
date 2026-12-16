@@ -1,0 +1,8 @@
+{
+  "id": "session-clip-duration",
+  "date": "2026-12-16",
+  "title": "Session clips get light and HQ versions too",
+  "body": "Clips cut from session videos were saved without their length, so preparing light and HQ versions skipped them. New clips record it, and existing ones were filled in (run backend/migrations/backfill_session_clip_duration.sql once).",
+  "audience": "admin",
+  "components": ["backend"]
+}

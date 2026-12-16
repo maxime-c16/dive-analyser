@@ -350,6 +350,15 @@ def commit_verified_ingest(
             ingest_impl_version=ingest_impl_version,
         )
         db.add(blob)
+    else:
+        # Same bytes, same facts: a later probe fills what an earlier ingest
+        # left unknown (never overwrites a known value).
+        if blob.width is None and width is not None:
+            blob.width = width
+        if blob.height is None and height is not None:
+            blob.height = height
+        if blob.duration_seconds is None and duration_seconds is not None:
+            blob.duration_seconds = Decimal(str(duration_seconds))
 
     # Storage-location dedupe is separate from content dedupe (P4.3): a blob
     # that already exists still gains its physical replica for THIS
