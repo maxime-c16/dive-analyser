@@ -53,8 +53,6 @@ def summary(db: Session, dive_id: int, user_id: Optional[int]) -> dict:
 
 
 RECENT_LIMIT = 5
-# Rows read per source before keeping one item per person.
-RECENT_SCAN = 50
 PEOPLE_LIMIT = 200
 NO_AVATAR = {"avatar_url": None, "avatar_hud": "reticle"}
 
@@ -63,72 +61,103 @@ def _member(user: AppUser) -> dict:
     return {"user_id": user.id, "name": user.display_name or "Membre", **avatar_identity(user)}
 
 
+def _latest_reactors(db: Session, dive_id: int, limit: int):
+    """The members who reacted last: one row per member, with their latest time."""
+    return (
+        db.query(DiveReaction.user_id, func.max(DiveReaction.created_at).label("at"))
+        .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
+        .group_by(DiveReaction.user_id)
+        .order_by(func.max(DiveReaction.created_at).desc(), DiveReaction.user_id)
+        .limit(limit)
+        .subquery()
+    )
+
+
+def _latest_comment_ids(db: Session, dive_id: int, author, limit: int) -> list[int]:
+    """Each author's latest top-level comment, newest authors first."""
+    rows = (
+        db.query(func.max(DiveComment.id))
+        .filter(DiveComment.dive_id == dive_id, DiveComment.parent_id.is_(None), author.isnot(None))
+        .group_by(author)
+        .order_by(func.max(DiveComment.id).desc())
+        .limit(limit)
+        .all()
+    )
+    return [comment_id for (comment_id,) in rows]
+
+
 def recent(db: Session, dive_id: int) -> list[dict]:
     """Who reacted or commented last, newest first (the viewer's bandeau).
 
     One item per person, their latest reaction or top-level comment, so one
-    busy member never hides the others. Guests (shared-link comments) carry
-    no photo.
+    busy member never hides the others: each source is reduced to one row per
+    person in SQL before the newest five are kept. Guests (shared-link
+    comments) carry no photo.
     """
+    latest = _latest_reactors(db, dive_id, RECENT_LIMIT)
     reactions = (
         db.query(DiveReaction, AppUser)
+        .join(latest, (DiveReaction.user_id == latest.c.user_id) & (DiveReaction.created_at == latest.c.at))
         .join(AppUser, AppUser.id == DiveReaction.user_id)
         .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
-        .order_by(DiveReaction.created_at.desc())
-        .limit(RECENT_SCAN)
         .all()
     )
+    comment_ids = (_latest_comment_ids(db, dive_id, DiveComment.user_id, RECENT_LIMIT)
+                   + _latest_comment_ids(db, dive_id, DiveComment.guest_id, RECENT_LIMIT))
     comments = (
         db.query(DiveComment, AppUser, DiveGuest.display_name)
         .outerjoin(AppUser, AppUser.id == DiveComment.user_id)
         .outerjoin(DiveGuest, DiveGuest.id == DiveComment.guest_id)
-        .filter(DiveComment.dive_id == dive_id, DiveComment.parent_id.is_(None))
-        .order_by(DiveComment.id.desc())
-        .limit(RECENT_SCAN)
+        .filter(DiveComment.id.in_(comment_ids))
         .all()
-    )
+    ) if comment_ids else []
     # The person key stays internal: a guest's id tells apart two guests who
     # chose the same name, without sending the id to viewers.
     items = [
         (row.created_at, user.id, {"type": "reaction", "kind": row.kind, **_member(user)})
         for row, user in reactions
     ] + [
-        (row.created_at, user.id if user is not None else ("guest", row.guest_id or row.id), {
+        (row.created_at, user.id if user is not None else ("guest", row.guest_id), {
             "type": "comment", "comment_id": row.id, "body": row.body[:140],
             **(_member(user) if user is not None else {"user_id": None, "name": guest or "Invité", **NO_AVATAR}),
         })
         for row, user, guest in comments
     ]
     items.sort(key=lambda item: item[0], reverse=True)
-    latest: list[tuple] = []
+    latest_items: list[tuple] = []
     seen: set = set()
     for at, person, item in items:
         if person in seen:
             continue
         seen.add(person)
-        latest.append((at, item))
-        if len(latest) == RECENT_LIMIT:
+        latest_items.append((at, item))
+        if len(latest_items) == RECENT_LIMIT:
             break
-    return [dict(item, at=at.isoformat() + "Z") for at, item in latest]
+    return [dict(item, at=at.isoformat() + "Z") for at, item in latest_items]
 
 
 def people(db: Session, dive_id: int) -> list[dict]:
-    """Who reacted and with what: one row per member, newest first, kinds in tap order."""
+    """Who reacted and with what: one row per member, newest first, kinds in tap order.
+
+    The members are chosen in SQL (at most PEOPLE_LIMIT, more than a club
+    has), then every reaction of theirs is read, so none is cut off.
+    """
+    latest = _latest_reactors(db, dive_id, PEOPLE_LIMIT)
     rows = (
-        db.query(DiveReaction, AppUser)
+        db.query(DiveReaction, AppUser, latest.c.at)
+        .join(latest, DiveReaction.user_id == latest.c.user_id)
         .join(AppUser, AppUser.id == DiveReaction.user_id)
         .filter(DiveReaction.dive_id == dive_id, DiveReaction.kind.in_(REACTION_KINDS))
-        .order_by(DiveReaction.created_at.desc())
-        .limit(PEOPLE_LIMIT * 4)
+        .order_by(latest.c.at.desc(), DiveReaction.user_id, DiveReaction.created_at)
         .all()
     )
     by_user: dict[int, dict] = {}
-    for row, user in rows:
+    for row, user, at in rows:
         person = by_user.get(user.id)
         if person is None:
-            person = by_user[user.id] = {**_member(user), "kinds": [], "at": row.created_at.isoformat() + "Z"}
-        person["kinds"].insert(0, row.kind)
-    return list(by_user.values())[:PEOPLE_LIMIT]
+            person = by_user[user.id] = {**_member(user), "kinds": [], "at": at.isoformat() + "Z"}
+        person["kinds"].append(row.kind)
+    return list(by_user.values())
 
 
 def set_reaction(

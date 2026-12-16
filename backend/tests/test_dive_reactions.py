@@ -283,3 +283,25 @@ def test_two_guests_with_the_same_name_stay_two_people(workspace):
     recent = dive_reactions.recent(db, dives['alice-public'])
     assert [(item['name'], item['body']) for item in recent] == [('Camille', 'bravo 0'), ('Camille', 'bravo 1')]
     assert 'guest_id' not in str(recent)
+
+
+def test_a_busy_member_never_hides_the_others(workspace):
+    from app.models.dive_social import DiveComment
+    db, login, dives, users, _ = workspace
+    dive_id = dives['alice-public']
+    start = datetime.now() - timedelta(hours=3)
+    db.add(DiveComment(dive_id=dive_id, user_id=users['viewer'].id, body='première', created_at=start))
+    db.add(DiveReaction(dive_id=dive_id, user_id=users['alice'].id, kind='propre', created_at=start - timedelta(minutes=1)))
+    # Sixty newer comments by one member, more than any per-source page.
+    db.add_all(DiveComment(dive_id=dive_id, user_id=users['bob'].id, body=f'encore {n}',
+                           created_at=start + timedelta(minutes=n + 1)) for n in range(60))
+    db.add_all(DiveReaction(dive_id=dive_id, user_id=users['bob'].id, kind=kind,
+                            created_at=start + timedelta(minutes=n + 1))
+               for n, kind in enumerate(dive_reactions.REACTION_KINDS))
+    db.commit()
+    recent = dive_reactions.recent(db, dive_id)
+    assert [item['name'] for item in recent] == ['bob', 'viewer', 'alice']
+    assert recent[0]['body'] == 'encore 59'
+    people = dive_reactions.people(db, dive_id)
+    assert [person['name'] for person in people] == ['bob', 'alice']
+    assert people[0]['kinds'] == list(dive_reactions.REACTION_KINDS)
