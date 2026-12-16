@@ -1963,8 +1963,11 @@ async def publish_package_slot(
             claimed_transform_version=transform_version,
         )
         try:
+            # A retry of a package whose earlier attempt (possibly on another
+            # Mac, with different encoder bytes) already made this slot
+            # durable adopts that slot instead of failing the whole package.
             result = publish_derivative(db, ctx, staging_path, pre_commit_hook=guard,
-                                            canary_scope=_is_canary)
+                                            canary_scope=_is_canary, adopt_ready_identity=True)
         except HTTPException:
             raise
         except Exception as exc:

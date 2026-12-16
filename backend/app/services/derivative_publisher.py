@@ -755,6 +755,93 @@ def _ensure_current_env_backbone(db, ctx, *, derivative_sha, derivative_size, ke
     )
 
 
+def _adopt_ready_identity(
+    db, ctx: PublicationContext, *, pre_commit_hook, environment: str, bucket: str
+) -> dict[str, Any] | None:
+    """Adopt the identity's existing ready bytes for this attempt (one DB unit).
+
+    Returns None when there is nothing to adopt any more (row gone or not
+    ready, source drifted): the caller then runs the normal publish, which
+    decides from scratch. Raises the original identity conflict when the
+    ready bytes are not verified durable in this environment. The fenced
+    hook runs with the ledger row locked, exactly as for a publish, but
+    with the EXISTING derivative SHA/size, so a job records bytes that are
+    really served.
+    """
+    from app.models.media_backbone import MediaBlob
+    from app.services.media_backbone import trusted_prod_location
+
+    def _rollback() -> None:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+    try:
+        existing = _read_existing_ledger_row(db, ctx, for_update=True)
+        if existing is None or existing.status != "ready":
+            _rollback()
+            return None
+        current_sha, drifted = _resolve_current_source_sha(db, ctx.video_uuid)
+        if drifted or current_sha != ctx.source_blob_sha256:
+            _rollback()
+            return None
+        ready_sha = str(existing.derivative_blob_sha256 or "").lower()
+        blob = db.get(MediaBlob, ready_sha) if ready_sha else None
+        # Same trust rule as playback: every verified replica of these bytes
+        # in this environment must sit in the allowlisted bucket with a key,
+        # else nothing is adopted (a package must never be ready on bytes
+        # the read path would refuse to serve).
+        location, _untrusted = (
+            trusted_prod_location(db, ready_sha, bucket, environment) if ready_sha else (None, "not_found")
+        )
+        if blob is None or location is None:
+            _rollback()
+            raise DerivativeIdentityConflict(
+                "derivative identity already ready with different bytes; refusing overwrite"
+            )
+        ready_size = int(blob.byte_size)
+        if pre_commit_hook is not None:
+            try:
+                pre_commit_hook(
+                    db,
+                    ctx,
+                    derivative_sha=ready_sha,
+                    derivative_size=ready_size,
+                    object_key=location.object_key,
+                    bucket=location.bucket,
+                    environment=environment,
+                )
+            except (PermissionError, ValueError) as exc:
+                _rollback()
+                raise FencedSlotConflict(str(exc) or "fenced claim rejected") from exc
+        recheck_sha, recheck_drifted = _resolve_current_source_sha(db, ctx.video_uuid)
+        if recheck_drifted or recheck_sha != ctx.source_blob_sha256:
+            _rollback()
+            raise StaleSourceError("canonical source changed during commit; recorded nothing, not ready")
+        db.commit()
+    except DerivativePublishError:
+        _rollback()
+        raise
+    except Exception as exc:
+        _rollback()
+        raise DerivativePublishError("derivative adoption failed; ledger unchanged") from exc
+    return {
+        "video_uuid": ctx.video_uuid,
+        "role": ctx.role,
+        "source_blob_sha256": ctx.source_blob_sha256,
+        "derivative_blob_sha256": ready_sha,
+        "byte_size": ready_size,
+        "object_key": location.object_key,
+        "bucket": location.bucket,
+        "environment": environment,
+        "status": "ready",
+        "deduplicated": True,
+        "adopted": True,
+        "media_derivative_id": existing.id,
+    }
+
+
 def publish_derivative(
     db,
     ctx: PublicationContext,
@@ -763,8 +850,16 @@ def publish_derivative(
     s3_client: Any | None = None,
     pre_commit_hook: Any | None = None,
     canary_scope: bool = False,
+    adopt_ready_identity: bool = False,
 ) -> dict[str, Any]:
     """Publish one derivative artifact (upload → verify → commit).
+
+    ``adopt_ready_identity`` (package slots): when the identity is already
+    ``ready`` with OTHER bytes — an earlier attempt, often encoded on another
+    Mac, published it before losing its lease — and those bytes are verified
+    durable in this environment, the attempt adopts them (the hook records
+    the existing derivative) instead of failing with an identity conflict.
+    Nothing is uploaded and the ready row is never modified.
 
     Requires an internal ``PublicationContext`` from
     ``build_publication_context`` (type + factory token checked), then
@@ -880,9 +975,16 @@ def publish_derivative(
                     db.rollback()
                 except Exception:
                     pass
-                raise DerivativeIdentityConflict(
-                    "derivative identity already ready with different bytes; refusing overwrite"
-                )
+                if adopt_ready_identity:
+                    adopted = _adopt_ready_identity(
+                        db, ctx, pre_commit_hook=pre_commit_hook, environment=environment, bucket=bucket
+                    )
+                    if adopted is not None:
+                        return adopted
+                else:
+                    raise DerivativeIdentityConflict(
+                        "derivative identity already ready with different bytes; refusing overwrite"
+                    )
     except DerivativeIdentityConflict:
         raise
     except DerivativePublishError:

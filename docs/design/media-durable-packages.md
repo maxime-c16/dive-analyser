@@ -228,6 +228,14 @@ Recovery (idempotent by construction):
 - Derivative committed, cache finalize failed/lost → read path serves B2
   directly (§6); a bounded repair pass re-seeds cache entries from ready
   derivative rows (no re-transcode).
+- Package retried after some slots went `ready` (lease lost mid-package,
+  retry often on another Mac): x264 bytes differ between Intel and Apple
+  silicon, so the retry's slot would conflict with the immutable `ready`
+  row. The package slot route publishes with `adopt_ready_identity=True`:
+  when that ready row's bytes have a verified replica in this environment,
+  the fenced slot hook records the EXISTING derivative for the job (no
+  upload, ready row untouched) and the package finishes. Without a verified
+  replica the conflict stays (409).
 - Source revision changed mid-job (new `MediaRevision` for the clip landed
   after lease): at finalize time the worker's `source_sha256` ≠ current
   newest original → slot rows are committed as `stale`, never `ready`, and a
