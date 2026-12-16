@@ -115,6 +115,9 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
     const seek = userSeek
     const deliberate = seek !== null && now() <= seek.until && Math.abs(target - seek.target) < .1
     userSeek = null
+    // Browsers can coalesce a scrub's queued seeking events at the same
+    // position. That is one movement, so keep its pending replay credit.
+    if (!deliberate && last === target) return
     // A seek interrupts the pending replay. Use where the control began,
     // since the furthest watched frame may be from an earlier lap.
     rewound = deliberate && foreground() && viewed && target < Math.min(seek.source, furthest) - REWIND_MIN_S

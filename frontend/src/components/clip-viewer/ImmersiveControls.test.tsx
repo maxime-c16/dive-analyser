@@ -708,3 +708,19 @@ it("reports the exact media seek from transport keys and ignores keys on other c
   expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
   expect(video.currentTime).toBe(3);
 });
+
+it("suppresses the native pointer seek while keeping the slider focused", () => {
+  const video = document.createElement("video");
+  Object.defineProperty(video, "duration", { value: 10 });
+  video.currentTime = 8;
+  const onUserSeek = vi.fn();
+  render(<ImmersiveControls videoRef={{ current: video }} playbackRate={1} reels onUserSeek={onUserSeek} />);
+  const slider = screen.getByRole("slider");
+  vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 20));
+  const pointer = new Pointer("pointerdown", { bubbles: true, cancelable: true, clientX: 30, button: 0 });
+  fireEvent(slider, pointer);
+  expect(pointer.defaultPrevented).toBe(true);
+  expect(slider).toHaveFocus();
+  expect(onUserSeek).toHaveBeenCalledOnce();
+  expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
+});

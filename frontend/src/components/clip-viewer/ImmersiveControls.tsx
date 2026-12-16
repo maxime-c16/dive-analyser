@@ -279,6 +279,11 @@ export default function ImmersiveControls({
     setProgress(at);
   };
   const startScrub = (event: React.PointerEvent<HTMLInputElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    // The full-width custom scrub already sets the time. Suppress the
+    // native pointer input, which would issue a second, rounded seek.
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
     const video = videoRef.current;
     scrubStart.current = video?.currentTime ?? null;

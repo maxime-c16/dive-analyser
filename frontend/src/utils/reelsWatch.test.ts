@@ -247,3 +247,17 @@ it('uses the origin of a scrub across multiple small position changes', () => {
   expect(onReplay).toHaveBeenCalledTimes(1)
   tracker.dispose()
 })
+
+it('retains rewind credit when the browser dispatches two seeks at one position', () => {
+  const onReplay = vi.fn()
+  const clip = fakeVideo(10)
+  const tracker = createWatchTracker({ onReplay })
+  tracker.attach(clip.video)
+  clip.play(8)
+  tracker.noteUserSeek(clip.video, 3.06, 8)
+  clip.seek(3.06)
+  clip.seek(3.06)
+  clip.play(4.5)
+  expect(onReplay).toHaveBeenCalledTimes(1)
+  tracker.dispose()
+})
