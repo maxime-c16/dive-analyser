@@ -25,6 +25,7 @@ import {
   Info,
   Lock,
   Minimize,
+  Smile,
   SmilePlus,
 } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
@@ -253,6 +254,7 @@ export default function ClipViewer({
   const [moreOpen, setMoreOpen] = useState(false);
   const [qualitySlot, setQualitySlot] = useState<HTMLElement | null>(null);
   const [sheetMuteSlot, setSheetMuteSlot] = useState<HTMLElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
   const reactButtonRef = useRef<HTMLButtonElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
   // Auto-scroll (Reels "Défilement auto"): the next dive starts when one ends.
@@ -1146,11 +1148,7 @@ export default function ClipViewer({
               <>
             <div className="clip-stage-shade" />
             <div className="clip-caption">
-              <ReactionTicker
-                recent={social?.recent}
-                meId={user?.user_id}
-                onOpen={(item) => openSheet(item.type === "comment" ? "comments" : "reactions")}
-              />
+              {/* Triage workflows have no comments or reactions panel to open. */}
               <div className="clip-caption-score">
                 <span className={`clip-score is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>
                 {ratingPhases(attempt) && <span>{ratingPhases(attempt)}</span>}
@@ -1215,9 +1213,10 @@ export default function ClipViewer({
                     } else setTrayOpen((open) => !open);
                   }}
                 >
-                  {/* Like the heart that fills once liked: the viewer's own pick,
-                      otherwise the same white glyph on every dive. */}
-                  {myReaction ? <i aria-hidden="true">{myReaction.emoji}</i> : <SmilePlus size={28} />}
+                  {/* Instagram's rail stays monochrome: a white glyph, with the
+                      viewer's own pick as a small badge once they reacted. */}
+                  {myReaction ? <Smile size={28} /> : <SmilePlus size={28} />}
+                  {myReaction && <b className="reels-react-badge" aria-hidden="true">{myReaction.emoji}</b>}
                 </button>
                 {/* Like Instagram's like count: the number opens who reacted. */}
                 <button
@@ -1237,6 +1236,7 @@ export default function ClipViewer({
               )}
               <button
                 type="button"
+                ref={moreButtonRef}
                 className="reels-more"
                 aria-label={t("clipViewer.moreOptions")}
                 aria-haspopup="dialog"
@@ -1545,6 +1545,7 @@ export default function ClipViewer({
         {reels && moreOpen && (
           <ClipMoreSheet
             onClose={() => setMoreOpen(false)}
+            returnFocus={() => moreButtonRef.current}
             onOpenDetails={() => { setMoreOpen(false); openSheet("details"); }}
             onOpenEvaluation={user ? () => { setMoreOpen(false); openSheet("evaluation"); } : undefined}
             evaluationPending={evaluation.data?.state === "open"}

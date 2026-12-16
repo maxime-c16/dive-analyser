@@ -27,8 +27,11 @@ export default function ClipMoreSheet({
   onFullscreen,
   autoScroll,
   onAutoScrollChange,
+  returnFocus,
 }: {
   onClose: () => void;
+  /** Safari never focuses a tapped button: focus goes back here on close. */
+  returnFocus?: () => HTMLElement | null;
   onOpenDetails: () => void;
   onOpenEvaluation?: () => void;
   evaluationPending?: boolean;
@@ -50,7 +53,7 @@ export default function ClipMoreSheet({
     : [...REELS_RATES, playbackRate].sort((a, b) => a - b);
   const sheet = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
-  useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose });
+  useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose, returnFocus });
   const drag = useSheetDrag({ onClose });
   const row = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode) => (
     <button type="button" className="reels-sheet-row" onClick={onClick}>

@@ -495,6 +495,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     olderComments: 'Commentaires plus anciens',
     olderReplies: 'Réponses antérieures',
     replyTo: 'Répondre à',
+    cancelReply: 'Annuler la réponse',
     postReplyTo: 'Publier une réponse à {{author}}',
     reply: 'Répondre',
     likeBy: 'Aimer le commentaire de {{author}}',

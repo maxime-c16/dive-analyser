@@ -90,6 +90,8 @@ export default function ShareDiveButton({ id, allowLink = true, allowDm = false,
     return () => { if (menuOpen) openChange.current?.(false); };
   }, [menuOpen]);
   const dismiss = () => {
+    // Same commit as the close: the rail is visible again when focus returns.
+    openChange.current?.(false);
     setMode('idle');
     setMenuOpen(false);
   };

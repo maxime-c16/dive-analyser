@@ -495,6 +495,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     olderComments: 'Older comments',
     olderReplies: 'Older replies',
     replyTo: 'Reply to',
+    cancelReply: 'Cancel reply',
     postReplyTo: 'Post reply to {{author}}',
     reply: 'Reply',
     likeBy: 'Like comment by {{author}}',

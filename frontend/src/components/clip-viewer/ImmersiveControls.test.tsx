@@ -667,3 +667,26 @@ it('a deliberate Reels mute follows the viewer to the next clip', async () => {
   expect(next.muted).toBe(true);
   reelsSound.muted = false;
 });
+
+it("Reels: scrubbing holds the clip still and plays on at release; a paused clip stays paused", () => {
+  const video = document.createElement("video");
+  const videoRef = { current: video };
+  const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+  const pause = vi.spyOn(video, "pause").mockImplementation(() => {});
+  render(<ImmersiveControls videoRef={videoRef} playbackRate={1} reels />);
+  Object.defineProperty(video, "duration", { value: 6, configurable: true });
+  fireEvent.durationChange(video);
+  const bar = screen.getByRole("slider", { name: "Video position" });
+  Object.defineProperty(video, "paused", { value: false, configurable: true });
+  fireEvent.pointerDown(bar);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".reels-progress.is-scrubbing")).not.toBeNull();
+  fireEvent.pointerUp(bar);
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".reels-progress.is-scrubbing")).toBeNull();
+  Object.defineProperty(video, "paused", { value: true, configurable: true });
+  fireEvent.pointerDown(bar);
+  fireEvent.pointerUp(bar);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(play).toHaveBeenCalledTimes(1);
+});

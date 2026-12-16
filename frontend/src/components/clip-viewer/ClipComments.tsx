@@ -32,6 +32,9 @@ export default function ClipComments({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Reels: a reply is written in the bottom field, one thread at a time.
+  const [replyDock, setReplyDock] = useState<HTMLDivElement | null>(null);
+  const [replyingId, setReplyingId] = useState<number | null>(null);
   const mounted = useRef(true);
   const activeId = useRef(id);
   activeId.current = id;
@@ -132,6 +135,7 @@ export default function ClipComments({
         </div>
         </div>
       </form>
+      {quickEmojis && <div className="clip-reply-dock" ref={setReplyDock} />}
       {error && (
         <p role="alert">
           {error} <button onClick={() => void load()}>{t('common.retry')}</button>
@@ -146,6 +150,9 @@ export default function ClipComments({
       )}
       {comments.map((comment) => (
         <CommentThread key={comment.id} comment={comment} diveId={id} basePath={basePath} guestId={guestId}
+          replyDock={quickEmojis ? replyDock : undefined}
+          replying={replyingId === comment.id}
+          onReplyingChange={(on) => setReplyingId((current) => (on ? comment.id : current === comment.id ? null : current))}
           onCountChange={onCountChange}
           onChange={updated => {
             pendingMutations.current.set(updated.id, updated);

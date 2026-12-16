@@ -3878,11 +3878,36 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 .clip-viewer.is-reels .clip-comment .clip-comment-actions button { position: relative; }
 .clip-viewer.is-reels .clip-comment .clip-comment-actions button::before { content: ""; position: absolute; inset: -8px -4px; }
 /* Reply: one composer at a time, pill-shaped, no square focus ring inside. */
-.clip-viewer.is-reels .clip-comments:has(.clip-thread-replies form:focus-within) > form { display: none; }
+/* Replying takes the bottom field's place, under a "Répondre à X ×" bar. */
+.clip-viewer.is-reels .clip-comments:has(> .clip-reply-dock > form) > form { display: none; }
+.clip-viewer.is-reels .clip-reply-dock:empty { display: none; }
+.clip-viewer.is-reels .clip-reply-dock {
+  order: 99;
+  z-index: 3;
+  position: sticky;
+  bottom: 0;
+  margin: auto -16px 0;
+  padding: 0 16px calc(10px + env(safe-area-inset-bottom));
+  background: var(--reels-sheet);
+  border-top: 1px solid var(--reels-line);
+}
+.clip-viewer.is-reels .clip-reply-dock form { padding: 0; }
+.clip-reply-to { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.clip-viewer.is-reels .clip-reply-to {
+  margin: 0 -16px 10px;
+  padding: 0 4px 0 16px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+  color: var(--reels-muted);
+}
+.clip-viewer.is-reels .clip-reply-to label { margin: 0; }
+.clip-viewer.is-reels .clip-reply-to button {
+  display: grid; place-items: center; width: 40px; height: 40px; min-height: 40px;
+  padding: 0; border: 0; background: none; color: #fff;
+}
 .clip-viewer.is-reels .clip-composer :focus,
 .clip-viewer.is-reels .clip-composer :focus-visible { outline: none; box-shadow: none; }
 .clip-viewer.is-reels .clip-composer:focus-within { box-shadow: 0 0 0 1px rgba(126, 226, 196, 0.55); }
-.clip-viewer.is-reels .clip-thread-replies form > label { display: block; margin: 6px 0; font-size: 13px; color: var(--reels-muted); }
 /* Playback sheet: a back chevron to the menu, like Instagram's sub-sheets. */
 .reels-sheet-head { display: flex; align-items: center; gap: 4px; margin: -10px 0 -2px -8px; }
 .reels-sheet-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: #fff; }
@@ -3921,3 +3946,25 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   .clip-viewer.is-reels .clip-actions span:empty { height: 14px; }
   .clip-viewer.is-reels .reels-caption { right: 96px; }
 }
+/* The viewer's own reaction: a small badge on the white rail glyph. */
+.clip-viewer.is-reels .clip-actions .clip-action-react { position: relative; }
+.reels-react-badge {
+  position: absolute;
+  top: 18px;
+  left: calc(50% + 4px);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  pointer-events: none;
+}
+/* A long state ("Préparation impossible · Réessayer") wraps under the
+   quality chip inside the row instead of pushing it past the edge. */
+.reels-quality-slot { min-width: 0; flex: 0 1 auto; }
+.reels-quality-slot .clip-player-chip { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.reels-quality-slot button { max-width: 100%; white-space: nowrap; }

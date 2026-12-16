@@ -133,6 +133,7 @@ export default function ImmersiveControls({
   const [holdKind, setHoldKind] = useState<'speed' | 'pause' | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const holdResume = useRef(false);
+  const scrubResume = useRef(false);
   const displayDuration = duration || durationHint;
   // The icon follows what the element does, not just `paused`: a frozen
   // frame while data arrives shows a ring, never ⏸, and ▶ only appears when
@@ -145,7 +146,7 @@ export default function ImmersiveControls({
   const failed = mediaState === 'failed';
   const showsPaused = mediaState === 'paused';
   const showWait = waitVisible && mediaPresented && !waitCovered;
-  const showPlay = showsPaused && mediaPresented && !waitCovered;
+  const showPlay = showsPaused && mediaPresented && !waitCovered && !scrubbing;
   // The small button reacts at once to a cold start (nothing to show yet)
   // and while the owner's own loading layer is up; mid-clip waits keep the
   // short reveal delay.
@@ -251,6 +252,22 @@ export default function ImmersiveControls({
       onUserPauseIntent?.();
       video.pause();
     }
+  };
+  // Instagram: the clip holds still while the finger scrubs, then plays on.
+  const startScrub = () => {
+    const video = videoRef.current;
+    if (video && !video.paused) {
+      scrubResume.current = true;
+      video.pause();
+    }
+    setScrubbing(true);
+  };
+  const endScrub = () => {
+    if (scrubResume.current) {
+      scrubResume.current = false;
+      void videoRef.current?.play().catch(() => {});
+    }
+    setScrubbing(false);
   };
   const like = (at?: { x: number; y: number }) => {
     if (!onLike) {toggle(); return;}
@@ -608,10 +625,10 @@ export default function ImmersiveControls({
             value={progress}
             disabled={!duration}
             style={{ '--clip-progress': `${duration ? (progress / duration) * 100 : 0}%` } as React.CSSProperties}
-            onPointerDown={() => setScrubbing(true)}
-            onPointerUp={() => setScrubbing(false)}
-            onPointerCancel={() => setScrubbing(false)}
-            onBlur={() => setScrubbing(false)}
+            onPointerDown={startScrub}
+            onPointerUp={endScrub}
+            onPointerCancel={endScrub}
+            onBlur={endScrub}
             onChange={(event) => {
               if (videoRef.current) videoRef.current.currentTime = Number(event.target.value);
             }}
