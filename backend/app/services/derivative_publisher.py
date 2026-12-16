@@ -755,7 +755,9 @@ def _ensure_current_env_backbone(db, ctx, *, derivative_sha, derivative_size, ke
     )
 
 
-def _adopt_ready_identity(db, ctx: PublicationContext, *, pre_commit_hook, environment: str) -> dict[str, Any] | None:
+def _adopt_ready_identity(
+    db, ctx: PublicationContext, *, pre_commit_hook, environment: str, bucket: str
+) -> dict[str, Any] | None:
     """Adopt the identity's existing ready bytes for this attempt (one DB unit).
 
     Returns None when there is nothing to adopt any more (row gone or not
@@ -766,7 +768,8 @@ def _adopt_ready_identity(db, ctx: PublicationContext, *, pre_commit_hook, envir
     with the EXISTING derivative SHA/size, so a job records bytes that are
     really served.
     """
-    from app.models.media_backbone import MediaBlob, MediaBlobLocation
+    from app.models.media_backbone import MediaBlob
+    from app.services.media_backbone import trusted_prod_location
 
     def _rollback() -> None:
         try:
@@ -785,14 +788,13 @@ def _adopt_ready_identity(db, ctx: PublicationContext, *, pre_commit_hook, envir
             return None
         ready_sha = str(existing.derivative_blob_sha256 or "").lower()
         blob = db.get(MediaBlob, ready_sha) if ready_sha else None
-        location = db.execute(
-            select(MediaBlobLocation).where(
-                MediaBlobLocation.blob_sha256 == ready_sha,
-                MediaBlobLocation.environment == environment,
-                MediaBlobLocation.verified.is_(True),
-                MediaBlobLocation.storage_backend == "b2",
-            ).limit(1)
-        ).scalar_one_or_none()
+        # Same trust rule as playback: every verified replica of these bytes
+        # in this environment must sit in the allowlisted bucket with a key,
+        # else nothing is adopted (a package must never be ready on bytes
+        # the read path would refuse to serve).
+        location, _untrusted = (
+            trusted_prod_location(db, ready_sha, bucket, environment) if ready_sha else (None, "not_found")
+        )
         if blob is None or location is None:
             _rollback()
             raise DerivativeIdentityConflict(
@@ -975,7 +977,7 @@ def publish_derivative(
                     pass
                 if adopt_ready_identity:
                     adopted = _adopt_ready_identity(
-                        db, ctx, pre_commit_hook=pre_commit_hook, environment=environment
+                        db, ctx, pre_commit_hook=pre_commit_hook, environment=environment, bucket=bucket
                     )
                     if adopted is not None:
                         return adopted

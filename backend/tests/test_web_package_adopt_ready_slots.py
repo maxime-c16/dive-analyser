@@ -180,3 +180,26 @@ def test_slot_route_publishes_with_adoption(monkeypatch):
 
     source = inspect.getsource(media.publish_package_slot)
     assert "adopt_ready_identity=True" in source
+
+
+@pytest.mark.parametrize("mutation", ["other_bucket", "extra_replica_other_bucket", "unverified"])
+def test_only_a_replica_playback_trusts_is_adopted(test_db, prod_packages, monkeypatch, tmp_path, mutation):
+    from app.services.derivative_publisher import DerivativeIdentityConflict
+    from app.services.web_packages import get_finalized_state
+
+    asset, job_b, lease_b, s3 = _first_attempt_lost_after_two_slots(test_db, monkeypatch, tmp_path)
+    intel_hq = _ready_sha(test_db, asset.video_uuid, "hq")
+    loc = test_db.query(MediaBlobLocation).filter_by(blob_sha256=intel_hq, environment="prod").one()
+    if mutation == "other_bucket":
+        loc.bucket = "some-legacy-bucket"
+    elif mutation == "unverified":
+        loc.verified = False
+    else:
+        test_db.add(MediaBlobLocation(blob_sha256=intel_hq, environment="prod", storage_backend="b2",
+                                      bucket="some-legacy-bucket", object_key="legacy/key", verified=True))
+    test_db.commit()
+    with pytest.raises(DerivativeIdentityConflict):
+        _publish(test_db, monkeypatch, tmp_path, job=job_b, lease=lease_b, agent_id="mac-m2-joker",
+                 slot="hq", data=_TINY_JPEG + b"m2-hq", s3=s3, adopt=True)
+    test_db.refresh(job_b)
+    assert "hq" not in get_finalized_state(job_b).get("slots", {})
