@@ -2707,7 +2707,7 @@
   color: #fff;
 }
 /* Only the video stays under the overlay, like a story reply. */
-.clip-viewer.is-reacting :is(.clip-header, .clip-navigation, .clip-actions, .clip-caption, .clip-transport, .clip-progress, .clip-player-chip) {
+.clip-viewer.is-reacting :is(.clip-header, .clip-navigation, .clip-actions, .clip-caption, .clip-transport, .clip-progress, .clip-player-chip, .clip-play-indicator, .clip-wait-indicator) {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2876,6 +2876,7 @@
 }
 .reaction-people li:last-child { border-bottom: 0; }
 .reaction-people-kinds { min-width: 0; color: var(--app-text); }
+.reaction-people-name { color: inherit; text-decoration: none; }
 .reaction-people time { font-size: 12px; color: var(--app-muted); white-space: nowrap; }
 .reaction-people-empty { color: var(--app-muted); font-size: 14px; margin: 8px 0; }
 
@@ -3003,15 +3004,19 @@
   font-weight: 600;
 }
 .reels-rating {
+  display: block;
   flex: none;
-  display: inline-flex;
-  align-items: center;
   height: 28px;
+  overflow: hidden;
   padding: 0 12px;
   border: 1.5px solid rgba(255, 255, 255, 0.9);
   border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
+  line-height: 25px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-shadow: none;
 }
 .clip-viewer.is-reels .clip-caption .reels-dive-line {
@@ -3214,6 +3219,7 @@ body.reels-open {
 
 .clip-viewer.is-reels .clip-panel.is-open {
   height: 60%;
+  max-height: none;
   background: var(--reels-sheet);
   border: 0;
   border-radius: 28px 28px 0 0;
@@ -3437,14 +3443,16 @@ body.reels-open .clip-share-backdrop:has(.clip-share-sheet.is-reels:not(.reels-m
   padding: 4px 0 12px;
 }
 .clip-share-sheet.is-reels .msg-pick-row {
+  position: relative;
   flex-direction: column;
   gap: 8px;
-  min-height: 0;
+  min-height: max-content;
   padding: 0;
   text-align: center;
   background: none;
+  animation: none;
 }
-.clip-share-sheet.is-reels .msg-pick-row .member-avatar { --avatar-size: 72px !important; }
+.clip-share-sheet.is-reels .msg-pick-row .member-avatar { --avatar-size: 72px !important; flex: none; }
 .clip-share-sheet.is-reels .msg-pick-name { justify-items: center; width: 100%; }
 .clip-share-sheet.is-reels .msg-pick-name b {
   overflow: hidden;
@@ -3467,8 +3475,9 @@ body.reels-open .clip-share-backdrop:has(.clip-share-sheet.is-reels:not(.reels-m
 }
 .clip-share-sheet.is-reels .clip-share-copy {
   flex-direction: column;
+  align-items: center;
   gap: 8px;
-  width: 72px;
+  width: 64px;
   padding: 0;
   background: none;
   text-align: center;
@@ -3546,20 +3555,22 @@ button.reels-sheet-row:active { background: rgba(255, 255, 255, 0.06); }
 .reels-sheet-row.is-slot > button svg { width: 24px; height: 24px; margin: 0 1px; }
 .reels-segmented {
   display: flex;
+  margin-left: auto;
   padding: 3px;
   border-radius: 999px;
   background: #3a464d;
 }
 .reels-segmented button {
-  min-width: 40px;
+  min-width: 0;
   min-height: 32px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: 0;
   border-radius: 999px;
   background: none;
   color: #fff;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .reels-segmented button[aria-pressed="true"] { background: var(--reels-sheet); }
 .reels-quality-slot { display: flex; }
@@ -3670,9 +3681,6 @@ button.reels-sheet-row:active { background: rgba(255, 255, 255, 0.06); }
 /* Big faces in the share grid and the caption: plain circles, like Instagram. */
 .clip-share-sheet.is-reels .member-avatar-hud { display: none; }
 .clip-share-sheet.is-reels .member-avatar .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field); }
-.clip-share-sheet.is-reels .msg-pick-row { animation: none; }
-.clip-share-sheet.is-reels .msg-pick-row .member-avatar { flex: none; }
-.clip-share-sheet.is-reels .msg-pick-row { min-height: max-content; }
 
 /* The more sheet: no focus ring on the sheet itself, row labels in white. */
 body.reels-open .clip-share-sheet:focus { outline: none; }
@@ -3689,7 +3697,6 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
   border: 0;
   border-radius: 999px;
 }
-.reels-segmented button { min-width: 0; padding: 0 9px; font-size: 14px; }
 .reels-quality-slot { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .reels-quality-slot button {
   min-height: 32px;
@@ -3769,13 +3776,11 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
 /* The text column (68px) is shared by comments, the composer and the reply field. */
 .clip-viewer.is-reels .clip-composer-row,
 .reaction-overlay-word { gap: 12px; }
-/* Round actions start on the search field's edge; labels centre under them. */
-.clip-share-sheet.is-reels .clip-share-copy { width: 60px; align-items: center; }
-.clip-share-sheet.is-reels .clip-share-copy > span:last-child { width: 84px; margin: 0 -12px; }
+/* Labels centre under the round action and wrap inside its column. */
+.clip-share-sheet.is-reels .clip-share-copy > span:last-child { width: 100%; }
 
-/* Round 2 (council): sheets reach full height on phones; the small video
-   keeps its sound button beside it, as on Instagram. */
-.clip-viewer.is-reels .clip-panel.is-open { max-height: none; }
+/* Sheets reach full height on phones; the small video keeps its sound
+   button beside it, as on Instagram. */
 /* Inside the open sheet (so the modal keeps it reachable), 10px above it. */
 .clip-panel > .reels-sheet-mute-slot {
   position: absolute;
@@ -3790,6 +3795,7 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 }
 .clip-share-backdrop > .reels-sheet-mute-slot { align-self: flex-end; margin: 0 12px 10px; }
 .reels-sheet-mute {
+  position: relative;
   display: grid;
   place-items: center;
   width: 32px;
@@ -3808,10 +3814,8 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
   .clip-viewer.is-reels.is-sheet-open .reels-caption,
   .clip-viewer.is-reels.is-sheet-open .reels-progress { transition: none; }
 }
-.reels-sheet-mute { position: relative; }
 
 /* Sharing: a tap selects (a check on the avatar), the button sends. */
-.clip-share-sheet.is-reels .msg-pick-row { position: relative; }
 .clip-share-sheet.is-reels .msg-pick-check {
   position: absolute;
   top: 50px;
@@ -3861,7 +3865,6 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 .clip-viewer.is-reels .clip-panel .member-avatar .member-avatar-face,
 .reaction-overlay .member-avatar .member-avatar-face { inset: 0; border-radius: 50%; background: var(--reels-field, #2a3439); }
 
-/* Round 2 (council, cont.) ------------------------------------------------ */
 /* Round buttons stay round: the phones' 44px button minimum (index.css)
    would stretch them into ovals; their hit area grows invisibly instead. */
 .clip-viewer.is-reels .reels-mute,
@@ -3883,7 +3886,14 @@ body.reels-open .clip-share-backdrop:has(> .reels-sheet-mute-slot) {
 }
 .reaction-overlay .member-avatar-hud { display: none; }
 .reaction-overlay .member-avatar[data-hud] .member-avatar-face { inset: 0; border-radius: 50%; }
-/* Larger touch targets without moving anything visible. */
+/* Larger touch targets without moving anything visible (44px or more). */
+.clip-viewer.is-reels .clip-back,
+.clip-viewer.is-reels .clip-actions .clip-action-analyse,
+.clip-viewer.is-reels .clip-actions .clip-action-react { position: relative; }
+.clip-viewer.is-reels .clip-back::before { content: ""; position: absolute; inset: -2px; }
+.clip-viewer.is-reels .clip-actions .clip-action-analyse::before { content: ""; position: absolute; inset: -7px 0; }
+/* The react glyph grows upward; its count below has its own area. */
+.clip-viewer.is-reels .clip-actions .clip-action-react::before { content: ""; position: absolute; inset: -16px 0 0; }
 .clip-viewer.is-reels .reels-text { position: relative; }
 .clip-viewer.is-reels .reels-text::before { content: ""; position: absolute; inset: -12px 0; }
 .clip-viewer.is-reels .clip-comment .clip-comment-actions button { position: relative; }
@@ -3956,9 +3966,14 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   .clip-viewer.is-reels .clip-actions .clip-action-react i { width: 24px; height: 24px; font-size: 20px; }
   .clip-viewer.is-reels .clip-actions span:empty { height: 14px; }
   .clip-viewer.is-reels .reels-caption { right: 96px; }
+  /* Too short for a video card above a sheet: the sheet takes the height. */
+  .clip-viewer.is-reels .clip-panel.is-open { height: 88%; }
+  .clip-viewer.is-reels.is-sheet-open .clip-stage-viewport { opacity: 0; }
+  .clip-panel > .reels-sheet-mute-slot { display: none; }
+  /* The emoji shortcuts give their row to the comments; the field remains. */
+  .clip-viewer.is-reels .clip-comment-emojis { display: none; }
 }
 /* The viewer's own reaction: a small badge on the white rail glyph. */
-.clip-viewer.is-reels .clip-actions .clip-action-react { position: relative; }
 .reels-react-badge {
   position: absolute;
   top: 18px;
@@ -3968,11 +3983,13 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
   font-size: 12px;
   font-weight: 400;
   line-height: 1;
   pointer-events: none;
+  /* The viewer's pick reads on any emoji, dark ones included. */
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 /* A long state ("Préparation impossible · Réessayer") wraps under the
    quality chip inside the row instead of pushing it past the edge. */
@@ -3985,27 +4002,17 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 .clip-share-sheet.is-dragging,
 .clip-share-sheet-handle { -webkit-user-select: none; user-select: none; }
 /* The lines take the row's free width: the rating chip stays whole and the
-   name ellipsizes first. On the narrowest phones a long rating may shrink too,
-   never below ~4 letters. */
+   name ellipsizes first. On the narrowest phones a long rating shrinks too,
+   five times slower than the name, and a short one never stretches. */
 .clip-viewer.is-reels .reels-author-lines { flex: 1; }
 .clip-viewer.is-reels .reels-author-name { flex: 0 1 auto; min-width: 0; }
-.clip-viewer.is-reels .reels-rating {
-  display: block;
-  flex: none;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  line-height: 25px;
-}
 @media (max-width: 380px) {
   .clip-viewer.is-reels .reels-author-name { min-width: min(6ch, 50%); }
-  .clip-viewer.is-reels .reels-rating { flex: 0 1 auto; min-width: 4.5em; }
+  .clip-viewer.is-reels .reels-rating { flex: 0 0.2 auto; min-width: 0; }
 }
 /* One line, like Instagram's audio row: the base caption title wraps. */
 .clip-viewer.is-reels .clip-caption .reels-dive-line { flex-wrap: nowrap; }
 .clip-viewer.is-reels .clip-caption .reels-dive-line span { display: block; flex: 0 1 auto; }
-/* The viewer's pick reads on any emoji, dark ones included. */
-.reels-react-badge { background: rgba(255, 255, 255, 0.92); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 /* The picked ring clears its label. */
 .reaction-overlay-item:has(> span) { gap: 10px; }
 /* Quality and prepare-clip read as one family of filled pills. */

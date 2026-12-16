@@ -111,13 +111,13 @@ it('a word that fails stays in the field with a visible error, and a close contr
   expect(onClose).not.toHaveBeenCalled()
   fireEvent.change(field, { target: { value: 'le soleil 🤩' } })
   expect(screen.queryByRole('alert')).toBeNull()
-  // Not the scrim (out of the tab order): a real, focusable close button.
-  const close = screen.getAllByRole('button', { name: 'Close' }).find((button) => button.tabIndex === 0)!
+  // One close control for assistive tech: the scrim is hidden from it.
+  const close = screen.getByRole('button', { name: 'Close' })
   fireEvent.click(close)
   expect(onClose).toHaveBeenCalled()
 })
 
-it('the who-reacted line keeps one accessible name while it turns', () => {
+it('the who-reacted line names who is in front and where a tap goes; focus holds it still', () => {
   vi.useFakeTimers()
   const recent: RecentItem[] = [
     { type: 'reaction', kind: 'trou', user_id: 2, name: 'Léa Martin', avatar_url: null, at: '2026-12-01T10:00:00Z' },
@@ -125,8 +125,15 @@ it('the who-reacted line keeps one accessible name while it turns', () => {
     { type: 'comment', comment_id: 9, body: 'bravo', user_id: null, name: 'Camille', avatar_url: null, at: '2026-12-01T08:00:00Z' },
     { type: 'comment', comment_id: 10, body: 'top', user_id: null, name: 'Camille', avatar_url: null, at: '2026-12-01T07:00:00Z' },
   ]
-  render(<ReactionTicker recent={recent} onOpen={vi.fn()} />)
-  const ticker = screen.getByRole('button', { name: 'Recent reactions · 4 people' })
-  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS) })
-  expect(ticker).toHaveAccessibleName('Recent reactions · 4 people')
+  const onOpen = vi.fn()
+  render(<ReactionTicker recent={recent} onOpen={onOpen} />)
+  const ticker = screen.getByRole('button', { name: /^Léa Martin: .* · 4 people · see reactions$/ })
+  act(() => { ticker.focus() })
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS * 2) })
+  expect(ticker.getAttribute('aria-label')).toMatch(/^Léa Martin: /)
+  fireEvent.click(ticker)
+  expect(onOpen).toHaveBeenCalledWith(recent[0], ticker)
+  act(() => { ticker.blur() })
+  act(() => { vi.advanceTimersByTime(TICKER_INTERVAL_MS * 2) })
+  expect(ticker).toHaveAccessibleName('Camille: « bravo » · 4 people · see comments')
 })

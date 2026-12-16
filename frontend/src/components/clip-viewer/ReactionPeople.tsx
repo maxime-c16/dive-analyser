@@ -4,6 +4,7 @@ import { formatDistanceStrict } from "date-fns";
 import { api } from "../../services/api";
 import { appLocale } from "../../utils/dateLocale";
 import MemberAvatar, { type AvatarHud } from "../MemberAvatar";
+import MemberLink from "../activity/MemberLink";
 import ReactionChips from "./ReactionChips";
 import { REACTION_BY_KIND, type ReactionKind } from "./reactionCatalog";
 import type { Social } from "./useDiveSocial";
@@ -31,30 +32,38 @@ export default function ReactionPeople({ id, social, own, busy, meId, onReact, c
   const { t } = useTranslation();
   const [people, setPeople] = useState<Person[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   // Reload whenever the totals change (your own tap included).
   const signature = JSON.stringify(social?.reactions ?? {});
   useEffect(() => {
     let alive = true;
     setFailed(false);
+    setPeople(null);
     api.get<{ people: Person[] }>(`/api/v1/dives/${id}/reactions`)
       .then(({ data }) => { if (alive) setPeople(data.people); })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [id, signature]);
+  }, [id, signature, retry]);
   const now = Date.now();
   return (
     <div className="reaction-people">
       {chips && <ReactionChips social={social} own={own} busy={busy} onReact={onReact} />}
       {failed ? (
-        <p className="clip-social-error" role="alert">{t("clipViewer.reactionsUnavailable")}</p>
-      ) : people && !people.length ? (
+        <p className="clip-social-error" role="alert">
+          {t("clipViewer.reactionsUnavailable")}{" "}
+          <button type="button" onClick={() => setRetry((value) => value + 1)}>{t("common.retry")}</button>
+        </p>
+      ) : people === null ? (
+        <p className="reaction-people-empty" role="status">{t("common.loading")}</p>
+      ) : !people.length ? (
         <p className="reaction-people-empty">{own ? t("reactions.noneYetOwn") : t("reactions.noneYet")}</p>
       ) : (
         <ul aria-label={t("reactions.who")}>
-          {(people ?? []).map((person) => (
+          {people.map((person) => (
             <li key={person.user_id}>
               <MemberAvatar member={{ display_name: person.name, avatar_url: person.avatar_url, avatar_hud: person.avatar_hud }} size={32} />
-              <b>{meId === person.user_id ? t("reactions.you") : person.name}</b>
+              {meId === person.user_id ? <b>{t("reactions.you")}</b>
+                : <MemberLink userId={person.user_id} className="reaction-people-name"><b>{person.name}</b></MemberLink>}
               <span className="reaction-people-kinds">
                 {person.kinds.map((kind) => REACTION_BY_KIND[kind]).filter(Boolean)
                   .map((reaction) => `${reaction.emoji} ${reaction.label}`).join(" · ")}

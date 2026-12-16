@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
@@ -79,6 +79,9 @@ function ActivityTimeline({ items }: { items: ActivityItem[] }) {
 export default function MemberProfile() {
   const { user } = useAuth()
   const { userId } = useParams()
+  // A retry's late answer must not land on another member's profile.
+  const currentUserId = useRef(userId)
+  currentUserId.current = userId
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -108,6 +111,11 @@ export default function MemberProfile() {
   const [retry, setRetry] = useState(0)
   const [profile, setProfile] = useState<MemberProfileData | null>(null)
   const [codes, setCodes] = useState<MemberCodes | null>(null)
+  const [codesFailed, setCodesFailed] = useState(false)
+  const loadCodes = (id: number, alive: () => boolean) => {
+    setCodesFailed(false)
+    getMemberCodes(id).then(result => { if (alive()) setCodes(result) }).catch(() => { if (alive()) setCodesFailed(true) })
+  }
   const [codeSort, setCodeSort] = useState<CodeSort>('recent')
   const [notFound, setNotFound] = useState(false)
   const [items, setItems] = useState<ActivityItem[]>([])
@@ -119,13 +127,13 @@ export default function MemberProfile() {
   useEffect(() => {
     if (!userId) return
     let alive = true
-    setEditing(false); setProfile(null); setCodes(null); setNotFound(false); setError('')
+    setEditing(false); setProfile(null); setCodes(null); setCodesFailed(false); setNotFound(false); setError('')
     setItems([]); setCursor(null); setLoaded(false)
     getUserProfile(Number(userId))
       .then(data => {
         if (!alive) return
         setProfile(data)
-        getMemberCodes(Number(userId)).then(result => { if (alive) setCodes(result) }).catch(() => undefined)
+        loadCodes(Number(userId), () => alive)
         return getUserActivity(Number(userId), { limit: PAGE_SIZE })
       })
       .then(page => {
@@ -248,7 +256,9 @@ export default function MemberProfile() {
     {/* Every panel exists (tabs point at it); its content loads on first visit. */}
     {PROFILE_TABS.map(key => <div key={key} id={`profile-panel-${key}`} className="cm-tabpanel" role="tabpanel" aria-labelledby={`profile-tab-${key}`} hidden={key !== tab}>{(key === tab || opened.has(key)) && <>
       {key === 'dives' && <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />}
-      {key === 'codes' && (codes === null ? <div className="ca-skeleton" style={{ height: 240 }} />
+      {key === 'codes' && (codes === null ? codesFailed
+          ? <p role="alert" className="cm-alert">{t('profile.codesError')} <button type="button" onClick={() => loadCodes(profile.user_id, () => currentUserId.current === String(profile.user_id))}>{t('common.retry')}</button></p>
+          : <div className="ca-skeleton" style={{ height: 240 }} />
         : analysable.length ? <CodeCards codes={analysable} sort={codeSort} onSort={setCodeSort} diverId={diverId}
             onOpenClip={id => navigate(`/dives?clip=${id}&scope=all`)} />
         : <p className="cm-empty">{t('community.noDives')}</p>)}

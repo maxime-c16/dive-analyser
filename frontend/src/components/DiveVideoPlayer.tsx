@@ -1586,7 +1586,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
 
       {/* Reels: a clip that cannot play still swipes to its neighbors. */}
       {immersive && reels && !(phase.kind === 'ready' && !decodeError) && (
-        <ImmersiveControls videoRef={stillRef} playbackRate={playbackRate} mediaPresented={false} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} />
+        <ImmersiveControls videoRef={stillRef} playbackRate={playbackRate} mediaPresented={false} gestureOnly onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} />
       )}
       {immersive && (phase.kind === 'transport-failed' || phase.kind === 'prepare-failed' || (phase.kind === 'ready' && decodeError)) && (
         <div className="clip-state" role="alert">

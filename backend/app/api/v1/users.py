@@ -379,6 +379,8 @@ def profile_dives(user_id: int, before: str | None = None,
                             phase2_performance=row.phase2_performance,
                             dive_datetime=(row.dive_datetime or row.created_at).isoformat() + "Z",
                             visibility=row.visibility,
+                            # Lets the day's download offer this dive's clip.
+                            has_video=bool(row.video_uuid),
                             poster_url=previews.get(row.video_uuid, {}).get("poster_url"),
                             playback_url=previews.get(row.video_uuid, {}).get("playback_url"))
                        for row in page],

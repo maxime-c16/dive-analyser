@@ -38,6 +38,7 @@ export default function ImmersiveControls({
   onUserPlayIntent,
   onUserPauseIntent,
   mediaPresented = true,
+  gestureOnly = false,
   waitCovered = false,
   onLike,
   onNavigate,
@@ -73,6 +74,9 @@ export default function ImmersiveControls({
    * the pager handoff works over the incoming-clip cover.
    */
   mediaPresented?: boolean;
+  /** No playable video at all: the surface only carries swipes, so assistive
+   *  tech skips it (the clip's state card speaks instead). */
+  gestureOnly?: boolean;
   /** The owner already shows its own loading layer: no second wait ring. */
   waitCovered?: boolean;
   onLike?: () => void;
@@ -447,7 +451,9 @@ export default function ImmersiveControls({
         type="button"
         ref={controlsRef}
         className="clip-gesture"
-        aria-label={showsPaused || failed ? t('clipViewer.play') : t('clipViewer.pause')}
+        aria-label={gestureOnly ? undefined : showsPaused || failed ? t('clipViewer.play') : t('clipViewer.pause')}
+        aria-hidden={gestureOnly || undefined}
+        tabIndex={gestureOnly ? -1 : undefined}
         onKeyDown={handleKeyboard}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {

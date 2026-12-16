@@ -212,6 +212,27 @@ describe("MemberProfile", () => {
     expect(await screen.findByRole("button", { name: "Could not share" })).toBeInTheDocument();
   });
 
+  it("offers a retry when the codes cannot load, instead of a skeleton forever", async () => {
+    let codesCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(input => {
+      const url = String(input);
+      if (url.endsWith("/users/9")) return fetchJson(profile);
+      if (url.includes("/users/9/codes")) {
+        codesCalls += 1;
+        return codesCalls === 1 ? fetchJson({}, false, 500) : fetchJson({ codes: [], totals: { attempt_count: 0, session_count: 0, first_attempt_at: null, last_attempt_at: null } });
+      }
+      return fetchJson({ items: [], next_before: null });
+    });
+    const user = userEvent.setup();
+    renderAt("/users/9");
+    await user.click(await screen.findByRole("tab", { name: "Codes" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load the codes.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(codesCalls).toBe(2);
+  });
+
   it("moves between profile tabs with the arrow keys, like any tab list", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(input => {
       const url = String(input);

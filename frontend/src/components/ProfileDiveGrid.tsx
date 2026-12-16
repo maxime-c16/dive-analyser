@@ -15,7 +15,10 @@ function asAttempt(dive: ProfileDive): Attempt {
   return {
     id: dive.id, dive_code: dive.dive_code, height: dive.height, dive_datetime: dive.dive_datetime,
     performance: dive.performance ?? '', phase1_performance: dive.phase1_performance ?? null, phase2_performance: dive.phase2_performance ?? null,
-    thumb_url: dive.poster_url, video_uuid: null,
+    thumb_url: dive.poster_url,
+    // The day's download only needs to know a clip exists (it fetches by id).
+    // Older servers say nothing: a preview means a video.
+    video_uuid: (dive.has_video ?? !!(dive.poster_url || dive.playback_url)) ? `dive-${dive.id}` : null,
   } as unknown as Attempt
 }
 

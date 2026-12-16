@@ -14,7 +14,8 @@ const VISIBLE_FACES = 3;
  * word), and one line naming them. With several people the stack turns
  * slowly — the front face slides to the back and the next one comes forward
  * — so the space stays one line however many reacted. A tap opens the
- * matching tab (reactions or comments).
+ * matching tab (reactions or comments). Keyboard focus holds the stack still,
+ * and the button's name says who is in front, so the destination is known.
  */
 export default function ReactionTicker({ recent, meId, onOpen }: {
   recent: RecentItem[] | undefined;
@@ -31,26 +32,32 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
     if (!people.some((other) => personKey(other) === personKey(item))) people.push(item);
   }
   const [turn, setTurn] = useState(0);
+  const [held, setHeld] = useState(false);
   const signature = people.map((item) => `${item.type}:${item.user_id}:${item.at}`).join("|");
+  // A new list starts again from its latest person.
+  useEffect(() => setTurn(0), [signature]);
   useEffect(() => {
-    setTurn(0);
-    if (people.length < 2) return;
+    if (people.length < 2 || held) return;
     // Reduced motion: the stack holds still on the latest person.
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const timer = setInterval(() => setTurn((value) => value + 1), TICKER_INTERVAL_MS);
     return () => clearInterval(timer);
     // Restart only when the list itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature]);
+  }, [signature, held]);
   if (!people.length) return null;
   const count = people.length;
   const front = turn % count;
   const item = people[front];
   const name = meId != null && item.user_id === meId ? t("reactions.you") : item.name;
   const reaction = item.type === "reaction" ? REACTION_BY_KIND[item.kind] : null;
+  const what = reaction ? reaction.label : `« ${item.type === "comment" ? item.body : ""} »`;
   return (
-    // A fixed name: the visible line turns every few seconds.
-    <button type="button" className="reaction-ticker" aria-label={t("reactions.recentAria", { count })} onClick={(event) => onOpen(item, event.currentTarget)}>
+    // Focus stops the turn, so the name read out is the one a tap opens.
+    <button type="button" className="reaction-ticker"
+      aria-label={t(reaction ? "reactions.tickerReactionAria" : "reactions.tickerWordAria", { name, what, count })}
+      onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}
+      onClick={(event) => onOpen(item, event.currentTarget)}>
       <span className="reaction-orbit" aria-hidden="true"
         style={{ "--faces": Math.min(count, VISIBLE_FACES) } as CSSProperties}>
         {people.map((person, index) => {
@@ -67,7 +74,7 @@ export default function ReactionTicker({ recent, meId, onOpen }: {
       <span key={`line-${turn}`} className="reaction-ticker-line">
         <b>{name}</b>{" "}
         <span className="reaction-ticker-what">
-          {reaction ? reaction.label : `« ${item.type === "comment" ? item.body : ""} »`}
+          {what}
         </span>
         {count > 1 ? <>{" "}<span className="reaction-ticker-more">+{count - 1}</span></> : null}
       </span>

@@ -1187,7 +1187,8 @@ export default function ClipViewer({
               <button
                 type="button"
                 className="reels-like"
-                aria-label={t("clipViewer.likeDive")}
+                // The count is read with the name: the visible number is not.
+                aria-label={withCount(t("clipViewer.likeDive"), social?.like_count)}
                 aria-pressed={social?.liked ?? false}
                 disabled={!social || socialBusy}
                 onClick={() => void like(!social?.liked)}
@@ -1198,7 +1199,7 @@ export default function ClipViewer({
               <button
                 type="button"
                 ref={commentsButtonRef}
-                aria-label={t("clipViewer.comments")}
+                aria-label={withCount(t("clipViewer.comments"), social?.comment_count)}
                 aria-expanded={commentsOpen}
                 aria-controls="clip-review-panel"
                 onClick={(event) => (commentsOpen ? closePanel() : openSheet("comments", event.currentTarget))}
@@ -1620,4 +1621,9 @@ function diveWhen(iso: string): string {
     return formatDistanceToNow(Math.min(at, now), { addSuffix: true, locale: appLocale() });
   }
   return format(at, "d MMMM yyyy", { locale: appLocale() });
+}
+
+/** A rail button's name with its visible count: "Comments, 4". */
+function withCount(label: string, count: number | undefined): string {
+  return count ? `${label}, ${count}` : label;
 }

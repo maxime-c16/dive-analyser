@@ -54,7 +54,7 @@ export default function ReactionTray({ social, performance, busy, me, onReact, o
   const current = REACTION_GROUPS.find((item) => item.key === group) ?? null;
   return (
     <div ref={dialogRef} tabIndex={-1} className="reaction-overlay" role="dialog" aria-modal="true" aria-label={t("reactions.trayTitle")}>
-      <button type="button" tabIndex={-1} className="reaction-overlay-scrim" aria-label={t("reactions.close")} onClick={onClose} />
+      <button type="button" tabIndex={-1} className="reaction-overlay-scrim" aria-hidden="true" onClick={onClose} />
       {/* Screen readers without an Escape key need a close control. */}
       <button type="button" className="reels-sheet-close" aria-label={t("reactions.close")} onClick={onClose}><X size={20} /></button>
       <div className="reaction-overlay-body">
