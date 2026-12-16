@@ -940,6 +940,8 @@ async def complete_clip_cut(
             )
             manifest["width"] = width
             manifest["height"] = height
+            # The probed length sizes later Light/HQ work (media migration).
+            manifest["duration_seconds"] = duration
             manifest["rendition_semantics"] = "session_clip_cut"
             manifest["source_provenance"] = {
                 "source": "session_clip_cut",
