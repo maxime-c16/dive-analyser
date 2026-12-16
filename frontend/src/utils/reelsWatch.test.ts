@@ -202,3 +202,48 @@ it('consumes seek intent before a native loop in the same seek window', () => {
   expect(onReplay).not.toHaveBeenCalled()
   tracker.dispose()
 })
+
+it('does not count a forward seek after a previous lap as replay', () => {
+  const onReplay = vi.fn()
+  const clip = fakeVideo(10)
+  const tracker = createWatchTracker({ onReplay })
+  tracker.attach(clip.video)
+  clip.play(9.75)
+  clip.seek(0)
+  clip.play(0.25)
+  tracker.noteUserSeek(clip.video, 5.25)
+  clip.seek(5.25)
+  clip.play(6.5)
+  expect(onReplay).not.toHaveBeenCalled()
+  tracker.dispose()
+})
+
+it('does not count an abandoned rewind after skipping ahead again', () => {
+  const onReplay = vi.fn()
+  const clip = fakeVideo(10)
+  const tracker = createWatchTracker({ onReplay })
+  tracker.attach(clip.video)
+  clip.play(8)
+  tracker.noteUserSeek(clip.video, 1)
+  clip.seek(1)
+  tracker.noteUserSeek(clip.video, 4)
+  clip.seek(4)
+  clip.play(5.5)
+  expect(onReplay).not.toHaveBeenCalled()
+  tracker.dispose()
+})
+
+it('uses the origin of a scrub across multiple small position changes', () => {
+  const onReplay = vi.fn()
+  const clip = fakeVideo(10)
+  const tracker = createWatchTracker({ onReplay })
+  tracker.attach(clip.video)
+  clip.play(4)
+  for (const target of [3.75, 3.5, 3.25, 3]) {
+    tracker.noteUserSeek(clip.video, target, 4)
+    clip.seek(target)
+  }
+  clip.play(4.25)
+  expect(onReplay).toHaveBeenCalledTimes(1)
+  tracker.dispose()
+})

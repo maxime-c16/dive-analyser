@@ -705,6 +705,6 @@ it("reports the exact media seek from transport keys and ignores keys on other c
   expect(video.currentTime).toBe(8);
   fireEvent.keyDown(screen.getByRole("button", { name: "Play video" }), { key: "ArrowLeft" });
   expect(onUserSeek).toHaveBeenCalledOnce();
-  expect(onUserSeek).toHaveBeenCalledWith(video, 3);
+  expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
   expect(video.currentTime).toBe(3);
 });

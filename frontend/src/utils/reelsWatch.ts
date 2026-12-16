@@ -62,7 +62,7 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
   let knownLength: number | null = null
   let rewound = false
   let afterRewind = 0
-  let userSeek: { target: number; until: number } | null = null
+  let userSeek: { source: number; target: number; until: number } | null = null
   let disposed = false
 
   const foreground = () =>
@@ -112,12 +112,13 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
   const onSeeking = () => {
     if (!video || disposed) return
     const target = video.currentTime
-    const deliberate = userSeek !== null && now() <= userSeek.until && Math.abs(target - userSeek.target) < .1
+    const seek = userSeek
+    const deliberate = seek !== null && now() <= seek.until && Math.abs(target - seek.target) < .1
     userSeek = null
-    if (deliberate && foreground() && viewed && target < furthest - REWIND_MIN_S) {
-      rewound = true
-      afterRewind = 0
-    }
+    // A seek interrupts the pending replay. Use where the control began,
+    // since the furthest watched frame may be from an earlier lap.
+    rewound = deliberate && foreground() && viewed && target < Math.min(seek.source, furthest) - REWIND_MIN_S
+    afterRewind = 0
     // The player's own loop restart: this lap reached the end.
     const length = duration()
     if (!deliberate && viewed && length && last !== null && last >= length - LOOP_EDGE_S && target <= LOOP_EDGE_S) {
@@ -162,6 +163,8 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
       if (disposed || next === video) return
       unbind()
       userSeek = null
+      rewound = false
+      afterRewind = 0
       video = next
       last = next ? next.currentTime : null
       if (!next) return
@@ -175,8 +178,8 @@ export function createWatchTracker(callbacks: WatchCallbacks, now: () => number 
       if (video) last = video.currentTime
     },
     /** The member is scrubbing or stepping through this clip. */
-    noteUserSeek(element: HTMLVideoElement, target: number) {
-      if (video === element) userSeek = { target, until: now() + USER_SEEK_WINDOW_MS }
+    noteUserSeek(element: HTMLVideoElement, target: number, source = element.currentTime) {
+      if (video === element) userSeek = { source, target, until: now() + USER_SEEK_WINDOW_MS }
     },
     get viewed() { return viewed },
     get completed() { return completed },

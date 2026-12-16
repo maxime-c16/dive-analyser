@@ -361,7 +361,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     more: more.has(current.impression_id),
     onMore: askMore,
     onHide: hide,
-    onUserSeek: (video, target) => watchRef.current?.tracker.noteUserSeek(video, target),
+    onUserSeek: (video, target, source) => watchRef.current?.tracker.noteUserSeek(video, target, source),
     status: <>{choiceStatus}{undoStatus}{pagingStatus}</>,
   } : undefined
 

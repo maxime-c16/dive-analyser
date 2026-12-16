@@ -72,7 +72,7 @@ export type ClipFeed = {
   /** Shown in the header in place of the position, which a growing feed does not have. */
   title: string;
   /** The current clip's presented video element (see DiveVideoPlayer). */
-  onUserSeek?: (video: HTMLVideoElement, target: number) => void;
+  onUserSeek?: (video: HTMLVideoElement, target: number, source: number) => void;
   onVideo?: (attemptId: number, video: HTMLVideoElement | null) => void;
   /** A sheet, tray or menu covers the clip: playback behind it is not watching. */
   onCoveredChange?: (covered: boolean) => void;

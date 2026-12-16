@@ -68,7 +68,7 @@ export default function ImmersiveControls({
   onUserPlayIntent?: () => void;
   /** A deliberate user pause: latches the player against programmatic re-play. */
   onUserPauseIntent?: () => void;
-  onUserSeek?: (video: HTMLVideoElement, target: number) => void;
+  onUserSeek?: (video: HTMLVideoElement, target: number, source: number) => void;
   /**
    * False until the video has presented its first real frame: the visible
    * play indicator, transport and scrub wait for that moment, while the
@@ -220,9 +220,10 @@ export default function ImmersiveControls({
       } catch { /* A media reset or iOS presentation restriction can still reject the request. */ }
     }
   };
-  const seek = (video: HTMLVideoElement, target: number) => {
+  const scrubStart = useRef<number | null>(null);
+  const seek = (video: HTMLVideoElement, target: number, source = video.currentTime) => {
     if (video.currentTime === target) return;
-    onUserSeek?.(video, target);
+    onUserSeek?.(video, target, source);
     video.currentTime = target;
   };
   const handleKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -274,13 +275,14 @@ export default function ImmersiveControls({
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
     const at = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * length;
-    seek(video, at);
+    seek(video, at, scrubStart.current ?? video.currentTime);
     setProgress(at);
   };
   const startScrub = (event: React.PointerEvent<HTMLInputElement>) => {
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
-    seekTo(event);
     const video = videoRef.current;
+    scrubStart.current = video?.currentTime ?? null;
+    seekTo(event);
     if (video && !video.paused) {
       scrubResume.current = true;
       video.pause();
@@ -288,6 +290,7 @@ export default function ImmersiveControls({
     setScrubbing(true);
   };
   const endScrub = () => {
+    scrubStart.current = null;
     if (scrubResume.current) {
       scrubResume.current = false;
       void videoRef.current?.play().catch(() => {});

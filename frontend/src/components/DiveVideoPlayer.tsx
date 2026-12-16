@@ -201,7 +201,7 @@ interface DiveVideoPlayerProps {
    * again after a source swap), then null when it goes. Lets a feed measure
    * actual exposure instead of delivery.
    */
-  onUserSeek?: (video: HTMLVideoElement, target: number) => void
+  onUserSeek?: (video: HTMLVideoElement, target: number, source: number) => void
   onPresentedVideo?: (video: HTMLVideoElement | null) => void
 }
 
