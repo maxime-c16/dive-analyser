@@ -670,3 +670,35 @@ def test_exploration_never_sorts_the_whole_pool_and_paging_still_depletes(world,
     seeded = [s for s in statements if "ORDER BY ((dives.id %" in s]
     assert seeded and all("dives.id IN (" in s for s in seeded)
     assert sorted(served) == sorted(d.id for d in world.query())
+
+
+def test_recent_walk_resumes_at_the_first_clip_a_page_did_not_serve(world, monkeypatch):
+    world.member("viewer", diver=False)
+    world.member("a")
+    ids = [world.dive("a", at=NOW - timedelta(hours=h)).id for h in range(1, 9)]  # newest first
+    world.db.commit()
+    monkeypatch.setattr(reels_ranking, "RECENT", 2)
+    monkeypatch.setattr(reels_ranking, "SCAN_WINDOW", 5)
+    served = []
+    walk = reels_ranking.Walk(served=served)
+
+    def read():
+        return [d.id for d in reels_ranking._walk_recent(world.db, world.query().filter(Dive.id.not_in(served)), walk)]
+
+    def serve(*picked):
+        served.extend(picked)
+        return walk.advance(set(picked))
+
+    assert read() == ids[:2]
+    # The read stopped at its second hit: the rows after it are unchecked.
+    assert serve(*ids[:2]) is False
+    assert read() == ids[2:4]
+    # An unserved candidate keeps its place; served rows after it are skipped.
+    assert serve(ids[3]) is False and walk.after == (NOW - timedelta(hours=3), ids[2] + 1)
+    assert read() == [ids[2], ids[4]]
+    assert serve(ids[2], ids[4]) is False
+    assert read() == ids[5:7]
+    assert serve(*ids[5:7]) is False
+    assert read() == ids[7:]
+    assert serve(ids[7]) is True
+    assert read() == [] and walk.end

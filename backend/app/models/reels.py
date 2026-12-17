@@ -20,6 +20,9 @@ class ReelVisit(Base):
     created_at = Column(DateTime, nullable=False)
     pages = Column(Integer, nullable=False, default=0)
     exhausted = Column(Boolean, nullable=False, default=False)
+    # Where the visit's newest-first walk over listed dives resumes (exclusive).
+    walk_at = Column(DateTime, nullable=True)
+    walk_id = Column(Integer, nullable=True)
     __table_args__ = (
         Index("ix_reel_visits_viewer", "user_id", "created_at"),
         Index("ix_reel_visits_expiry", "created_at"),

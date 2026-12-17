@@ -16,6 +16,7 @@ const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/
 
 /** Fetch the next page once the viewer is this close to the end of what is loaded. */
 export const FEED_PREFETCH_REMAINING = 2
+const MAX_EMPTY_PAGES = 3
 /** How long a hide or "more like this" confirmation stays up. */
 const NOTICE_MS = 6_000
 
@@ -59,6 +60,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   const [load, setLoad] = useState<Load>('loading')
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreFailed, setMoreFailed] = useState(false)
+  const [emptyPages, setEmptyPages] = useState(0)
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false)
   const [more, setMore] = useState<ReadonlySet<string>>(() => new Set())
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -123,6 +125,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
       }
       if (controller.signal.aborted) return
       setItems(current => appendFeedItems(current, page.items))
+      setEmptyPages(count => page.items.length || !page.next_cursor ? 0 : count + 1)
       setCursor(page.next_cursor)
       if (first) setLoad('ready')
     } catch (error) {
@@ -241,13 +244,18 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     watchRef.current = null
   }, [])
 
+  // Very sparse catalogs can have long runs without playable clips. Keep the
+  // cursor, but wait for an explicit action before another burst of requests.
+  const scanPaused = Boolean(cursor) && emptyPages >= MAX_EMPTY_PAGES
+  const continueScan = () => setEmptyPages(0)
+
   // Near the end of what is loaded: the next page appends behind the clips
   // already queued, so the visible and upcoming clips never change.
   useEffect(() => {
-    if (load !== 'ready' || !cursor || loadingMore || moreFailed || !online) return
+    if (load !== 'ready' || !cursor || loadingMore || moreFailed || scanPaused || !online) return
     if (items.length - 1 - index > FEED_PREFETCH_REMAINING) return
     void fetchPage(cursor, false)
-  }, [load, cursor, loadingMore, moreFailed, online, items.length, index, fetchPage])
+  }, [load, cursor, loadingMore, moreFailed, scanPaused, online, items.length, index, fetchPage])
 
   const moveTo = useCallback((next: Attempt) => setSelectedId(next.id), [])
 
@@ -339,6 +347,10 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
           {t('forYou.moreError')}
           <button type="button" onClick={() => setMoreFailed(false)}>{t('common.retry')}</button>
         </span>
+      ) : scanPaused && index === items.length - 1 ? (
+        <span className="clip-feed-pill">
+          <button type="button" onClick={continueScan}>{t('forYou.continueSearch')}</button>
+        </span>
       ) : loadingMore && index === items.length - 1 ? <span className="clip-feed-pill is-loading">{t('forYou.loadingMore')}</span>
         : atEnd ? <span className="clip-feed-pill">{t('forYou.end')}</span> : null
 
@@ -366,17 +378,18 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   } : undefined
 
   // Everything loaded was hidden, and more is on its way.
-  const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && online
+  const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && !scanPaused && online
   if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return <PageLoading center message={t('forYou.loading')} />
   if (load !== 'ready' || !current || !feed) {
     const failed = load === 'error' || moreFailed
-    const empty = load === 'ready' && !seenAnyRef.current
+    const empty = load === 'ready' && !cursor && !seenAnyRef.current
     return (
       <FeedState
         action={load === 'ready' ? <>{choiceStatus}{undoStatus}</> : null}
-        title={load === 'unavailable' ? t('forYou.unavailable') : failed ? t('forYou.errorTitle') : empty ? t('forYou.emptyTitle') : refilling ? t('forYou.loadingMore') : t('forYou.end')}
+        title={load === 'unavailable' ? t('forYou.unavailable') : failed ? t('forYou.errorTitle') : empty ? t('forYou.emptyTitle') : cursor ? t('forYou.searchTitle') : t('forYou.end')}
         body={empty && !failed ? t('forYou.emptyBody') : null}
         retry={failed ? () => (moreFailed ? setMoreFailed(false) : setReloadKey(value => value + 1)) : null}
+        continueSearch={scanPaused && online ? continueScan : null}
         offline={!online}
       />
     )
@@ -407,7 +420,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   )
 }
 
-function FeedState({ title, body, retry, offline, action }: { action: React.ReactNode; title: string; body: string | null; retry: (() => void) | null; offline: boolean }) {
+function FeedState({ title, body, retry, offline, action, continueSearch }: { continueSearch: (() => void) | null; action: React.ReactNode; title: string; body: string | null; retry: (() => void) | null; offline: boolean }) {
   const { t } = useTranslation()
   return (
     <section className="mx-auto flex min-h-[60vh] max-w-md flex-col items-center justify-center px-4 text-center" aria-labelledby="for-you-state">
@@ -422,6 +435,11 @@ function FeedState({ title, body, retry, offline, action }: { action: React.Reac
         {retry && (
           <button type="button" onClick={retry} className="touch-target rounded-xl border border-app-accent bg-app-accent px-4 text-sm font-semibold text-[var(--app-accent-ink)]">
             {t('common.retry')}
+          </button>
+        )}
+        {continueSearch && (
+          <button type="button" onClick={continueSearch} className="touch-target rounded-xl border border-app-accent bg-app-accent px-4 text-sm font-semibold text-[var(--app-accent-ink)]">
+            {t('forYou.continueSearch')}
           </button>
         )}
         <Link to="/dives" className="touch-target inline-flex items-center rounded-xl border border-app bg-app-panel px-4 text-sm font-medium text-app-text">

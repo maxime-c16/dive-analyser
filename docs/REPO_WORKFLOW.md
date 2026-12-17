@@ -555,10 +555,15 @@ members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
 
 ### For You recommendations
 
-Apply [add_reels.sql](../backend/migrations/add_reels.sql) before shipping the
-backend and frontend. It adds private visit history, impressions, hides and
-distribution preferences. The [rollout notes](design/reels/OPERATIONS.md)
-cover smoke tests, retention and rollback. No media worker change is needed.
+Apply [add_reels.sql](../backend/migrations/add_reels.sql), then
+[add_reels_listing_indexes.sql](../backend/migrations/add_reels_listing_indexes.sql)
+with `psql -v ON_ERROR_STOP=1 -f` (no BEGIN/COMMIT: `CREATE INDEX
+CONCURRENTLY` on `dives`), before shipping the backend and frontend. Both are
+idempotent. The first adds private visit history, impressions, hides and
+distribution preferences; the second bounds each page's reads of `dives`.
+Check both indexes are valid before merge. The
+[rollout notes](design/reels/OPERATIONS.md) cover the check, smoke tests,
+retention and rollback. No media worker change is needed.
 
 ### Dives public by default
 

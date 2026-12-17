@@ -1,28 +1,36 @@
-"""Verify migration replay and cross-tab reset exclusion in a disposable schema."""
+"""Verify migration replay, cross-tab reset exclusion and bounded For You
+reads in disposable schemas (synthetic data only)."""
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.reels import ReelVisit
-from app.services import reels
+from app.services import reels, reels_ranking
+
+pytestmark = pytest.mark.skipif(not os.environ.get("CALENDAR_TEST_DATABASE_URL"),
+                                reason="Disposable PostgreSQL required")
+MIGRATIONS = Path(__file__).parents[1] / "migrations"
 
 
-@pytest.mark.skipif(not os.environ.get("CALENDAR_TEST_DATABASE_URL"), reason="Disposable PostgreSQL required")
-def test_new_ranking_waits_for_reset_even_when_there_are_no_visits():
+def _url():
     url = make_url(os.environ["CALENDAR_TEST_DATABASE_URL"])
     assert url.get_backend_name() == "postgresql" and (url.database or "").startswith("calendar_test_")
+    return url.set(drivername="postgresql+psycopg2")
+
+
+def test_new_ranking_waits_for_reset_even_when_there_are_no_visits():
+    url = _url()
     schema = "test_reels_" + uuid4().hex
-    engine = create_engine(url.set(drivername="postgresql+psycopg2"),
-                           connect_args={"options": f"-csearch_path={schema}"})
-    migration = (Path(__file__).parents[1] / "migrations/add_reels.sql").read_text()
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    migration = (MIGRATIONS / "add_reels.sql").read_text()
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(f"CREATE SCHEMA {schema}"))
@@ -49,3 +57,174 @@ def test_new_ranking_waits_for_reset_even_when_there_are_no_visits():
         with engine.begin() as conn:
             conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
         engine.dispose()
+
+
+# --- Bounded reads ---------------------------------------------------------------
+
+N = 40_000
+NOW = datetime(2026, 12, 16, 12)
+# One page may read the exploration sample (8 x 64 IDs) and recheck what the
+# visit served; no step may touch a share of the catalogue.
+NODE_ROWS = 1_000
+
+
+def _apply(engine, name, passes=2):
+    sql = "\n".join(line for line in (MIGRATIONS / name).read_text().splitlines() if not line.startswith("--"))
+    statements = [s for s in sql.split(";") if s.strip()]
+    for _ in range(passes):
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            if name == "add_reels.sql":
+                conn.exec_driver_sql((MIGRATIONS / name).read_text())
+            else:  # psql -f sends each statement on its own, outside a transaction
+                for statement in statements:
+                    conn.exec_driver_sql(statement)
+
+
+@pytest.fixture
+def catalogue():
+    from app.database import Base
+    import app.models  # registers every mapped table
+    from app.models.dive import Dive
+    from app.models.diver import Diver
+    from app.models.media import MediaCacheEntry
+    from app.models.photos_asset import PhotosAsset
+    from app.models.session import Session as TrainingSession
+    from app.models.user_auth import AppUser
+
+    url = _url()
+    schema = "test_reels_scan_" + uuid4().hex
+    admin = create_engine(url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        tables = {Base.metadata.tables[t] for t in ("dives", "media_cache_entries", "media_revisions",
+                                                    "dive_sync_pairs", "dive_likes", "dive_reactions",
+                                                    "session_votes", "user_diver_access")}
+        while True:
+            grown = tables | {fk.column.table for t in tables for fk in t.foreign_keys}
+            if grown == tables:
+                break
+            tables = grown
+        Base.metadata.create_all(engine, tables=[t for t in tables if not t.name.startswith("reel_")])
+        # Documented order, then a replay of both files in that order.
+        with pytest.raises(DBAPIError) as wrapped:  # inside a transaction block
+            with engine.begin() as conn:
+                conn.exec_driver_sql((MIGRATIONS / "add_reels_listing_indexes.sql").read_text())
+        assert wrapped.value.orig.pgcode == "25001"
+        for _ in range(2):
+            _apply(engine, "add_reels.sql")
+            _apply(engine, "add_reels_listing_indexes.sql")
+        with engine.connect() as conn:
+            valid = dict(conn.execute(text(
+                "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE i.indrelid = 'dives'::regclass AND c.relname LIKE 'ix_dives_reels_%'")).all())
+        assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True}
+
+        with Session(engine) as db:
+            db.add(AppUser(id=1, email="viewer@example.test", display_name="Viewer", role="friend"))
+            db.add_all(Diver(id=g, display_name=f"D{g}", canonical_name=f"d{g}") for g in range(1, 201))
+            db.add_all(TrainingSession(id=g, date=(NOW - timedelta(days=g)).date()) for g in range(1, 401))
+            db.flush()
+            conn = db.connection()
+            for start in range(1, N + 1, 10_000):
+                span = range(start, start + 10_000)
+                conn.execute(PhotosAsset.__table__.insert(), [dict(id=i, video_uuid=f"v{i}") for i in span])
+                # IDs run against time; a few private and lineup clips are never listed.
+                conn.execute(Dive.__table__.insert(), [dict(
+                    id=(i * 7919) % N + 1, session_id=1 + i % 400, diver_id=1 + i % 200, dive_code="101B",
+                    height="3m", performance="G", performance_numeric=3,
+                    dive_datetime=NOW - (N - i) * timedelta(minutes=5),
+                    history_occurred_at=NOW - (N - i) * timedelta(minutes=5),
+                    visibility="private" if i % 13 == 0 else "public", is_lineup=i % 17 == 0,
+                    video_uuid=f"v{i}", photos_asset_id=i, synced_at=NOW - (N - i) * timedelta(minutes=4),
+                ) for i in span])
+                conn.execute(MediaCacheEntry.__table__.insert(), [dict(
+                    photos_asset_id=i, media_key=f"k{i}", rendition="proxy_720p", storage_path="/dev/null",
+                    size_bytes=17, content_type="video/mp4", status="ready") for i in span])
+            db.commit()
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as conn:
+            conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        admin.dispose()
+
+
+def _page(engine, db, cursor, limit, explain=False):
+    statements = []
+    listener = lambda conn, cur, sql, params, *rest: statements.append((sql, params))
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        rows, cursor = reels.page(db, SimpleNamespace(id=1), cursor, limit, NOW)
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    plans = []
+    if explain:
+        for sql, params in statements:
+            if sql.lstrip().startswith("SELECT") and "FROM dives" in sql:
+                plans.append(db.connection().exec_driver_sql(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).scalar()[0]["Plan"])
+    db.commit()
+    return [dive.id for dive, _ in rows], cursor, plans
+
+
+def _nodes(plan):
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from _nodes(child)
+
+
+def _assert_bounded(plans):
+    used = set()
+    for plan in plans:
+        for node in _nodes(plan):
+            if node.get("Relation Name") == "dives":
+                assert node["Node Type"] != "Seq Scan", node
+                assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
+                used.add(node.get("Index Name"))
+    assert {"ix_dives_reels_recent", "ix_dives_reels_arrivals"} <= used
+
+
+def test_listing_indexes_bound_every_page_and_the_visit_still_reaches_every_clip(catalogue, monkeypatch):
+    engine = catalogue
+    with Session(engine) as db:
+        # Normal eligibility: first page, then a later page of the same visit.
+        served, cursor, plans = _page(engine, db, None, 20, explain=True)
+        _assert_bounded(plans)
+        for _ in range(15):
+            ids, cursor, _ = _page(engine, db, cursor, 20)
+            served += ids
+        ids, cursor, plans = _page(engine, db, cursor, 20, explain=True)
+        _assert_bounded(plans)
+        assert len(served + ids) == len(set(served + ids)) == 340
+
+        # Sparse eligibility: 1 listed clip in 500 still has a ready rendition.
+        db.execute(text("DELETE FROM media_cache_entries WHERE photos_asset_id % 500 <> 0"))
+        db.commit()
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        expected = set(db.execute(text(
+            "SELECT id FROM dives WHERE photos_asset_id % 500 = 0 AND visibility = 'public' "
+            "AND is_lineup IS FALSE")).scalars())
+        assert 40 < len(expected) < 100
+
+        served, cursor, plans = _page(engine, db, None, 20, explain=True)
+        _assert_bounded(plans)
+        reads = []
+        window = reels_ranking._window
+        monkeypatch.setattr(reels_ranking, "_window", lambda *a, **k: reads.append(len(window(*a, **k))) or
+                            window(*a, **k))
+        pages = 1
+        while cursor:
+            reads.clear()
+            ids, cursor, _ = _page(engine, db, cursor, 20)
+            served += ids
+            pages += 1
+            # Each request reads at most one budget, plus the arrivals window.
+            assert sum(reads) <= reels_ranking.SCAN_BUDGET + reels_ranking.SCAN_WINDOW
+            assert pages <= N // reels_ranking.SCAN_BUDGET + len(expected) // 20 + 2
+        assert len(served) == len(set(served))
+        assert set(served) == expected

@@ -2617,6 +2617,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     saveError: 'Couldn’t save your choice.',
     expired: 'Visit expired. Refresh to try again.',
     refresh: 'Refresh',
+    searchTitle: 'More dives to check',
+    continueSearch: 'Continue searching',
     loadingMore: 'Loading more dives…',
     end: 'You’re all caught up.',
     offline: 'You’re offline.',

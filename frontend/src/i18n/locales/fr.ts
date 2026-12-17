@@ -2619,6 +2619,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     saveError: 'Impossible d’enregistrer votre choix.',
     expired: 'Session expirée. Actualisez pour réessayer.',
     refresh: 'Actualiser',
+    searchTitle: 'D’autres plongeons à vérifier',
+    continueSearch: 'Poursuivre la recherche',
     loadingMore: 'Chargement d’autres plongeons…',
     end: 'Vous avez tout vu.',
     offline: 'Vous êtes hors ligne.',

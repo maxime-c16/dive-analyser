@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
-from sqlalchemy import func, literal, select, union_all
+from sqlalchemy import func, literal, select, tuple_, union_all
 from sqlalchemy.orm import Session, load_only
 
 from app.models.dive import Dive
@@ -43,6 +43,10 @@ RECENT, ARRIVALS, SOCIAL_ROWS, SESSION_ROWS, CODE_ROWS, ENGAGED_ROWS, EXPLORE_RO
 # Exploration reads at most ANCHORS * WINDOW raw dive IDs, from seeded
 # positions in the ID range, before eligibility is checked.
 EXPLORE_ANCHORS, EXPLORE_WINDOW = 8, 64
+# Recent and new arrivals read listed dives in index order, then check
+# eligibility on those IDs only: arrivals one window from the top, recent a
+# walk that resumes where the visit stopped, up to SCAN_BUDGET rows a page.
+SCAN_WINDOW, SCAN_BUDGET = 400, 4000
 SESSION_IDLE = timedelta(minutes=30)
 SESSION_RETAIN = 0.83  # share of the previous in-visit update kept per action
 WINDOW = 4  # recent clips that make a repeat costly
@@ -61,6 +65,33 @@ class Feedback:
 class Pick:
     dive: Dive
     features: list[float]
+
+
+@dataclass
+class Walk:
+    """A visit's place in the newest-first listing (dive_datetime, id).
+
+    Rows newer than ``after`` were served or ineligible when read, so later
+    pages don't read them again. ``listed`` holds the dive-only conditions of
+    the partial ordering indexes; ``served`` selects the visit's dive IDs.
+    """
+    after: Optional[tuple[datetime, int]] = None
+    listed: tuple = ()
+    served: Any = None
+    hits: list[tuple[datetime, int]] = field(default_factory=list)  # eligible, in walk order
+    checked: Optional[tuple[datetime, int]] = None  # last row whose eligibility is known
+    end: bool = False  # no listed row after ``checked``
+
+    def advance(self, stored: set[int]) -> bool:
+        """Move past the leading rows that are now served or were ineligible.
+        True when every listed row has been read and served or rejected."""
+        for at, dive_id in self.hits:
+            if dive_id not in stored:
+                self.after = (at, dive_id + 1)  # keep this candidate for the next page
+                return False
+        if self.checked is not None:
+            self.after = self.checked
+        return self.end
 
 
 @dataclass
@@ -239,7 +270,43 @@ def _explore_ids(db: Session, seed: str) -> list[int]:
     return sorted({dive_id for _k, dive_id in rows})
 
 
-def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: str, now: datetime) -> list[Dive]:
+def _window(db: Session, walk: Walk, order, size: int, after=None) -> list:
+    """Raw (id, key) rows of listed, unserved dives through a partial index."""
+    rows = select(Dive.id, order[0].element).where(*walk.listed)
+    if walk.served is not None:
+        rows = rows.where(Dive.id.not_in(walk.served))
+    if after is not None:
+        rows = rows.where(tuple_(Dive.dive_datetime, Dive.id) < tuple_(*after))
+    return db.execute(rows.order_by(*order).limit(size)).all()
+
+
+def _walk_recent(db: Session, base, walk: Walk) -> list[Dive]:
+    """Up to RECENT eligible dives, newest first, from where the visit
+    stopped. Reads at most SCAN_BUDGET listed rows, SCAN_WINDOW at a time."""
+    newest = (Dive.dive_datetime.desc(), Dive.id.desc())
+    walk.hits, walk.checked, walk.end = [], None, False
+    found: list[Dive] = []
+    after, read = walk.after, 0
+    while len(found) < RECENT and read < SCAN_BUDGET:
+        raw = _window(db, walk, newest, SCAN_WINDOW, after)
+        read += len(raw)
+        want = RECENT - len(found)
+        hits = base.filter(Dive.id.in_([r[0] for r in raw])).order_by(*newest).limit(want).all() if raw else []
+        found += hits
+        walk.hits += [(d.dive_datetime, d.id) for d in hits]
+        if hits and len(hits) == want:  # rows after the last hit are unchecked
+            walk.checked = (hits[-1].dive_datetime, hits[-1].id)
+            break
+        if raw:
+            walk.checked = after = tuple(raw[-1])[::-1]
+        if len(raw) < SCAN_WINDOW:
+            walk.end = True
+            break
+    return found
+
+
+def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: str, now: datetime,
+              walk: Walk) -> list[Dive]:
     # Keep private text and clip metadata out of the retrieval pool. The
     # delivery query hydrates only the chosen page through the library serializer.
     base = query.order_by(None).options(load_only(
@@ -248,9 +315,13 @@ def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: s
         Dive.performance, Dive.is_smack, Dive.platform_type, Dive.is_sync,
     ))
     newest = (Dive.dive_datetime.desc(), Dive.id.desc())
+    arrived = (func.coalesce(Dive.synced_at, Dive.created_at).desc(), Dive.id.desc())
+    # Recent is the source that reaches every eligible clip over a visit;
+    # new arrivals only look at the newest listed rows.
+    latest = [r[0] for r in _window(db, walk, arrived, SCAN_WINDOW)]
     sources = [
-        base.order_by(*newest).limit(RECENT),
-        base.order_by(func.coalesce(Dive.synced_at, Dive.created_at).desc(), Dive.id.desc()).limit(ARRIVALS),
+        _walk_recent(db, base, walk),
+        base.filter(Dive.id.in_(latest)).order_by(*arrived).limit(ARRIVALS),
     ]
     liked_divers = [d for d, v in sorted(learned.diver.items(), key=lambda kv: -kv[1]) if v > 0][:10]
     divers = list(dict.fromkeys(ctx.top_divers() + liked_divers))
@@ -278,7 +349,7 @@ def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: s
 
     out, ids, media = [], set(), set()
     for q in sources:
-        for dive in q.all():
+        for dive in q if isinstance(q, list) else q.all():
             keys = {k for k in (dive.video_uuid and f"v:{dive.video_uuid}",
                                 dive.photos_asset_id and f"a:{dive.photos_asset_id}") if k}
             if dive.id in ids or keys & media:
@@ -459,14 +530,14 @@ def _repeat_cost(m: _Meta, window: list[_Meta], picked_divers: dict, learned: _L
 
 
 def rank(db: Session, user: AppUser, query, history: list[Feedback], now: datetime, limit: int,
-         seed: str, *, delivered_tail: Iterable[Dive] = ()) -> list[Pick]:
+         seed: str, *, delivered_tail: Iterable[Dive] = (), walk: Optional[Walk] = None) -> list[Pick]:
     limit = max(0, min(int(limit), MAX_LIMIT))
     if limit == 0:
         return []
     feedback = _clean(history, now)
     ctx = load_context(db, user, now)
     learned = _learn(db, feedback, now)
-    dives = _retrieve(db, query, ctx, learned, str(seed), now)
+    dives = _retrieve(db, query, ctx, learned, str(seed), now, walk if walk is not None else Walk())
     if not dives:
         return []
     features = _features(db, dives, ctx, learned, user.id, now)

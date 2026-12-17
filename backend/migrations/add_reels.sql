@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS reel_visits (
     pages INTEGER NOT NULL DEFAULT 0,
     exhausted BOOLEAN NOT NULL DEFAULT FALSE
 );
+ALTER TABLE reel_visits ADD COLUMN IF NOT EXISTS walk_at TIMESTAMP;
+ALTER TABLE reel_visits ADD COLUMN IF NOT EXISTS walk_id INTEGER;
 CREATE INDEX IF NOT EXISTS ix_reel_visits_viewer ON reel_visits(user_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_reel_visits_expiry ON reel_visits(created_at);
 CREATE TABLE IF NOT EXISTS reel_impressions (

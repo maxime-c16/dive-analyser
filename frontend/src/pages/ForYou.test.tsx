@@ -199,6 +199,14 @@ describe('For You feed', () => {
     expect(screen.getByRole('link', { name: 'Back to Library' })).toHaveAttribute('href', '/dives')
   })
 
+  it('keeps loading through short pages that found nothing yet', async () => {
+    pages = [{ items: [], next: 'e'.repeat(32) + '.1' }, { items: [], next: 'e'.repeat(32) + '.2' }, { items: [9], next: null }]
+    open()
+    expect(await screen.findByText('clip 9')).toBeInTheDocument()
+    expect(requests.map(r => r.cursor)).toEqual([null, 'e'.repeat(32) + '.1', 'e'.repeat(32) + '.2'])
+    expect(screen.queryByRole('heading', { name: 'Nothing to show yet' })).not.toBeInTheDocument()
+  })
+
   it('offers a retry after a failed first page', async () => {
     pages = [{ status: 500 }, { items: [4], next: null }]
     open()
@@ -335,4 +343,16 @@ it('keeps paging Retry accessible alongside Undo', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(viewer!.attempts.map(item => item.id)).toEqual([2, 3, 4, 5]))
   expect(screen.getByRole('button', { name: 'Undo hide' })).toBeVisible()
+})
+
+it('pauses a long run of empty pages and resumes from the saved cursor', async () => {
+  const prefix = 'e'.repeat(32)
+  pages = [{ next: prefix + '.1' }, { next: prefix + '.2' }, { next: prefix + '.3' }, { items: [7] }]
+  open()
+  const resume = await screen.findByRole('button', { name: 'Continue searching' })
+  expect(requests.map(request => request.cursor)).toEqual([null, prefix + '.1', prefix + '.2'])
+  expect(screen.queryByText('Nothing to show yet')).not.toBeInTheDocument()
+  fireEvent.click(resume)
+  expect(await screen.findByText('clip 7')).toBeInTheDocument()
+  expect(requests[3].cursor).toBe(prefix + '.3')
 })

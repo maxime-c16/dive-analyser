@@ -298,3 +298,62 @@ def test_delayed_hide_and_undo_cannot_change_a_newer_generation(workspace):
     assert choice("undo_hide", 1) == 409
     assert db.query(ReelHide).one().dive_id == item["attempt"]["id"]
     assert choice("undo_hide", 2) == 204
+
+
+def test_bounded_reads_still_reach_every_eligible_dive_before_the_visit_ends(workspace, monkeypatch):
+    from app.models.photos_asset import PhotosAsset
+    from app.services import reels_ranking
+
+    db, login, dives, _, session_id = workspace
+    for name, value in (("SCAN_WINDOW", 4), ("SCAN_BUDGET", 8), ("RECENT", 3), ("ARRIVALS", 1),
+                        ("EXPLORE_ANCHORS", 1), ("EXPLORE_WINDOW", 1)):
+        monkeypatch.setattr(reels_ranking, name, value)
+    reads = []
+    window = reels_ranking._window
+    monkeypatch.setattr(reels_ranking, "_window", lambda *a, **k: reads.append(window(*a, **k)) or reads[-1])
+    owner = db.get(Dive, dives["alice-public"])
+    start = datetime.utcnow() - timedelta(days=30)
+
+    def add(n, playable=True, **extra):
+        dive = Dive(session_id=session_id, dive_code="101B", performance="G", performance_numeric=3, height="3m",
+                    dive_datetime=start + timedelta(hours=n), diver_id=owner.diver_id, video_uuid=f"walk-{n}",
+                    **{"visibility": "public", **extra})
+        asset = PhotosAsset(video_uuid=dive.video_uuid)
+        db.add_all([dive, asset])
+        db.flush()
+        dive.photos_asset_id = asset.id
+        if playable:
+            db.add(MediaCacheEntry(photos_asset_id=asset.id, media_key=f"walk-{n}", rendition="proxy_360p",
+                                   storage_path="/dev/null", size_bytes=17, content_type="video/mp4"))
+        return dive.id
+
+    # Sparse: long runs of listed clips without a ready rendition, plus
+    # private and lineup clips the listing indexes leave out.
+    expected = {dives["alice-public"], dives["bob-public"]}
+    for n in range(60):
+        playable = n % 9 == 0 or n in (30, 31)
+        dive_id = add(n, playable, is_lineup=n % 7 == 3)
+        if playable and n % 7 != 3:
+            expected.add(dive_id)
+    add(100, visibility="private")
+    db.commit()
+
+    client, cursor, served, pages = login("viewer"), None, [], 0
+    while True:
+        reads.clear()
+        result = page(client, limit=2, **({"cursor": cursor} if cursor else {}))
+        pages += 1
+        assert sum(len(r) for r in reads) <= reels_ranking.SCAN_BUDGET + reels_ranking.SCAN_WINDOW
+        served += [item["attempt"]["id"] for item in result["items"]]
+        if pages == 3:  # a clip added mid-visit, newer than where the walk resumes
+            expected.add(add(200))
+            db.commit()
+        cursor = result["next_cursor"]
+        if cursor is None:
+            break
+        assert pages < 40
+    assert len(served) == len(set(served))
+    assert set(served) == expected
+    # Each page either serves clips or moves the walk past a full budget.
+    assert pages <= len(expected) + 66 // reels_ranking.SCAN_BUDGET + 1
+    assert db.query(ReelVisit).one().exhausted

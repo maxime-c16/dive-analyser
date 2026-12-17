@@ -83,10 +83,14 @@ def eligible(db: Session, user_id: int):
     ).correlate(Dive))
     hidden = select(ReelHide.dive_id).where(ReelHide.user_id == user_id)
     return db.query(Dive).filter(
-        club_visible_clause(), Dive.is_lineup.is_(False), Dive.video_uuid.is_not(None),
-        Dive.video_uuid != "", Dive.diver_id.not_in(opted_out), ~partner_opted_out,
-        Dive.id.not_in(hidden), _playable(),
+        *listed(), Dive.diver_id.not_in(opted_out), ~partner_opted_out, Dive.id.not_in(hidden), _playable(),
     )
+
+
+def listed():
+    # Viewer-independent conditions. They must match the predicate of the
+    # partial indexes in add_reels_listing_indexes.sql.
+    return (club_visible_clause(), Dive.is_lineup.is_(False), Dive.video_uuid.is_not(None), Dive.video_uuid != "")
 
 
 def _history(db, visit, now):
@@ -142,7 +146,7 @@ def _open_visit(db, user_id, cursor, now):
 
 
 def page(db, user, cursor, limit, now: datetime):
-    from app.services.reels_ranking import WINDOW, rank
+    from app.services.reels_ranking import WINDOW, Walk, rank
     _lock_viewer(db, user.id)
     visit, number = _open_visit(db, user.id, cursor, now)
     candidates = eligible(db, user.id)
@@ -160,13 +164,18 @@ def page(db, user, cursor, limit, now: datetime):
                 Dive.id.in_(served), Dive.photos_asset_id.isnot(None)
             ).correlate(None)
             unseen = unseen.filter(or_(Dive.photos_asset_id.is_(None), Dive.photos_asset_id.not_in(assets)))
-        picks = rank(db=db, user=user, query=unseen,
-                     history=_history(db, visit, now), now=now, limit=limit + 1, seed=visit.id, delivered_tail=tail)
+        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=served)
+        picks = rank(db=db, user=user, query=unseen, history=_history(db, visit, now), now=now, limit=limit + 1,
+                     seed=visit.id, delivered_tail=tail, walk=walk)
         for position, pick in enumerate(picks[:limit]):
             db.add(ReelImpression(id=token_hex(16), visit_id=visit.id, page=number, position=position,
                                   dive_id=pick.dive.id, features=pick.features))
+        # The recent walk bounds each page's reads. A visit ends only once it
+        # has read the whole listing; until then a page may come back short.
+        listing_read = walk.advance({pick.dive.id for pick in picks[:limit]})
+        visit.walk_at, visit.walk_id = walk.after or (None, None)
         visit.pages += 1
-        visit.exhausted = len(picks) <= limit
+        visit.exhausted = len(picks) <= limit and listing_read
         db.flush()
     # Cursor retries reproduce the same ordered IDs, subject to current grants.
     rows = candidates.add_columns(ReelImpression.id).join(
