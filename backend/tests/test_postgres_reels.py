@@ -41,6 +41,7 @@ def test_new_ranking_waits_for_reset_even_when_there_are_no_visits():
             conn.execute(text("INSERT INTO app_users VALUES (1)"))
             for _ in range(2):
                 conn.exec_driver_sql(migration)
+        _startup(engine)
 
         with Session(engine) as resetter, Session(engine) as tab:
             reels.reset(resetter, 1)
@@ -117,6 +118,7 @@ def catalogue():
         for _ in range(2):
             _apply(engine, "add_reels.sql")
             _apply(engine, "add_reels_listing_indexes.sql")
+            _startup(engine)
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
@@ -187,6 +189,21 @@ def _page(engine, db, cursor, limit, explain=False):
                     "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).scalar()[0]["Plan"])
     db.commit()
     return [dive.id for dive, _ in rows], cursor, plans
+
+
+def _startup(engine):
+    """What init_db does on deploy: create reel_watches if missing."""
+    from app.database import Base
+    from app.models.reels import ReelWatch
+    Base.metadata.create_all(engine, tables=[ReelWatch.__table__])
+
+
+def _record_backfill(engine):
+    """Recreate reel_watches over impressions inserted directly, as the first
+    deploy does over existing history."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE reel_watches")
+    _startup(engine)
 
 
 def _nodes(plan):
@@ -333,6 +350,7 @@ def test_watched_history_is_probed_per_candidate_not_loaded_per_page(catalogue):
         db.execute(text("UPDATE dives SET photos_asset_id = (SELECT photos_asset_id FROM dives WHERE id = :t), "
                         "dive_datetime = :now WHERE id = :s"), {"t": twin, "s": sibling, "now": NOW})
         db.commit()
+        _record_backfill(engine)
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.exec_driver_sql("VACUUM ANALYZE")
         watched = set(db.execute(text(
@@ -347,7 +365,64 @@ def test_watched_history_is_probed_per_candidate_not_loaded_per_page(catalogue):
         _assert_bounded(plans)
         for plan in plans:
             for node in _nodes(plan):
-                if node.get("Relation Name") in ("reel_impressions", "reel_visits"):
+                if node.get("Relation Name") in ("reel_impressions", "reel_visits", "reel_watches"):
                     # One index probe per candidate read, never the history.
                     assert node["Node Type"] != "Seq Scan", node
                     assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
+
+
+def test_unwatched_popular_clips_cost_one_probe_after_heavy_history(catalogue):
+    """The adversarial case for a per-candidate LIMIT 1 probe: the viewer opened
+    3,000 visits in 30 days without watching the newest clips, while 20 other
+    members watched each of them in 60 visits. Every candidate the page checks
+    is unwatched, so a probe that searches impressions (by dive, or by the
+    viewer's visits) never stops early."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add_all(AppUser(id=u, email=f"m{u}@example.test", display_name=f"M{u}", role="friend")
+                   for u in range(2, 22))
+        db.flush()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'v1-' || g, 1, :now - g * interval '13 minutes', 1, false FROM generate_series(1, 3000) g "
+            "UNION ALL SELECT 'v' || u || '-' || g, u, :now - g * interval '2 hours', 1, false "
+            "FROM generate_series(2, 21) u, generate_series(1, 300) g"), {"now": NOW})
+        newest = ("SELECT id, row_number() OVER (ORDER BY dive_datetime DESC, id DESC) AS rn FROM dives "
+                  "WHERE visibility = 'public' AND is_lineup IS FALSE")
+        # 1,200 newest clips x 60 watches by others = 72,000 impressions.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'o' || d.id || '-' || k, 'v' || (2 + k % 20) || '-' || (1 + (d.rn * 7 + k) % 300), d.id, "
+            f"0, d.rn, '[]', 1 FROM ({newest}) d, generate_series(0, 59) k WHERE d.rn <= 1200"))
+        # The viewer's own visits each served (and showed) one old clip.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            f"SELECT 'w' || g, 'v1-' || g, d.id, 0, 0, '[]', 1 FROM ({newest}) d "
+            "JOIN generate_series(1, 3000) g ON d.rn = 20000 + g"))
+        db.commit()
+        _record_backfill(engine)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        watched = set(db.execute(text("SELECT dive_id FROM reel_impressions WHERE id LIKE 'w%'")).scalars())
+        # The backfill keeps one row per viewer and dive, on the newest visit.
+        assert db.execute(text("SELECT count(*) FROM reel_watches")).scalar() == 3000 + 1200 * 20
+        assert db.execute(text(
+            "SELECT count(*) FROM reel_watches w JOIN reel_visits v ON v.id = w.visit_id "
+            "WHERE v.created_at < (SELECT max(v2.created_at) FROM reel_impressions i "
+            "JOIN reel_visits v2 ON v2.id = i.visit_id WHERE v2.user_id = w.user_id AND i.dive_id = w.dive_id)"
+        )).scalar() == 0
+
+        popular = set(db.execute(text("SELECT dive_id FROM reel_impressions WHERE id LIKE 'o%'")).scalars())
+
+        served, _, plans = _page(engine, db, None, 20, explain=True)
+        # The unwatched popular clips are served; the viewer's watched ones are not.
+        assert len(served) == 20 and set(served) <= popular and not watched & set(served)
+        _assert_bounded(plans)
+        reads = 0
+        for plan in plans:
+            for node in _nodes(plan):
+                if node.get("Relation Name") in ("reel_impressions", "reel_visits", "reel_watches"):
+                    assert node["Node Type"] != "Seq Scan", node
+                    reads += node["Actual Rows"] * node["Actual Loops"]
+                    assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
+        assert reads <= 2 * NODE_ROWS

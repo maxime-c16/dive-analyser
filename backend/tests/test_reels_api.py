@@ -6,7 +6,7 @@ import pytest
 from app.models.dive import Dive
 from app.models.dive_sync_pair import DiveSyncPair
 from app.models.media import MediaCacheEntry
-from app.models.reels import ReelHide, ReelImpression, ReelVisit
+from app.models.reels import RESTORED_BIT, VIEW_BIT, ReelHide, ReelImpression, ReelVisit, ReelWatch
 from app.services.reels import Signal, reward
 from tests.test_member_dive_visibility import workspace
 
@@ -66,6 +66,28 @@ def test_new_visit_skips_watched_clips_but_keeps_preloads(workspace):
     db.query(ReelVisit).update({"created_at": datetime.utcnow() - timedelta(days=31)})
     db.commit()
     assert len(page(login("viewer"))["items"]) == 2
+
+
+def test_watch_rows_follow_playback_undo_expiry_and_reset(workspace):
+    assert (VIEW_BIT, RESTORED_BIT) == (Signal.view, Signal.restored)  # the startup backfill's SQL
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, preload = page(client)["items"]
+    assert events(client, preload["impression_id"], "skip").status_code == 204
+    assert events(client, watched["impression_id"], "view").status_code == 204
+    assert events(client, watched["impression_id"], "view", "complete").status_code == 204
+    rows = db.query(ReelWatch).all()
+    assert [(r.dive_id, r.visit_id) for r in rows] == [
+        (watched["attempt"]["id"], db.get(ReelImpression, watched["impression_id"]).visit_id)]
+    # Expiry removes the visit and its watch rows together.
+    db.query(ReelVisit).update({"created_at": datetime.utcnow() - timedelta(days=31)})
+    db.commit()
+    again = {i["attempt"]["id"]: i["impression_id"] for i in page(client)["items"]}
+    assert db.query(ReelWatch).count() == 0
+    assert events(client, again[watched["attempt"]["id"]], "view").status_code == 204
+    assert db.query(ReelWatch).count() == 1
+    assert client.delete(ROOT + "/history").status_code == 204
+    assert db.query(ReelWatch).count() == 0
 
 
 def test_new_visit_excludes_other_attempts_for_the_same_video(workspace):

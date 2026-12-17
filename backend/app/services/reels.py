@@ -13,7 +13,7 @@ from app.models.dive_sync_pair import DiveSyncPair
 from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaRevision
 from app.models.photos_asset import PhotosAsset
-from app.models.reels import ReelHide, ReelImpression, ReelPreference, ReelVisit
+from app.models.reels import ReelHide, ReelImpression, ReelPreference, ReelVisit, ReelWatch
 from app.models.user_auth import UserDiverAccess
 from app.services.matchmaking import verified_original_clause
 from app.services.media_backbone import derived_semantics_exclusion_clause
@@ -110,31 +110,51 @@ def _unseen(visit, now):
     not watched in the viewer's last 30 days, directly or through another
     attempt of the same Photos asset.
 
-    Each test is a correlated scalar subquery, which Postgres runs as a
-    SubPlan per candidate row through ix_reel_impressions_dive_id (or the
-    visit's unique slot) and the photos asset index, instead of loading the
-    viewer's whole history or joining it into every retrieval source. The
-    listing walk keeps excluding only this visit's rows: a watched row is
+    Each test is a correlated scalar subquery that Postgres runs per candidate
+    as a primary-key lookup: the visit's (visit_id, dive_id) slot, or the
+    viewer's (user_id, dive_id) row in reel_watches plus its visit. Siblings
+    come from the photos asset index. The cost per candidate stays the same
+    however many visits the viewer opened or other members watched the dive.
+    The listing walk keeps excluding only this visit's rows: a watched row is
     rejected like any ineligible one, within the walk's scan budget."""
     def reserved(dive_id):
-        return [ReelImpression.visit_id == visit.id, ReelImpression.dive_id == dive_id]
+        return select(1).select_from(ReelImpression).where(
+            ReelImpression.visit_id == visit.id, ReelImpression.dive_id == dive_id)
 
     def watched(dive_id):
-        return [ReelImpression.dive_id == dive_id, ReelImpression.visit_id == ReelVisit.id,
-                ReelImpression.signals.bitwise_and(int(Signal.view)) != 0,
-                ReelImpression.signals.bitwise_and(int(Signal.restored)) == 0,
-                ReelVisit.user_id == visit.user_id, ReelVisit.created_at > now - HISTORY_TTL]
+        return select(1).select_from(ReelWatch).join(ReelVisit, ReelVisit.id == ReelWatch.visit_id).where(
+            ReelWatch.user_id == visit.user_id, ReelWatch.dive_id == dive_id,
+            ReelVisit.created_at > now - HISTORY_TTL)
 
     sibling = aliased(Dive)
     # A NULL asset matches no sibling.
     same_asset = [sibling.photos_asset_id == Dive.photos_asset_id, sibling.id != Dive.id]
     probes = [
-        select(1).select_from(ReelImpression).where(*reserved(Dive.id)),
-        select(1).select_from(ReelImpression, ReelVisit).where(*watched(Dive.id)),
-        select(1).select_from(sibling, ReelImpression).where(*same_asset, *reserved(sibling.id)),
-        select(1).select_from(sibling, ReelImpression, ReelVisit).where(*same_asset, *watched(sibling.id)),
+        reserved(Dive.id),
+        watched(Dive.id),
+        reserved(sibling.id).where(*same_asset),
+        watched(sibling.id).where(*same_asset),
     ]
     return and_(*(probe.limit(1).correlate(Dive).scalar_subquery().is_(None) for probe in probes))
+
+
+def _insert(db):
+    if db.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    return insert
+
+
+def _watch(db, user_id, rows):
+    """Record first playback. A view after Undo on an exposure Undo restored
+    stays restored; any other exposure starts a new 30-day exclusion."""
+    latest = {row.dive_id: row.visit_id for row in rows}
+    if latest:
+        statement = _insert(db)(ReelWatch).values([
+            {"user_id": user_id, "dive_id": dive_id, "visit_id": latest[dive_id]} for dive_id in sorted(latest)])
+        db.execute(statement.on_conflict_do_update(
+            index_elements=[ReelWatch.user_id, ReelWatch.dive_id], set_={"visit_id": statement.excluded.visit_id}))
 
 
 def _restore(db, user_id, dive_id, now):
@@ -142,6 +162,7 @@ def _restore(db, user_id, dive_id, now):
     earlier visits no longer keeps the restored clip out of later visits."""
     asset = select(Dive.photos_asset_id).where(Dive.id == dive_id).scalar_subquery()
     videos = select(Dive.id).where(or_(Dive.id == dive_id, and_(asset.isnot(None), Dive.photos_asset_id == asset)))
+    db.execute(delete(ReelWatch).where(ReelWatch.user_id == user_id, ReelWatch.dive_id.in_(videos)))
     visits = select(ReelVisit.id).where(ReelVisit.user_id == user_id, ReelVisit.created_at > now - HISTORY_TTL)
     db.execute(update(ReelImpression).where(
         ReelImpression.visit_id.in_(visits), ReelImpression.dive_id.in_(videos),
@@ -152,6 +173,7 @@ def _restore(db, user_id, dive_id, now):
 def _remove_visits(db, ids):
     # Explicit child delete also supports SQLite configurations without FK cascades.
     if ids:
+        db.execute(delete(ReelWatch).where(ReelWatch.visit_id.in_(ids)))
         db.execute(delete(ReelImpression).where(ReelImpression.visit_id.in_(ids)))
         db.execute(delete(ReelVisit).where(ReelVisit.id.in_(ids)))
 
@@ -167,6 +189,7 @@ def reset(db, user_id):
     _lock_viewer(db, user_id)
     visits = db.query(ReelVisit.id).filter_by(user_id=user_id).with_for_update().all()
     _remove_visits(db, [row.id for row in visits])
+    db.execute(delete(ReelWatch).where(ReelWatch.user_id == user_id))
     db.execute(delete(ReelHide).where(ReelHide.user_id == user_id))
 
 
@@ -279,6 +302,7 @@ def record(db, user_id, events, now):
             raise HTTPException(409, "Dive has a newer hide")
         return
     hides = {}
+    watches = []
     for row in rows:
         bits = grouped[row.id]
         if bits & Signal.hide:
@@ -292,6 +316,8 @@ def record(db, user_id, events, now):
             else:
                 row.hide_version = version
         old_reward = reward(row.signals)
+        if bits & Signal.view and not row.signals & (Signal.view | Signal.restored):
+            watches.append(row)
         row.signals |= int(bits)
         # Late arrival of 'view' is fine. Passive signals alone never count.
         if row.first_view is None and bits & (Signal.view | Signal.more | Signal.hide):
@@ -300,11 +326,8 @@ def record(db, user_id, events, now):
             row.reward_at = now - timedelta(microseconds=len(first_seen) - 1 - first_seen[row.id]) if row.id in first_seen else now
         if bits & Signal.hide:
             hides[row.dive_id] = row.id
+    _watch(db, user_id, watches)
     if hides:
-        if db.get_bind().dialect.name == "sqlite":
-            from sqlalchemy.dialects.sqlite import insert
-        else:
-            from sqlalchemy.dialects.postgresql import insert
-        db.execute(insert(ReelHide).values([
+        db.execute(_insert(db)(ReelHide).values([
             {"user_id": user_id, "dive_id": dive_id, "impression_id": hides[dive_id]} for dive_id in sorted(hides)
         ]).on_conflict_do_nothing())
