@@ -38,6 +38,7 @@ export default function ImmersiveControls({
   onUserPlayIntent,
   onUserPauseIntent,
   onUserSeek,
+  onUserTap,
   autoMuted = false,
   mediaPresented = true,
   gestureOnly = false,
@@ -78,6 +79,9 @@ export default function ImmersiveControls({
    */
   mediaPresented?: boolean;
   autoMuted?: boolean;
+  /** A surface tap was accepted: it supersedes any pending autoplay attempt
+   *  before the double-tap delay decides between play/pause and Like. */
+  onUserTap?: () => void;
   /** No playable video at all: the surface only carries swipes, so assistive
    *  tech skips it (the clip's state card speaks instead). */
   gestureOnly?: boolean;
@@ -623,6 +627,7 @@ export default function ImmersiveControls({
             const box = event.currentTarget.getBoundingClientRect();
             like(box.width > 0 ? { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } : undefined);
           } else {
+            if (!start.restoringSound) onUserTap?.();
             tapTimer.current = setTimeout(() => {
               tapTimer.current = undefined;
               // A tap that restored autoplay audio should leave the clip running.

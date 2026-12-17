@@ -1104,6 +1104,29 @@ it('a touch restores blocked audio on release without pausing the running clip',
   }
 })
 
+it('a tap supersedes a pending autoplay denial during the double-tap delay', async () => {
+  await seedPreviewNow('tap-supersedes', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('PointerEvent', Pointer)
+  let deny!: (error: unknown) => void
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="tap-supersedes" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    expect(play).toHaveBeenCalledOnce()
+    const surface = document.querySelector('.clip-gesture')!
+    fireEvent.pointerDown(surface, { button: 0 })
+    fireEvent.pointerUp(surface)
+    await act(async () => deny(new DOMException('blocked', 'NotAllowedError')))
+    expect(video.muted).toBe(false)
+  } finally {
+    play.mockRestore()
+  }
+})
+
 it('the sound-restoration gesture restores sound without resuming a stalled clip', async () => {
   await seedPreviewNow('gesture-defer', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
