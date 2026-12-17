@@ -54,6 +54,7 @@ import {
   listClipTriageSessions,
   listPersonalClipSuggestions,
   patchClipCandidate,
+  readyTriagePreviews,
   retryClipExtraction,
   type CandidatePatch,
   type ClipCandidate,
@@ -120,6 +121,16 @@ function useOnline(): boolean {
     }
   }, [])
   return online
+}
+
+function hasPreview(clip: ClipCandidate) {
+  return Boolean(clip.preview_url && clip.preview_start_s != null && clip.preview_end_s != null)
+}
+
+// Preserve server order within both groups. Only reorder at page boundaries,
+// never while a reviewer is watching a clip or editing its details.
+function previewsFirst(items: ClipCandidate[]) {
+  return items.sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)))
 }
 
 function useIsMobileTriage(): boolean {
@@ -575,10 +586,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     : null
 
   // ---- Local-first playback -------------------------------------------------
-  // Every queued clip's review preview is downloaded whole, in queue order, and
-  // played from memory, so a clip on screen never waits on the network. The
-  // session original (GBs of HEVC on B2) only streams on a computer, or on a
-  // phone when the reviewer asks for it because no preview exists.
+  // Download local previews ahead of playback. The session
+  // original is only streamed for the active clip, never prefetched.
   const activePosition = active ? items.indexOf(active) : -1
   const upcoming = active && tab !== 'recent'
     ? [...items.slice(activePosition + 1), ...items.slice(0, Math.max(0, activePosition))].slice(0, MEDIA_LOOKAHEAD)
@@ -591,8 +600,23 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     : null
   const previewCovers = Boolean(previewRange && requestedLoop
     && requestedLoop.start >= previewRange.start - 0.05 && requestedLoop.end <= previewRange.end + 0.05)
-  const needsOriginal = Boolean(active && (!previewRange || activeEntry?.status === 'missing' || (!previewCovers && !isMobile)))
+  // Keep a session recording mounted while a newly announced preview downloads.
+  const [streamingId, setStreamingId] = useState<number | null>(null)
+  const downloading = !activeEntry || activeEntry.status === 'queued' || activeEntry.status === 'loading'
+  const needsOriginal = Boolean(active && (!previewRange || activeEntry?.status === 'missing'
+    || (!previewCovers && !isMobile) || (streamingId === active.id && downloading)))
+  // A stale URL gets a short chance to resolve to a replacement. A clip
+  // with no preview at all can seek directly in the session recording.
+  const missingPreviewUrl = activeEntry?.status === 'missing' ? active?.preview_url : null
+  const [expiredUrl, setExpiredUrl] = useState<string | null>(null)
+  useEffect(() => {
+    setExpiredUrl(null)
+    if (!missingPreviewUrl || !isMobile) return
+    const timer = window.setTimeout(() => setExpiredUrl(missingPreviewUrl), 800)
+    return () => window.clearTimeout(timer)
+  }, [missingPreviewUrl, isMobile])
   const originalAllowed = !isMobile || (active != null && originalOptIn === active.id)
+    || (online && canPrefetch() && (!missingPreviewUrl || expiredUrl === missingPreviewUrl))
   // A phone keeps to the preview's window rather than streaming the original.
   const loop = requestedLoop && previewRange && !needsOriginal ? clampWindow(requestedLoop, previewRange) : requestedLoop
   const loopStart = loop?.start ?? null
@@ -606,6 +630,8 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
           // The download keeps failing while online, or the preview lives in remote storage: stream it.
           ? { url: active.preview_url!, offset: previewRange!.start, key: `preview:${active.id}`, local: false }
           : null
+  const originalId = source && needsOriginal && active ? active.id : null
+  useEffect(() => { setStreamingId(originalId) }, [originalId])
   const recoveryKey = active && source ? `${active.id}:${source.key}` : ''
   const currentRecovery = recovery?.clip === recoveryKey ? recovery : undefined
   const videoRetry = currentRecovery?.attempt ?? 0
@@ -621,13 +647,14 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     ? JSON.stringify([sourceKey, source?.local && currentRecovery ? `${activeMediaUrl}#${videoRetry}-${currentRecovery.cycle}` : activeMediaUrl])
     : null
   // The next clips sit decoded in standby elements so a decision swaps to a moving picture.
+  const [startedRemote, setStartedRemote] = useState<string | null>(null)
+  const canWarmRemote = source?.local || (activeMediaKey != null && startedRemote === activeMediaKey)
   const standbys = upcoming.slice(0, 2).flatMap((candidate, index) => {
     const entry = mediaStore?.get(candidate.preview_url)
     if (candidate.preview_start_s == null || candidate.preview_end_s == null) return []
     // A redirected preview cannot be read into a Blob. While the active
-    // clip plays locally, let one native video prepare the next preview.
-    // Never compete with active network playback or prefetch an original.
-    const remote = index === 0 && source?.local && entry?.status === 'remote' && canPrefetch()
+    // clip plays locally or a remote preview has started, warm one more.
+    const remote = index === 0 && canWarmRemote && entry?.status === 'remote' && canPrefetch()
     const url = remote ? candidate.preview_url : entry?.status === 'ready' ? entry.objectUrl : null
     if (!url) return []
     const range = { start: candidate.preview_start_s, end: candidate.preview_end_s }
@@ -781,6 +808,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       const decided = outboxRef.current?.decidedIds() ?? new Set<number>()
       let nextItems = (tab === 'pending' ? list.items.filter((item) => !item.skipped_at) : list.items)
         .filter((item) => !decided.has(item.id))
+      if (tab === 'pending' && window.matchMedia?.(MOBILE_TRIAGE_QUERY).matches) previewsFirst(nextItems)
       let initialActive = tab === 'recent' ? null : nextItems[0]?.id ?? null
       if (editingRecent) {
         const direct = await getClipTriageCandidate(requestedClipId, signal)
@@ -893,7 +921,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         setItems((prev) => {
           const prevSeen = new Set([...prev.map((it) => it.id), ...inFlightRemovedRef.current])
           const fresh = collected.filter((it) => !prevSeen.has(it.id))
-          return [...prev, ...fresh]
+          const merged = [...prev, ...fresh]
+          if (tab !== 'pending' || !window.matchMedia?.(MOBILE_TRIAGE_QUERY).matches) return merged
+          const current = merged.find((item) => item.id === activeIdRef.current)
+          if (!current) return previewsFirst(merged)
+          return [current, ...previewsFirst(merged.filter((item) => item !== current))]
         })
       }
       setHasMore(lastHasMore)
@@ -1007,26 +1039,54 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     } : item))
   }, [])
 
-  // A clip without a preview yet picks it up as soon as the Mac renders it.
-  const awaitingPreview = activeCandidateId != null && !activePreviewUrl && tab !== 'recent'
+  // The list can outlive a render batch. Refresh just the missing media
+  // fields, including clips ahead, without overwriting local edits or order.
+  const pendingPreviewIds = active && tab !== 'recent'
+    ? [active, ...upcoming].filter((clip) => !hasPreview(clip)).map((clip) => clip.id).join(',')
+    : ''
   useEffect(() => {
-    if (!awaitingPreview || activeCandidateId == null) return
+    if (!pendingPreviewIds || !online) return
+    const ids = pendingPreviewIds.split(',').map(Number)
     const controller = new AbortController()
-    const timer = window.setInterval(() => {
-      void getClipTriageCandidate(activeCandidateId, controller.signal).then((clip) => {
-        if (!controller.signal.aborted && clip.preview_url) adoptPreview(clip)
-      }).catch(() => {})
-    }, PREVIEW_POLL_MS)
+    const { signal } = controller
+    // Spend the first short poll only on a visible missing clip. Background
+    // refreshes and long waits back off to avoid sustained traffic.
+    let delay = activeCandidateId != null && ids.includes(activeCandidateId) ? 600 : 2_000
+    let timer: number
+    const poll = async () => {
+      try {
+        if (document.hidden) return
+        const ready = await readyTriagePreviews(ids, signal)
+        if (signal.aborted || !ready.length) return
+        const byId = new Map(ready.map((clip) => [clip.id, clip]))
+        setItems((previous) => previous.map((item) => {
+          const preview = byId.get(item.id)
+          if (!preview || hasPreview(item)) return item
+          return { ...item, preview_url: preview.preview_url,
+            preview_start_s: preview.preview_start_s, preview_end_s: preview.preview_end_s }
+        }))
+      } catch (error) {
+        // A rolling deployment may still route to the previous API.
+        if (!signal.aborted && (error as { response?: { status?: number } }).response?.status === 404
+          && activeCandidateId != null && ids.includes(activeCandidateId)) {
+          const clip = await getClipTriageCandidate(activeCandidateId, signal).catch(() => null)
+          if (!signal.aborted && clip?.preview_url) adoptPreview(clip)
+        }
+      } finally {
+        delay = Math.min(delay * 2, PREVIEW_POLL_MS)
+        if (!signal.aborted) timer = window.setTimeout(poll, delay)
+      }
+    }
+    timer = window.setTimeout(poll, delay)
     return () => {
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
       controller.abort()
     }
-  }, [awaitingPreview, activeCandidateId, adoptPreview])
+  }, [pendingPreviewIds, online, activeCandidateId, adoptPreview])
 
   // A preview URL names one window and rendition; the server drops it once the
   // clip is retrimmed elsewhere or re-rendered. Ask once per URL for the
-  // current one rather than streaming the session original on a phone.
-  const missingPreviewUrl = activeEntry?.status === 'missing' ? activePreviewUrl : undefined
+  // current one before falling back to the session recording.
   const checkedMissingPreviews = useRef(new Set<string>())
   useEffect(() => {
     if (activeCandidateId == null || !missingPreviewUrl || checkedMissingPreviews.current.has(missingPreviewUrl)) return
@@ -2962,6 +3022,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         }}
         onPlaying={warmup ? undefined : ({ currentTarget }) => {
           if (currentTarget !== videoRef.current || activePlayback.current !== playbackIdentity) return
+          if (sourceKey?.startsWith('preview:')) setStartedRemote(activeMediaKey)
           setPlaying(true)
           setBuffering(false)
           setHalted(null)

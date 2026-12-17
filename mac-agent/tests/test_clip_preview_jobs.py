@@ -1,4 +1,5 @@
 """Tests for the Mac-agent review-preview worker."""
+import asyncio
 import json
 import shutil
 import subprocess
@@ -55,7 +56,7 @@ async def test_process_once_uploads_and_tolerates_stale_window(tmp_path, monkeyp
     )
     assert await clip_preview_jobs.process_clip_preview_once(_config(tmp_path), client, "mac-1") == 1
     # The server hands re-renders of older previews only to agents declaring the current rendition.
-    client.next_clip_preview_jobs.assert_awaited_with("mac-1", limit=1, preview_version=3)
+    client.next_clip_preview_jobs.assert_awaited_with("mac-1", limit=4, preview_version=3)
     kwargs = client.upload_clip_preview.await_args.kwargs
     assert (kwargs["candidate_id"], kwargs["start_s"], kwargs["end_s"]) == (7, 14.1, 28.1)
     assert kwargs["lease"] == "tok-7"  # only this render's lease may be released
@@ -99,41 +100,89 @@ async def test_render_preview_real_ffmpeg_preserves_cadence_and_adds_keyframes(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("leased,cuts_done,expect_preview", [(0, 0, True), (1, 0, False), (1, 1, False)])
-async def test_media_loop_renders_previews_only_when_cut_queue_is_empty(monkeypatch, leased, cuts_done, expect_preview):
-    import asyncio
-    from src import clip_cut_jobs, media_jobs
+@pytest.mark.parametrize("leased,cuts_done,expected_poll", [(0, 0, 1), (1, 0, 3), (1, 1, 3)])
+async def test_media_loop_gives_cuts_priority_without_starving_previews(monkeypatch, leased, cuts_done, expected_poll):
+    from src import clip_cut_jobs, media_jobs, session_detection_jobs
 
     stop = asyncio.Event()
-    preview_calls = 0
+    calls = []
 
-    async def fake_process_once():
-        return 0
-
-    async def fake_cut_once(cfg, client, agent_id, *, stats=None):
+    async def cut(cfg, client, agent_id, *, stats):
+        calls.append("cut")
         stats["leased"] = leased
         return cuts_done
 
-    async def fake_preview_once(cfg, client, agent_id, previews):
-        nonlocal preview_calls
-        preview_calls += 1
+    async def preview(*args):
+        calls.append("preview")
         stop.set()
         return 0
 
-    monkeypatch.setattr(
-        media_jobs,
-        "MediaJobProcessor",
-        lambda *_: SimpleNamespace(process_once=fake_process_once, agent_id="mac-media-01"),
-    )
-    monkeypatch.setattr(clip_cut_jobs, "process_clip_cut_once", fake_cut_once)
-    monkeypatch.setattr(clip_preview_jobs, "process_clip_preview_once", fake_preview_once)
-    config = SimpleNamespace(
-        media=SimpleNamespace(enabled=True, interval_seconds=0.05, max_jobs=1, leasing_enabled=True)
-    )
-    client = SimpleNamespace(lease_clip_cuts=AsyncMock(return_value=[]), next_clip_preview_jobs=AsyncMock())
-    asyncio.get_running_loop().call_later(0.3, stop.set)
+    processor = SimpleNamespace(process_once=AsyncMock(return_value=0), agent_id="mac")
+    monkeypatch.setattr(media_jobs, "MediaJobProcessor", lambda *_: processor)
+    monkeypatch.setattr(clip_cut_jobs, "process_clip_cut_once", cut)
+    monkeypatch.setattr(clip_preview_jobs, "process_clip_preview_once", preview)
+    monkeypatch.setattr(session_detection_jobs, "detector_assets", lambda: None)
+    config = SimpleNamespace(media=SimpleNamespace(enabled=True, interval_seconds=0.01, max_jobs=1))
+    client = SimpleNamespace(lease_clip_cuts=AsyncMock(), next_clip_preview_jobs=AsyncMock())
     await asyncio.wait_for(media_jobs.run_media_job_loop(config, client, stop), timeout=2)
-    assert (preview_calls > 0) is expect_preview
+    assert calls == ["cut"] * expected_poll + ["preview"]
+
+
+@pytest.mark.asyncio
+async def test_detection_wakes_five_minute_idle_loop_before_next_source_lease(monkeypatch):
+    from src import clip_cut_jobs, media_jobs, session_detection_jobs
+
+    stop = asyncio.Event()
+    calls = []
+
+    async def detect(*args):
+        calls.append("lease")
+        return asyncio.create_task(asyncio.sleep(0.01))
+
+    async def preview(*args):
+        calls.append("preview")
+        if len(calls) >= 3:
+            stop.set()
+        return 0
+
+    processor = SimpleNamespace(process_once=AsyncMock(return_value=0), agent_id="mac")
+    monkeypatch.setattr(media_jobs, "MediaJobProcessor", lambda *_: processor)
+    monkeypatch.setattr(clip_cut_jobs, "process_clip_cut_once", AsyncMock(return_value=0))
+    monkeypatch.setattr(clip_preview_jobs, "process_clip_preview_once", preview)
+    monkeypatch.setattr(session_detection_jobs, "detector_assets", lambda: object())
+    monkeypatch.setattr(session_detection_jobs, "poll_session_detection", detect)
+    config = SimpleNamespace(media=SimpleNamespace(enabled=True, interval_seconds=300, max_jobs=1))
+    client = SimpleNamespace(lease_clip_cuts=AsyncMock(), next_clip_preview_jobs=AsyncMock())
+    await asyncio.wait_for(media_jobs.run_media_job_loop(config, client, stop), timeout=1)
+    assert calls == ["preview", "lease", "preview"]
+
+
+@pytest.mark.asyncio
+async def test_preview_batch_bounds_parallelism_and_isolates_failures(tmp_path, monkeypatch):
+    active = peak = 0
+
+    async def render(*, job, out_dir, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        if job["candidate_id"] == 2:
+            raise RuntimeError("failed render")
+        path = out_dir / "preview.mp4"
+        path.write_bytes(b"mp4")
+        return path
+
+    monkeypatch.setattr(clip_preview_jobs, "render_preview", render)
+    jobs = [dict(candidate_id=i, start_s=0, end_s=5, source_url="https://example.test/x", lease=str(i))
+            for i in range(4)]
+    client = SimpleNamespace(next_clip_preview_jobs=AsyncMock(return_value=jobs), upload_clip_preview=AsyncMock())
+    assert await clip_preview_jobs.process_clip_preview_once(_config(tmp_path), client, "mac") == 3
+    assert peak == 2
+    assert {(c.kwargs["candidate_id"], c.kwargs["lease"]) for c in client.upload_clip_preview.await_args_list} == {
+        (0, "0"), (1, "1"), (3, "3"),
+    }
+    assert not list((tmp_path / "tmp").iterdir())
 
 
 @pytest.mark.asyncio

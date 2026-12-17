@@ -7,6 +7,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { getClipTriageCandidate, patchClipCandidate } from './clipTriageApi'
 import { clearTriageMediaCaches, createTriageMediaStore, triageMediaCache, type TriageMediaStore } from './triageMedia'
 import { createTriageOutbox, type TriageOutbox } from './triageOutbox'
+import { canPrefetch } from '../utils/canPrefetch'
 import { triageTelemetry } from './triageTelemetry'
 
 let current: { userId: number; media: TriageMediaStore; outbox: TriageOutbox } | null = null
@@ -42,6 +43,8 @@ export function triageLocal(userId: number) {
   current?.outbox.dispose()
   listen()
   const media = createTriageMediaStore({
+    // A slow request must not monopolize the queue while the next clip waits.
+    concurrency: canPrefetch() ? 2 : 1,
     openCache: triageMediaCache(userId),
     onFetched: (info) => triageTelemetry.track('media_fetch', {
       candidate_id: candidateOf(info.url),

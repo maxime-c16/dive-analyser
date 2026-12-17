@@ -588,6 +588,17 @@ def list_triage_candidates(
     )
 
 
+@router.get("/clip-triage/previews", dependencies=[Depends(require_enabled)])
+def ready_triage_previews(
+    response: Response,
+    ids: list[Annotated[int, Field(gt=0, le=2_147_483_647)]] = Query(..., min_length=1, max_length=13),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    secure_headers(response)
+    return triage.ready_triage_previews(db, user, ids)
+
+
 @router.get("/clip-triage/candidates/{candidate_id}", dependencies=[Depends(require_enabled)])
 def get_triage_candidate(
     candidate_id: int,

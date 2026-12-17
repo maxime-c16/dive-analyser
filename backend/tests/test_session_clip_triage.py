@@ -2764,6 +2764,10 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
         },
     )
     cand = alice.get("/api/v1/clip-triage/candidates").json()["items"][0]
+    ready_url = "/api/v1/clip-triage/previews"
+    params = {"ids": [cand["id"], cand["id"], 999999]}
+    assert alice.get(ready_url, params=params).json() == []
+    assert alice.get(ready_url, params={"ids": list(range(1, 15))}).status_code == 422
     assert cand["preview_url"] is None
     assert cand["detection_s"] == 508.0
 
@@ -2801,6 +2805,11 @@ def test_review_preview_jobs_upload_serve_and_cleanup(clip_env):
     assert (item["preview_start_s"], item["preview_end_s"]) == (500.0, 514.0)
     assert not list((Path(clip_env["tmp_path"]) / "session-clip-previews" / ".staging").iterdir())
 
+    assert alice.get(ready_url, params=params).json() == [
+        {key: item[key] for key in ("id", "preview_url", "preview_start_s", "preview_end_s")}
+    ]
+    assert clip_env["as_user"]("bob").get(ready_url, params=params).json() == []
+    alice = clip_env["as_user"]("alice")
     served = alice.get(item["preview_url"], headers={"Range": "bytes=0-99"})
     assert served.status_code in (200, 206)
     assert clip_env["as_user"]("bob").get(item["preview_url"]).status_code == 404

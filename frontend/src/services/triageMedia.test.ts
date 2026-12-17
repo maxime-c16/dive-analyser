@@ -92,6 +92,24 @@ describe('triage media store', () => {
     store.dispose()
   })
 
+  it('keeps preparing the queue when the first request hangs with two download slots', async () => {
+    const { fetchImpl } = server({ '/next': bytes(10), '/third': bytes(20) })
+    const { store } = makeStore({
+      concurrency: 2,
+      fetchImpl: (input, init) => input === '/slow'
+        ? new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+        : fetchImpl(input, init),
+    })
+    try {
+      store.want(['/slow', '/next', '/third'])
+      await until(() => store.get('/third')?.status === 'ready')
+      expect(store.get('/slow')?.status).toBe('loading')
+      expect(store.get('/next')?.status).toBe('ready')
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('downloads wanted clips one at a time, in queue order', async () => {
     const { calls, fetchImpl } = server({ '/a': bytes(100), '/b': bytes(80), '/c': bytes(60) })
     const { store } = makeStore({ fetchImpl })

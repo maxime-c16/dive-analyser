@@ -1,14 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { warmNavigationData } from '../services/navigationData';
+import { canPrefetch } from '../utils/canPrefetch';
 
-export function canPrefetch() {
-  const connection = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  }).connection;
-  return navigator.onLine !== false && !connection?.saveData &&
-    !['slow-2g', '2g'].includes(connection?.effectiveType ?? '');
-}
+export { canPrefetch };
 
 export function useNavigationIntent(path: string, load?: () => Promise<unknown>) {
   const { user } = useAuth();
