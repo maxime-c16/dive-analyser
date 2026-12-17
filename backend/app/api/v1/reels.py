@@ -54,7 +54,8 @@ class Preferences(Payload):
 
 @router.post("/page")
 def feed(payload: Page, db: Session = Depends(get_db), user: AppUser = Depends(member)):
-    rows, cursor = reels.page(db, user, payload.cursor, payload.limit, datetime.utcnow())
+    now = datetime.utcnow()
+    rows, cursor = reels.page(db, user, payload.cursor, payload.limit, now)
     ids = [dive.id for dive, _ in rows]
     items = []
     if ids:
@@ -66,6 +67,9 @@ def feed(payload: Page, db: Session = Depends(get_db), user: AppUser = Depends(m
             attempt.update(visuals.get(dive.video_uuid, {}))
             items.append({"impression_id": impression_id, "attempt": attempt})
     db.commit()
+    if not payload.cursor:
+        # After the page's commit, on the same session: one connection.
+        reels.copy_watches(db, now)
     return {"items": items, "next_cursor": cursor}
 
 

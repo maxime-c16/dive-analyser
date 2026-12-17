@@ -90,6 +90,40 @@ def test_watch_rows_follow_playback_undo_expiry_and_reset(workspace):
     assert db.query(ReelWatch).count() == 0
 
 
+def test_a_late_view_from_an_older_visit_keeps_the_newer_watch(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    first = page(client)["items"]
+    second = page(client)["items"]  # served again: neither visit reported a view
+    dive_id = first[0]["attempt"]["id"]
+    newer = next(i["impression_id"] for i in second if i["attempt"]["id"] == dive_id)
+    assert events(client, newer, "view").status_code == 204
+    assert events(client, first[0]["impression_id"], "view").status_code == 204  # arrives late
+    newer_visit = db.get(ReelImpression, newer).visit_id
+    assert [(w.dive_id, w.visit_id) for w in db.query(ReelWatch)] == [(dive_id, newer_visit)]
+    # Purging the older visit keeps the clip out of new visits.
+    older = db.get(ReelImpression, first[0]["impression_id"]).visit_id
+    db.get(ReelVisit, older).created_at = datetime.utcnow() - timedelta(days=31)
+    db.commit()
+    fresh = page(client)["items"]
+    assert db.get(ReelVisit, older) is None
+    assert [(w.dive_id, w.visit_id) for w in db.query(ReelWatch)] == [(dive_id, newer_visit)]
+    assert dive_id not in [i["attempt"]["id"] for i in fresh]
+
+
+def test_watch_copy_runs_after_the_first_page_commits(workspace, monkeypatch):
+    from app.services import reels
+    db, login, *_ = workspace
+    calls = []
+    monkeypatch.setattr(reels, "copy_watches", lambda session, now: calls.append(
+        (session.in_transaction(), session.query(ReelImpression).count())))
+    client = login("viewer")
+    first = page(client, limit=1)
+    assert calls == [(False, 1)]  # outside the page's transaction, which committed
+    page(client, cursor=first["next_cursor"], limit=1)
+    assert len(calls) == 1
+
+
 def test_new_visit_excludes_other_attempts_for_the_same_video(workspace):
     db, login, *_ = workspace
     client = login("viewer")

@@ -63,7 +63,8 @@ class ReelWatchBackfill(Base):
     """Progress of copying existing playback into reel_watches (one row, id 1).
 
     Created with reel_watches. New visits copy the 30-day history in bounded
-    batches, outside init_db's lock, resuming after (after_at, after_id).
+    batches, outside init_db's lock, resuming after visit (after_at, after_id),
+    or within it after dive after_dive.
     Watched-clip exclusion starts once done is true. No row: reel_watches
     predates this table and needs no copy."""
     __tablename__ = "reel_watch_backfill"
@@ -71,6 +72,7 @@ class ReelWatchBackfill(Base):
     done = Column(Boolean, nullable=False, default=False)
     after_at = Column(DateTime, nullable=True)
     after_id = Column(String(32), nullable=True)
+    after_dive = Column(Integer, nullable=True)
 
 
 class ReelWatch(Base):
