@@ -53,6 +53,31 @@ def test_only_public_playable_attempts_no_notes_and_no_implicit_views(workspace)
     assert page(login("alice")) == {"items": [], "next_cursor": None}
 
 
+def test_new_visit_skips_watched_clips_but_keeps_preloads(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, preload = page(client)["items"]
+    assert events(client, watched["impression_id"], "view", "replay").status_code == 204
+    fresh = page(client, limit=1)
+    assert [i["attempt"]["id"] for i in fresh["items"]] == [preload["attempt"]["id"]]
+    assert fresh["next_cursor"] is None
+    assert len(page(login("alice"))["items"]) == 2
+
+    db.query(ReelVisit).update({"created_at": datetime.utcnow() - timedelta(days=31)})
+    db.commit()
+    assert len(page(login("viewer"))["items"]) == 2
+
+
+def test_new_visit_excludes_other_attempts_for_the_same_video(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, other = page(client)["items"]
+    assert events(client, watched["impression_id"], "view").status_code == 204
+    db.get(Dive, other["attempt"]["id"]).photos_asset_id = db.get(Dive, watched["attempt"]["id"]).photos_asset_id
+    db.commit()
+    assert page(client) == {"items": [], "next_cursor": None}
+
+
 def test_page_retries_recheck_visibility_and_cursor_is_scoped(workspace):
     db, login, *_ = workspace
     first = page(login("viewer"), limit=1)

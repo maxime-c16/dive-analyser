@@ -152,19 +152,27 @@ def page(db, user, cursor, limit, now: datetime):
     candidates = eligible(db, user.id)
     if number == visit.pages:
         served = select(ReelImpression.dive_id).where(ReelImpression.visit_id == visit.id)
-        unseen = candidates.filter(Dive.id.not_in(served))
+        # Reserve preloads only within this visit. Across visits, exclude
+        # actual playback, except when an explicit Undo restored the clip.
+        watched = select(ReelImpression.dive_id).join(ReelVisit).where(
+            ReelVisit.user_id == user.id, ReelVisit.created_at > now - HISTORY_TTL,
+            ReelImpression.signals.bitwise_and(int(Signal.view)) != 0,
+            ReelImpression.hide_version == 0,
+        )
+        excluded = served.union_all(watched)
+        unseen = candidates.filter(Dive.id.not_in(excluded))
         tail = []
         if number:
             tail = candidates.join(ReelImpression, ReelImpression.dive_id == Dive.id).filter(
                 ReelImpression.visit_id == visit.id, ReelImpression.page < number,
             ).order_by(ReelImpression.page.desc(), ReelImpression.position.desc()).limit(WINDOW).all()
-            # UUID is unique on dives. A shared Photos asset can have
-            # multiple attempt IDs, so carry that exclusion across pages.
-            assets = select(Dive.photos_asset_id).where(
-                Dive.id.in_(served), Dive.photos_asset_id.isnot(None)
-            ).correlate(None)
-            unseen = unseen.filter(or_(Dive.photos_asset_id.is_(None), Dive.photos_asset_id.not_in(assets)))
-        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=served)
+        # UUID is unique on dives. A shared Photos asset can have
+        # multiple attempt IDs, so carry that exclusion across pages and visits.
+        assets = select(Dive.photos_asset_id).where(
+            Dive.id.in_(excluded), Dive.photos_asset_id.isnot(None)
+        ).correlate(None)
+        unseen = unseen.filter(or_(Dive.photos_asset_id.is_(None), Dive.photos_asset_id.not_in(assets)))
+        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=excluded)
         picks = rank(db=db, user=user, query=unseen, history=_history(db, visit, now), now=now, limit=limit + 1,
                      seed=visit.id, delivered_tail=tail, walk=walk)
         for position, pick in enumerate(picks[:limit]):

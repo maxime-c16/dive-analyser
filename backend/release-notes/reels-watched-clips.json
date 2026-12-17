@@ -1,0 +1,8 @@
+{
+  "id": "reels-watched-clips",
+  "date": "2026-12-17",
+  "title": "Fewer repeats in For You",
+  "body": "When you return to For You, the feed skips videos you watched in the last 30 days. Clips that loaded ahead but never played are still available.",
+  "audience": "all",
+  "components": ["backend"]
+}
