@@ -23,6 +23,14 @@ interface Entry {
 }
 const entries = new Map<string, Entry>()
 let desired = new Set<string>()
+// Some browsers grant audible playback per media element. Once blocked,
+// keep the element the viewer unmuted across clip changes, with no old media.
+const restricted = new WeakSet<HTMLVideoElement>()
+let soundVideo: HTMLVideoElement | null = null
+export function rememberSoundRestriction(video: HTMLVideoElement) {
+  restricted.add(video)
+}
+
 let generation = 0
 const resetListeners = new Set<() => void>()
 export function onPreparedPlaybackReset(listener: () => void) {
@@ -58,8 +66,7 @@ function park(entry: Entry) {
   const limit = [...entries.values()].some(item => item.active) ? MAX_IDLE : MAX_IDLE + 1
   while (idle.length > limit) dispose(idle.shift()!)
 }
-function create(uuid: string): Entry {
-  const video = document.createElement('video')
+function create(uuid: string, video = document.createElement('video')): Entry {
   video.preload = 'metadata'
   video.playsInline = true
   video.muted = true
@@ -70,8 +77,9 @@ function create(uuid: string): Entry {
 
 export function acquirePlaybackVideo(uuid: string): HTMLVideoElement {
   const previous = entries.get(uuid)
-  if (previous?.video.error) dispose(previous)
-  const entry = entries.get(uuid) ?? create(uuid)
+  if (previous && (previous.video.error || (soundVideo && !previous.active))) dispose(previous)
+  const entry = entries.get(uuid) ?? create(uuid, soundVideo ?? undefined)
+  if (entry.video === soundVideo) soundVideo = null
   if (entry.timer) clearTimeout(entry.timer)
   entry.timer = null
   entry.active = true
@@ -89,6 +97,7 @@ export function adoptPlaybackVideo(uuid: string, previous: HTMLVideoElement, nex
     releaseDetached(previous)
     return
   }
+  if (restricted.has(previous)) restricted.add(next)
   releaseDetached(previous)
   entry.video = next
   entry.active = true
@@ -114,7 +123,13 @@ export function releaseDetached(video: HTMLVideoElement) {
 export function releasePlaybackVideo(uuid: string, video: HTMLVideoElement) {
   const entry = entries.get(uuid)
   if (!entry || entry.video !== video) return
-  if (desired.has(uuid)) park(entry)
+  // A fast swipe or remount can release the new source before its first frame.
+  if (restricted.has(video) && !video.muted && !video.error) {
+    video.autoplay = false
+    dispose(entry)
+    video.removeAttribute('poster')
+    soundVideo = video
+  } else if (desired.has(uuid)) park(entry)
   else dispose(entry)
 }
 
@@ -188,9 +203,16 @@ function warmFromLocalCopy(uuid: string): boolean {
   return true
 }
 
+// Keep resolving neighbor URLs, but avoid fetching video into a decoder
+// that will be discarded in favor of the element with sound permission.
+function reservingSoundVideo() {
+  return soundVideo !== null || [...entries.values()].some(entry =>
+    entry.active && restricted.has(entry.video) && !entry.video.muted && !entry.video.error)
+}
+
 export function warmPlaybackVideo(uuid: string) {
   if (!uuid) return
-  if (warmFromLocalCopy(uuid)) return
+  if (reservingSoundVideo() ? localPlaybackKey(uuid) : warmFromLocalCopy(uuid)) return
   // Its bytes are coming whole: a streaming warm would only download them twice.
   if (localCopyPending(uuid) || !canPrefetch()) return
   const epoch = generation
@@ -204,7 +226,7 @@ export function warmPlaybackVideo(uuid: string) {
     return getPreviewForPlayback(uuid)
   }).then(preview => {
     if (epoch !== generation || !desired.has(uuid) || !preview.playbackUrl || !preview.playbackResolved) return
-    if (warmFromLocalCopy(uuid) || localCopyPending(uuid)) return
+    if (reservingSoundVideo() || warmFromLocalCopy(uuid) || localCopyPending(uuid)) return
     const entry = entries.get(uuid) ?? create(uuid)
     if (entry.active) return
     // Ready previews are small; anticipate bytes as well as metadata.
@@ -244,6 +266,7 @@ export function preparePlaybackWindow(uuids: string[]) {
   }
 }
 export function resetPreparedPlayback() {
+  soundVideo = null
   generation++
   releaseWarmup()
   for (const listener of [...resetListeners]) listener()

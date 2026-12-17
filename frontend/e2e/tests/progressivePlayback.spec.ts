@@ -100,6 +100,9 @@ const recordGoodNetwork = async (page: Page) => {
   expect(await policy(page, 'throughputEstimate')).toBe(60)
 }
 const visibleVideo = '[role=dialog] video:not([aria-hidden])'
+const playingWithAudio = (page: Page) => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) =>
+  !v.muted && v.volume > 0 && !v.paused && v.currentTime > 0.15 &&
+  (v as HTMLVideoElement & { audioTracks: { enabled: boolean }[] }).audioTracks[0]?.enabled)
 // Times in the page, from the gesture's own event (capture phase) to the first
 // presented frame of a new visible video whose currentTime exceeds minTime
 // (-1: any frame), so Playwright polling and runner overhead are excluded.
@@ -175,14 +178,12 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   await page.getByRole('button', { name: 'Open dive' }).click()
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
   expect(await measuredFrame(page)).toBeLessThan(1500)
+  await expect.poll(() => playingWithAudio(page)).toBe(true)
   // Auto climbs from the prepared proxy to HQ at a natural boundary.
   await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(1080)
+  // Check before opening the quality sheet, which itself counts as a gesture.
+  await expect.poll(() => playingWithAudio(page)).toBe(true)
   await expectQuality(page, 'HQ')
-  // Restore browser-blocked startup sound with a genuine control gesture.
-  const unmute = page.getByRole('button', { name: 'Unmute video', exact: true })
-  if (await unmute.count()) await unmute.click()
-  // One element carries picture and sound: it plays unmuted, never seeking mid-lap.
-  await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => !v.muted && !v.paused)).toBe(true)
   await page.evaluate(() => {
     const video = document.querySelector<HTMLVideoElement>('[role=dialog] video:not([aria-hidden])')!
     ;(window as any).__seeks = []
@@ -221,6 +222,7 @@ test('prepared next and previous dives start without waiting for the original re
     await navigate(page, mobile, direction)
     await expect.poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
     expect(await measuredFrame(page)).toBeLessThan(1000)
+    await expect.poll(() => playingWithAudio(page)).toBe(true)
     await expect(page.getByTestId('clip-cover')).toHaveCount(0)
   }
 })
@@ -281,4 +283,40 @@ test('a warmed proxy download records a network sample', async ({ page }) => {
   const estimate = await policy(page, 'throughputEstimate') as number
   expect(estimate).toBeGreaterThan(0)
   expect(estimate).toBeLessThan(await policy(page, 'HQ_REQUIRED_MBPS') as number)
+})
+
+test('one tap restores blocked sound and keeps it through repeated clip changes', async ({ page }, info) => {
+  // Playwright ordinarily allows autoplay. Enforce a per-element sound grant
+  // while keeping real WebKit playback, touch events and media loading.
+  await page.evaluate(() => {
+    const media = HTMLMediaElement.prototype
+    const play = media.play
+    const unlocked = new WeakSet<HTMLMediaElement>()
+    Object.defineProperty(media, 'autoplay', { configurable: true, get: () => false, set: () => {} })
+    media.play = function () {
+      if (!this.muted && !unlocked.has(this)) return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'))
+      return play.call(this)
+    }
+    document.addEventListener('volumechange', event => {
+      const video = event.target
+      if (video instanceof HTMLVideoElement && !video.muted && !video.paused && video.played.length) unlocked.add(video)
+    }, true)
+  })
+  const mobile = info.project.use.isMobile
+  const video = page.locator(visibleVideo)
+  await page.getByRole('button', { name: 'Open dive' }).click()
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.muted && !v.paused && v.currentTime > 0.3)).toBe(true)
+  const surface = page.locator('.clip-gesture')
+  if (mobile) await surface.tap()
+  else await surface.click()
+  // Include the single-tap delay. A pause here would mask the original issue.
+  await page.waitForTimeout(500)
+  expect(await playingWithAudio(page)).toBe(true)
+  let previous = 1
+  for (const id of [2, 3, 4, 3, 2, 1]) {
+    await navigate(page, mobile, id > previous ? 'Next' : 'Previous')
+    previous = id
+    await expect(video).toHaveAttribute('src', new RegExp('playback-' + id))
+    await expect.poll(() => playingWithAudio(page), { timeout: 5000 }).toBe(true)
+  }
 })
