@@ -16,6 +16,7 @@ import DiveVideoPlayer, {
 import { getMediaStatus, requestMedia, type MediaStatus } from '../services/mediaApi'
 import { getPreview, getPreviewForPlayback, resetMediaPreviews } from '../utils/mediaPreview'
 import { getQualityPreference, recordThroughput, resetPlaybackPolicy, setQualityPreference, throughputEstimate } from '../utils/playbackPolicy'
+import { resetPreparedPlayback } from '../utils/preparedPlayback'
 import { resetHlsPlayback, setLocalMediaResolver } from '../utils/hlsPlayback'
 
 // Clips already downloaded whole (utils/reelsMedia): uuid → remote key → blob.
@@ -88,6 +89,28 @@ it('immersive clips attempt autoplay with sound on metadata load', async () => {
     playSpy.mockRestore()
   }
 })
+it('uses the opening gesture before metadata and ignores a superseded denial', async () => {
+  await seedPreviewNow('opening', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('navigator', Object.create(navigator, { userActivation: { value: { isActive: true } } }))
+  let deny!: (error: unknown) => void
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="opening" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    expect(play).toHaveBeenCalledOnce()
+    expect(video.muted).toBe(false)
+    fireEvent.loadedMetadata(video)
+    expect(play).toHaveBeenCalledTimes(2)
+    await act(async () => deny(new DOMException('blocked', 'NotAllowedError')))
+    expect(video.muted).toBe(false)
+  } finally {
+    play.mockRestore()
+  }
+})
+
 it('immersive clips fall back to muted autoplay when sound is blocked', async () => {
   vi.mocked(getMediaStatus).mockResolvedValue(ready)
   const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
@@ -451,6 +474,8 @@ it('non-immersive clips never attempt autoplay', async () => {
     playSpy.mockRestore()
   }
 })
+// A previous test may have unlocked an element with mocked paused/readyState.
+beforeEach(resetPreparedPlayback)
 beforeEach(() => { local.keys.clear(); local.blobs.clear(); local.pending.clear(); local.listeners.clear(); setLocalMediaResolver(null); resetPlaybackPolicy(); resetHlsPlayback(); vi.mocked(getMediaStatus).mockResolvedValue(missing); vi.mocked(requestMedia).mockResolvedValue({ ...missing, status: 'queued', created_job: true }) })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
@@ -1052,6 +1077,56 @@ it('the first gesture after a muted fallback restores sound', async () => {
   }
 })
 
+it('a touch restores blocked audio on release without pausing the running clip', async () => {
+  await seedPreviewNow('touch-sound', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('PointerEvent', class extends Pointer { pointerType = 'touch' })
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="touch-sound" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+    Object.defineProperty(video, 'paused', { configurable: true, value: false })
+    fireEvent.play(video)
+    const pause = vi.spyOn(video, 'pause')
+    const surface = document.querySelector('.clip-gesture')!
+    fireEvent.pointerDown(surface, { button: 0 })
+    expect(video.muted).toBe(true)
+    fireEvent.pointerUp(surface)
+    expect(video.muted).toBe(false)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    expect(pause).not.toHaveBeenCalled()
+  } finally {
+    play.mockRestore()
+  }
+})
+
+it('a tap supersedes a pending autoplay denial during the double-tap delay', async () => {
+  await seedPreviewNow('tap-supersedes', '/seeded.mp4')
+  vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('PointerEvent', Pointer)
+  let deny!: (error: unknown) => void
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
+    .mockResolvedValue(undefined)
+  try {
+    render(<DiveVideoPlayer diveCode="103B" height="1m" videoUuid="tap-supersedes" immersive />)
+    const video = screen.getByLabelText('103B 1m dive video') as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    expect(play).toHaveBeenCalledOnce()
+    const surface = document.querySelector('.clip-gesture')!
+    fireEvent.pointerDown(surface, { button: 0 })
+    fireEvent.pointerUp(surface)
+    await act(async () => deny(new DOMException('blocked', 'NotAllowedError')))
+    expect(video.muted).toBe(false)
+  } finally {
+    play.mockRestore()
+  }
+})
+
 it('the sound-restoration gesture restores sound without resuming a stalled clip', async () => {
   await seedPreviewNow('gesture-defer', '/seeded.mp4')
   vi.mocked(getMediaStatus).mockImplementation(() => new Promise(() => {}))
@@ -1105,9 +1180,8 @@ it('a muted fallback rejected after a user pause stays paused (latch re-checked)
     expect(rejectFirst).not.toBeNull()
     rejectFirst!(new DOMException('play() was blocked', 'NotAllowedError'))
     await act(async () => {})
-    // Sound falls back to muted (restoration arms for the next gesture), but
-    // the retry must not start playback behind the latch.
-    expect(video.muted).toBe(true)
+    // The pause supersedes the pending start, including its mute decision.
+    expect(video.muted).toBe(false)
     expect(playSpy).toHaveBeenCalledTimes(1)
     // The user plays again: the latch clears and playback resumes.
     fireEvent.click(transportToggle())

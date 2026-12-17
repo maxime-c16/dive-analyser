@@ -9,7 +9,7 @@ import QualityMenu from './clip-viewer/QualityMenu'
 import { reelsSound } from './clip-viewer/reelsSound'
 import { useAuth } from '../contexts/AuthContext'
 import { cachedPreview } from '../utils/mediaPreview'
-import { releaseDetached, retainedPlaybackSource } from '../utils/preparedPlayback'
+import { rememberSoundRestriction, releaseDetached, retainedPlaybackSource } from '../utils/preparedPlayback'
 import { dropLocalCopy, localCopyPending, localObjectUrl, localPlaybackKey, subscribeLocalClips } from '../utils/reelsMedia'
 import { appleHls, hlsEngineFailed, isHlsUrl, isPlaylistUrl, playsLocalCopy, reloadMediaSource, type HlsMode } from '../utils/hlsPlayback'
 import {
@@ -421,7 +421,9 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
    * by paths that arm the idle flush without an open gesture. */
   const endGestureRef = useRef<() => void>(() => {})
 
+  const playAttempt = useRef(0)
   const reportUserPlaybackIntent = useCallback((intent: 'play' | 'pause') => {
+    playAttempt.current++
     userPausedRef.current = intent === 'pause'
     // An explicit user action supersedes a start queued by the scroll
     // deferral: the gesture's end must never play behind a fresh decision.
@@ -855,17 +857,20 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       pendingResumeRef.current = true
       return
     }
+    const id = ++playAttempt.current
+    const source = phaseRef.current
     try {
       const attempt = video.play()
       if (attempt && typeof attempt.catch === 'function') {
         attempt.catch((error: unknown) => {
-          // A source switch (seeded preview URL → authoritative status URL)
-          // aborts the in-flight play() with AbortError: a fresh load is
-          // already underway and its own loadedmetadata/canplay handlers
-          // will start it. Retrying here would only race that load, and the
-          // muted fallback below would needlessly steal sound-by-default.
-          const name = (error as { name?: unknown } | null)?.name
-          if (name === 'AbortError') return
+          // A late rejection must never silence a newer start, a user action,
+          // or a different clip hosted on the same pooled element.
+          const phase = phaseRef.current
+          if ((error as { name?: unknown } | null)?.name !== 'NotAllowedError'
+            || id !== playAttempt.current || video !== videoRef.current
+            || source.kind !== 'ready' || phase.kind !== 'ready' || source.src !== phase.src
+            || !video.paused || video.muted || userPausedRef.current) return
+          rememberSoundRestriction(video)
           try {
             video.muted = true
           } catch {
@@ -894,6 +899,16 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       /* play() threw synchronously — leave the native affordance */
     }
   }
+
+  // Request audible playback while the opening gesture is still active.
+  // Metadata may arrive well after WebKit has stopped accepting that gesture.
+  const immersiveSrc = immersive && phase.kind === 'ready' ? phase.src : null
+  useLayoutEffect(() => {
+    const video = videoRef.current
+    if (!immersiveSrc || !video || !video.paused || video.readyState >= 1
+      || resumeRef.current || !navigator.userActivation?.isActive || (reels && reelsSound.muted)) return
+    attemptImmersiveAutoplay(video)
+  }, [immersiveSrc, videoUuid, reels])
 
   // Deferred starts flush at the END of a scroll gesture (scrollend, or a
   // scroll idle): the desired state is re-checked, so a user pause that
@@ -986,7 +1001,13 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       // to unmuted, not be pre-empted by an automatic unmute that its click
       // then flips back to muted. Every other first gesture (content taps,
       // Like, play/pause, keypresses) restores sound.
+      // Touch activation arrives on release. Unmuting on touch down can
+      // itself cause WebKit to pause the video.
       const target = event.target as HTMLElement | null
+      // The gesture surface must first record that this tap is restoring
+      // sound. A capture-phase unmute can re-render it before pointerdown.
+      if (event.type === 'pointerdown' && ((event as PointerEvent).pointerType === 'touch'
+        || target?.closest?.('.clip-gesture'))) return
       if (target?.closest?.('[data-sound-toggle]')) return
       const current = soundRef.current || videoRef.current
       // A viewer who muted Reels on purpose stays muted.
@@ -1007,10 +1028,12 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
       if (!(soundRef.current || videoRef.current)?.muted) setAutoMuted(false)
     }
     document.addEventListener('pointerdown', restore, true)
+    document.addEventListener('pointerup', restore, true)
     document.addEventListener('keydown', restore, true)
     video.addEventListener('volumechange', onVolume)
     return () => {
       document.removeEventListener('pointerdown', restore, true)
+      document.removeEventListener('pointerup', restore, true)
       document.removeEventListener('keydown', restore, true)
       video.removeEventListener('volumechange', onVolume)
     }
@@ -1067,6 +1090,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
   }
 
   const handlePlay = () => {
+    playAttempt.current++
     hasPlayedRef.current = true
     playingIntentRef.current = true
     setRecovering(false)
@@ -1615,7 +1639,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserSeek={onUserSeek} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} autoMuted={autoMuted} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserSeek={onUserSeek} onUserTap={() => { playAttempt.current++ }} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}

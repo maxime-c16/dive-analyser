@@ -1,0 +1,8 @@
+{
+  "id": "safari-sound-keeps-playing",
+  "date": "2026-12-17",
+  "title": "Dive videos keep their sound in Safari and the app",
+  "body": "In Safari and the installed app, dive videos now play with sound without pausing and resuming. If the sound is blocked, one tap brings it back without pausing the video, and it stays on as you move from dive to dive.",
+  "audience": "all",
+  "components": ["frontend"]
+}
