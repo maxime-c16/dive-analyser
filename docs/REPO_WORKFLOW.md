@@ -564,7 +564,11 @@ impressions, hides and distribution preferences; the second bounds each page's
 reads of `dives`, the viewer's synchro partner lookup and recent viewer activity. Check all seven
 indexes are valid before merge. The
 [rollout notes](design/reels/OPERATIONS.md) cover the check, smoke tests,
-retention and rollback. No media worker change is needed.
+retention and rollback. No media worker change is needed. Backend startup
+creates `reel_watches` (watched-clip exclusion) without copying anything; new
+visits then copy the last 30 days of playback after their first page commits, in
+batches of at most 100 visits and 1,100 impressions, and
+the exclusion starts once the copy is done. It needs no SQL step.
 
 ### Dives public by default
 

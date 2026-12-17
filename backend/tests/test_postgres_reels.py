@@ -12,7 +12,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
+from app.models.dive import Dive
 from app.models.reels import ReelVisit
+from app.models.user_auth import AppUser
 from app.services import reels, reels_context, reels_ranking
 
 pytestmark = pytest.mark.skipif(not os.environ.get("CALENDAR_TEST_DATABASE_URL"),
@@ -39,6 +41,7 @@ def test_new_ranking_waits_for_reset_even_when_there_are_no_visits():
             conn.execute(text("INSERT INTO app_users VALUES (1)"))
             for _ in range(2):
                 conn.exec_driver_sql(migration)
+        _startup(engine)
 
         with Session(engine) as resetter, Session(engine) as tab:
             reels.reset(resetter, 1)
@@ -115,6 +118,7 @@ def catalogue():
         for _ in range(2):
             _apply(engine, "add_reels.sql")
             _apply(engine, "add_reels_listing_indexes.sql")
+            _startup(engine)
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
@@ -185,6 +189,42 @@ def _page(engine, db, cursor, limit, explain=False):
                     "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).scalar()[0]["Plan"])
     db.commit()
     return [dive.id for dive, _ in rows], cursor, plans
+
+
+def _startup(engine):
+    """What init_db does on deploy: create reel_watches and its copy state if missing."""
+    from app.database import Base
+    from app.models.reels import ReelWatch, ReelWatchBackfill
+    Base.metadata.create_all(engine, tables=[ReelWatchBackfill.__table__, ReelWatch.__table__])
+
+
+def _redeploy(engine):
+    """Recreate reel_watches over impressions inserted directly, as the first
+    deploy does over existing history."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE reel_watches, reel_watch_backfill")
+    _startup(engine)
+
+
+def _copy(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_IMPRESSIONS):
+    """One batch, as the route runs it after a first page's commit."""
+    with Session(engine) as db:
+        reels.copy_watches(db, NOW, visits, impressions)
+
+
+def _copy_all(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_IMPRESSIONS):
+    """Run the batches that new visits run, until the copy is done."""
+    for batches in range(1, 1000):
+        _copy(engine, visits, impressions)
+        with Session(engine) as db:
+            if reels._watch_history_ready(db):
+                return batches
+    raise AssertionError("copy never finished")
+
+
+def _record_backfill(engine):
+    _redeploy(engine)
+    _copy_all(engine)
 
 
 def _nodes(plan):
@@ -293,3 +333,341 @@ def test_synchro_partners_read_only_the_viewers_pairs_and_merge_ties_before_the_
                 assert node["Actual Rows"] * node["Actual Loops"] <= 400, node
         used = {node.get("Index Name") for node in _nodes(plan)}
         assert {"ix_dive_sync_pairs_reviewed_first", "ix_dive_sync_pairs_reviewed_second"} <= used
+
+
+def test_watched_history_is_probed_per_candidate_not_loaded_per_page(catalogue):
+    """The viewer watched 20,000 clips over 200 earlier visits; another member
+    watched every clip. A new visit skips the viewer's watched clips and their
+    Photos asset siblings, but each read only probes the candidates it checks."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add(AppUser(id=2, email="other@example.test", display_name="Other", role="friend"))
+        db.flush()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'v' || u || '-' || g, u, :now - g * interval '3 hours', 1, false "
+            "FROM generate_series(1, 200) g, generate_series(1, 2) u"), {"now": NOW})
+        # The viewer was served the 20,000 newest listed clips and watched
+        # nine in ten; member 2 watched every clip.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'i1-' || d.id, 'v1-' || (1 + d.rn % 200), d.id, 0, d.rn, '[]', "
+            "CASE WHEN d.rn % 10 = 0 THEN 0 ELSE 1 END "
+            "FROM (SELECT id, row_number() OVER (ORDER BY dive_datetime DESC, id DESC) AS rn FROM dives "
+            "      WHERE visibility = 'public' AND is_lineup IS FALSE) d WHERE d.rn <= 20000"))
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'i2-' || id, 'v2-' || (1 + id % 200), id, 0, id, '[]', 1 FROM dives"))
+        # One unwatched clip shares the Photos asset of a watched one.
+        twin = db.execute(text(
+            "SELECT i.dive_id FROM reel_impressions i WHERE i.id LIKE 'i1-%' AND i.signals = 1 "
+            "ORDER BY i.position LIMIT 1")).scalar()
+        preload = db.execute(text(
+            "SELECT i.dive_id FROM reel_impressions i WHERE i.id LIKE 'i1-%' AND i.signals = 0 "
+            "ORDER BY i.position LIMIT 1")).scalar()
+        sibling = db.execute(text(
+            "SELECT id FROM dives WHERE visibility = 'public' AND is_lineup IS FALSE ORDER BY dive_datetime "
+            "LIMIT 1")).scalar()
+        db.execute(text("UPDATE dives SET photos_asset_id = (SELECT photos_asset_id FROM dives WHERE id = :t), "
+                        "dive_datetime = :now WHERE id = :s"), {"t": twin, "s": sibling, "now": NOW})
+        db.commit()
+        _record_backfill(engine)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        watched = set(db.execute(text(
+            "SELECT dive_id FROM reel_impressions WHERE id LIKE 'i1-%' AND signals = 1")).scalars())
+
+        served, _, plans = _page(engine, db, None, 20, explain=True)
+        assert len(served) == 20 and not watched & set(served) and sibling not in served
+        later = SimpleNamespace(id="later", user_id=1)
+        fresh = {d.id for d in reels.eligible(db, 1).filter(
+            reels._unseen(later, NOW), Dive.id.in_([preload, sibling, twin]))}
+        assert fresh == {preload}
+        _assert_bounded(plans)
+        for plan in plans:
+            for node in _nodes(plan):
+                if node.get("Relation Name") in ("reel_impressions", "reel_visits", "reel_watches"):
+                    # One index probe per candidate read, never the history.
+                    assert node["Node Type"] != "Seq Scan", node
+                    assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
+
+
+def test_unwatched_popular_clips_cost_one_probe_after_heavy_history(catalogue):
+    """The adversarial case for a per-candidate LIMIT 1 probe: the viewer opened
+    3,000 visits in 30 days without watching the newest clips, while 20 other
+    members watched each of them in 60 visits. Every candidate the page checks
+    is unwatched, so a probe that searches impressions (by dive, or by the
+    viewer's visits) never stops early."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add_all(AppUser(id=u, email=f"m{u}@example.test", display_name=f"M{u}", role="friend")
+                   for u in range(2, 22))
+        db.flush()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'v1-' || g, 1, :now - g * interval '13 minutes', 1, false FROM generate_series(1, 3000) g "
+            "UNION ALL SELECT 'v' || u || '-' || g, u, :now - g * interval '2 hours', 1, false "
+            "FROM generate_series(2, 21) u, generate_series(1, 300) g"), {"now": NOW})
+        newest = ("SELECT id, row_number() OVER (ORDER BY dive_datetime DESC, id DESC) AS rn FROM dives "
+                  "WHERE visibility = 'public' AND is_lineup IS FALSE")
+        # 1,200 newest clips x 60 watches by others = 72,000 impressions.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'o' || d.id || '-' || k, 'v' || (2 + k % 20) || '-' || (1 + (d.rn * 7 + k) % 300), d.id, "
+            f"0, d.rn, '[]', 1 FROM ({newest}) d, generate_series(0, 59) k WHERE d.rn <= 1200"))
+        # The viewer's own visits each served (and showed) one old clip.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            f"SELECT 'w' || g, 'v1-' || g, d.id, 0, 0, '[]', 1 FROM ({newest}) d "
+            "JOIN generate_series(1, 3000) g ON d.rn = 20000 + g"))
+        db.commit()
+        _record_backfill(engine)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        watched = set(db.execute(text("SELECT dive_id FROM reel_impressions WHERE id LIKE 'w%'")).scalars())
+        # The backfill keeps one row per viewer and dive, on the newest visit.
+        assert db.execute(text("SELECT count(*) FROM reel_watches")).scalar() == 3000 + 1200 * 20
+        assert db.execute(text(
+            "SELECT count(*) FROM reel_watches w JOIN reel_visits v ON v.id = w.visit_id "
+            "WHERE v.created_at < (SELECT max(v2.created_at) FROM reel_impressions i "
+            "JOIN reel_visits v2 ON v2.id = i.visit_id WHERE v2.user_id = w.user_id AND i.dive_id = w.dive_id)"
+        )).scalar() == 0
+
+        popular = set(db.execute(text("SELECT dive_id FROM reel_impressions WHERE id LIKE 'o%'")).scalars())
+
+        served, _, plans = _page(engine, db, None, 20, explain=True)
+        # The unwatched popular clips are served; the viewer's watched ones are not.
+        assert len(served) == 20 and set(served) <= popular and not watched & set(served)
+        _assert_bounded(plans)
+        reads = 0
+        for plan in plans:
+            for node in _nodes(plan):
+                if node.get("Relation Name") in ("reel_impressions", "reel_visits", "reel_watches"):
+                    assert node["Node Type"] != "Seq Scan", node
+                    reads += node["Actual Rows"] * node["Actual Loops"]
+                    assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
+        assert reads <= 2 * NODE_ROWS
+
+
+def test_startup_only_flags_the_copy_and_batches_resume_on_active_visits(catalogue):
+    """Startup copies nothing under init_db's lock. New visits copy the last 30
+    days in bounded batches that resume where they stopped, skip a turn while
+    a viewer is busy, keep newer live playback and leave Undo in place.
+    Watched-clip exclusion waits for the end of the copy."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add(AppUser(id=2, email="other@example.test", display_name="Other", role="friend"))
+        db.flush()
+        a, b, c, d = db.execute(text(
+            "SELECT id FROM dives WHERE visibility = 'public' AND is_lineup IS FALSE ORDER BY id LIMIT 4")).scalars()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) VALUES "
+            "('expired', 1, :now - interval '40 days', 1, false), ('older', 1, :now - interval '10 days', 1, false), "
+            "('newer', 1, :now - interval '5 days', 1, false), ('other', 2, :now - interval '7 days', 1, false), "
+            "('live', 1, :now - interval '1 hour', 1, false)"), {"now": NOW})
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) VALUES "
+            # Expired playback is never copied; B played twice keeps the newer visit; C was restored by Undo;
+            # D was played live after the deploy, in the newest visit.
+            "('e', 'expired', :a, 0, 0, '[]', 1), ('o', 'older', :b, 0, 0, '[]', 1), "
+            "('n', 'newer', :b, 0, 0, '[]', 3), ('r', 'newer', :c, 0, 1, '[]', 257), "
+            "('od', 'older', :d, 0, 1, '[]', 1), ('ld', 'live', :d, 0, 0, '[]', 1), "
+            "('x', 'other', :a, 0, 0, '[]', 1)"), {"a": a, "b": b, "c": c, "d": d})
+        db.commit()
+        _redeploy(engine)
+        assert db.execute(text("SELECT count(*) FROM reel_watches")).scalar() == 0
+        assert not reels._watch_history_ready(db)
+        db.execute(text("INSERT INTO reel_watches VALUES (1, :d, 'live')"), {"d": d})
+        db.commit()
+
+        later = SimpleNamespace(id="later", user_id=1)
+
+        def fresh():
+            ready = reels._watch_history_ready(db)
+            return {row.id for row in reels.eligible(db, 1).filter(
+                reels._unseen(later, NOW, ready), Dive.id.in_([a, b, c, d]))}
+
+        # Before the copy ends, a new visit keeps the previous behaviour.
+        assert fresh() == {a, b, c, d}
+
+        # A busy viewer makes the batch skip its turn without progress.
+        with Session(engine) as busy:
+            reels._lock_viewer(busy, 2)
+            _copy(engine, 2)
+            state = db.execute(text("SELECT done, after_id FROM reel_watch_backfill")).one()
+            assert tuple(state) == (False, None)
+            busy.rollback()
+
+        # Two visits per batch, oldest active visit first: older, other.
+        _copy(engine, 2)
+        state = db.execute(text("SELECT done, after_id FROM reel_watch_backfill")).one()
+        assert tuple(state) == (False, "other")
+        db.commit()
+        assert _copy_all(engine, 2) == 2  # newer and live, then an empty batch
+        rows = dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches WHERE user_id = 1")).all())
+        assert rows == {b: "newer", d: "live"}
+        assert dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches WHERE user_id = 2")).all()) == {
+            a: "other"}
+        db.commit()
+        assert fresh() == {a, c}
+
+        # Once done, new visits only read the flag.
+        statements = []
+        listener = lambda conn, cur, sql, *rest: statements.append(sql)
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            _page(engine, db, None, 5)
+            reels.copy_watches(db, NOW)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        assert not any("INSERT INTO reel_watches" in sql or "pg_try_advisory" in sql for sql in statements)
+
+
+def test_playback_keeps_the_newest_visit_whatever_the_event_order(catalogue):
+    """Two live visits served the same clips. Whether the older visit's view
+    arrives later or in the same batch, the watch stays on the newer visit, so
+    purging the older one keeps the clip excluded."""
+    engine = catalogue
+    with Session(engine) as db:
+        x, y = db.execute(text(
+            "SELECT id FROM dives WHERE visibility = 'public' AND is_lineup IS FALSE ORDER BY id LIMIT 2")).scalars()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) VALUES "
+            "('a', 1, :now - interval '90 minutes', 1, false), ('b', 1, :now - interval '30 minutes', 1, false)"),
+            {"now": NOW})
+        # The older visit's impression IDs sort last, as record() locks them.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) VALUES "
+            "('fa', 'a', :x, 0, 0, '[]', 0), ('0b', 'b', :x, 0, 0, '[]', 0), "
+            "('fy', 'a', :y, 0, 1, '[]', 0), ('0y', 'b', :y, 0, 1, '[]', 0)"), {"x": x, "y": y})
+        db.commit()
+
+        def view(*ids):
+            reels.record(db, 1, [SimpleNamespace(impression_id=i, kind="view", hide_version=1) for i in ids], NOW)
+            db.commit()
+
+        view("0b")
+        view("fa")  # late event from the older visit
+        view("fy", "0y")  # both visits in one batch
+        assert dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches")).all()) == {x: "b", y: "b"}
+
+        # The copy meets the same rule: its older playback never replaces b.
+        db.execute(text("UPDATE reel_watch_backfill SET done = false, after_at = NULL, after_id = NULL"))
+        db.commit()
+        _copy_all(engine)
+        assert dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches")).all()) == {x: "b", y: "b"}
+
+        db.execute(text("UPDATE reel_visits SET created_at = :old WHERE id = 'a'"), {"old": NOW - timedelta(days=31)})
+        db.commit()
+        served, _, _ = _page(engine, db, None, 20)  # the new visit purges a
+        assert db.execute(text("SELECT count(*) FROM reel_visits WHERE id = 'a'")).scalar() == 0
+        assert dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches")).all()) == {x: "b", y: "b"}
+        assert not {x, y} & set(served)
+
+
+def _impression_reads(engine, db, run):
+    """Rows each SELECT of reel_impressions read while `run` ran, from its plan."""
+    statements = []
+    listener = lambda conn, cur, sql, params, *rest: statements.append((sql, params))
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        run()
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    reads = []
+    for sql, params in statements:
+        if sql.lstrip().startswith("SELECT") and "FROM reel_impressions" in sql:
+            plan = db.connection().exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).scalar()[0]
+            nodes = [n for n in _nodes(plan["Plan"]) if n.get("Relation Name") == "reel_impressions"]
+            assert nodes and all(n["Node Type"] != "Seq Scan" for n in nodes), nodes
+            reads.append(sum(n["Actual Rows"] * n["Actual Loops"] for n in nodes))
+    db.rollback()
+    return reads
+
+
+def test_copy_bounds_each_batch_for_a_huge_visit_and_runs_of_empty_visits(catalogue):
+    """One visit played 2,500 clips, then 250 visits played none. Each batch
+    reads at most 100 visits and 1,000 + 100 impressions, through the
+    (visit_id, dive_id) index, and the next batch resumes inside the visit."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'empty' || lpad(g::text, 3, '0'), 1, :now - interval '4 days' + g * interval '1 minute', 1, false "
+            "FROM generate_series(1, 250) g UNION ALL "
+            "SELECT 'big', 1, :now - interval '5 days', 1, false UNION ALL "
+            "SELECT 'tail', 1, :now - interval '1 day', 1, false"), {"now": NOW})
+        # Every third clip is a preload and every seventh was restored by Undo.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'big' || rn, 'big', id, rn / 20, rn % 20, '[]'::json, "
+            "CASE WHEN rn % 3 = 0 THEN 0 WHEN rn % 7 = 0 THEN 257 ELSE 1 END "
+            "FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM dives) d WHERE rn <= 2500 UNION ALL "
+            "SELECT 'tail' || rn, 'tail', id, 0, rn, '[]'::json, 1 "
+            "FROM (SELECT id, row_number() OVER (ORDER BY id DESC) AS rn FROM dives) d WHERE rn <= 3"))
+        db.commit()
+        expected = set(db.execute(text(
+            "SELECT dive_id FROM reel_impressions WHERE signals = 1")).scalars())
+        _redeploy(engine)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+
+        progress = []
+        for _ in range(10):
+            reads = _impression_reads(engine, db, lambda: _copy(engine, 100, 1000))
+            assert len(reads) <= 100 and sum(reads) <= 1000 + 100, reads
+            state = tuple(db.execute(text(
+                "SELECT done, after_id, after_dive FROM reel_watch_backfill")).one())
+            db.rollback()
+            progress.append(state)
+            if state[0]:
+                break
+        # Big visit in three parts (the third continues into 99 empty visits),
+        # then 100 empty visits, then the last 51 and the tail.
+        assert [(done, after_id, after_dive is not None) for done, after_id, after_dive in progress] == [
+            (False, "big", True), (False, "big", True), (False, "empty099", False),
+            (False, "empty199", False), (True, "tail", False)]
+        assert set(db.execute(text("SELECT dive_id FROM reel_watches")).scalars()) == expected
+
+
+def test_first_page_and_copy_share_one_pooled_connection(catalogue):
+    """The route commits the page, then copies on the same session. With one
+    pooled connection (and with six viewers on two), no request waits for a
+    second connection while it holds one."""
+    from concurrent.futures import ThreadPoolExecutor
+    engine = catalogue
+    with Session(engine) as db:
+        db.add_all(AppUser(id=u, email=f"m{u}@example.test", display_name=f"M{u}", role="friend")
+                   for u in range(2, 7))
+        db.flush()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'old' || g, 1 + g % 6, :now - g * interval '1 hour', 1, false FROM generate_series(1, 30) g"),
+            {"now": NOW})
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'i' || g || '-' || d.id, 'old' || g, d.id, 0, d.id, '[]', 1 FROM generate_series(1, 30) g, "
+            "(SELECT id FROM dives ORDER BY id LIMIT 4) d"))
+        db.commit()
+    _redeploy(engine)
+    search_path = engine.connect().execute(text("SHOW search_path")).scalar()
+
+    def first_page(small, user_id):
+        with Session(small) as db:
+            rows, _ = reels.page(db, SimpleNamespace(id=user_id), None, 5, NOW)
+            db.commit()
+            reels.copy_watches(db, NOW, 2, 1000)
+            return len(rows)
+
+    for size, viewers in ((1, [1]), (2, range(1, 7))):
+        small = create_engine(engine.url, pool_size=size, max_overflow=0, pool_timeout=3,
+                              connect_args={"options": f"-csearch_path={search_path}"})
+        try:
+            with ThreadPoolExecutor(len(viewers)) as pool:
+                assert all(pool.map(first_page, [small] * len(viewers), viewers))
+        finally:
+            small.dispose()
+    with Session(engine) as db:
+        # Seven batches of two visits each ran without a pool timeout.
+        assert db.execute(text("SELECT after_id FROM reel_watch_backfill")).scalar() is not None
+        assert db.execute(text("SELECT count(*) FROM reel_watches")).scalar() > 0

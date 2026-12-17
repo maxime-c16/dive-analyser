@@ -6,7 +6,7 @@ import pytest
 from app.models.dive import Dive
 from app.models.dive_sync_pair import DiveSyncPair
 from app.models.media import MediaCacheEntry
-from app.models.reels import ReelHide, ReelImpression, ReelVisit
+from app.models.reels import RESTORED_BIT, VIEW_BIT, ReelHide, ReelImpression, ReelVisit, ReelWatch
 from app.services.reels import Signal, reward
 from tests.test_member_dive_visibility import workspace
 
@@ -51,6 +51,107 @@ def test_only_public_playable_attempts_no_notes_and_no_implicit_views(workspace)
     db.get(Dive, dives["bob-public"]).is_lineup = True
     db.commit()
     assert page(login("alice")) == {"items": [], "next_cursor": None}
+
+
+def test_new_visit_skips_watched_clips_but_keeps_preloads(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, preload = page(client)["items"]
+    assert events(client, watched["impression_id"], "view", "replay").status_code == 204
+    fresh = page(client, limit=1)
+    assert [i["attempt"]["id"] for i in fresh["items"]] == [preload["attempt"]["id"]]
+    assert fresh["next_cursor"] is None
+    assert len(page(login("alice"))["items"]) == 2
+
+    db.query(ReelVisit).update({"created_at": datetime.utcnow() - timedelta(days=31)})
+    db.commit()
+    assert len(page(login("viewer"))["items"]) == 2
+
+
+def test_watch_rows_follow_playback_undo_expiry_and_reset(workspace):
+    assert (VIEW_BIT, RESTORED_BIT) == (Signal.view, Signal.restored)  # the startup backfill's SQL
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, preload = page(client)["items"]
+    assert events(client, preload["impression_id"], "skip").status_code == 204
+    assert events(client, watched["impression_id"], "view").status_code == 204
+    assert events(client, watched["impression_id"], "view", "complete").status_code == 204
+    rows = db.query(ReelWatch).all()
+    assert [(r.dive_id, r.visit_id) for r in rows] == [
+        (watched["attempt"]["id"], db.get(ReelImpression, watched["impression_id"]).visit_id)]
+    # Expiry removes the visit and its watch rows together.
+    db.query(ReelVisit).update({"created_at": datetime.utcnow() - timedelta(days=31)})
+    db.commit()
+    again = {i["attempt"]["id"]: i["impression_id"] for i in page(client)["items"]}
+    assert db.query(ReelWatch).count() == 0
+    assert events(client, again[watched["attempt"]["id"]], "view").status_code == 204
+    assert db.query(ReelWatch).count() == 1
+    assert client.delete(ROOT + "/history").status_code == 204
+    assert db.query(ReelWatch).count() == 0
+
+
+def test_a_late_view_from_an_older_visit_keeps_the_newer_watch(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    first = page(client)["items"]
+    second = page(client)["items"]  # served again: neither visit reported a view
+    dive_id = first[0]["attempt"]["id"]
+    newer = next(i["impression_id"] for i in second if i["attempt"]["id"] == dive_id)
+    assert events(client, newer, "view").status_code == 204
+    assert events(client, first[0]["impression_id"], "view").status_code == 204  # arrives late
+    newer_visit = db.get(ReelImpression, newer).visit_id
+    assert [(w.dive_id, w.visit_id) for w in db.query(ReelWatch)] == [(dive_id, newer_visit)]
+    # Purging the older visit keeps the clip out of new visits.
+    older = db.get(ReelImpression, first[0]["impression_id"]).visit_id
+    db.get(ReelVisit, older).created_at = datetime.utcnow() - timedelta(days=31)
+    db.commit()
+    fresh = page(client)["items"]
+    assert db.get(ReelVisit, older) is None
+    assert [(w.dive_id, w.visit_id) for w in db.query(ReelWatch)] == [(dive_id, newer_visit)]
+    assert dive_id not in [i["attempt"]["id"] for i in fresh]
+
+
+def test_watch_copy_runs_after_the_first_page_commits(workspace, monkeypatch):
+    from app.services import reels
+    db, login, *_ = workspace
+    calls = []
+    monkeypatch.setattr(reels, "copy_watches", lambda session, now: calls.append(
+        (session.in_transaction(), session.query(ReelImpression).count())))
+    client = login("viewer")
+    first = page(client, limit=1)
+    assert calls == [(False, 1)]  # outside the page's transaction, which committed
+    page(client, cursor=first["next_cursor"], limit=1)
+    assert len(calls) == 1
+
+
+def test_new_visit_excludes_other_attempts_for_the_same_video(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    watched, other = page(client)["items"]
+    assert events(client, watched["impression_id"], "view").status_code == 204
+    db.get(Dive, other["attempt"]["id"]).photos_asset_id = db.get(Dive, watched["attempt"]["id"]).photos_asset_id
+    db.commit()
+    assert page(client) == {"items": [], "next_cursor": None}
+
+
+def test_undo_restores_a_clip_watched_in_another_live_visit(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    first = page(client)["items"]
+    second = page(client)["items"]  # served before either visit reported a view
+    dive_id = first[0]["attempt"]["id"]
+    again = next(i["impression_id"] for i in second if i["attempt"]["id"] == dive_id)
+    assert events(client, first[0]["impression_id"], "view").status_code == 204
+    assert events(client, again, "view", "hide").status_code == 204
+    assert events(client, again, "undo_hide").status_code == 204
+    # The restored clip plays again in the visit that restored it.
+    assert events(client, again, "view").status_code == 204
+    fresh = page(client)["items"]
+    assert dive_id in [i["attempt"]["id"] for i in fresh]
+    # Playing it in a later visit counts as a new watch.
+    later = next(i["impression_id"] for i in fresh if i["attempt"]["id"] == dive_id)
+    assert events(client, later, "view").status_code == 204
+    assert dive_id not in [i["attempt"]["id"] for i in page(client)["items"]]
 
 
 def test_page_retries_recheck_visibility_and_cursor_is_scoped(workspace):
