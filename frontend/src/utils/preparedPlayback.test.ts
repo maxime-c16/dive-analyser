@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { WARMUP_HOLD_MS, acquirePlaybackVideo, adoptPlaybackVideo, holdWarmup, releasePlaybackVideo, releaseWarmup, preparePlaybackWindow, resetPreparedPlayback, retainedPlaybackSource } from './preparedPlayback'
+import { rememberSoundRestriction, WARMUP_HOLD_MS, acquirePlaybackVideo, adoptPlaybackVideo, holdWarmup, releasePlaybackVideo, releaseWarmup, preparePlaybackWindow, resetPreparedPlayback, retainedPlaybackSource } from './preparedPlayback'
 import { getPreviewForPlayback } from './mediaPreview'
 vi.mock('./mediaPreview', () => ({
   getPreviewForPlayback: vi.fn(),
@@ -235,4 +235,32 @@ it('keeps an adopted HQ source when the clip is warmed again as a neighbor', asy
   // A source chosen later (manual quality, step-down) is no longer retained.
   hq.src = '/api/v1/media/cache/a/play'
   expect(retainedPlaybackSource('a')).toBeNull()
+})
+
+it('carries an unlocked element across clips without carrying the previous source', async () => {
+  const first = acquirePlaybackVideo('first')
+  first.src = '/first.mp4'
+  rememberSoundRestriction(first)
+  first.muted = false
+  const create = vi.spyOn(document, 'createElement')
+  try {
+    preparePlaybackWindow(['first', 'second'])
+    await flush()
+    expect(getPreviewForPlayback).toHaveBeenCalledWith('second')
+    expect(create).not.toHaveBeenCalledWith('video')
+  } finally {
+    create.mockRestore()
+  }
+  releasePlaybackVideo('first', first)
+  const second = acquirePlaybackVideo('second')
+  expect(second).toBe(first)
+  expect(second).not.toHaveAttribute('src')
+  second.muted = false
+  releasePlaybackVideo('second', second)
+  // A fast remount, before the next source plays, keeps the same element.
+  expect(acquirePlaybackVideo('second')).toBe(first)
+  second.muted = false
+  releasePlaybackVideo('second', second)
+  resetPreparedPlayback()
+  expect(acquirePlaybackVideo('third')).not.toBe(first)
 })

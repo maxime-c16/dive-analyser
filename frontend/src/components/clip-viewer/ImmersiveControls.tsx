@@ -38,6 +38,7 @@ export default function ImmersiveControls({
   onUserPlayIntent,
   onUserPauseIntent,
   onUserSeek,
+  autoMuted = false,
   mediaPresented = true,
   gestureOnly = false,
   waitCovered = false,
@@ -76,6 +77,7 @@ export default function ImmersiveControls({
    * the pager handoff works over the incoming-clip cover.
    */
   mediaPresented?: boolean;
+  autoMuted?: boolean;
   /** No playable video at all: the surface only carries swipes, so assistive
    *  tech skips it (the clip's state card speaks instead). */
   gestureOnly?: boolean;
@@ -165,6 +167,7 @@ export default function ImmersiveControls({
     x: number;
     y: number;
     held: boolean;
+    restoringSound: boolean;
     moved: boolean;
     engaged: boolean;
     lastDy: number;
@@ -502,6 +505,7 @@ export default function ImmersiveControls({
             x: event.clientX,
             y: event.clientY,
             held: false,
+            restoringSound: autoMuted && videoRef.current?.paused === false,
             moved: false,
             engaged: false,
             lastDy: 0,
@@ -621,7 +625,8 @@ export default function ImmersiveControls({
           } else {
             tapTimer.current = setTimeout(() => {
               tapTimer.current = undefined;
-              toggle();
+              // A tap that restored autoplay audio should leave the clip running.
+              if (!start.restoringSound) toggle();
             }, 260);
           }
         }}
