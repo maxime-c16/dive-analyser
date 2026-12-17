@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.reels import ReelVisit
-from app.services import reels, reels_ranking
+from app.services import reels, reels_context, reels_ranking
 
 pytestmark = pytest.mark.skipif(not os.environ.get("CALENDAR_TEST_DATABASE_URL"),
                                 reason="Disposable PostgreSQL required")
@@ -99,7 +99,7 @@ def catalogue():
     engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
     try:
         tables = {Base.metadata.tables[t] for t in ("dives", "media_cache_entries", "media_revisions",
-                                                    "dive_sync_pairs", "dive_likes", "dive_reactions",
+                                                    "dive_sync_pairs", "dive_likes", "dive_comments", "dive_reactions",
                                                     "session_votes", "user_diver_access")}
         while True:
             grown = tables | {fk.column.table for t in tables for fk in t.foreign_keys}
@@ -120,6 +120,22 @@ def catalogue():
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
                 "WHERE i.indrelid = 'dives'::regclass AND c.relname LIKE 'ix_dives_reels_%'")).all())
         assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True}
+        with engine.connect() as conn:
+            valid = dict(conn.execute(text(
+                "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE i.indrelid = 'dive_sync_pairs'::regclass AND c.relname LIKE 'ix_dive_sync_pairs_%'")).all())
+        assert valid == {"ix_dive_sync_pairs_reviewed_first": True, "ix_dive_sync_pairs_reviewed_second": True}
+
+        with engine.connect() as conn:
+            valid = dict(conn.execute(text(
+                "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE c.relname IN ('ix_dive_likes_reels_viewer', 'ix_dive_comments_reels_viewer', "
+                "'ix_session_votes_reels_viewer') AND c.relnamespace = current_schema()::regnamespace")).all())
+        assert valid == {
+            "ix_dive_likes_reels_viewer": True,
+            "ix_dive_comments_reels_viewer": True,
+            "ix_session_votes_reels_viewer": True,
+        }
 
         with Session(engine) as db:
             db.add(AppUser(id=1, email="viewer@example.test", display_name="Viewer", role="friend"))
@@ -228,3 +244,52 @@ def test_listing_indexes_bound_every_page_and_the_visit_still_reaches_every_clip
             assert pages <= N // reels_ranking.SCAN_BUDGET + len(expected) // 20 + 2
         assert len(served) == len(set(served))
         assert set(served) == expected
+
+
+def test_synchro_partners_read_only_the_viewers_pairs_and_merge_ties_before_the_bound(catalogue):
+    """Every clip has a pair (a third from captions, some in conflict); the
+    viewer's profile 1 is first on its own 200 clips and second on diver 200's.
+    Their 400 recent rows form four partner/session ties. The oldest clip of
+    profile 1 is the only one with partner 50: 200 raw rows would drop it."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.execute(text(
+            "INSERT INTO dive_sync_pairs (dive_id, first_diver_id, second_diver_id, source, complete, conflict, "
+            "caption_sha256, latest_caption_sha256, evidence, updated_at) "
+            "SELECT id, diver_id, diver_id % 200 + 1, CASE WHEN id % 3 = 0 THEN 'caption' ELSE 'reviewed' END, "
+            "true, id % 11 = 0, 'x', 'x', '{}', now() FROM dives"))
+        oldest = db.execute(text(
+            "SELECT id FROM dives WHERE diver_id = 1 ORDER BY dive_datetime LIMIT 1")).scalar()
+        db.execute(text("UPDATE dive_sync_pairs SET second_diver_id = 50, source = 'reviewed', conflict = false "
+                        "WHERE dive_id = :d"), {"d": oldest})
+        db.commit()
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE dive_sync_pairs")
+        crowded = set(db.execute(text(
+            "SELECT CASE WHEN p.first_diver_id = 1 THEN p.second_diver_id ELSE p.first_diver_id END "
+            "FROM dive_sync_pairs p JOIN dives d ON d.id = p.dive_id WHERE p.source = 'reviewed' "
+            "AND p.conflict IS FALSE AND 1 IN (p.first_diver_id, p.second_diver_id) "
+            "ORDER BY d.dive_datetime DESC LIMIT 200")).scalars())
+        assert crowded == {2, 200}  # the old raw-row bound
+
+        statements = []
+        listener = lambda conn, cur, sql, params, *rest: statements.append((sql, params))
+        event.listen(engine, "before_cursor_execute", listener)
+        affinity = {}
+        try:
+            reels_context._synchro_partners(db, SimpleNamespace(own_divers=frozenset({1})), NOW, affinity)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        oldest_at = db.execute(text("SELECT dive_datetime FROM dives WHERE id = :d"), {"d": oldest}).scalar()
+        assert set(affinity) == {2, 50, 200}
+        assert affinity[50] == pytest.approx(1.5 * reels_context.decay(NOW - oldest_at, 45))
+
+        [(sql, params)] = [s for s in statements if "dive_sync_pairs" in s[0] and "GROUP BY" in s[0]]
+        plan = db.connection().exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).scalar()[0]["Plan"]
+        for node in _nodes(plan):
+            if node.get("Relation Name") in ("dive_sync_pairs", "dives"):
+                assert node["Node Type"] != "Seq Scan", node
+                # Only the viewer's own reviewed pairs (about 250 of 40,000) are read.
+                assert node["Actual Rows"] * node["Actual Loops"] <= 400, node
+        used = {node.get("Index Name") for node in _nodes(plan)}
+        assert {"ix_dive_sync_pairs_reviewed_first", "ix_dive_sync_pairs_reviewed_second"} <= used

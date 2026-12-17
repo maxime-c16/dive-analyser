@@ -558,10 +558,11 @@ members have been notified. See [the rollout](features/CLUB_LIBRARY_SHARING.md).
 Apply [add_reels.sql](../backend/migrations/add_reels.sql), then
 [add_reels_listing_indexes.sql](../backend/migrations/add_reels_listing_indexes.sql)
 with `psql -v ON_ERROR_STOP=1 -f` (no BEGIN/COMMIT: `CREATE INDEX
-CONCURRENTLY` on `dives`), before shipping the backend and frontend. Both are
-idempotent. The first adds private visit history, impressions, hides and
-distribution preferences; the second bounds each page's reads of `dives`.
-Check both indexes are valid before merge. The
+CONCURRENTLY`), before shipping the backend
+and frontend. Both are idempotent. The first adds private visit history,
+impressions, hides and distribution preferences; the second bounds each page's
+reads of `dives`, the viewer's synchro partner lookup and recent viewer activity. Check all seven
+indexes are valid before merge. The
 [rollout notes](design/reels/OPERATIONS.md) cover the check, smoke tests,
 retention and rollback. No media worker change is needed.
 

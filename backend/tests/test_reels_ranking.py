@@ -626,6 +626,51 @@ def test_reciprocal_ties_merge_per_member_and_session_before_the_bound(world, mo
     assert ctx.affinity[world.divers["legacy"]] == pytest.approx(0.5 * decay(NOW - since, 30))
 
 
+def test_synchro_ties_merge_per_partner_and_session_before_the_bound(world, monkeypatch):
+    from app.models.dive_sync_pair import DiveSyncPair
+    from app.services import reels_context
+    from app.services.reels_context import decay
+    monkeypatch.setattr(reels_context, "SYNCHRO_TIES", 2)
+    viewer = world.member("viewer")
+    for name in ("busy", "older", "flip", "alt", "ignored"):
+        world.member(name)
+    # The viewer owns a second profile: a pair of their own profiles is no tie.
+    world.db.add(UserDiverAccess(user_id=viewer.id, diver_id=world.divers["alt"], access_kind="OWNER"))
+
+    def pair(who, first, second, at, **extra):
+        d = world.dive(who, at=at, is_sync=True)
+        fields = dict(source="reviewed", complete=first is not None and second is not None, conflict=False,
+                      caption_sha256="x", latest_caption_sha256="x", evidence={})
+        world.db.add(DiveSyncPair(dive_id=d.id, first_diver_id=first, second_diver_id=second,
+                                  **{**fields, **extra}))
+        return d
+
+    me, alt = world.divers["viewer"], world.divers["alt"]
+    # Twelve recent clips with one partner in one session are one tie, dated
+    # by the latest; they come before an older partner by event time only.
+    busy_day = NOW - timedelta(days=3)
+    for k in range(12):
+        pair("viewer", me, world.divers["busy"], busy_day + timedelta(minutes=k))
+    pair("older", world.divers["older"], alt, NOW - timedelta(days=40))  # viewer's profile second
+    pair("viewer", me, alt, NOW - timedelta(days=1))
+    pair("viewer", me, None, NOW - timedelta(days=1), complete=False)
+    pair("viewer", me, world.divers["ignored"], NOW - timedelta(days=1), conflict=True)
+    pair("viewer", me, world.divers["ignored"], NOW - timedelta(days=1), source="caption")
+    pair("flip", world.divers["flip"], me, NOW - timedelta(days=90))
+    world.db.commit()
+
+    ctx = reels_ranking.load_context(world.db, viewer, NOW)
+    assert ctx.affinity[world.divers["busy"]] == pytest.approx(1.5 * decay(timedelta(days=3) - timedelta(minutes=11), 45))
+    assert ctx.affinity[world.divers["older"]] == pytest.approx(1.5 * decay(timedelta(days=40), 45))
+    # Two distinct ties fit the bound of two; the oldest drops, never the older partner.
+    assert world.divers["flip"] not in ctx.affinity
+    assert world.divers["ignored"] not in ctx.affinity and alt not in ctx.affinity
+
+    monkeypatch.setattr(reels_context, "SYNCHRO_TIES", 3)
+    ctx = reels_ranking.load_context(world.db, viewer, NOW)
+    assert ctx.affinity[world.divers["flip"]] == pytest.approx(1.5 * decay(timedelta(days=90), 45))
+
+
 def test_exploration_reads_a_bounded_seeded_slice_of_ids(world, monkeypatch):
     world.member("viewer", diver=False)
     pool(world, divers=10, per=6)
@@ -702,3 +747,24 @@ def test_recent_walk_resumes_at_the_first_clip_a_page_did_not_serve(world, monke
     assert read() == ids[7:]
     assert serve(ids[7]) is True
     assert read() == [] and walk.end
+
+
+def test_social_feedback_counts_distinct_diver_sessions_before_cap(world, monkeypatch):
+    from app.services import reels_context
+
+    viewer = world.member("viewer")
+    world.member("busy")
+    world.member("older")
+    busy = world.dive("busy", at=NOW - timedelta(days=1))
+    older = world.dive("older", at=NOW - timedelta(days=2))
+    for k in range(5):
+        world.db.add(DiveReaction(dive_id=busy.id, user_id=viewer.id, kind=f"reaction{k}",
+                                  source="app", created_at=NOW - timedelta(minutes=k)))
+    world.db.add(DiveLike(dive_id=busy.id, user_id=viewer.id, created_at=NOW))
+    world.db.add(DiveReaction(dive_id=older.id, user_id=viewer.id, kind="trou",
+                              source="app", created_at=NOW - timedelta(days=1)))
+    world.db.flush()
+    monkeypatch.setattr(reels_context, "SOCIAL_ROWS", 2)
+    affinity = reels_context.load_context(world.db, viewer, NOW).affinity
+    assert affinity[world.divers["busy"]] == pytest.approx(1.0)
+    assert affinity[world.divers["older"]] == pytest.approx(reels_context.decay(timedelta(days=1), 30))

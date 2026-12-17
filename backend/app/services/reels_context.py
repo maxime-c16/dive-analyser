@@ -43,6 +43,7 @@ OWN_HISTORY_ROWS = 400
 SOCIAL_DAYS = 180
 SOCIAL_ROWS = 600
 SHARED_SESSIONS = 8
+SYNCHRO_TIES = 200
 TOP_DIVERS = 40
 PRACTICE_LOOKAHEAD = timedelta(hours=36)
 PRACTICE_LOOKBACK = timedelta(hours=12)
@@ -262,46 +263,30 @@ def _bump(affinity: dict[int, float], diver_id, weight: float, own: frozenset) -
 
 def _social(db: Session, ctx: ViewerContext, now: datetime) -> None:
     uid, since = ctx.user_id, now - timedelta(days=SOCIAL_DAYS)
-    touched: dict[int, datetime] = {}
-
-    def note(rows):
-        for dive_id, at in rows:
-            at = at or since  # undated legacy likes count as old
-            if at > touched.get(dive_id, datetime.min):
-                touched[dive_id] = at
-
-    recent = lambda col: or_(col.is_(None), col >= since)
-    if has_tables(db, "dive_likes"):
-        note(db.query(DiveLike.dive_id, DiveLike.created_at).filter(
-            DiveLike.user_id == uid, recent(DiveLike.created_at)).order_by(
-            DiveLike.created_at.desc().nullslast(), DiveLike.dive_id).limit(SOCIAL_ROWS).all())
-    if has_tables(db, "dive_reactions"):
-        note(db.query(DiveReaction.dive_id, DiveReaction.created_at).filter(
-            DiveReaction.user_id == uid, DiveReaction.source == "app", DiveReaction.created_at >= since,
-        ).order_by(DiveReaction.created_at.desc()).limit(SOCIAL_ROWS).all())
-    if has_tables(db, "dive_comments"):
-        note(db.query(DiveComment.dive_id, DiveComment.created_at).filter(
-            DiveComment.user_id == uid, DiveComment.created_at >= since,
-        ).order_by(DiveComment.created_at.desc()).limit(SOCIAL_ROWS).all())
-    if has_tables(db, "session_votes"):
-        note(db.query(SessionVote.dive_id, SessionVote.created_at).filter(
-            SessionVote.user_id == uid, SessionVote.created_at >= since,
-        ).order_by(SessionVote.created_at.desc()).limit(SOCIAL_ROWS).all())
-
     affinity: dict[int, float] = {}
-    # Many reactions on one clip, or several clips of one session, are one
-    # interaction with that diver: count distinct sessions per diver.
-    per_diver_session: dict[tuple[int, int], datetime] = {}
-    for chunk in _chunks(touched):
-        for dive_id, diver_id, session_id in db.query(Dive.id, Dive.diver_id, Dive.session_id).filter(
-                Dive.id.in_(chunk)).all():
-            if diver_id is None:
-                continue
-            key, at = (diver_id, session_id), touched[dive_id]
-            if at > per_diver_session.get(key, datetime.min):
-                per_diver_session[key] = at
-    for (diver_id, _sid), at in per_diver_session.items():
-        _bump(affinity, diver_id, decay(now - at, 30), ctx.own_divers)
+    parts = []
+    for model in (DiveLike, DiveReaction, DiveComment, SessionVote):
+        if not has_tables(db, model.__tablename__):
+            continue
+        created = model.created_at
+        recent = or_(created.is_(None), created >= since) if model is DiveLike else created >= since
+        part = (select(Dive.diver_id.label("diver_id"), Dive.session_id.label("session_id"), created.label("at"))
+                .select_from(model).join(Dive, Dive.id == model.dive_id)
+                .where(model.user_id == uid, recent, Dive.diver_id.isnot(None)))
+        if model is DiveReaction:
+            part = part.where(DiveReaction.source == "app")
+        if ctx.own_divers:
+            part = part.where(Dive.diver_id.not_in(ctx.own_divers))
+        parts.append(part)
+    if parts:
+        # Count distinct diver/session ties before capping, regardless of
+        # how many clips, reactions or comments one session produced.
+        rows = union_all(*parts).subquery()
+        latest = func.max(rows.c.at)
+        for diver_id, _session_id, at in db.execute(
+                select(rows.c.diver_id, rows.c.session_id, latest).group_by(rows.c.diver_id, rows.c.session_id)
+                .order_by(latest.desc().nullslast(), rows.c.diver_id, rows.c.session_id).limit(SOCIAL_ROWS)).all():
+            _bump(affinity, diver_id, decay(now - (at or since), 30), ctx.own_divers)
 
     if ctx.own_divers:
         _reciprocal(db, ctx, now, since, affinity)
@@ -361,20 +346,29 @@ def _shared_practice(db, ctx, affinity) -> None:
 
 
 def _synchro_partners(db, ctx, now, affinity) -> None:
+    """Reviewed synchro partners of the viewer's own profiles.
+
+    Many synchro clips with one partner in one session are one tie, dated by
+    the latest of those dives: ties are merged per partner and session in SQL
+    before the bound, so one busy session cannot crowd out an older partner.
+    Each side is read through its own partial index on the viewer's profiles.
+    """
     if not has_tables(db, "dive_sync_pairs"):
         return
     own = list(ctx.own_divers)
-    rows = db.query(DiveSyncPair.first_diver_id, DiveSyncPair.second_diver_id, Dive.session_id,
-                    Dive.dive_datetime).join(Dive, Dive.id == DiveSyncPair.dive_id).filter(
-        DiveSyncPair.source == "reviewed", DiveSyncPair.conflict.is_(False),
-        or_(DiveSyncPair.first_diver_id.in_(own), DiveSyncPair.second_diver_id.in_(own)),
-    ).order_by(Dive.dive_datetime.desc()).limit(200).all()
-    sessions: set[tuple[int, int]] = set()
-    for first, second, session_id, at in rows:
-        partner = second if first in ctx.own_divers else first
-        if partner is None or (partner, session_id) in sessions:
-            continue
-        sessions.add((partner, session_id))
+    reviewed = (DiveSyncPair.source == "reviewed", DiveSyncPair.conflict.is_(False))
+    sides = [
+        select(other.label("partner"), Dive.session_id.label("session_id"), Dive.dive_datetime.label("at"))
+        .join(Dive, Dive.id == DiveSyncPair.dive_id)
+        .where(mine.in_(own), *reviewed, other.isnot(None), other.not_in(own))
+        for mine, other in ((DiveSyncPair.first_diver_id, DiveSyncPair.second_diver_id),
+                            (DiveSyncPair.second_diver_id, DiveSyncPair.first_diver_id))
+    ]
+    rows = union_all(*sides).subquery()
+    latest = func.max(rows.c.at)
+    for partner, _session_id, at in db.execute(
+            select(rows.c.partner, rows.c.session_id, latest).group_by(rows.c.partner, rows.c.session_id)
+            .order_by(latest.desc(), rows.c.partner, rows.c.session_id).limit(SYNCHRO_TIES)).all():
         _bump(affinity, partner, 1.5 * decay(now - at, 45), ctx.own_divers)
 
 
