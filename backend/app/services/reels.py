@@ -4,8 +4,8 @@ from enum import IntFlag, auto
 from secrets import token_hex
 
 from fastapi import HTTPException
-from sqlalchemy import delete, exists, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
 from app.config import get_settings
 from app.models.dive import Dive
@@ -33,6 +33,7 @@ class Signal(IntFlag):
     more = auto()
     hide = auto()
     undo_hide = auto()  # command only, never persisted
+    restored = auto()  # set by Undo on the viewer's earlier exposures of that video
 
 
 def reward(bits: int) -> float:
@@ -104,6 +105,50 @@ def _history(db, visit, now):
                      reward=reward(row.signals), same_session=row.visit_id == visit.id) for row in rows]
 
 
+def _unseen(visit, now):
+    """Dives this page may still serve: not reserved earlier in this visit, and
+    not watched in the viewer's last 30 days, directly or through another
+    attempt of the same Photos asset.
+
+    Each test is a correlated scalar subquery, which Postgres runs as a
+    SubPlan per candidate row through ix_reel_impressions_dive_id (or the
+    visit's unique slot) and the photos asset index, instead of loading the
+    viewer's whole history or joining it into every retrieval source. The
+    listing walk keeps excluding only this visit's rows: a watched row is
+    rejected like any ineligible one, within the walk's scan budget."""
+    def reserved(dive_id):
+        return [ReelImpression.visit_id == visit.id, ReelImpression.dive_id == dive_id]
+
+    def watched(dive_id):
+        return [ReelImpression.dive_id == dive_id, ReelImpression.visit_id == ReelVisit.id,
+                ReelImpression.signals.bitwise_and(int(Signal.view)) != 0,
+                ReelImpression.signals.bitwise_and(int(Signal.restored)) == 0,
+                ReelVisit.user_id == visit.user_id, ReelVisit.created_at > now - HISTORY_TTL]
+
+    sibling = aliased(Dive)
+    # A NULL asset matches no sibling.
+    same_asset = [sibling.photos_asset_id == Dive.photos_asset_id, sibling.id != Dive.id]
+    probes = [
+        select(1).select_from(ReelImpression).where(*reserved(Dive.id)),
+        select(1).select_from(ReelImpression, ReelVisit).where(*watched(Dive.id)),
+        select(1).select_from(sibling, ReelImpression).where(*same_asset, *reserved(sibling.id)),
+        select(1).select_from(sibling, ReelImpression, ReelVisit).where(*same_asset, *watched(sibling.id)),
+    ]
+    return and_(*(probe.limit(1).correlate(Dive).scalar_subquery().is_(None) for probe in probes))
+
+
+def _restore(db, user_id, dive_id, now):
+    """Undo applies to the viewer and video: playback in any of the viewer's
+    earlier visits no longer keeps the restored clip out of later visits."""
+    asset = select(Dive.photos_asset_id).where(Dive.id == dive_id).scalar_subquery()
+    videos = select(Dive.id).where(or_(Dive.id == dive_id, and_(asset.isnot(None), Dive.photos_asset_id == asset)))
+    visits = select(ReelVisit.id).where(ReelVisit.user_id == user_id, ReelVisit.created_at > now - HISTORY_TTL)
+    db.execute(update(ReelImpression).where(
+        ReelImpression.visit_id.in_(visits), ReelImpression.dive_id.in_(videos),
+    ).values(signals=ReelImpression.signals.bitwise_or(int(Signal.restored))).execution_options(
+        synchronize_session="fetch"))
+
+
 def _remove_visits(db, ids):
     # Explicit child delete also supports SQLite configurations without FK cascades.
     if ids:
@@ -154,25 +199,13 @@ def page(db, user, cursor, limit, now: datetime):
         served = select(ReelImpression.dive_id).where(ReelImpression.visit_id == visit.id)
         # Reserve preloads only within this visit. Across visits, exclude
         # actual playback, except when an explicit Undo restored the clip.
-        watched = select(ReelImpression.dive_id).join(ReelVisit).where(
-            ReelVisit.user_id == user.id, ReelVisit.created_at > now - HISTORY_TTL,
-            ReelImpression.signals.bitwise_and(int(Signal.view)) != 0,
-            ReelImpression.hide_version == 0,
-        )
-        excluded = served.union_all(watched)
-        unseen = candidates.filter(Dive.id.not_in(excluded))
+        unseen = candidates.filter(_unseen(visit, now))
         tail = []
         if number:
             tail = candidates.join(ReelImpression, ReelImpression.dive_id == Dive.id).filter(
                 ReelImpression.visit_id == visit.id, ReelImpression.page < number,
             ).order_by(ReelImpression.page.desc(), ReelImpression.position.desc()).limit(WINDOW).all()
-        # UUID is unique on dives. A shared Photos asset can have
-        # multiple attempt IDs, so carry that exclusion across pages and visits.
-        assets = select(Dive.photos_asset_id).where(
-            Dive.id.in_(excluded), Dive.photos_asset_id.isnot(None)
-        ).correlate(None)
-        unseen = unseen.filter(or_(Dive.photos_asset_id.is_(None), Dive.photos_asset_id.not_in(assets)))
-        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=excluded)
+        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=served)
         picks = rank(db=db, user=user, query=unseen, history=_history(db, visit, now), now=now, limit=limit + 1,
                      seed=visit.id, delivered_tail=tail, walk=walk)
         for position, pick in enumerate(picks[:limit]):
@@ -241,6 +274,7 @@ def record(db, user_id, events, now):
             db.execute(delete(ReelHide).where(
                 ReelHide.user_id == user_id, ReelHide.dive_id == row.dive_id,
             ))
+            _restore(db, user_id, row.dive_id, now)
         elif db.get(ReelHide, key):
             raise HTTPException(409, "Dive has a newer hide")
         return

@@ -78,6 +78,26 @@ def test_new_visit_excludes_other_attempts_for_the_same_video(workspace):
     assert page(client) == {"items": [], "next_cursor": None}
 
 
+def test_undo_restores_a_clip_watched_in_another_live_visit(workspace):
+    db, login, *_ = workspace
+    client = login("viewer")
+    first = page(client)["items"]
+    second = page(client)["items"]  # served before either visit reported a view
+    dive_id = first[0]["attempt"]["id"]
+    again = next(i["impression_id"] for i in second if i["attempt"]["id"] == dive_id)
+    assert events(client, first[0]["impression_id"], "view").status_code == 204
+    assert events(client, again, "view", "hide").status_code == 204
+    assert events(client, again, "undo_hide").status_code == 204
+    # The restored clip plays again in the visit that restored it.
+    assert events(client, again, "view").status_code == 204
+    fresh = page(client)["items"]
+    assert dive_id in [i["attempt"]["id"] for i in fresh]
+    # Playing it in a later visit counts as a new watch.
+    later = next(i["impression_id"] for i in fresh if i["attempt"]["id"] == dive_id)
+    assert events(client, later, "view").status_code == 204
+    assert dive_id not in [i["attempt"]["id"] for i in page(client)["items"]]
+
+
 def test_page_retries_recheck_visibility_and_cursor_is_scoped(workspace):
     db, login, *_ = workspace
     first = page(login("viewer"), limit=1)

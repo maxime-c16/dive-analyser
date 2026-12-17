@@ -12,7 +12,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
+from app.models.dive import Dive
 from app.models.reels import ReelVisit
+from app.models.user_auth import AppUser
 from app.services import reels, reels_context, reels_ranking
 
 pytestmark = pytest.mark.skipif(not os.environ.get("CALENDAR_TEST_DATABASE_URL"),
@@ -293,3 +295,59 @@ def test_synchro_partners_read_only_the_viewers_pairs_and_merge_ties_before_the_
                 assert node["Actual Rows"] * node["Actual Loops"] <= 400, node
         used = {node.get("Index Name") for node in _nodes(plan)}
         assert {"ix_dive_sync_pairs_reviewed_first", "ix_dive_sync_pairs_reviewed_second"} <= used
+
+
+def test_watched_history_is_probed_per_candidate_not_loaded_per_page(catalogue):
+    """The viewer watched 20,000 clips over 200 earlier visits; another member
+    watched every clip. A new visit skips the viewer's watched clips and their
+    Photos asset siblings, but each read only probes the candidates it checks."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add(AppUser(id=2, email="other@example.test", display_name="Other", role="friend"))
+        db.flush()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) "
+            "SELECT 'v' || u || '-' || g, u, :now - g * interval '3 hours', 1, false "
+            "FROM generate_series(1, 200) g, generate_series(1, 2) u"), {"now": NOW})
+        # The viewer was served the 20,000 newest listed clips and watched
+        # nine in ten; member 2 watched every clip.
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'i1-' || d.id, 'v1-' || (1 + d.rn % 200), d.id, 0, d.rn, '[]', "
+            "CASE WHEN d.rn % 10 = 0 THEN 0 ELSE 1 END "
+            "FROM (SELECT id, row_number() OVER (ORDER BY dive_datetime DESC, id DESC) AS rn FROM dives "
+            "      WHERE visibility = 'public' AND is_lineup IS FALSE) d WHERE d.rn <= 20000"))
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) "
+            "SELECT 'i2-' || id, 'v2-' || (1 + id % 200), id, 0, id, '[]', 1 FROM dives"))
+        # One unwatched clip shares the Photos asset of a watched one.
+        twin = db.execute(text(
+            "SELECT i.dive_id FROM reel_impressions i WHERE i.id LIKE 'i1-%' AND i.signals = 1 "
+            "ORDER BY i.position LIMIT 1")).scalar()
+        preload = db.execute(text(
+            "SELECT i.dive_id FROM reel_impressions i WHERE i.id LIKE 'i1-%' AND i.signals = 0 "
+            "ORDER BY i.position LIMIT 1")).scalar()
+        sibling = db.execute(text(
+            "SELECT id FROM dives WHERE visibility = 'public' AND is_lineup IS FALSE ORDER BY dive_datetime "
+            "LIMIT 1")).scalar()
+        db.execute(text("UPDATE dives SET photos_asset_id = (SELECT photos_asset_id FROM dives WHERE id = :t), "
+                        "dive_datetime = :now WHERE id = :s"), {"t": twin, "s": sibling, "now": NOW})
+        db.commit()
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+        watched = set(db.execute(text(
+            "SELECT dive_id FROM reel_impressions WHERE id LIKE 'i1-%' AND signals = 1")).scalars())
+
+        served, _, plans = _page(engine, db, None, 20, explain=True)
+        assert len(served) == 20 and not watched & set(served) and sibling not in served
+        later = SimpleNamespace(id="later", user_id=1)
+        fresh = {d.id for d in reels.eligible(db, 1).filter(
+            reels._unseen(later, NOW), Dive.id.in_([preload, sibling, twin]))}
+        assert fresh == {preload}
+        _assert_bounded(plans)
+        for plan in plans:
+            for node in _nodes(plan):
+                if node.get("Relation Name") in ("reel_impressions", "reel_visits"):
+                    # One index probe per candidate read, never the history.
+                    assert node["Node Type"] != "Seq Scan", node
+                    assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
