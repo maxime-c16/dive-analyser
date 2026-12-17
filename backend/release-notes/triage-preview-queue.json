@@ -1,0 +1,8 @@
+{
+  "id": "triage-preview-queue",
+  "date": "2026-12-17",
+  "title": "Shorter waits between dives on your phone",
+  "body": "Assign shows clips with previews first and keeps the others in the queue. Upcoming previews load as they become available. If a preview is missing, the player can stream the original recording automatically, which may use more mobile data. When the browser reports Data Saver or a 2G connection, you choose whether to play the original.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

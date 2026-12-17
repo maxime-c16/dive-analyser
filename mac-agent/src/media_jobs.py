@@ -601,14 +601,17 @@ async def run_media_job_loop(
     detection_task = None
 
     media_batches_since_clip = 0
+    busy_polls = 0
+    stopped = asyncio.create_task(stop_event.wait())
     try:
         while not stop_event.is_set():
+            detected = detection_task is not None and detection_task.done()
             try:
                 processed = await processor.process_once()
                 if processed > 0:
                     media_batches_since_clip += 1
                 should_poll_clips = (
-                    processed == 0 or media_batches_since_clip >= CLIP_INTERLEAVE_EVERY_BATCHES
+                    detected or processed == 0 or media_batches_since_clip >= CLIP_INTERLEAVE_EVERY_BATCHES
                 )
                 if (
                     should_poll_clips
@@ -628,24 +631,26 @@ async def run_media_job_loop(
                         cut_poll_ok = True
                     except Exception as exc:
                         logger.warning("Clip cut polling failed: %s", exc)
-                    if cut_poll_ok and processed == 0 and cut_stats["leased"] == 0 and assets:
-                        if detection_task is not None and detection_task.done():
-                            await detection_task
-                            detection_task = None
-                        if detection_task is None:
+                    idle = processed == 0 and cut_stats["leased"] == 0
+                    busy_polls = 0 if idle else busy_polls + 1
+                    # Give cuts first pick, but a sustained backlog must not
+                    # starve triage. Reuse a completed detection download before
+                    # the next detection lease can reclaim it.
+                    if cut_poll_ok and (idle or detected or busy_polls >= CLIP_INTERLEAVE_EVERY_BATCHES):
+                        busy_polls = 0
+                        if detected:
+                            completed, detection_task = detection_task, None
+                            await completed
+                            detected = False
+                        if hasattr(sync_client, "next_clip_preview_jobs") and not stop_event.is_set():
+                            try:
+                                processed += await process_clip_preview_once(
+                                    config, sync_client, processor.agent_id, previews
+                                )
+                            except Exception as exc:
+                                logger.warning("Clip preview polling failed: %s", exc)
+                        if idle and assets and detection_task is None and not stop_event.is_set():
                             detection_task = await poll_session_detection(config, sync_client, assets, previews)
-                    # Review previews are lowest priority: only when the cut queue was
-                    # polled and empty (a failed or deferred cut still means kept clips wait).
-                    if (
-                        cut_poll_ok
-                        and cut_stats["leased"] == 0
-                        and processed == 0
-                        and hasattr(sync_client, "next_clip_preview_jobs")
-                    ):
-                        try:
-                            processed += await process_clip_preview_once(config, sync_client, processor.agent_id, previews)
-                        except Exception as exc:
-                            logger.warning("Clip preview polling failed: %s", exc)
                 if processed > 0:
                     # Yield so shutdown and the metadata loop remain responsive,
                     # but do not add a polling interval to every queued batch.
@@ -654,14 +659,15 @@ async def run_media_job_loop(
             except Exception as e:
                 logger.warning(f"Media job polling failed: {e}")
 
-            try:
-                await asyncio.wait_for(
-                    stop_event.wait(),
-                    timeout=config.media.interval_seconds,
-                )
-            except asyncio.TimeoutError:
-                continue
+            # Detection publishes candidates asynchronously. Wake immediately
+            # on completion instead of sleeping through the idle interval.
+            waiters = {stopped}
+            if detection_task is not None and not detected:
+                waiters.add(detection_task)
+            await asyncio.wait(waiters, timeout=config.media.interval_seconds, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        stopped.cancel()
+        await asyncio.gather(stopped, return_exceptions=True)
         if detection_task is not None:
             detection_task.cancel()
             await asyncio.gather(detection_task, return_exceptions=True)

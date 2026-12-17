@@ -137,6 +137,7 @@ describe('ClipTriage fast workflow', () => {
     media.status.clear()
     media.wanted = []
     framesRenderedMock.mockReturnValue(true)
+    vi.spyOn(triageApi, 'readyTriagePreviews').mockResolvedValue([])
     vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
     vi.spyOn(triageApi, 'listPersonalClipSuggestions').mockResolvedValue({ items: [], total: 0, remaining: 0, next_after: null })
     vi.spyOn(triageApi, 'getClipTriageReviewPace').mockResolvedValue({ pending: { mobile: 10, desktop: 10 } })
@@ -921,7 +922,35 @@ describe('ClipTriage fast workflow', () => {
     expect(container.querySelector('.triage-media-wait')).toBeNull()
   })
 
-  it('on a phone, waits for a preview instead of streaming the session original, unless asked', async () => {
+  it('on a phone, plays available previews first and seeks the original for the deferred clip without skipping it', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    const pending = makeCandidate(10, 120, { detection_s: 128 })
+    const ready = makeCandidate(11, 240, {
+      detection_s: 245, preview_url: '/preview/11', preview_start_s: 240, preview_end_s: 252,
+    })
+    vi.mocked(triageApi.listClipTriageCandidates).mockResolvedValue({
+      items: [pending, ready], has_more: false, next_offset: null, divers: sampleDivers,
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue(ready)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const { container } = render(<MemoryRouter><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(244)
+    expect(container.querySelector('video')).toHaveAttribute('src', 'blob:/preview/11')
+    expect(patch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }))
+    await expectActiveClip(127)
+    const video = container.querySelector('video')!
+    expect(video).toHaveAttribute('src', pending.video_play_url)
+    expect(container.querySelector('.triage-media-wait')).toBeNull()
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(127)
+    expect(patch.mock.calls.map(([id]) => id)).toEqual([11])
+  })
+
+  it('on a phone with data saver, keeps the session original opt-in', async () => {
+    vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true } })
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
     })))
@@ -964,7 +993,9 @@ describe('ClipTriage fast workflow', () => {
     expect(video().currentTime).toBe(11)
   })
 
-  it('on a phone, asks once about a dropped preview the server still names, and never streams the original', async () => {
+  it('on a phone, bounds the wait for a replacement preview even if the server still names the old one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
     })))
@@ -979,26 +1010,35 @@ describe('ClipTriage fast workflow', () => {
     await expectActiveClip(127)
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
     expect(await screen.findByText('Preview unavailable')).toBeInTheDocument()
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(read).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('video')!.getAttribute('src')).toBeNull()
+    expect(container.querySelector('video')).toHaveAttribute('src', candidate.video_play_url)
   })
 
-  it('picks up a preview the Mac finished while the clip is on screen', async () => {
-    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
-      items: [makeCandidate(10, 120, { detection_s: 128 })],
-      has_more: false, next_offset: null, divers: sampleDivers,
-    })
-    const read = vi.spyOn(triageApi, 'getClipTriageCandidate').mockResolvedValue(makeCandidate(10, 120, {
-      detection_s: 128, preview_url: '/api/v1/clip-triage/candidates/10/preview', preview_start_s: 120, preview_end_s: 132,
-    }))
+  it('refreshes current and upcoming previews together within one second and keeps playback during download', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    media.status.set('/preview/10', 'loading')
+    const read = vi.mocked(triageApi.readyTriagePreviews).mockResolvedValue([
+      { id: 10, preview_url: '/preview/10', preview_start_s: 120, preview_end_s: 132 },
+      { id: 11, preview_url: '/preview/11', preview_start_s: 240, preview_end_s: 252 },
+    ])
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      const { container } = render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
-      await expectActiveClip(127)
+      const { container } = render(<MemoryRouter><ClipTriage /></MemoryRouter>)
+      await expectActiveClip(120)
+      const original = container.querySelector('video')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(read).toHaveBeenCalledWith([10, 11], expect.any(AbortSignal))
+      expect(media.wanted).toEqual(['/preview/10', '/preview/11'])
+      expect(container.querySelector('video')).toBe(original)
+      expect(container.querySelector('video[aria-hidden="true"]')).toHaveAttribute('src', 'blob:/preview/11')
+      media.status.set('/preview/10', 'ready')
+      fireEvent.playing(original!)
+      expect(container.querySelector('video')).toHaveAttribute('src', 'blob:/preview/10')
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-      expect(read).toHaveBeenCalledWith(10, expect.any(AbortSignal))
-      await waitFor(() => expect(container.querySelector('video')!.getAttribute('src')).toBe('blob:/api/v1/clip-triage/candidates/10/preview'))
+      expect(read).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }
@@ -1406,6 +1446,12 @@ describe('ClipTriage fast workflow', () => {
     await expectActiveClip(244)
     expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(standby)
     expect(container.querySelector('video[aria-hidden="true"]')).toBeNull()
+    fireEvent.playing(standby!)
+    const next = container.querySelector('video[aria-hidden="true"]')
+    expect(next).toHaveAttribute('src', '/preview/12')
+    fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight' })
+    await expectActiveClip(364)
+    expect(container.querySelector('video:not([aria-hidden="true"])')).toBe(next)
   })
 
   it('loops desktop assignment ±1s around the detection and shows the whole clip while trimming', async () => {

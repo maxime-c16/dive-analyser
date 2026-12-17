@@ -1960,6 +1960,26 @@ def _published_dive_for_edit(
         return query.filter_by(deposited_by_user_id=user.id).filter(~has_owner).first()
 
 
+def ready_triage_previews(db: Session, user: AppUser, ids: list[int]) -> list[dict[str, Any]]:
+    """One authorized read for the player window, without the queue or diver metadata."""
+    if not user.is_active:
+        return []
+    candidate = SessionClipCandidate
+    rows = (
+        db.query(candidate.id, candidate.assignment_parent_id, candidate.start_s, candidate.end_s,
+                 candidate.trimmed_start_s, candidate.trimmed_end_s)
+        .join(SessionVideo, SessionVideo.id == candidate.session_video_id)
+        .filter(*_manageable_video_filter(user), candidate.id.in_(ids))
+        .all()
+    )
+    result = []
+    for row in rows:
+        fields = clip_previews.preview_fields(row)
+        if fields["preview_url"]:
+            result.append({"id": row.id, **fields})
+    return result
+
+
 def get_triage_candidate(db: Session, user: AppUser, candidate_id: int) -> dict[str, Any]:
     """Fetch a single candidate directly under uniform 404 authorization checks."""
     cand = db.get(SessionClipCandidate, candidate_id)

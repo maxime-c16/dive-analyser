@@ -253,6 +253,15 @@ export async function createClipTriageDiver(displayName: string): Promise<Triage
   return data
 }
 
+type ClipPreview = Pick<ClipCandidate, 'id' | 'preview_url' | 'preview_start_s' | 'preview_end_s'>
+
+export async function readyTriagePreviews(ids: number[], signal: AbortSignal): Promise<ClipPreview[]> {
+  const params = new URLSearchParams()
+  for (const id of ids) params.append('ids', String(id))
+  const { data } = await api.get<ClipPreview[]>('/api/v1/clip-triage/previews', { params, signal })
+  return data
+}
+
 export async function getClipTriageCandidate(
   candidateId: number,
   signal?: AbortSignal,

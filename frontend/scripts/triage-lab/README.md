@@ -78,3 +78,34 @@ select date_trunc('day', occurred_at) as day,
 from clip_triage_events
 group by 1 order by 1 desc limit 14;
 ```
+
+## Cold start without private fixtures
+
+Build the frontend, then run the following from `frontend/` with FFmpeg and
+Playwright WebKit installed. Each argument is a built frontend directory.
+
+```sh
+node scripts/triage-lab/cold-start.mjs dist
+PUBLISH_MS=3500 node scripts/triage-lab/cold-start.mjs /tmp/old-build dist
+```
+
+The Assign queue returns three candidates with no preview. The original
+never answers. After `PUBLISH_MS` (default 500 ms) all three preview links
+become available through both the individual and batch API mocks. WebKit
+uses an iPhone 13 viewport and a fresh context per build. The reviewer
+waits one second after playback starts before tapping Ignore. The script
+reports each elapsed time from the clip appearing to the first small
+forward step of a playing video, excluding the initial seek. These timings
+include polling, loading and decoding. They exclude authentication, the
+initial list request, mobile network shaping and real server rendering.
+Use the shaped lab above to study bandwidth or real review throughput.
+
+To measure the worker separately, run this from `mac-agent/` with its Python
+dependencies installed. The benchmark uses a local synthetic 1080p60 video,
+twelve five-second windows and real FFmpeg. The delay models a fixed 150 ms
+per lease request and upload. It excludes detection, other queues, personal
+inference and remote storage. Use the same script against both revisions.
+
+```sh
+PYTHONPATH=. python3 scripts/bench_triage_previews.py --delay-ms 150
+```

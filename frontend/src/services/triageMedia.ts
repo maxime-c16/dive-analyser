@@ -1,8 +1,8 @@
 /**
  * Local-first media for clip triage.
  *
- * Triage never streams a clip it is about to show. Each review preview (a few
- * MB) is downloaded whole, in queue order, into a Blob that the <video> plays
+ * Local review previews are downloaded whole, in priority order, into
+ * a Blob that the <video> plays
  * from memory: once a clip is ready, playback, loops and seeks cannot stall
  * on the network. Downloads resume with a Range request after a dropout
  * instead of starting over, back off while the phone is offline, and never

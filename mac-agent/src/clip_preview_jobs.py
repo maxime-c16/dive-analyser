@@ -41,6 +41,8 @@ PREVIEW_LONG_SIDE = 960  # 540p either orientation
 # previews to agents that declare the current one.
 PREVIEW_VERSION = 3
 PREVIEW_MAX_FPS = 60
+PREVIEW_BATCH = 4  # API maximum
+PREVIEW_WORKERS = 2  # bounded FFmpeg processes and server upload slots
 
 
 def build_preview_ffmpeg_command(
@@ -97,6 +99,8 @@ def build_preview_ffmpeg_command(
         ",".join(filters),
         "-c:v",
         "libx264",
+        "-threads",
+        "2",
         "-profile:v",
         "main",
         "-preset",
@@ -179,7 +183,7 @@ async def render_preview(
 async def process_clip_preview_once(
     config: Config, sync_client: SyncClient, agent_id: str, previews: PreviewSource | None = None,
 ) -> int:
-    """Render and upload at most one preview. Returns 1 when one was published."""
+    """Publish a bounded batch, returning the number of successful uploads."""
     from .personal_clip_jobs import (
         PersonalQueueFull,
         flush_personal_suggestions,
@@ -188,19 +192,26 @@ async def process_clip_preview_once(
     )
 
     await flush_personal_suggestions(sync_client, agent_id)
-    jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=1, preview_version=PREVIEW_VERSION)
-    processed = 0
-    for job in jobs:
+    jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=PREVIEW_BATCH, preview_version=PREVIEW_VERSION)
+    # Personal inference and its SQLite queue share a model. Only rendering
+    # and uploading can overlap. A failed window must not cancel its peers.
+    personal = asyncio.Lock()
+    slots = asyncio.Semaphore(PREVIEW_WORKERS)
+
+    async def publish(job):
+        async with slots:
+            return await render_and_upload(job)
+
+    async def render_and_upload(job):
         candidate_id = int(job["candidate_id"])
         if not job.get("source_url"):
-            continue
-        if "personal" in job and await personal_queue_full(job.get("personal_target")):
-            logger.warning("Clip preview %s deferred: personal suggestion queue full", candidate_id)
-            continue
+            return 0
         out_dir = Path(config.media.temp_dir).expanduser() / f"clip-preview-{candidate_id}"
-        shutil.rmtree(out_dir, ignore_errors=True)
-        out_dir.mkdir(parents=True, exist_ok=True)
         try:
+            if "personal" in job and await personal_queue_full(job.get("personal_target")):
+                raise PersonalQueueFull("Personal suggestion queue reached capacity")
+            shutil.rmtree(out_dir, ignore_errors=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
             local = previews.lookup(job) if previews else None
             render_job = dict(job, source_url=str(local), source_etag=None) if local else job
             try:
@@ -212,12 +223,14 @@ async def process_clip_preview_once(
                 if not local:
                     raise
                 # A timer can reclaim the file between the probe and FFmpeg.
-                previews.clear()
+                if previews.lookup(job) == local:
+                    previews.clear()
                 path = await render_preview(
                     ffmpeg_path=config.media.ffmpeg_path, ffprobe_path=config.media.ffprobe_path,
                     job=job, out_dir=out_dir,
                 )
-            await observe_personal_preview(config.media.ffmpeg_path, path, job)
+            async with personal:
+                await observe_personal_preview(config.media.ffmpeg_path, path, job)
             await sync_client.upload_clip_preview(
                 candidate_id=candidate_id,
                 agent_id=agent_id,
@@ -226,9 +239,8 @@ async def process_clip_preview_once(
                 mp4_path=str(path),
                 lease=job.get("lease"),
             )
-            processed += 1
-            await flush_personal_suggestions(sync_client, agent_id)
             logger.info("Clip preview %s published (%s bytes)", candidate_id, path.stat().st_size)
+            return 1
         except asyncio.CancelledError:
             raise
         except PersonalQueueFull:
@@ -242,4 +254,13 @@ async def process_clip_preview_once(
             logger.warning("Clip preview %s failed: %s", candidate_id, sanitize_cut_error(str(exc), job.get("source_url")))
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
+        return 0
+
+    # Ignore duplicates defensively: each candidate owns a single work directory.
+    unique = {int(job["candidate_id"]): job for job in jobs}
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(publish(job)) for job in unique.values()]
+    processed = sum(task.result() for task in tasks)
+    if processed:
+        await flush_personal_suggestions(sync_client, agent_id)
     return processed
