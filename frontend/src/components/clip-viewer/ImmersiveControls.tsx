@@ -37,6 +37,7 @@ export default function ImmersiveControls({
   onPlayRequested,
   onUserPlayIntent,
   onUserPauseIntent,
+  onUserSeek,
   mediaPresented = true,
   gestureOnly = false,
   waitCovered = false,
@@ -67,6 +68,7 @@ export default function ImmersiveControls({
   onUserPlayIntent?: () => void;
   /** A deliberate user pause: latches the player against programmatic re-play. */
   onUserPauseIntent?: () => void;
+  onUserSeek?: (video: HTMLVideoElement, target: number, source: number) => void;
   /**
    * False until the video has presented its first real frame: the visible
    * play indicator, transport and scrub wait for that moment, while the
@@ -218,6 +220,16 @@ export default function ImmersiveControls({
       } catch { /* A media reset or iOS presentation restriction can still reject the request. */ }
     }
   };
+  const scrubStart = useRef<number | null>(null);
+  const scrubRelease = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrubRelease.current !== null) cancelAnimationFrame(scrubRelease.current);
+  }, []);
+  const seek = (video: HTMLVideoElement, target: number, source = video.currentTime) => {
+    if (video.currentTime === target) return;
+    onUserSeek?.(video, target, source);
+    video.currentTime = target;
+  };
   const handleKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const video = videoRef.current;
@@ -226,7 +238,7 @@ export default function ImmersiveControls({
       if (!Number.isFinite(video.duration) || video.duration <= 0) return;
       event.preventDefault(); event.stopPropagation();
       const direction = event.key === 'ArrowLeft' ? -1 : 1;
-      video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + direction * 5));
+      seek(video, Math.max(0, Math.min(video.duration, video.currentTime + direction * 5)));
     } else if (event.key.toLowerCase() === 'm') {
       event.preventDefault(); event.stopPropagation();
       toggleMute();
@@ -267,13 +279,21 @@ export default function ImmersiveControls({
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
     const at = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * length;
-    video.currentTime = at;
+    seek(video, at, scrubStart.current ?? video.currentTime);
     setProgress(at);
   };
   const startScrub = (event: React.PointerEvent<HTMLInputElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    // The full-width custom scrub already sets the time. Suppress the
+    // native pointer input, which would issue a second, rounded seek.
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
-    seekTo(event);
     const video = videoRef.current;
+    if (scrubRelease.current !== null) cancelAnimationFrame(scrubRelease.current);
+    scrubRelease.current = null;
+    scrubStart.current = video?.currentTime ?? null;
+    seekTo(event);
     if (video && !video.paused) {
       scrubResume.current = true;
       video.pause();
@@ -281,6 +301,13 @@ export default function ImmersiveControls({
     setScrubbing(true);
   };
   const endScrub = () => {
+    // A native range change can arrive after pointerup in the same frame.
+    if (scrubStart.current !== null && scrubRelease.current === null) {
+      scrubRelease.current = requestAnimationFrame(() => {
+        scrubStart.current = null;
+        scrubRelease.current = null;
+      });
+    }
     if (scrubResume.current) {
       scrubResume.current = false;
       void videoRef.current?.play().catch(() => {});
@@ -654,8 +681,12 @@ export default function ImmersiveControls({
             onPointerUp={endScrub}
             onPointerCancel={endScrub}
             onBlur={endScrub}
+            onKeyDown={() => { scrubStart.current = null; }}
             onChange={(event) => {
-              if (videoRef.current) videoRef.current.currentTime = Number(event.target.value);
+              // Touch browsers may still emit native input during a custom scrub.
+              if (videoRef.current && scrubStart.current === null) {
+                seek(videoRef.current, Number(event.target.value));
+              }
             }}
           />
         </div>
@@ -691,7 +722,7 @@ export default function ImmersiveControls({
               style={{ '--clip-progress': `${duration ? (progress / duration) * 100 : 0}%` } as React.CSSProperties}
               onChange={(event) => {
                 if (videoRef.current)
-                  videoRef.current.currentTime = Number(event.target.value);
+                  seek(videoRef.current, Number(event.target.value));
               }}
             />
           </div>

@@ -1,0 +1,268 @@
+"""Member-only reel selection, private feedback and retry-stable visit pages."""
+from datetime import datetime, timedelta
+from enum import IntFlag, auto
+from secrets import token_hex
+
+from fastapi import HTTPException
+from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models.dive import Dive
+from app.models.dive_sync_pair import DiveSyncPair
+from app.models.media import MediaCacheEntry
+from app.models.media_backbone import MediaRevision
+from app.models.photos_asset import PhotosAsset
+from app.models.reels import ReelHide, ReelImpression, ReelPreference, ReelVisit
+from app.models.user_auth import UserDiverAccess
+from app.services.matchmaking import verified_original_clause
+from app.services.media_backbone import derived_semantics_exclusion_clause
+from app.services.user_access import club_visible_clause
+
+VISIT_TTL = timedelta(hours=2)
+HISTORY_TTL = timedelta(days=30)
+
+
+class Signal(IntFlag):
+    # Stored bits. Append only.
+    view = auto()
+    skip = auto()
+    replay = auto()
+    complete = auto()
+    social = auto()
+    more = auto()
+    hide = auto()
+    undo_hide = auto()  # command only, never persisted
+
+
+def reward(bits: int) -> float:
+    # One reward per exposure. An explicit choice wins over incidental playback.
+    if bits & Signal.hide:
+        return -1.0
+    if bits & Signal.more:
+        return 1.0
+    if bits & Signal.social:
+        return .85
+    if bits & Signal.replay:
+        return .65
+    if bits & Signal.complete:
+        return .15
+    return -.25 if bits & Signal.skip else 0.
+
+
+def _playable():
+    # Match the library's ready local renditions and verified original fallback.
+    # A poster, an unresolved ledger row or a bare UUID is insufficient.
+    local = exists(select(1).select_from(PhotosAsset).join(
+        MediaCacheEntry, MediaCacheEntry.photos_asset_id == PhotosAsset.id
+    ).where(
+        PhotosAsset.video_uuid == Dive.video_uuid,
+        MediaCacheEntry.status == "ready",
+        MediaCacheEntry.rendition.in_(("proxy_720p", "proxy_360p", "original")),
+    ).correlate(Dive))
+    if not get_settings().b2_playback_canary_enabled:
+        return local
+    remote = exists(select(1).select_from(MediaRevision).join(
+        PhotosAsset, PhotosAsset.video_uuid == MediaRevision.video_uuid
+    ).where(
+        MediaRevision.video_uuid == Dive.video_uuid,
+        MediaRevision.rendition_semantics != "browser_original",
+        derived_semantics_exclusion_clause(MediaRevision.rendition_semantics),
+        verified_original_clause(),
+    ).correlate(Dive))
+    return or_(local, remote)
+
+
+def eligible(db: Session, user_id: int):
+    opted_out = select(UserDiverAccess.diver_id).join(
+        ReelPreference, ReelPreference.user_id == UserDiverAccess.user_id
+    ).where(UserDiverAccess.access_kind == "OWNER", ReelPreference.recommend_my_dives.is_(False))
+    partner_opted_out = exists(select(1).where(
+        DiveSyncPair.dive_id == Dive.id,
+        or_(DiveSyncPair.first_diver_id.in_(opted_out), DiveSyncPair.second_diver_id.in_(opted_out)),
+    ).correlate(Dive))
+    hidden = select(ReelHide.dive_id).where(ReelHide.user_id == user_id)
+    return db.query(Dive).filter(
+        *listed(), Dive.diver_id.not_in(opted_out), ~partner_opted_out, Dive.id.not_in(hidden), _playable(),
+    )
+
+
+def listed():
+    # Viewer-independent conditions. They must match the predicate of the
+    # partial indexes in add_reels_listing_indexes.sql.
+    return (club_visible_clause(), Dive.is_lineup.is_(False), Dive.video_uuid.is_not(None), Dive.video_uuid != "")
+
+
+def _history(db, visit, now):
+    from app.services.reels_ranking import Feedback
+    activity = func.coalesce(ReelImpression.reward_at, ReelImpression.first_view)
+    rows = db.query(ReelImpression).join(ReelVisit).join(Dive, Dive.id == ReelImpression.dive_id).filter(
+        ReelVisit.user_id == visit.user_id, ReelVisit.created_at > now - HISTORY_TTL,
+        ReelImpression.first_view.is_not(None), club_visible_clause(),
+    ).order_by(activity.desc(), ReelImpression.id).limit(300)
+    return [Feedback(dive_id=row.dive_id, at=row.reward_at or row.first_view, features=row.features,
+                     reward=reward(row.signals), same_session=row.visit_id == visit.id) for row in rows]
+
+
+def _remove_visits(db, ids):
+    # Explicit child delete also supports SQLite configurations without FK cascades.
+    if ids:
+        db.execute(delete(ReelImpression).where(ReelImpression.visit_id.in_(ids)))
+        db.execute(delete(ReelVisit).where(ReelVisit.id.in_(ids)))
+
+
+def _lock_viewer(db, user_id):
+    # A reset also has to exclude a concurrent *new* visit, for which there
+    # isn't a visit row to lock yet. Avoid locking the member's profile.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(0x5245454C, user_id)))
+
+
+def reset(db, user_id):
+    _lock_viewer(db, user_id)
+    visits = db.query(ReelVisit.id).filter_by(user_id=user_id).with_for_update().all()
+    _remove_visits(db, [row.id for row in visits])
+    db.execute(delete(ReelHide).where(ReelHide.user_id == user_id))
+
+
+def _open_visit(db, user_id, cursor, now):
+    if cursor:
+        token, number = cursor.split(".")
+        page = int(number)
+        visit = db.query(ReelVisit).filter(
+            ReelVisit.id == token, ReelVisit.user_id == user_id, ReelVisit.created_at > now - VISIT_TTL
+        ).with_for_update().one_or_none()
+        if visit is None or page > visit.pages or (page == visit.pages and visit.exhausted):
+            raise HTTPException(410, "Feed expired")
+        return visit, page
+    expired = db.query(ReelVisit.id).filter(ReelVisit.created_at <= now - HISTORY_TTL).order_by(
+        ReelVisit.created_at, ReelVisit.id
+    ).limit(50).with_for_update(skip_locked=True).all()
+    _remove_visits(db, [row.id for row in expired])
+    visit = ReelVisit(id=token_hex(16), user_id=user_id, created_at=now, pages=0)
+    db.add(visit)
+    db.flush()
+    return visit, 0
+
+
+def page(db, user, cursor, limit, now: datetime):
+    from app.services.reels_ranking import WINDOW, Walk, rank
+    _lock_viewer(db, user.id)
+    visit, number = _open_visit(db, user.id, cursor, now)
+    candidates = eligible(db, user.id)
+    if number == visit.pages:
+        served = select(ReelImpression.dive_id).where(ReelImpression.visit_id == visit.id)
+        unseen = candidates.filter(Dive.id.not_in(served))
+        tail = []
+        if number:
+            tail = candidates.join(ReelImpression, ReelImpression.dive_id == Dive.id).filter(
+                ReelImpression.visit_id == visit.id, ReelImpression.page < number,
+            ).order_by(ReelImpression.page.desc(), ReelImpression.position.desc()).limit(WINDOW).all()
+            # UUID is unique on dives. A shared Photos asset can have
+            # multiple attempt IDs, so carry that exclusion across pages.
+            assets = select(Dive.photos_asset_id).where(
+                Dive.id.in_(served), Dive.photos_asset_id.isnot(None)
+            ).correlate(None)
+            unseen = unseen.filter(or_(Dive.photos_asset_id.is_(None), Dive.photos_asset_id.not_in(assets)))
+        walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=served)
+        picks = rank(db=db, user=user, query=unseen, history=_history(db, visit, now), now=now, limit=limit + 1,
+                     seed=visit.id, delivered_tail=tail, walk=walk)
+        for position, pick in enumerate(picks[:limit]):
+            db.add(ReelImpression(id=token_hex(16), visit_id=visit.id, page=number, position=position,
+                                  dive_id=pick.dive.id, features=pick.features))
+        # The recent walk bounds each page's reads. A visit ends only once it
+        # has read the whole listing; until then a page may come back short.
+        listing_read = walk.advance({pick.dive.id for pick in picks[:limit]})
+        visit.walk_at, visit.walk_id = walk.after or (None, None)
+        visit.pages += 1
+        visit.exhausted = len(picks) <= limit and listing_read
+        db.flush()
+    # Cursor retries reproduce the same ordered IDs, subject to current grants.
+    rows = candidates.add_columns(ReelImpression.id).join(
+        ReelImpression, ReelImpression.dive_id == Dive.id
+    ).filter(ReelImpression.visit_id == visit.id, ReelImpression.page == number).order_by(
+        ReelImpression.position
+    ).populate_existing().all()
+    more = number + 1 < visit.pages or not visit.exhausted
+    return rows, f"{visit.id}.{number + 1}" if more else None
+
+
+def record(db, user_id, events, now):
+    _lock_viewer(db, user_id)
+    grouped = {}
+    hides_by_id = {}
+    for event in events:
+        grouped[event.impression_id] = grouped.get(event.impression_id, 0) | Signal[event.kind]
+        if event.kind == "hide":
+            hides_by_id[event.impression_id] = event.hide_version
+    rows = db.query(ReelImpression).join(ReelVisit).filter(
+        ReelVisit.user_id == user_id, ReelVisit.created_at > now - VISIT_TTL,
+        ReelImpression.id.in_(grouped),
+    ).order_by(ReelImpression.id).with_for_update(of=ReelImpression).all()
+    # A single batch may straddle visit expiry or a deleted dive. Apply only
+    # live impressions belonging to this viewer. Reject an entirely stale batch.
+    if not rows:
+        raise HTTPException(410, "Feed expired")
+    # Lock rows by ID above to avoid deadlocks, but retain the client's
+    # playback order within a batch when assigning exposure timestamps.
+    first_seen = {}
+    for event in events:
+        if event.kind in ("view", "more", "hide"):
+            first_seen.setdefault(event.impression_id, len(first_seen))
+    if any(bits & Signal.undo_hide for bits in grouped.values()):
+        if len(events) != 1:
+            raise HTTPException(422, "Undo one hide at a time")
+        row = rows[0]
+        # Undo targets the effective exclusion for this viewer, even if a
+        # different tab hid the same dive first. Clear all matching hide
+        # signals so an old Undo cannot lift a new hide from another visit.
+        key = (user_id, row.dive_id)
+        if events[0].hide_version != row.hide_version:
+            raise HTTPException(409, "Hide has changed")
+        if row.signals & Signal.hide:
+            active = db.query(ReelImpression).join(ReelVisit).filter(
+                ReelVisit.user_id == user_id, ReelVisit.created_at > now - VISIT_TTL,
+                ReelImpression.dive_id == row.dive_id,
+                ReelImpression.signals.bitwise_and(int(Signal.hide)) != 0,
+            ).all()
+            for impression in active:
+                impression.signals &= ~int(Signal.hide)
+                impression.reward_at = now
+                if not impression.signals & (Signal.view | Signal.more):
+                    impression.first_view = None
+            db.execute(delete(ReelHide).where(
+                ReelHide.user_id == user_id, ReelHide.dive_id == row.dive_id,
+            ))
+        elif db.get(ReelHide, key):
+            raise HTTPException(409, "Dive has a newer hide")
+        return
+    hides = {}
+    for row in rows:
+        bits = grouped[row.id]
+        if bits & Signal.hide:
+            version = hides_by_id[row.id]
+            # Each choice is retried at the same version. Keep the high-water
+            # mark after Undo to prevent a delayed Hide from reapplying it.
+            if version <= row.hide_version:
+                if len(events) == 1 and (version != row.hide_version or not row.signals & Signal.hide):
+                    raise HTTPException(409, "Hide has changed")
+                bits &= ~Signal.hide
+            else:
+                row.hide_version = version
+        old_reward = reward(row.signals)
+        row.signals |= int(bits)
+        # Late arrival of 'view' is fine. Passive signals alone never count.
+        if row.first_view is None and bits & (Signal.view | Signal.more | Signal.hide):
+            row.first_view = now - timedelta(microseconds=len(first_seen) - 1 - first_seen[row.id])
+        if row.first_view is not None and reward(row.signals) != old_reward:
+            row.reward_at = now - timedelta(microseconds=len(first_seen) - 1 - first_seen[row.id]) if row.id in first_seen else now
+        if bits & Signal.hide:
+            hides[row.dive_id] = row.id
+    if hides:
+        if db.get_bind().dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
+        else:
+            from sqlalchemy.dialects.postgresql import insert
+        db.execute(insert(ReelHide).values([
+            {"user_id": user_id, "dive_id": dive_id, "impression_id": hides[dive_id]} for dive_id in sorted(hides)
+        ]).on_conflict_do_nothing())

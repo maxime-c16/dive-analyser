@@ -690,3 +690,43 @@ it("Reels: scrubbing holds the clip still and plays on at release; a paused clip
   expect(pause).toHaveBeenCalledTimes(1);
   expect(play).toHaveBeenCalledTimes(1);
 });
+
+it("reports the exact media seek from transport keys and ignores keys on other controls", () => {
+  const video = document.createElement("video");
+  Object.defineProperty(video, "duration", { value: 12 });
+  video.currentTime = 8;
+  const onUserSeek = vi.fn();
+  render(<>
+    <button role="tab">Details</button>
+    <ImmersiveControls videoRef={{ current: video }} playbackRate={1} onUserSeek={onUserSeek} />
+  </>);
+  fireEvent.keyDown(screen.getByRole("tab"), { key: "ArrowLeft" });
+  expect(onUserSeek).not.toHaveBeenCalled();
+  expect(video.currentTime).toBe(8);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Play video" }), { key: "ArrowLeft" });
+  expect(onUserSeek).toHaveBeenCalledOnce();
+  expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
+  expect(video.currentTime).toBe(3);
+});
+
+it("suppresses the native pointer seek while keeping the slider focused", () => {
+  const video = document.createElement("video");
+  Object.defineProperty(video, "duration", { value: 10 });
+  video.currentTime = 8;
+  const onUserSeek = vi.fn();
+  render(<ImmersiveControls videoRef={{ current: video }} playbackRate={1} reels onUserSeek={onUserSeek} />);
+  const slider = screen.getByRole("slider");
+  vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 20));
+  const pointer = new Pointer("pointerdown", { bubbles: true, cancelable: true, clientX: 30, button: 0 });
+  fireEvent(slider, pointer);
+  expect(pointer.defaultPrevented).toBe(true);
+  expect(slider).toHaveFocus();
+  // Chromium on touch can still emit a range input while a scrub is active.
+  fireEvent.input(slider, { target: { value: '2.98' } });
+  expect(video.currentTime).toBe(3);
+  fireEvent.pointerUp(slider);
+  fireEvent.change(slider, { target: { value: '2.97' } });
+  expect(video.currentTime).toBe(3);
+  expect(onUserSeek).toHaveBeenCalledOnce();
+  expect(onUserSeek).toHaveBeenCalledWith(video, 3, 8);
+});

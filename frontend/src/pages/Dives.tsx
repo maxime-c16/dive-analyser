@@ -4,7 +4,7 @@ import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, us
 import { loadChunk } from "../utils/chunkLoad";
 import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
-import { HelpCircle, ChevronRight, Hash, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, TrendingUp } from "lucide-react";
+import { HelpCircle, ChevronRight, Hash, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, Sparkles, TrendingUp } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
 import { clearLibraryCache, libraryKey, loadLibraryCache, readLibraryCache } from "../services/libraryCache";
@@ -1073,6 +1073,20 @@ function DiveLibrary() {
         >
           <RefreshCw className="h-4 w-4" />
         </button>
+        {user && (
+          <Link
+            to="/dives/for-you"
+            state={{ from: `${location.pathname}${location.search}` }}
+            className="library-for-you touch-target"
+          >
+            <span className="library-for-you-icon" aria-hidden="true"><Sparkles className="h-4 w-4" /></span>
+            <span className="library-for-you-text">
+              <span className="library-for-you-label">{t("forYou.title")}</span>
+              <span className="library-for-you-hint">{t("forYou.entryHint")}</span>
+            </span>
+            <ChevronRight className="library-for-you-chevron h-4 w-4" aria-hidden="true" />
+          </Link>
+        )}
         <TriageHeaderButton />
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>

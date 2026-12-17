@@ -55,7 +55,7 @@ MEDIA_CACHE_SECONDS = 300
 
 def _existing_tables(db: Session) -> set[str]:
     try:
-        return set(inspect(db.get_bind()).get_table_names())
+        return set(inspect(db.connection()).get_table_names())
     except Exception:
         return set()
 
@@ -66,10 +66,9 @@ _table_state: bool | None = None
 def _tables_cached() -> bool:
     """Process-lifetime cache of the migration state.
 
-    The check must NEVER run inside an open transaction: on StaticPool tests,
-    ``inspect(bind)`` double-checks out the single shared connection and its
-    release resets (rolls back) the session's pending work. One check per
-    process is enough — the tables are static for its lifetime.
+    Inspect through the current session connection. Checking out the engine
+    again can roll back pending writes on SQLite StaticPool. The tables are
+    static for the process lifetime.
     """
     global _table_state
     return _table_state is True

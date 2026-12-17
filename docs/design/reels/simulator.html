@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dive Analyser · Feed simulator</title>
+<style>
+:root {
+  --team:var(--chart-1,#2072c5); --practice:var(--chart-2,#008879);
+  --meet:var(--chart-3,#cc7218); --new:var(--chart-4,#8251bd); --fun:var(--chart-5,#c4386d);
+  --line:var(--border,#ccd2d8); --faint:var(--muted-foreground,#565f6c);
+}
+* {box-sizing:border-box}
+body {margin:0; color:var(--foreground,#142e46); font:14px/1.4 var(--font-sans,system-ui,sans-serif)}
+main {max-width:780px;margin:auto}
+button,select,input {font:inherit;color:inherit;cursor:pointer}
+button,select {background:transparent;border:1px solid var(--line);border-radius:var(--radius,8px);padding:6px 10px}
+option {color:var(--foreground,#142e46);background:var(--popover,#fff)}
+button:disabled {opacity:.55;cursor:default}
+button:enabled:hover,select:hover {background:var(--secondary,#edf4fa)}
+:focus-visible {outline:2px solid var(--ring,#1880c5);outline-offset:2px}
+header,label div,.summary,.feedback,.actions {display:flex;align-items:center;justify-content:space-between;gap:6px}
+header {flex-wrap:wrap}
+select {max-width:100%;font-weight:550;min-height:36px}
+.times {display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:17px 0 9px}
+label div {flex-wrap:wrap;gap:0 6px}
+output {font-weight:620;font-variant-numeric:tabular-nums}
+input {display:block;width:100%;margin:2px 0;height:26px;accent-color:var(--practice)}
+#days {accent-color:var(--meet)}
+.bar {height:13px;border-radius:4px;display:flex;gap:2px;overflow:hidden}
+.bar i {transition:flex-grow .22s}
+#key {display:flex;justify-content:space-between;flex-wrap:wrap;gap:3px 8px;margin:8px 0 4px;font-size:13px}
+#key span {white-space:nowrap}
+#key i {display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}
+p {margin:0}
+small,footer,.hint {color:var(--faint);font-size:12px}
+h2 {font-size:18px;line-height:1.2;font-weight:650;letter-spacing:-.03em;margin:0}
+.summary {margin:19px 0 6px}
+ol {list-style:none;padding:0;margin:0}
+li {display:grid;align-items:center;grid-template-columns:24px 1fr auto;gap:9px;min-height:61px;padding:8px 0;border-top:1px solid var(--line)}
+.pos {font-size:22px;font-weight:540;text-align:center;color:var(--faint);font-variant-numeric:tabular-nums}
+li:first-child .pos {font-weight:780;color:inherit}
+strong {font-size:15px}
+.attempt {font-variant-numeric:tabular-nums;margin-left:9px}
+small {display:block;line-height:1.35;margin-top:1px}
+.feedback {font-size:13px}
+.feedback button {min-height:34px}
+#status {min-height:22px;margin-top:7px;font-size:13px}
+footer {margin-top:7px}
+@media(max-width:540px){
+  body {font-size:13px} .times {gap:14px} label div {display:grid}
+  #key {justify-content:start;column-gap:13px} header {gap:4px}
+  li {grid-template-columns:16px 1fr auto;gap:7px}
+  .pos {font-size:17px} .attempt {margin-left:5px;font-size:12px} strong {font-size:14px}
+  button,select {padding:6px} .feedback {gap:3px;font-size:12px}
+  .summary {flex-wrap:wrap} #status {min-height:36px}
+}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<select id="history" aria-label="Simulated viewer history">
+<option>No swipe history</option>
+<option>Often cheers on teammates</option>
+<option>Studies technique</option>
+<option>Explores unusual dives</option>
+</select>
+<div class="actions"><button id="undo">Undo</button><button id="reset">Reset</button></div>
+</header>
+<div class="times">
+<label><div>Practice <output id="practice"></output></div><input id="hours" type="range" min="-24" max="24" value="-24"></label>
+<label><div>Meet <output id="competition"></output></div><input id="days" type="range" min="0" max="15" value="15"></label>
+</div>
+<div class="bar" id="bar" aria-hidden="true"></div>
+<div id="key"></div>
+<p class="hint">Relative influence on ranking. A single clip can match several interests.</p>
+<div class="summary"><h2>Next five dives</h2><span class="hint">Pick any clip to teach the feed.</span></div>
+<ol id="feed"></ol>
+<p id="status" role="status"></p>
+<footer>Simulated clips and feedback. You train 205B and 105C. Your 3 m meet list includes 205B and 305C.</footer>
+</main>
+<script>
+// Synthetic examples only. Features run from 0 to 10. Training has
+// separate reference and session-review values for the same clip.
+const clips = [
+  // diver, code, height, social, reference, review, meet, discovery, fun, reason
+  ['Mina','105C',3,10,7,8,0,3,9,'Training partner · voted dive of the day'],
+  ['Leo','205B',3,6,10,3,10,3,5,'Same dive as yours · clean entry'],
+  ['You','105C',3,0,4,10,0,2,4,'Latest session · your strongest takeoff'],
+  ['Zoe','5253B',3,2,2,1,0,10,10,'New to you · twisting highlight'],
+  ['Noa','305C',3,8,5,4,10,4,6,'Teammate · reverse somersaults'],
+  ['You','205B',3,0,8,10,10,1,5,'Latest session · your back somersaults'],
+  ['Sam','107B',3,9,3,6,0,6,8,'Training partner · first time on film'],
+  ['Eva','205B',1,5,5,2,0,7,7,'Same code on a different board'],
+  ['Jules','6243D',10,1,0,0,0,10,9,'Armstand twist from the platform'],
+  ['Mina','403B',1,10,2,6,0,5,6,'Your group · new session clip'],
+  ['Iris','105C',3,3,10,2,0,6,4,'Reference for your forward takeoff'],
+  ['Pia','305C',3,2,6,2,10,7,7,'Different training group · 3 m springboard'],
+  ['Theo','5152B',3,6,2,2,0,8,9,'Club highlight · twisting dive'],
+  ['Ada','205B',3,4,9,2,10,6,6,'Same 3 m dive · new diver to you'],
+  ['Lou','407C',10,3,0,0,0,9,9,'Platform highlight · inward dive']
+];
+const names = ['Social','Training','Meet','Discovery','Fun'];
+const colors = ['team','practice','meet','new','fun'];
+const histories = [[0,0,0,0,0],[1.8,-.4,0,-.5,.2],[-.3,1.9,.2,-.4,-.6],[-.4,-.6,0,1.6,.9]];
+const el = id => document.getElementById(id);
+const actions = [];
+const dot = (a,b) => a.reduce((sum,v,i) => sum + v*b[i],0);
+function rank(profile,hours,days,events) {
+  const practice = Math.max(0,1-Math.abs(hours)/12);
+  const meet = Math.max(0,1-days/15);
+  const logits = histories[profile].map((prior,i) =>
+    prior + [0,2.1*practice,meet ? Math.log(meet)+2.1*meet : -Infinity,0,0][i]);
+  const weights = logits.map((v,i) => Math.exp(v+events.reduce((sum,event,j) =>
+    sum + event.delta[i]*.83**(events.length-1-j),0)));
+  const total = weights.reduce((a,b) => a+b);
+  const w = weights.map(v => v/total);
+  const review = .2*(1-practice)+practice*Math.min(1,Math.max(0,(hours+1)/2));
+  const pool = clips.map(([who,code,height,s,ref,rec,m,d,f,reason],id) => {
+    const x = [s,ref*(1-review)+rec*review,m,d,f].map(v=>v/10);
+    return {id,who,code,height,reason,x,value:dot(x,w)};
+  }).filter(c => !events.some(e=>e.id===c.id));
+  const recent = events.slice(-3).map(e => ({who:clips[e.id][0],code:clips[e.id][1]}));
+  const queue = [];
+  while (pool.length && queue.length<5) {
+    const previous = [...recent,...queue].slice(-4);
+    const last = previous.at(-1);
+    const utility = c => c.value - .24*Number(c.who===last?.who)
+      - .13*Number(c.code===last?.code)
+      - .08*previous.filter(q=>q.who===c.who).length
+      - .10*previous.filter(q=>q.code===c.code).length;
+    pool.sort((a,b)=>utility(b)-utility(a)||a.id-b.id);
+    queue.push(pool.shift());
+  }
+  return {w,queue};
+}
+function feedback(c,more) {
+  // Credit each feature relative to remaining alternatives, not simply
+  // the largest raw feature. No meet feedback without a linked meet.
+  const baseline = current.queue.map(q=>q.x);
+  const delta = c.x.map((v,i) => (i===2 && !current.w[2]) ? 0 :
+    (more ? 1.6 : -.6)*(v-baseline.reduce((sum,x)=>sum+x[i],0)/baseline.length));
+  actions.push({id:c.id,delta,label:(more?'More like':'Skipped')+' '+c.who+' · '+c.code});
+  draw();
+}
+let current;
+function draw() {
+  const h = +el('hours').value, d = +el('days').value;
+  el('practice').textContent = Math.abs(h)===24?'Off day':h===0?'Now':Math.abs(h)+'h '+(h<0?'before':'after');
+  el('competition').textContent = d===15?'None linked':d===0?'Today':'In '+d+(d===1?' day':' days');
+  current = rank(el('history').selectedIndex,h,d,actions);
+  const {w,queue} = current;
+  const pct = w.map(v => Math.floor(v*100));
+  const order = w.map((v,i)=>i).sort((a,b)=>(100*w[b]-pct[b])-(100*w[a]-pct[a]));
+  for (const i of order.slice(0,100-pct.reduce((a,b)=>a+b))) pct[i]++;
+  el('hours').setAttribute('aria-valuetext',el('practice').textContent);
+  el('days').setAttribute('aria-valuetext',el('competition').textContent);
+  el('bar').innerHTML = w.map((v,i)=>v ? '<i style="flex:'+v+';background:var(--'+colors[i]+')"></i>' : '').join('');
+  el('key').innerHTML = names.map((name,i)=>'<span><i style="background:var(--'+colors[i]+')"></i>'+name+' <b>'+pct[i]+'%</b></span>').join('');
+  el('feed').innerHTML = queue.map(c=>'<li><span class="pos"></span><div><strong>'+c.who+'</strong><span class="attempt">'+c.code+' · '+c.height+' m</span><small>'+(d<15 && c.x[2] ? 'On your list · '+c.reason : c.reason)+'</small></div><div class="feedback"><button aria-label="More like '+c.who+' '+c.code+'">More like this</button><button aria-label="Skip '+c.who+' '+c.code+'">Skip</button></div></li>').join('');
+  [...el('feed').children].forEach((row,i)=>{
+    row.firstChild.textContent = i+1;
+    row.querySelectorAll('button').forEach((btn,j)=>btn.onclick=()=>{
+      feedback(queue[i],j===0);
+      const rows = el('feed').children;
+      const next = rows[Math.min(i,rows.length-1)]?.querySelectorAll('button')[j];
+      (next || el('undo')).focus({preventScroll:true});
+    });
+  });
+  el('undo').disabled = !actions.length;
+  el('status').textContent = !queue.length?'All clips seen. Reset to try another session.':
+    actions.length?actions.at(-1).label+' · '+actions.length+(actions.length===1?' action this session.':' actions this session.'):'Move the sliders to see how timing changes the order.';
+}
+el('hours').oninput = el('days').oninput = draw;
+el('history').onchange = ()=>{actions.length=0;draw()};
+el('undo').onclick = ()=>{actions.pop();draw()};
+el('reset').onclick = ()=>{
+  el('history').selectedIndex=0;
+  el('hours').value=-24;
+  el('days').value=15;
+  actions.length=0;
+  draw();
+};
+draw();
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ClipboardCheck, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw, X } from "lucide-react";
+import { Check, ChevronLeft, ClipboardCheck, EyeOff, Gauge, Info, Maximize, MonitorPlay, PlayCircle, RotateCw, ThumbsUp, X } from "lucide-react";
 import { fmtRate } from "../../utils/formatNumber";
 import { useModalOverlay } from "../../utils/overlays";
 import { useSheetDrag } from "./useSheetDrag";
@@ -28,7 +28,10 @@ export default function ClipMoreSheet({
   autoScroll,
   onAutoScrollChange,
   returnFocus,
+  feed,
 }: {
+  /** For You: explicit feedback on this clip, first in the sheet. */
+  feed?: { saving?: boolean; more: boolean; onMore: () => void; onHide: () => void };
   onClose: () => void;
   /** Safari never focuses a tapped button: focus goes back here on close. */
   returnFocus?: () => HTMLElement | null;
@@ -55,8 +58,8 @@ export default function ClipMoreSheet({
   const backdrop = useRef<HTMLDivElement>(null);
   useModalOverlay(sheet, { layer: 70, extraRef: backdrop, onClose, returnFocus });
   const drag = useSheetDrag({ onClose });
-  const row = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode) => (
-    <button type="button" className="reels-sheet-row" onClick={onClick}>
+  const row = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode, disabled = false) => (
+    <button type="button" className="reels-sheet-row" disabled={disabled} onClick={onClick}>
       <span className="reels-sheet-icon" aria-hidden="true">{icon}</span>
       <span className="reels-sheet-label">{label}</span>
       {extra}
@@ -70,6 +73,16 @@ export default function ClipMoreSheet({
         <button type="button" className="reels-sheet-close" aria-label={t("common.close")} onClick={onClose}><X size={20} /></button>
         {view === "menu" ? (
           <>
+            {feed && (
+              <div className="reels-sheet-card">
+                <button type="button" className="reels-sheet-row" disabled={feed.saving || feed.more} onClick={feed.onMore}>
+                  <span className="reels-sheet-icon" aria-hidden="true"><ThumbsUp size={24} /></span>
+                  <span className="reels-sheet-label">{t("forYou.more")}</span>
+                  {feed.more ? <Check size={20} aria-hidden="true" /> : null}
+                </button>
+                {row(<EyeOff size={24} />, t("forYou.hide"), feed.onHide, null, feed.saving)}
+              </div>
+            )}
             <div className="reels-sheet-card">
               {row(<PlayCircle size={24} />, t("clipViewer.playback"), () => setView("playback"))}
               {download ? <div className="reels-sheet-row is-slot">{download}</div> : null}

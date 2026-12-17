@@ -18,7 +18,7 @@ OPTINS_TABLE = DiveFediverseOptin.__tablename__
 
 def _existing_tables(db: Session) -> set[str]:
     try:
-        names = set(inspect(db.get_bind()).get_table_names())
+        names = set(inspect(db.connection()).get_table_names())
     except Exception:
         return set()
     return names

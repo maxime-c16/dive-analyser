@@ -19,6 +19,7 @@ ci_run postgres-pytest "$CI_BACKEND_PYTHON" -m pytest \
     tests/test_postgres_media_startup_lot2.py \
     tests/test_postgres_media_startup_lot3.py \
     tests/test_postgres_activity.py \
+    tests/test_postgres_reels.py \
     tests/test_technique_history_postgres.py \
     tests/test_postgres_notifications_unread_index.py \
     tests/test_leaderboard_bounds.py \

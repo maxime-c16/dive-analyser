@@ -3,7 +3,7 @@ import MemberAvatar from '../components/MemberAvatar'
 import AvatarManager from '../components/AvatarManager'
 import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Bell, Globe, Globe2, History, KeyRound, LogOut, UserRound } from 'lucide-react'
+import { Bell, Globe, Globe2, History, KeyRound, LogOut, Sparkles, UserRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -11,6 +11,7 @@ import { LANGUAGES, useLang } from '../i18n/I18nProvider'
 import type { LanguageCode } from '../i18n/prefs'
 import ActivitySection from '../components/activity/ActivitySection'
 import PushOptInSection from '../components/PushOptInSection'
+import ForYouSettings from '../components/for-you/ForYouSettings'
 import { getDiverScore, type DiverScore } from '../services/activityApi'
 import {
   getNotificationPrefs,
@@ -339,6 +340,7 @@ const sections = [
   { id: 'profile', labelKey: 'account.sections.profile', icon: UserRound },
   { id: 'activity', labelKey: 'account.sections.activity', icon: History },
   { id: 'notifications', labelKey: 'account.notifications', icon: Bell },
+  { id: 'forYou', labelKey: 'forYou.title', icon: Sparkles },
   { id: 'fediverse', labelKey: 'account.fediverse.section', icon: Globe2 },
   { id: 'security', labelKey: 'account.security', icon: KeyRound },
 ] as const
@@ -783,6 +785,8 @@ export default function Account() {
               <PushOptInSection />
             </section>
           )}
+
+          {section === 'forYou' && <ForYouSettings key={user?.user_id} Toggle={Toggle} />}
 
           {section === 'fediverse' && (
             <section aria-label={t('account.fediverse.section')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
