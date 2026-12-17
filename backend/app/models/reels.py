@@ -1,6 +1,6 @@
 """Private, expiring For You visits. A reserved position is not a view."""
-from sqlalchemy import (DDL, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint,
-                        event, inspect)
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, event,
+                        inspect, text)
 
 from app.database import Base
 
@@ -59,6 +59,20 @@ class ReelHide(Base):
     impression_id = Column(String(32), ForeignKey("reel_impressions.id", ondelete="SET NULL"), index=True)
 
 
+class ReelWatchBackfill(Base):
+    """Progress of copying existing playback into reel_watches (one row, id 1).
+
+    Created with reel_watches. New visits copy the 30-day history in bounded
+    batches, outside init_db's lock, resuming after (after_at, after_id).
+    Watched-clip exclusion starts once done is true. No row: reel_watches
+    predates this table and needs no copy."""
+    __tablename__ = "reel_watch_backfill"
+    id = Column(Integer, primary_key=True)
+    done = Column(Boolean, nullable=False, default=False)
+    after_at = Column(DateTime, nullable=True)
+    after_id = Column(String(32), nullable=True)
+
+
 class ReelWatch(Base):
     """The viewer's latest playback of a dive, keyed for a one-row lookup.
 
@@ -75,12 +89,14 @@ class ReelWatch(Base):
 # Signal.view and Signal.restored in app.services.reels (checked by a test).
 VIEW_BIT, RESTORED_BIT = 1, 256
 
-# Created on a live database after add_reels.sql: carry over the playback that
-# reel_impressions already records, in the same transaction as the table.
-event.listen(ReelWatch.__table__, "after_create", DDL(
-    "INSERT INTO reel_watches (user_id, dive_id, visit_id) "
-    "SELECT DISTINCT ON (v.user_id, i.dive_id) v.user_id, i.dive_id, v.id "
-    "FROM reel_impressions i JOIN reel_visits v ON v.id = i.visit_id "
-    f"WHERE i.signals & {VIEW_BIT} <> 0 AND i.signals & {RESTORED_BIT} = 0 "
-    "ORDER BY v.user_id, i.dive_id, v.created_at DESC, v.id DESC"
-).execute_if(dialect="postgresql", callable_=lambda ddl, target, bind, **kw: inspect(bind).has_table("reel_impressions")))
+
+def _needs_copy(target, connection, **kw):
+    """Startup only records whether playback must be copied: one row read."""
+    done = True
+    if inspect(connection).has_table("reel_impressions"):
+        done = connection.execute(text("SELECT NOT EXISTS (SELECT 1 FROM reel_impressions)")).scalar()
+    connection.execute(ReelWatchBackfill.__table__.insert().values(id=1, done=done))
+
+
+ReelWatch.__table__.add_is_dependent_on(ReelWatchBackfill.__table__)
+event.listen(ReelWatch.__table__, "after_create", _needs_copy)

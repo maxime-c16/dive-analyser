@@ -192,18 +192,33 @@ def _page(engine, db, cursor, limit, explain=False):
 
 
 def _startup(engine):
-    """What init_db does on deploy: create reel_watches if missing."""
+    """What init_db does on deploy: create reel_watches and its copy state if missing."""
     from app.database import Base
-    from app.models.reels import ReelWatch
-    Base.metadata.create_all(engine, tables=[ReelWatch.__table__])
+    from app.models.reels import ReelWatch, ReelWatchBackfill
+    Base.metadata.create_all(engine, tables=[ReelWatchBackfill.__table__, ReelWatch.__table__])
 
 
-def _record_backfill(engine):
+def _redeploy(engine):
     """Recreate reel_watches over impressions inserted directly, as the first
     deploy does over existing history."""
     with engine.begin() as conn:
-        conn.exec_driver_sql("DROP TABLE reel_watches")
+        conn.exec_driver_sql("DROP TABLE reel_watches, reel_watch_backfill")
     _startup(engine)
+
+
+def _copy_all(engine, limit=reels.BACKFILL_VISITS):
+    """Run the batches that new visits run, until the copy is done."""
+    for batches in range(1, 1000):
+        reels.copy_watches(engine, NOW, limit)
+        with Session(engine) as db:
+            if reels._watch_history_ready(db):
+                return batches
+    raise AssertionError("copy never finished")
+
+
+def _record_backfill(engine):
+    _redeploy(engine)
+    _copy_all(engine)
 
 
 def _nodes(plan):
@@ -426,3 +441,76 @@ def test_unwatched_popular_clips_cost_one_probe_after_heavy_history(catalogue):
                     reads += node["Actual Rows"] * node["Actual Loops"]
                     assert node["Actual Rows"] * node["Actual Loops"] <= NODE_ROWS, node
         assert reads <= 2 * NODE_ROWS
+
+
+def test_startup_only_flags_the_copy_and_batches_resume_on_active_visits(catalogue):
+    """Startup copies nothing under init_db's lock. New visits copy the last 30
+    days in bounded batches that resume where they stopped, skip a turn while
+    a viewer is busy, keep newer live playback and leave Undo in place.
+    Watched-clip exclusion waits for the end of the copy."""
+    engine = catalogue
+    with Session(engine) as db:
+        db.add(AppUser(id=2, email="other@example.test", display_name="Other", role="friend"))
+        db.flush()
+        a, b, c, d = db.execute(text(
+            "SELECT id FROM dives WHERE visibility = 'public' AND is_lineup IS FALSE ORDER BY id LIMIT 4")).scalars()
+        db.execute(text(
+            "INSERT INTO reel_visits (id, user_id, created_at, pages, exhausted) VALUES "
+            "('expired', 1, :now - interval '40 days', 1, false), ('older', 1, :now - interval '10 days', 1, false), "
+            "('newer', 1, :now - interval '5 days', 1, false), ('other', 2, :now - interval '7 days', 1, false), "
+            "('live', 1, :now - interval '1 hour', 1, false)"), {"now": NOW})
+        db.execute(text(
+            "INSERT INTO reel_impressions (id, visit_id, dive_id, page, position, features, signals) VALUES "
+            # Expired playback is never copied; B played twice keeps the newer visit; C was restored by Undo;
+            # D was played live after the deploy, in the newest visit.
+            "('e', 'expired', :a, 0, 0, '[]', 1), ('o', 'older', :b, 0, 0, '[]', 1), "
+            "('n', 'newer', :b, 0, 0, '[]', 3), ('r', 'newer', :c, 0, 1, '[]', 257), "
+            "('od', 'older', :d, 0, 1, '[]', 1), ('ld', 'live', :d, 0, 0, '[]', 1), "
+            "('x', 'other', :a, 0, 0, '[]', 1)"), {"a": a, "b": b, "c": c, "d": d})
+        db.commit()
+        _redeploy(engine)
+        assert db.execute(text("SELECT count(*) FROM reel_watches")).scalar() == 0
+        assert not reels._watch_history_ready(db)
+        db.execute(text("INSERT INTO reel_watches VALUES (1, :d, 'live')"), {"d": d})
+        db.commit()
+
+        later = SimpleNamespace(id="later", user_id=1)
+
+        def fresh():
+            ready = reels._watch_history_ready(db)
+            return {row.id for row in reels.eligible(db, 1).filter(
+                reels._unseen(later, NOW, ready), Dive.id.in_([a, b, c, d]))}
+
+        # Before the copy ends, a new visit keeps the previous behaviour.
+        assert fresh() == {a, b, c, d}
+
+        # A busy viewer makes the batch skip its turn without progress.
+        with Session(engine) as busy:
+            reels._lock_viewer(busy, 2)
+            reels.copy_watches(engine, NOW, 2)
+            state = db.execute(text("SELECT done, after_id FROM reel_watch_backfill")).one()
+            assert tuple(state) == (False, None)
+            busy.rollback()
+
+        # Two visits per batch, oldest active visit first: older, other.
+        reels.copy_watches(engine, NOW, 2)
+        state = db.execute(text("SELECT done, after_id FROM reel_watch_backfill")).one()
+        assert tuple(state) == (False, "other")
+        db.commit()
+        assert _copy_all(engine, 2) == 2  # newer and live, then an empty batch
+        rows = dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches WHERE user_id = 1")).all())
+        assert rows == {b: "newer", d: "live"}
+        assert dict(db.execute(text("SELECT dive_id, visit_id FROM reel_watches WHERE user_id = 2")).all()) == {
+            a: "other"}
+        db.commit()
+        assert fresh() == {a, c}
+
+        # Once done, new visits only read the flag.
+        statements = []
+        listener = lambda conn, cur, sql, *rest: statements.append(sql)
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            _page(engine, db, None, 5)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        assert not any("INSERT INTO reel_watches" in sql or "pg_try_advisory" in sql for sql in statements)

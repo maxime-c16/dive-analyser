@@ -1,10 +1,12 @@
 """Member-only reel selection, private feedback and retry-stable visit pages."""
+import logging
 from datetime import datetime, timedelta
 from enum import IntFlag, auto
 from secrets import token_hex
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy import and_, bindparam, delete, exists, func, or_, select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
 from app.config import get_settings
@@ -13,11 +15,14 @@ from app.models.dive_sync_pair import DiveSyncPair
 from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaRevision
 from app.models.photos_asset import PhotosAsset
-from app.models.reels import ReelHide, ReelImpression, ReelPreference, ReelVisit, ReelWatch
+from app.models.reels import (RESTORED_BIT, VIEW_BIT, ReelHide, ReelImpression, ReelPreference, ReelVisit, ReelWatch,
+                              ReelWatchBackfill)
 from app.models.user_auth import UserDiverAccess
 from app.services.matchmaking import verified_original_clause
 from app.services.media_backbone import derived_semantics_exclusion_clause
 from app.services.user_access import club_visible_clause
+
+logger = logging.getLogger(__name__)
 
 VISIT_TTL = timedelta(hours=2)
 HISTORY_TTL = timedelta(days=30)
@@ -105,10 +110,11 @@ def _history(db, visit, now):
                      reward=reward(row.signals), same_session=row.visit_id == visit.id) for row in rows]
 
 
-def _unseen(visit, now):
+def _unseen(visit, now, watched_history=True):
     """Dives this page may still serve: not reserved earlier in this visit, and
     not watched in the viewer's last 30 days, directly or through another
-    attempt of the same Photos asset.
+    attempt of the same Photos asset. Until the playback copy finishes
+    (watched_history false), only this visit's reservations apply.
 
     Each test is a correlated scalar subquery that Postgres runs per candidate
     as a primary-key lookup: the visit's (visit_id, dive_id) slot, or the
@@ -129,12 +135,9 @@ def _unseen(visit, now):
     sibling = aliased(Dive)
     # A NULL asset matches no sibling.
     same_asset = [sibling.photos_asset_id == Dive.photos_asset_id, sibling.id != Dive.id]
-    probes = [
-        reserved(Dive.id),
-        watched(Dive.id),
-        reserved(sibling.id).where(*same_asset),
-        watched(sibling.id).where(*same_asset),
-    ]
+    probes = [reserved(Dive.id), reserved(sibling.id).where(*same_asset)]
+    if watched_history:
+        probes += [watched(Dive.id), watched(sibling.id).where(*same_asset)]
     return and_(*(probe.limit(1).correlate(Dive).scalar_subquery().is_(None) for probe in probes))
 
 
@@ -168,6 +171,67 @@ def _restore(db, user_id, dive_id, now):
         ReelImpression.visit_id.in_(visits), ReelImpression.dive_id.in_(videos),
     ).values(signals=ReelImpression.signals.bitwise_or(int(Signal.restored))).execution_options(
         synchronize_session="fetch"))
+
+
+BACKFILL_VISITS = 300
+_COPY = text(
+    "INSERT INTO reel_watches (user_id, dive_id, visit_id) "
+    "SELECT DISTINCT ON (v.user_id, i.dive_id) v.user_id, i.dive_id, v.id "
+    "FROM reel_impressions i JOIN reel_visits v ON v.id = i.visit_id "
+    f"WHERE i.visit_id IN :ids AND i.signals & {VIEW_BIT} <> 0 AND i.signals & {RESTORED_BIT} = 0 "
+    "ORDER BY v.user_id, i.dive_id, v.created_at DESC, v.id DESC "
+    # Keep a newer visit already recorded, by live playback or an earlier batch.
+    "ON CONFLICT (user_id, dive_id) DO UPDATE SET visit_id = EXCLUDED.visit_id WHERE NOT EXISTS ("
+    "  SELECT 1 FROM reel_visits o, reel_visits n WHERE o.id = reel_watches.visit_id AND n.id = EXCLUDED.visit_id"
+    "  AND (o.created_at, o.id) >= (n.created_at, n.id))"
+).bindparams(bindparam("ids", expanding=True))
+
+
+def copy_watches(bind, now, limit=BACKFILL_VISITS):
+    """Copy playback from up to `limit` visits of the last 30 days into
+    reel_watches, oldest first, in a short transaction of its own, then save
+    where to resume. Run before the visit takes its own viewer lock.
+
+    Live playback, Undo and reset write a viewer's rows under that viewer's
+    lock. The batch only try-locks its viewers and skips the turn if one is
+    busy, so it never waits on a request or reverts an Undo that committed
+    first. Another worker's batch is skipped the same way."""
+    if bind.dialect.name != "postgresql":
+        return
+    try:
+        _copy_batch(bind, now, limit)
+    except SQLAlchemyError:
+        # A deadlock with a concurrent expiry purge, for instance: the next
+        # new visit resumes from the saved position.
+        logger.warning("Watched-clip copy batch failed; will resume", exc_info=True)
+
+
+def _copy_batch(bind, now, limit):
+    with Session(bind=bind) as db, db.begin():
+        if not db.execute(select(func.pg_try_advisory_xact_lock(0x52574246))).scalar():
+            return
+        state = db.query(ReelWatchBackfill).filter_by(id=1).with_for_update().one_or_none()
+        if state is None or state.done:
+            return
+        visits = db.query(ReelVisit.id, ReelVisit.user_id, ReelVisit.created_at).filter(
+            ReelVisit.created_at > now - HISTORY_TTL)
+        if state.after_at is not None:
+            visits = visits.filter(or_(ReelVisit.created_at > state.after_at, and_(
+                ReelVisit.created_at == state.after_at, ReelVisit.id > state.after_id)))
+        visits = visits.order_by(ReelVisit.created_at, ReelVisit.id).limit(limit).all()
+        for user_id in sorted({row.user_id for row in visits}):
+            if not db.execute(select(func.pg_try_advisory_xact_lock(0x5245454C, user_id))).scalar():
+                return
+        if visits:
+            db.execute(_COPY, {"ids": [row.id for row in visits]})
+            state.after_at, state.after_id = visits[-1].created_at, visits[-1].id
+        # Visits opened after the copy started record their playback live.
+        state.done = len(visits) < limit
+
+
+def _watch_history_ready(db):
+    done = db.execute(select(ReelWatchBackfill.done).where(ReelWatchBackfill.id == 1)).scalar()
+    return done is None or done
 
 
 def _remove_visits(db, ids):
@@ -215,6 +279,8 @@ def _open_visit(db, user_id, cursor, now):
 
 def page(db, user, cursor, limit, now: datetime):
     from app.services.reels_ranking import WINDOW, Walk, rank
+    if not cursor and not _watch_history_ready(db):
+        copy_watches(db.get_bind(), now)
     _lock_viewer(db, user.id)
     visit, number = _open_visit(db, user.id, cursor, now)
     candidates = eligible(db, user.id)
@@ -222,7 +288,7 @@ def page(db, user, cursor, limit, now: datetime):
         served = select(ReelImpression.dive_id).where(ReelImpression.visit_id == visit.id)
         # Reserve preloads only within this visit. Across visits, exclude
         # actual playback, except when an explicit Undo restored the clip.
-        unseen = candidates.filter(_unseen(visit, now))
+        unseen = candidates.filter(_unseen(visit, now, _watch_history_ready(db)))
         tail = []
         if number:
             tail = candidates.join(ReelImpression, ReelImpression.dive_id == Dive.id).filter(

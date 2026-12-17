@@ -565,8 +565,9 @@ reads of `dives`, the viewer's synchro partner lookup and recent viewer activity
 indexes are valid before merge. The
 [rollout notes](design/reels/OPERATIONS.md) cover the check, smoke tests,
 retention and rollback. No media worker change is needed. Backend startup
-creates `reel_watches` (watched-clip exclusion) and fills it from existing
-impressions; it needs no SQL step.
+creates `reel_watches` (watched-clip exclusion) without copying anything; new
+visits then copy the last 30 days of playback in batches of 300 visits, and
+the exclusion starts once the copy is done. It needs no SQL step.
 
 ### Dives public by default
 
