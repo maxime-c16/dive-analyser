@@ -1,0 +1,8 @@
+{
+  "id": "admin-recap-tab",
+  "date": "2026-12-18",
+  "title": "Recap tab in Administration",
+  "body": "Administration has a Recap tab with the monthly recap's figures for any past month, each next to the month before.",
+  "audience": "admin",
+  "components": ["frontend"]
+}

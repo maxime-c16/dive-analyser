@@ -2,10 +2,7 @@
   "id": "dive-moments",
   "date": "2026-12-18",
   "title": "Firsts and smacks stand out",
-  "body": "A diver's firsts now wear a badge in the player: first time on a dive, first one landed, first perfect, first time at a height. The big ones stand out and For You shows them more. Your latest firsts sit at the top of your profile, and For You also shows more smacks.",
+  "body": "The player marks a diver's firsts: first time on a dive, first one landed, first good one, first time at a height. Your latest firsts show at the top of your profile. For You shows more of them, and more smacks too.",
   "audience": "all",
-  "components": [
-    "backend",
-    "frontend"
-  ]
+  "components": ["backend", "frontend"]
 }
