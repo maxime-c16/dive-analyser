@@ -70,10 +70,12 @@ SESSION_DEFAULTS: Dict[str, bool] = {
     "session_video": True,
     "session_detection": True,
 }
+# Administrator alerts (new_member: someone created their own account).
+ADMIN_DEFAULTS: Dict[str, bool] = {"new_member": True}
 # Types the preferences API must never expose for editing: kept at their
 # default (enabled) for every account, stored override rows ignored.
-_NON_EDITABLE_TYPES = frozenset(SESSION_DEFAULTS)
-_ALL_DEFAULTS: Dict[str, bool] = {**DEFAULTS, **CALENDAR_DEFAULTS, **SESSION_DEFAULTS}
+_NON_EDITABLE_TYPES = frozenset(SESSION_DEFAULTS) | frozenset(ADMIN_DEFAULTS)
+_ALL_DEFAULTS: Dict[str, bool] = {**DEFAULTS, **CALENDAR_DEFAULTS, **SESSION_DEFAULTS, **ADMIN_DEFAULTS}
 
 DETECTION_OUTCOMES = frozenset({"started", "ready", "empty", "failed"})
 DETECTION_STARTED_TITLE = "session_detection:started"

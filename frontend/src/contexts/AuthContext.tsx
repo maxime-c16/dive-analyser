@@ -17,6 +17,8 @@ export interface AuthUser extends AvatarIdentity {
   role: 'owner' | 'friend' | 'diver'
   is_admin?: boolean
   divers: { diver_id: number; access_kind: string }[]
+  /** Account creation time (naive server time, ISO). */
+  created_at?: string | null
   /** Server-side default-off feature switches. */
   features?: { calendar?: boolean; shared_sessions?: boolean }
 }
@@ -151,6 +153,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             is_admin: data.is_admin === true,
             role: data.role === 'friend' ? 'friend' : data.role === 'diver' ? 'diver' : 'owner',
             divers: Array.isArray(data.divers) ? data.divers : [],
+            created_at: typeof data.created_at === 'string' ? data.created_at : null,
             features: { calendar: data.features?.calendar === true, shared_sessions: data.features?.shared_sessions === true },
           })
           return

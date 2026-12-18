@@ -46,7 +46,7 @@ def bootstrap(
             unread_only=False, limit=50, before_id=None, user=user, db=db
         ),
         "achievements_unseen": lambda: achievements.my_unseen_achievements(response, user, db),
-        "updates": lambda: updates.read_updates(bool(user.is_admin)),
+        "updates": lambda: updates.read_updates(bool(user.is_admin), updates.joined_since(user)),
     }
     for name, read in sections.items():
         try:

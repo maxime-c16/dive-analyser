@@ -36,11 +36,12 @@ Security properties:
 
 import datetime
 import hmac
+import logging
 from uuid import uuid4
 from typing import Optional
 
 from app.services.member_avatar import avatar_identity
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete
@@ -62,6 +63,7 @@ from app.services import sessions
 from app.services import auth_metrics, security_audit_log
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 _GENERIC_LOGIN_FAILURE = "Invalid credentials"
 _TOO_MANY_ATTEMPTS = "Too many attempts"
@@ -401,6 +403,7 @@ def register(
     request_body: RegisterRequest,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """Friend self-registration (FRIEND ACCESS V1).
@@ -475,7 +478,23 @@ def register(
     )
     _set_session_cookie(response, raw_token)
     _secure_headers(response)
+    _member_joined(db, user, via="code", club=club, request=request, background_tasks=background_tasks)
     return {"user_id": user.id, "email": email, "role": ROLE_FRIEND}
+
+
+def _member_joined(db: Session, user: AppUser, *, via: str, club, request: Request,
+                   background_tasks: BackgroundTasks, telegram: bool = True) -> None:
+    """Welcome message + admin alerts after a self-signup (never raises)."""
+    from app.services import new_member
+
+    try:
+        new_member.member_joined(
+            db, user, via=via, club_name=getattr(club, "name", None),
+            accept_language=request.headers.get("accept-language"),
+            background_tasks=background_tasks, telegram=telegram,
+        )
+    except Exception:
+        logger.exception("post-signup steps failed for user %s", user.id)
 
 
 def _invites_enabled() -> bool:
@@ -534,6 +553,7 @@ def register_invite(
     request_body: RegisterInviteRequest,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """Create an account from a diver invitation link (and bind that diver).
@@ -625,6 +645,7 @@ def register_invite(
     )
     _set_session_cookie(response, raw_token)
     _secure_headers(response)
+    _member_joined(db, user, via="invite", club=club, request=request, background_tasks=background_tasks)
     return {
         "user_id": user.id,
         "email": user.email,
@@ -812,6 +833,7 @@ def me(
         **avatar_identity(user),
         "role": getattr(user, "role", "owner"),
         "is_admin": bool(user.is_admin),
+        "created_at": user.created_at.isoformat() if user.created_at else None,
         # Default-off feature switches the UI needs before routing.
         "features": {"calendar": bool(calendar_enabled(db)),
                      "shared_sessions": bool(get_settings().shared_sessions_enabled)},
