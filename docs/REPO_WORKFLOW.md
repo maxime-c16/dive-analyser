@@ -647,6 +647,22 @@ personal link tokens replaced. `ADMIN_EMAIL_MIRROR=off` disables it.
 `scripts/send_club_emails.py --preview-to <admin id>` sends the club emails due
 now to that administrator only, even while `SESSION_EMAIL_ENABLED` is off.
 
+### Firsts, smacks and the monthly admin recap
+
+Apply `backend/migrations/add_reels_smack_index.sql` and
+`backend/migrations/add_dive_moments_indexes.sql` with
+`psql -v ON_ERROR_STOP=1 -f` (no BEGIN/COMMIT: `CREATE INDEX CONCURRENTLY`).
+Both are additive and idempotent. Without them, For You and the profile stay
+correct but read more rows per page, so apply them before the backend when you
+can. Check `pg_index.indisvalid` for `ix_dives_reels_smacks`,
+`ix_dives_moments_code` and `ix_dives_moments_start`.
+
+The email cron runs `scripts/send_admin_recap.py`. From the 1st of the month,
+after 08:00 Paris time, it mails administrators last month's figures once
+(recorded in `sent_emails`, so apply `add_sent_emails.sql` first).
+`--dry-run` shows what would be sent. `--month YYYY-MM --to <admin id>` sends one
+month to one administrator as a preview.
+
 ### Merging a diver's duplicate profiles
 
 Back up the tables first. Then run `python -m scripts.merge_divers --list` in the

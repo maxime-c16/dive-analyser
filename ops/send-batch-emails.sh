@@ -26,9 +26,12 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^dive-analyser-backend
   docker exec -i dive-analyser-backend-1 python scripts/send_club_emails.py --limit 20
   # The administrators' copy of what went out (hourly; failures sooner).
   docker exec -i dive-analyser-backend-1 python scripts/send_admin_email_digest.py
+  # The monthly recap for administrators (the 1st, after 08:00 Paris).
+  docker exec -i dive-analyser-backend-1 python scripts/send_admin_recap.py
 else
   cd "$LIVE/backend"
   python3 scripts/send_batch_emails.py --limit 20
   python3 scripts/send_club_emails.py --limit 20
   python3 scripts/send_admin_email_digest.py
+  python3 scripts/send_admin_recap.py
 fi
