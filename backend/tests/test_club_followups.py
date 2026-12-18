@@ -252,3 +252,20 @@ def test_preview_sends_the_due_emails_to_the_admin_only_and_keeps_nothing(worksp
     assert db.query(EmailActionToken).count() == 0
     # Only an administrator can receive previews.
     assert send_club_emails.preview(Namespace(preview_to=bob_id, limit=20, dry_run=False), settings) == 1
+
+
+def test_week_email_tells_a_dive_once_and_counts_what_it_lists():
+    from app.services import club_emails
+    firsts = [{'id': 1, 'kind': 'first_success', 'dive_code': '402C', 'height': '3m'},
+              {'id': 2, 'kind': 'first_dive', 'dive_code': '402C', 'height': '3m'},  # same dive, recorded earlier
+              *({'id': 10 + i, 'kind': 'first_dive', 'dive_code': f'10{i}C', 'height': '3m'} for i in range(7))]
+    message = club_emails.render_week_email(
+        recipient_name='Sam', week_label='7 au 13 déc.', this={'dives': 30, 'firsts': 9, 'reactions': 0, 'views': 0,
+                                                                'viewers': 0},
+        before={'dives': 30, 'reactions': 0, 'views': 0}, best=[], firsts=firsts, people=[], people_total=0,
+        week_url=APP, settings_url=APP, photos={})
+    text = message.get_body(('plain',)).get_content()
+    assert message['Subject'] == '[Dive Analyser] Ta semaine : 30 plongeons, 8 premières fois'
+    assert '402C à 3 m : premier réussi.' in text and text.count('402C') == 1
+    assert '7 premiers plongeons enregistrés : ' in text and 'et 1 autre.' in text
+    assert '30 plongeons (=)' in text and 'réaction' not in text

@@ -277,12 +277,19 @@ def render_week_email(
     (name, what they did) per person, most involved first.
     """
     dives, social = this["dives"], this["reactions"]
+    milestones = [m for m in firsts if m["kind"] != "first_dive"]
+    # A dive landed for the first time this week is told once, as the milestone.
+    told = {(m["dive_code"], m["height"]) for m in milestones}
+    quiet = [m for m in firsts if m["kind"] == "first_dive" and (m["dive_code"], m["height"]) not in told]
+    this = {**this, "firsts": len(milestones) + len(quiet)}
     mail = _Mail(style, f"Salut {recipient_name}")
     stats = [(dives, "PLONGEONS"), (this["firsts"], "PREMIÈRES FOIS" if this["firsts"] > 1 else "PREMIÈRE FOIS"),
              (social, "RÉACTIONS" if social > 1 else "RÉACTION")]
     big = _count(dives, "PLONGEON") if dives else _count(social, "RÉACTION")
-    words = (f"Ta semaine du {week_label} : {_count(dives, 'plongeon')}, "
-             f"{_count(this['firsts'], 'première fois', 'premières fois')}, {_count(social, 'réaction')}.")
+    said = [part for count, part in ((dives, _count(dives, "plongeon")),
+                                     (this["firsts"], _count(this["firsts"], "première fois", "premières fois")),
+                                     (social, _count(social, "réaction"))) if count]
+    words = f"Ta semaine du {week_label} : " + (", ".join(said) or _count(this["views"], "vue")) + "."
     mail.picture(
         "hero",
         art.hero(style, kicker=f"DU {week_label}".upper(), headline=["TA SEMAINE", big.upper()],
@@ -301,8 +308,6 @@ def render_week_email(
     if compared:
         mail.say("Par rapport à la semaine d’avant : " + ", ".join(compared) + ".")
 
-    milestones = [m for m in firsts if m["kind"] != "first_dive"]
-    quiet = [m for m in firsts if m["kind"] == "first_dive"]
     if milestones:
         top = milestones[0]
         badge, line = _FIRSTS[top["kind"]]
@@ -311,10 +316,11 @@ def render_week_email(
             art.feature(style, badge=badge, big=top["dive_code"], small=_metres(top["height"]).upper(),
                         photo=photos.get(top["id"]), seed=top["id"]),
             f"{top['dive_code']} à {_metres(top['height'])} : {line}.", week_url)
-        mail.lines([(f"{m['dive_code']} à {_metres(m['height'])}", _FIRSTS[m["kind"]][1]) for m in milestones[:6]])
+        # The feature (or its words, without a picture) already tells the first one.
+        mail.lines([(f"{m['dive_code']} à {_metres(m['height'])}", _FIRSTS[m["kind"]][1]) for m in milestones[1:6]])
     if quiet:
         codes = ", ".join(f"{m['dive_code']} à {_metres(m['height'])}" for m in quiet[:6])
-        more = f" et {len(quiet) - 6} autres" if len(quiet) > 6 else ""
+        more = f" et {_count(len(quiet) - 6, 'autre')}" if len(quiet) > 6 else ""
         mail.say(f"{_count(len(quiet), 'premier plongeon enregistré', 'premiers plongeons enregistrés')} : {codes}{more}.")
 
     if people:
