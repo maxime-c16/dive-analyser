@@ -47,6 +47,9 @@ EXPLORE_ANCHORS, EXPLORE_WINDOW = 8, 64
 # eligibility on those IDs only: arrivals one window from the top, recent a
 # walk that resumes where the visit stopped, up to SCAN_BUDGET rows a page.
 SCAN_WINDOW, SCAN_BUDGET = 400, 4000
+# A source reads SOURCE_WINDOW raw listed IDs per clip it wants, at most
+# SOURCE_READS times, and checks eligibility on those IDs only.
+SOURCE_WINDOW, SOURCE_READS = 2, 3
 SESSION_IDLE = timedelta(minutes=30)
 SESSION_RETAIN = 0.83  # share of the previous in-visit update kept per action
 WINDOW = 4  # recent clips that make a repeat costly
@@ -305,6 +308,26 @@ def _walk_recent(db: Session, base, walk: Walk) -> list[Dive]:
     return found
 
 
+def _source(db: Session, base, walk: Walk, cond, order, want: int) -> list[Dive]:
+    """Up to `want` eligible dives matching `cond`, in `order`. Eligibility
+    (readiness, watched and hidden probes) runs per row, so it applies only
+    to the raw listed IDs read here, never to every clip that matches: a
+    viewer whose codes or divers match thousands of clips costs the same."""
+    size = want * SOURCE_WINDOW
+    raw = select(Dive.id).where(*walk.listed, cond)
+    if walk.served is not None:
+        raw = raw.where(Dive.id.not_in(walk.served))
+    raw = raw.order_by(*order)
+    found: list[Dive] = []
+    for k in range(SOURCE_READS):
+        ids = db.execute(raw.offset(k * size).limit(size)).scalars().all()
+        if ids:
+            found += base.filter(Dive.id.in_(ids)).order_by(*order).limit(want - len(found)).all()
+        if len(found) >= want or len(ids) < size:
+            break
+    return found
+
+
 def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: str, now: datetime,
               walk: Walk) -> list[Dive]:
     # Keep private text and clip metadata out of the retrieval pool. The
@@ -326,19 +349,19 @@ def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: s
     liked_divers = [d for d, v in sorted(learned.diver.items(), key=lambda kv: -kv[1]) if v > 0][:10]
     divers = list(dict.fromkeys(ctx.top_divers() + liked_divers))
     if divers:
-        sources.append(base.filter(Dive.diver_id.in_(divers)).order_by(*newest).limit(SOCIAL_ROWS))
+        sources.append(_source(db, base, walk, Dive.diver_id.in_(divers), newest, SOCIAL_ROWS))
     sessions = list(ctx.shared_sessions)
     if sessions:
-        sources.append(base.filter(Dive.session_id.in_(sessions)).order_by(*newest).limit(SESSION_ROWS))
+        sources.append(_source(db, base, walk, Dive.session_id.in_(sessions), newest, SESSION_ROWS))
     liked_codes = [c for c, v in sorted(learned.code.items(), key=lambda kv: -kv[1]) if v > 0][:10]
     codes = list(dict.fromkeys(ctx.meet.codes(20) + ctx.training.codes(20) + liked_codes))
     if codes:
         # Clear older references stay eligible next to new arrivals.
-        sources.append(base.filter(Dive.dive_code.in_(codes)).order_by(
-            Dive.performance_numeric.desc(), *newest).limit(CODE_ROWS))
+        sources.append(_source(db, base, walk, Dive.dive_code.in_(codes),
+                               (Dive.performance_numeric.desc(), *newest), CODE_ROWS))
     if has_tables(db, "dive_likes"):
         engaged = select(DiveLike.dive_id).where(DiveLike.created_at >= now - timedelta(days=60))
-        sources.append(base.filter(Dive.id.in_(engaged)).order_by(*newest).limit(ENGAGED_ROWS))
+        sources.append(_source(db, base, walk, Dive.id.in_(engaged), newest, ENGAGED_ROWS))
     # Seeded sample of the whole catalogue: lightly exposed clips and
     # unfamiliar divers get a chance, stable within a visit. Eligibility
     # applies to a bounded set of raw IDs, never to a scan of the pool.
