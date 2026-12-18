@@ -1,0 +1,8 @@
+{
+  "id": "getting-started-journey",
+  "date": "2026-12-18",
+  "title": "A getting-started guide in the Library",
+  "body": "The Library now walks you through installing the app on your home screen, with steps for your phone and browser, then turning on notifications, adding a profile photo and opening For You, each done right from the guide. Hide it any time and reopen it from Account, Notifications.",
+  "audience": "all",
+  "components": ["frontend"]
+}
