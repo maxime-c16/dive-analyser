@@ -63,6 +63,7 @@ import { useNavigationIntent } from "../../hooks/useNavigationIntent";
 import { getCodeAttempts } from "../../services/codeSummariesApi";
 import { libraryKey } from "../../services/libraryCache";
 import { useAuth } from "../../contexts/AuthContext";
+import MomentBadge from "../MomentBadge";
 import "./clipViewer.css";
 
 /**
@@ -1082,11 +1083,6 @@ export default function ClipViewer({
       ))}
     </span>
   );
-  const momentLine = attempt.moment
-    ? t(`clipViewer.moment.${attempt.moment.kind}`, {
-      code: attempt.moment.dive_code, height: attempt.moment.height.replace(/^(\d+(?:\.\d+)?)m$/i, "$1 m"),
-    })
-    : null;
   const captionLine = [
     attemptDay(attempt, "d MMM", "HH:mm"),
     attempt.height,
@@ -1438,7 +1434,7 @@ export default function ClipViewer({
                 meId={user?.user_id}
                 onOpen={(item, opener) => openSheet(item.type === "comment" ? "comments" : "reactions", opener)}
               />
-              {momentLine && <p className="reels-moment">{momentLine}</p>}
+              {attempt.moment && <div className="reels-moment"><MomentBadge moment={attempt.moment} overlay /></div>}
               <div className="reels-author" ref={authorRef}>
                 {authorAvatars(false)}
                 <div className="reels-author-lines">
@@ -1667,7 +1663,7 @@ export default function ClipViewer({
                       </div>
                       {analysisLink}
                     </div>
-                    {momentLine ? <p className="reels-caption-body reels-moment-body">{momentLine}</p> : null}
+                    {attempt.moment ? <p className="reels-caption-body reels-moment-body"><MomentBadge moment={attempt.moment} /></p> : null}
                     {description ? <p className="reels-caption-body">{description}</p> : null}
                     {ratingPhases(attempt) ? <p className="reels-caption-body">{ratingPhases(attempt)}</p> : null}
                     <time className="reels-caption-time" dateTime={attempt.dive_datetime}>{diveWhen(attempt.dive_datetime)}</time>

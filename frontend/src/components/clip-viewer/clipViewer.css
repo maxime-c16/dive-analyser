@@ -2996,7 +2996,7 @@
 }
 .reels-author-avatars { display: flex; flex: none; align-items: center; }
 /* Why the clip matters, above who dove: "🎉 Premier 107B à 3 m". */
-.reels-moment { margin: 0 0 8px; font-size: 14px; font-weight: 700; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reels-moment { display: flex; margin: 0 0 10px; min-width: 0; }
 .reels-author-avatars > * { display: flex; }
 /* Two partners: the second picture tucks under the first's edge. */
 .reels-author-avatars.is-collab > * + * { margin-left: -10px; }

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
 import { getProfileMoments, type ProfileMoment } from '../services/communityApi'
 import { appLocale } from '../utils/dateLocale'
+import MomentBadge from './MomentBadge'
 
 /** "Moments" above the profile grid: the member's latest firsts, each
  * opening its clip. Nothing shows until there is one. */
@@ -23,9 +24,7 @@ export default function ProfileMoments({ userId }: { userId: number }) {
     <ul>
       {items.map(moment => <li key={moment.dive_id}>
         <button type="button" onClick={() => navigate(`/dives?clip=${moment.dive_id}&scope=all`)}>
-          <span>{t(`clipViewer.moment.${moment.kind}`, {
-            code: moment.dive_code, height: moment.height.replace(/^(\d+(?:\.\d+)?)m$/i, '$1 m'),
-          })}</span>
+          <MomentBadge moment={moment} />
           <time dateTime={moment.dive_datetime}>{format(parseISO(moment.dive_datetime), 'd MMM', { locale: appLocale() })}</time>
         </button>
       </li>)}

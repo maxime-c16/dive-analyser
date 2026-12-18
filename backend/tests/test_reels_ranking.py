@@ -768,3 +768,21 @@ def test_social_feedback_counts_distinct_diver_sessions_before_cap(world, monkey
     affinity = reels_context.load_context(world.db, viewer, NOW).affinity
     assert affinity[world.divers["busy"]] == pytest.approx(1.0)
     assert affinity[world.divers["older"]] == pytest.approx(reels_context.decay(timedelta(days=1), 30))
+
+
+def test_milestone_firsts_lift_a_clip_more_than_a_first_recording():
+    from types import SimpleNamespace
+    from app.services import reels_ranking as rr
+    now = datetime(2026, 12, 18, 12)
+    dive = SimpleNamespace(id=7, diver_id=1, dive_code="107B", height="3m", session_id=1,
+                           dive_datetime=now - timedelta(days=1))
+    learned = SimpleNamespace(dive_exposures={}, diver={}, code={}, family={}, height={},
+                              diver_exposures={}, dive_reward={})
+
+    def value(kind=None):
+        moments = {7: {"kind": kind}} if kind else {}
+        return rr._base_values([dive], [[]], [], learned, "seed", now, moments)[0]
+
+    plain = value()
+    assert value("first_perfect") - plain == value("first_height") - plain > value("first_success") - plain
+    assert value("first_success") - plain > value("first_dive") - plain > 0

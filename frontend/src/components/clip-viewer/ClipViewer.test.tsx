@@ -539,7 +539,7 @@ it('a synchro partner nobody identified reads as "a partner", without a profile'
   expect(author.querySelector('#clip-viewer-author')?.textContent).toMatch(/^Lea (and|et) (a partner|un partenaire)$/)
 })
 
-it("a diver's first comes first in the caption, as the club says it", () => {
+it("a diver's first comes first in the caption, as a sticker", () => {
   onTestFinished(stubPhoneLayout())
   vi.mocked(api.get).mockImplementation(async (url: string) => ({
     data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
@@ -551,7 +551,11 @@ it("a diver's first comes first in the caption, as the club says it", () => {
         onClose={() => {}} onMove={() => {}} playbackRate={1} onPlaybackRateChange={() => {}} />
     </MemoryRouter>,
   )
-  expect(document.querySelector('.reels-moment')?.textContent).toMatch(/^🎉 (First 107B from|Premier 107B à) 3 m$/)
+  const badge = document.querySelector('.reels-moment .moment-badge')
+  expect(badge?.textContent).toMatch(/^(First 107B from|Premier 107B à) 3 m$/)
+  // A first recording stays quiet; milestones get the bright sticker.
+  expect(badge).toHaveClass('is-quiet')
+  expect(badge).not.toHaveClass('is-milestone')
 })
 
 it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {

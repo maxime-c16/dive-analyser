@@ -47,7 +47,10 @@ SMACK_ROWS = 30
 # smacks still get no engagement bonus.
 SMACK_FUN = 0.6
 # A diver's first (dive_moments) adds this much, halving every MOMENT_HALF_LIFE days.
-MOMENT_BONUS, MOMENT_HALF_LIFE = 0.15, 14
+# Milestones are rare (a few a week) and worth showing; "first dive" mostly
+# means the first time a dive was recorded, so it only nudges.
+MOMENT_BONUS = {"first_perfect": 0.30, "first_height": 0.30, "first_success": 0.22, "first_dive": 0.06}
+MOMENT_HALF_LIFE = 14
 # Exploration reads at most ANCHORS * WINDOW raw dive IDs, from seeded
 # positions in the ID range, before eligibility is checked.
 EXPLORE_ANCHORS, EXPLORE_WINDOW = 8, 64
@@ -531,7 +534,7 @@ def _base_values(dives, features, influence, learned: _Learned, seed: str, now: 
         age = now - (d.dive_datetime or now)
         v += 0.08 * decay(age, 10)  # recent club moments
         if moments and d.id in moments:  # a first: why this clip matters
-            v += MOMENT_BONUS * decay(age, MOMENT_HALF_LIFE)
+            v += MOMENT_BONUS.get(moments[d.id]["kind"], 0.0) * decay(age, MOMENT_HALF_LIFE)
         v += 0.12 * learned.diver.get(m.diver_id, 0.0) + 0.08 * learned.code.get(m.code, 0.0)
         v += 0.04 * learned.family.get(family(m.code), 0.0) + 0.03 * learned.height.get(m.height, 0.0)
         # Exploration among similarly promising clips, favouring uncertainty.
