@@ -119,12 +119,15 @@ jobs:
       # The steps of anomalyco/opencode/github@77fc88c8 (pinned 2026-10-05),
       # minus its first one: an unauthenticated GitHub API version lookup
       # under pipefail that fails the whole job whenever the runner IP is
-      # rate-limited (#289 lost two reruns to it). The installer picks the
-      # latest release from the npm registry, as the action's did.
+      # rate-limited (#289 lost two reruns to it).
+      # Pinned: OpenCode 2.x (installer default since 2026-12-18) dropped the
+      # `github` command, so `opencode github run` only printed help and every
+      # review failed. 1.19.6 is the last 1.x release; the 2.x installer can no
+      # longer fetch 1.x builds, so install it from npm.
       - name: Install opencode
         run: |
-          curl -fsSL https://opencode.ai/install | bash
-          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          npm install --global --no-audit --no-fund opencode-ai@1.19.6
+          opencode github --help >/dev/null
 
       # The primary key often hits "Token rate limit exceeded"; that step is
       # allowed to fail and the same review reruns once with the fallback key
