@@ -134,13 +134,16 @@ def figures(db: Session, start: date) -> dict:
                 reached += 1
                 returned += any(at < when <= at + RETURN_WINDOW for when in seen.get(user, ()))
 
-        visits = db.execute(select(ReelVisit.id).where(ReelVisit.created_at >= lo, ReelVisit.created_at < hi,
-                                                       ReelVisit.user_id.in_(select(AppUser.id).where(members)))).scalars().all()
-        watched = Counter(dict(db.execute(select(ReelImpression.visit_id, func.count()).where(
+        visits = select(ReelVisit.id).where(ReelVisit.created_at >= lo, ReelVisit.created_at < hi,
+                                            ReelVisit.user_id.in_(select(AppUser.id).where(members)))
+        visit_count = db.execute(select(func.count()).select_from(visits.subquery())).scalar()
+        # Clips watched per visit; visits with none are the zeros of the median.
+        watched = db.execute(select(func.count()).where(
             ReelImpression.visit_id.in_(visits), ReelImpression.first_view.is_not(None),
-        ).group_by(ReelImpression.visit_id)).all())) if visits else Counter()
+        ).group_by(ReelImpression.visit_id)).scalars().all()
+        watched = list(watched) + [0] * (visit_count - len(watched))
         hides = db.execute(select(func.count()).where(
-            ReelImpression.visit_id.in_(visits), ReelImpression.signals.op("&")(HIDE_BIT) != 0)).scalar() if visits else 0
+            ReelImpression.visit_id.in_(visits), ReelImpression.signals.op("&")(HIDE_BIT) != 0)).scalar()
 
     return {
         "month": start.isoformat(),
@@ -154,7 +157,7 @@ def figures(db: Session, start: date) -> dict:
                    "comments": _actors(db, DiveComment, DiveComment.user_id, lo, hi),
                    "messages": _actors(db, DirectMessage, DirectMessage.sender_id, lo, hi)},
         "emails": {"by_kind": by_kind, "returned_48h": round(returned / reached, 2) if reached else None},
-        "for_you": {"visits": len(visits), "watched_per_visit": median(watched[v] for v in visits) if visits else 0,
+        "for_you": {"visits": visit_count, "watched_per_visit": median(watched) if watched else 0,
                     "hides": hides},
     }
 

@@ -518,3 +518,30 @@ def test_profile_moments_are_the_latest_firsts_the_viewer_may_see(workspace):
     assert [(m['dive_id'], m['kind'], m['dive_code']) for m in seen] == [(first, 'first_dive', '107B')]
     own = login('alice').get(f"/api/v1/users/{users['alice'].id}/moments").json()['items']
     assert [m['dive_id'] for m in own] == [hidden, first]
+
+
+def test_profile_moments_reach_firsts_behind_more_than_one_window(workspace, monkeypatch):
+    from datetime import timedelta
+
+    from app.api.v1 import users as users_api
+
+    monkeypatch.setattr(users_api, 'MOMENT_SCAN', 3)
+    db, login, dives, users, session_id = workspace
+    alice_diver = db.get(Dive, dives['alice-public']).diver_id
+
+    def dive(code, hours_ago):
+        row = Dive(session_id=session_id, dive_code=code, performance='G', performance_numeric=3, height='3m',
+                   dive_datetime=datetime.now() - timedelta(hours=hours_ago), diver_id=alice_diver,
+                   visibility='public')
+        db.add(row)
+        db.flush()
+        return row.id
+
+    dive('101B', 24 * 120)  # recorded history long before
+    first = dive('107B', 24 * 10)
+    for hours in range(1, 8):  # seven newer repeats: more than two windows of three
+        dive('107B', hours)
+    db.commit()
+
+    seen = login('viewer').get(f"/api/v1/users/{users['alice'].id}/moments").json()['items']
+    assert [(m['dive_id'], m['kind']) for m in seen] == [(first, 'first_dive')]

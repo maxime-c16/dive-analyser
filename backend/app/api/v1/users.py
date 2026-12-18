@@ -48,7 +48,9 @@ from app.services import achievements
 from app.services.member_avatar import avatar_identity
 
 # The profile's Moments row: the latest firsts among the newest dives.
-PROFILE_MOMENTS, MOMENT_SCAN = 6, 300
+# The profile shows the latest PROFILE_MOMENTS firsts, reading the history
+# MOMENT_SCAN dives at a time, newest first, at most MOMENT_PAGES times.
+PROFILE_MOMENTS, MOMENT_SCAN, MOMENT_PAGES = 6, 300, 10
 
 router = APIRouter(prefix="/users")
 
@@ -353,13 +355,24 @@ def profile_moments(user_id: int, user: AppUser = Depends(get_current_user), db:
     owned = owned_diver_ids(db, user_id)
     if not owned:
         return {"items": []}
-    recent = db.query(Dive).filter(
+    query = db.query(Dive).filter(
         Dive.diver_id.in_(owned), Dive.is_sync.is_not(True), Dive.is_lineup.is_(False),
         Dive.dive_datetime.is_not(None), visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin)),
-    ).order_by(Dive.dive_datetime.desc(), Dive.id.desc()).limit(MOMENT_SCAN).all()
-    found = moments(db, recent)
-    items = [dict(dive_id=dive.id, dive_datetime=dive.dive_datetime.isoformat() + "Z", **found[dive.id])
-             for dive in recent if dive.id in found][:PROFILE_MOMENTS]
+    ).order_by(Dive.dive_datetime.desc(), Dive.id.desc())
+    items, last = [], None
+    for _page in range(MOMENT_PAGES):
+        page = query
+        if last is not None:
+            page = page.filter(or_(Dive.dive_datetime < last.dive_datetime,
+                                   and_(Dive.dive_datetime == last.dive_datetime, Dive.id < last.id)))
+        recent = page.limit(MOMENT_SCAN).all()
+        found = moments(db, recent)
+        items += [dict(dive_id=dive.id, dive_datetime=dive.dive_datetime.isoformat() + "Z", **found[dive.id])
+                  for dive in recent if dive.id in found]
+        if len(items) >= PROFILE_MOMENTS or len(recent) < MOMENT_SCAN:
+            break
+        last = recent[-1]
+    items = items[:PROFILE_MOMENTS]
     return {"items": items}
 
 
