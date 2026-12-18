@@ -522,6 +522,14 @@ def ingest_in_background(key: str, size: Optional[int] = None, event_time: Optio
 def reconcile(db: Session) -> int:
     """List the inbox and ingest objects that are not ready. Bounded."""
     global _reconcile_start_after
+    # First, and without storage: a "ready to triage" alert held for vectors is
+    # released here even when no worker polls and the bucket cannot be reached.
+    from app.services import notification_service, session_detection
+
+    held: list = []
+    session_detection.sweep_settlements(db, notifications=held)
+    if held:
+        notification_service.fanout_in_background([row.id for row in held])
     settings = get_settings()
     bucket, prefix = settings.sessions_b2_bucket, settings.sessions_b2_inbox_prefix
     client = storage_client()

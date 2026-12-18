@@ -122,6 +122,7 @@ _VALID_MODIFIER_SET = frozenset(VALID_MODIFIERS)
 _TRIAGE_META_PREFIX = "_triage_"
 _TRIAGE_MODIFIERS_KEY = "_triage_modifiers"
 _TRIAGE_PARTNER_RATING_KEY = "_triage_partner_performance"
+_TRIAGE_AUTO_KEY = "_triage_auto"
 
 
 def _detector_only_meta(meta: Any) -> Any:
@@ -186,6 +187,30 @@ def _normalize_modifiers(raw: Any) -> list[str]:
             raise HTTPException(422, "Invalid modifier (expected DB, HU, SD)")
         seen.add(code)
     return [code for code in VALID_MODIFIERS if code in seen]
+
+
+def candidate_auto_assigned(candidate: SessionClipCandidate) -> bool:
+    """The diver was set by appearance matching, and no reviewer has confirmed it since."""
+    meta = candidate.detector_meta
+    return isinstance(meta, dict) and bool(meta.get(_TRIAGE_AUTO_KEY))
+
+
+def _auto_op(candidate: SessionClipCandidate) -> Optional[str]:
+    """The review page's own name for the automatic assignment it made, if a page made it."""
+    meta = candidate.detector_meta
+    op = meta.get(_TRIAGE_AUTO_KEY) if isinstance(meta, dict) else None
+    return op if isinstance(op, str) else None
+
+
+def _set_auto_assigned(candidate: SessionClipCandidate, auto: bool, op: Optional[str] = None) -> None:
+    if auto == candidate_auto_assigned(candidate):
+        return
+    meta = dict(candidate.detector_meta) if isinstance(candidate.detector_meta, dict) else {}
+    if auto:
+        meta[_TRIAGE_AUTO_KEY] = op or True
+    else:
+        meta.pop(_TRIAGE_AUTO_KEY, None)
+    candidate.detector_meta = meta or None
 
 
 def _candidate_modifiers(candidate: SessionClipCandidate) -> list[str]:
@@ -1398,6 +1423,7 @@ def serialize_candidate(
         "notes": None if mask_diver else cand.notes,
         "visibility": "private" if mask_diver else cand.visibility,
         "metadata_complete": False if mask_diver else is_metadata_complete(cand),
+        "auto_assigned": False if mask_diver else candidate_auto_assigned(cand),
         "publish_requested": False
         if mask_diver
         else bool(
@@ -2556,11 +2582,32 @@ def update_candidate(
 
     if "published_dive_id" in updates:
         return _edit_published_candidate(db, user, cand, video, updates)
+    # Names one page's automatic assignment, so that only that page retries it or takes it back.
+    auto_op = updates.pop("auto_op", None)
+    # The session the page decided in: a recording moved to another one since is left alone.
+    auto_key = updates.pop("auto_key", None)
+    own = False
+    # Before the published check: a clip someone published meanwhile is declined, not an error.
+    if updates.get("auto_assigned") is not None:
+        from app.services import clip_identity
+
+        own = auto_op is not None and _auto_op(cand) == auto_op
+        if updates["auto_assigned"] is True:
+            moved = auto_key is not None and _rotation_timeline(video)[0] != auto_key
+            if moved or cand.dive_id is not None or not clip_identity.may_auto_assign(db, cand, video, updates):
+                out = _serialize_one_candidate(db, cand, video, viewer=user)
+                # A retry of the page's own write, whose answer was lost on the way, did land.
+                # Otherwise the page learns it did not, so its Undo leaves the clip alone.
+                return out if own else {**out, "auto_declined": True}
+        elif updates.get("triage_status") == "pending" and not own:
+            # Never landed, replaced by a reviewer, or assigned by the server or another page.
+            return _serialize_one_candidate(db, cand, video, viewer=user)
     if cand.dive_id is not None:
         raise HTTPException(409, "Clip is already published as a dive")
 
     now = datetime.utcnow()
     bounds_changed = False
+    status_before = cand.triage_status
     before_meta = (
         cand.diver_id,
         cand.sync_partner_id,
@@ -2647,7 +2694,8 @@ def update_candidate(
                 if cand.triage_status == "kept" and next_diver == cand.diver_id and assigned == set(extra_divers):
                     return _serialize_one_candidate(db, cand, video, viewer=user)
                 raise HTTPException(409, "This clip already has separate assignments")
-            if cand.triage_status != "pending":
+            # DiverID may have named the clip on screen a moment before this answer.
+            if cand.triage_status != "pending" and not candidate_auto_assigned(cand):
                 raise HTTPException(422, "Assign multiple dives during clip assignment")
         prev_partner = cand.sync_partner_id
         cand.diver_id = next_diver
@@ -2661,7 +2709,12 @@ def update_candidate(
     _apply_candidate_metadata(cand, updates)
 
     # 7. Ignore an unassigned clip without labelling it as a detector result.
-    if updates.get("skip"):
+    # DiverID may name the clip on screen just before the reviewer skips it: the skip takes it back.
+    skips_auto = bool(updates.get("skip")) and cand.triage_status == "kept" and candidate_auto_assigned(cand) \
+        and "triage_status" not in updates
+    if skips_auto:
+        updates["triage_status"] = "pending"
+    elif updates.get("skip"):
         if cand.triage_status != "pending" or "triage_status" in updates:
             raise HTTPException(409, "Only pending clips can be skipped")
         cand.skipped_at = cand.skipped_at or now
@@ -2723,6 +2776,27 @@ def update_candidate(
             cand.publish_requested_by_user_id = None
             if cand.extraction_status != "none":
                 retired_paths.extend(_invalidate_cut_lease(db, cand, next_status="none"))
+            # An automatic name taken back leaves no trace on the clip.
+            if skips_auto or (own and updates.get("auto_assigned") is False):
+                cand.diver_id = None
+            if skips_auto:
+                cand.skipped_at = now
+
+    # A reviewer's own choice of diver, status or publication replaces an automatic one.
+    # Saving details as a draft says nothing about the diver: the mark stays until then.
+    if (cand.triage_status != status_before or "diver_id" in updates or "sync_partner_id" in updates
+            or updates.get("confirm_publish") or updates.get("auto_assigned") is not None):
+        was_auto = candidate_auto_assigned(cand)
+        _set_auto_assigned(
+            cand,
+            updates.get("auto_assigned") is True and cand.triage_status == "kept"
+            and cand.sync_partner_id is None and not updates.get("confirm_publish"),
+            auto_op,
+        )
+        if was_auto or candidate_auto_assigned(cand):
+            from app.services import clip_identity
+
+            clip_identity.record_auto(db, cand, now)
 
     # 10. Bind publish confirmation strictly to the exact confirmed draft + cut_revision + confirming user.
     after_meta = (

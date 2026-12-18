@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -277,7 +278,7 @@ class SessionClipOrphanObject(Base):
 
 
 class PersonalClipSuggestion(Base):
-    """Acknowledged automatic suggestion, versioned against the candidate."""
+    """Retired with DiverID sorting. The table keeps its rows until it is dropped."""
 
     __tablename__ = "personal_clip_suggestions"
     __table_args__ = (
@@ -298,3 +299,31 @@ class PersonalClipSuggestion(Base):
     end_s = Column(Float, nullable=False)
     detection_s = Column(Float, nullable=False)
     detector_stamp = Column(Text, nullable=False)
+
+
+class SessionClipIdentity(Base):
+    """Appearance vector of the diver in one candidate, and the job that computes it."""
+
+    __tablename__ = "session_clip_identities"
+    __table_args__ = ({"info": _MIGRATION_ONLY},)
+
+    candidate_id = Column(Integer, ForeignKey("session_clip_candidates.id", ondelete="CASCADE"), primary_key=True)
+    model = Column(String(40), nullable=False)
+    source_etag = Column(String(80), nullable=False)
+    detection_s = Column(Float, nullable=False)
+    done = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    lease = Column(String(32), nullable=True)
+    claimed_until = Column(DateTime, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    crops = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    doubt = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    ambiguous = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    subject_conf = Column(Float, nullable=True)
+    vector = Column(LargeBinary, nullable=True)
+    # Last automatic assignment and what a reviewer made of it:
+    # confirmed, changed (another diver), rejected or undone.
+    auto_diver_id = Column(Integer, nullable=True)
+    auto_at = Column(DateTime, nullable=True)
+    auto_outcome = Column(String(12), nullable=True)
+    auto_resolved_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

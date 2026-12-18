@@ -97,6 +97,12 @@ export function patchApplied(patch: CandidatePatch, clip: ClipCandidate): boolea
       case 'confirm_publish':
         if (want ? clip.dive_id == null && !clip.publish_requested : clip.publish_requested) return false
         break
+      case 'auto_op':
+      case 'auto_key':
+        break
+      case 'auto_assigned':
+        if (Boolean(want) !== Boolean(clip.auto_assigned)) return false
+        break
       case 'published_dive_id':
         if (clip.dive_id !== want) return false
         break
@@ -293,7 +299,8 @@ export function createTriageOutbox(options: OutboxOptions): TriageOutbox {
       const promise = new Promise<ClipCandidate>((resolve, reject) => {
         const tail = [...ops].reverse().find((op) => op.candidateId === candidateId)
         // Fold field edits that have not left yet into the next change to the same clip.
-        if (tail && tail.kind === 'autosave' && !running.has(tail.id)) {
+        // An automatic assignment travels alone, on its own route: it must not absorb them.
+        if (tail && tail.kind === 'autosave' && !running.has(tail.id) && patch.auto_assigned === undefined) {
           tail.patch = { ...tail.patch, ...patch }
           tail.kind = kind
           waiters.get(tail.id)?.push({ resolve, reject })

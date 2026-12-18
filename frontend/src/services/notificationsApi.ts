@@ -80,7 +80,7 @@ export type AppNotification = {
   dive_date?: string | null
   calendar?: CalendarNotificationView
   /** Structured session_detection outcome; the client renders it in the reader's language. */
-  detection?: { outcome: 'started' | 'ready' | 'empty' | 'failed'; count: number; date: string | null; eta_minutes?: number }
+  detection?: { outcome: 'started' | 'ready' | 'empty' | 'failed'; count: number; date: string | null; eta_minutes?: number; sorted?: number }
   read_at: string | null
   created_at: string | null
 }

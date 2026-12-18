@@ -1,5 +1,6 @@
 """Recognize a fixed pool view and align it to a crossing preset."""
 
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 
 import cv2
@@ -26,7 +27,7 @@ LINE_TOLERANCE = 4
 def frame_at(ffmpeg, video, time):
     raw = subprocess.check_output(
         [
-            ffmpeg, "-nostdin", "-v", "error", "-ss", str(time), "-i", str(video),
+            ffmpeg, "-nostdin", "-v", "error", "-ss", str(time), "-threads", "2", "-i", str(video),
             "-map", "0:v:0", "-frames:v", "1", "-vf", f"scale={SIZE}:{SIZE}",
             "-pix_fmt", "gray", "-f", "rawvideo", "-",
         ]
@@ -61,7 +62,14 @@ def align(scene, reference, lanes, max_shift=MAX_SHIFT, min_visible=VISIBLE_SAMP
     ref_points, ref_descriptors = reference
     if scene_descriptors is None or len(ref_descriptors) < 2:
         return None
-    matches = cv2.BFMatcher(cv2.NORM_L2).knnMatch(scene_descriptors, ref_descriptors, k=2)
+    # OpenCV has a much faster vectorized L2 path for floats on Apple Silicon.
+    # SIFT stores 128 bytes. Even the largest sum of squared differences
+    # (128 * 255**2) is an exactly representable integer in float32.
+    matches = cv2.BFMatcher(cv2.NORM_L2).knnMatch(
+        scene_descriptors.astype(np.float32, copy=False),
+        ref_descriptors.astype(np.float32, copy=False),
+        k=2,
+    )
     unique = {}
     for best, second in matches:
         if best.distance < 0.75 * second.distance:
@@ -233,17 +241,29 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
     sampled = {}
     frames = {}
 
+    def sample(time):
+        try:
+            frame = frame_at(ffmpeg, video, time)
+        except (ValueError, subprocess.CalledProcessError):
+            return None, None
+        return describe(frame), frame
+
+    def remember(time, result):
+        sampled[time], frame = result
+        if backgrounds and frame is not None:
+            frames[time] = frame
+
     def scene_at(time):
         if time not in sampled:
-            try:
-                frame = frame_at(ffmpeg, video, time)
-            except (ValueError, subprocess.CalledProcessError):
-                sampled[time] = None
-            else:
-                sampled[time] = describe(frame)
-                if backgrounds:
-                    frames[time] = frame
+            remember(time, sample(time))
         return sampled[time]
+
+    # Every survey point is consumed below, even when the opening match
+    # succeeds. Bound concurrent seeks and install samples in timestamp order.
+    checkpoints = sorted({start, *opening_times(start, end), *survey_times(start, end)})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for time, result in zip(checkpoints, pool.map(sample, checkpoints)):
+            remember(time, result)
 
     try:
         fallback = recognize_recording(scene_at, start, end, geometry, references)
@@ -343,7 +363,6 @@ def camera_spans(ffmpeg, video, start, end, geometry, archive, *, backgrounds=Fa
     active = None
     span_start = start
     last_seen = start
-    checkpoints = sorted({start, *opening_times(start, end), *survey_times(start, end)})
     for time in checkpoints:
         scene = scene_at(time)
         if same_view(align_view(scene, active), active, geometry) and active is not None:

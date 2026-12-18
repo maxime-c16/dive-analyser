@@ -592,6 +592,7 @@ async def run_media_job_loop(
     )
 
     from .clip_cut_jobs import process_clip_cut_once
+    from .clip_identity_jobs import identity_assets, process_clip_identity_once
     from .clip_preview_jobs import process_clip_preview_once
     from .session_detection_jobs import detector_assets, poll_session_detection
     from .session_source import PreviewSource
@@ -651,6 +652,22 @@ async def run_media_job_loop(
                                 logger.warning("Clip preview polling failed: %s", exc)
                         if idle and assets and detection_task is None and not stop_event.is_set():
                             detection_task = await poll_session_detection(config, sync_client, assets, previews)
+                        # Diver appearance vectors follow the previews, so clips are sorted
+                        # before a reviewer opens them: when no cut or package work was
+                        # found, no session scan runs, and the model files are installed.
+                        if (
+                            idle
+                            and not stop_event.is_set()
+                            and (detection_task is None or detection_task.done())
+                            and hasattr(sync_client, "next_clip_identity_jobs")
+                            and (identity := identity_assets()) is not None
+                        ):
+                            try:
+                                processed += await process_clip_identity_once(
+                                    config, sync_client, processor.agent_id, previews, identity
+                                )
+                            except Exception as exc:
+                                logger.warning("Clip identity polling failed: %s", exc)
                 if processed > 0:
                     # Yield so shutdown and the metadata loop remain responsive,
                     # but do not add a polling interval to every queued batch.

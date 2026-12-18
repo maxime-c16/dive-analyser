@@ -137,10 +137,15 @@ def crossing_strength(command, lanes, *, stable_camera, alignment, profiles, occ
     raise RuntimeError("No decoder available.")
 
 
-def audiovisual_features(command, gate):
-    bands = audio_features(
+def audio_bands(command):
+    return audio_features(
         command + ["-map", "0:a:0", "-ac", "1", "-ar", "12000", "-f", "s16le", "-"]
     )
+
+
+def audiovisual_features(command, gate, bands=None):
+    if bands is None:
+        bands = audio_bands(command)
     if abs(len(gate) - len(bands)) > FPS:
         raise ValueError("Audio and video durations differ by more than a second.")
     n = min(len(gate), len(bands))
@@ -163,6 +168,69 @@ def pick_peaks(scores, first, threshold, spacing, delay=0):
     return [((first + i) / FPS + delay, scores[i]) for i in peaks]
 
 
+# Opt-in multi-lane recovery. The combined gate keeps one proposal per
+# `spacing`, so two divers leaving separate boards less than ~2 s apart produce
+# one clip. Lanes can overlap, or one descent can cross several stacked lanes a
+# few frames apart, so a lane peak near an existing proposal is kept only when
+# each lane is quiet at the other lane's moment.
+LANE_MIN_GAP = 8  # frames (~0.5 s): closer peaks are one descent
+LANE_WINDOW = 4  # frames either side of a peak when reading another lane
+LANE_CROSS_RATIO = 0.5  # another lane at least this strong sees the same descent
+LANE_STRENGTH_RATIO = 0.25  # a much weaker lane peak next to an event is an echo
+
+
+def _lane_level(signals, lane, frame):
+    row = signals[lane]
+    return float(row[max(0, frame - LANE_WINDOW) : frame + LANE_WINDOW + 1].max(initial=0))
+
+
+def lane_of(signals, frame):
+    """The lane with the strongest crossing at this frame."""
+    return int(np.argmax([_lane_level(signals, k, frame) for k in range(len(signals))]))
+
+
+def distinct_lane_events(signals, frame, lane, other_frame, other_lane):
+    """True only when two peaks clearly come from different descents."""
+    if other_lane is None or other_lane == lane or abs(frame - other_frame) < LANE_MIN_GAP:
+        return False
+    own = _lane_level(signals, lane, frame)
+    other = _lane_level(signals, other_lane, other_frame)
+    if own <= 0 or other <= 0 or own < LANE_STRENGTH_RATIO * other:
+        return False
+    return (
+        _lane_level(signals, other_lane, frame) < LANE_CROSS_RATIO * own
+        and _lane_level(signals, lane, other_frame) < LANE_CROSS_RATIO * other
+    )
+
+
+def independent_lane_peaks(lane_votes, signals, kept, threshold, spacing):
+    """Return extra (frame, score, lane) peaks that the combined gate merged away.
+
+    `lane_votes` holds one score row per lane, on the same scale as the combined
+    proposals. `signals` holds the per-lane visual crossing strength used to
+    decide whether two peaks are the same descent. `kept` lists the existing
+    proposals as (frame, lane); lane None blocks every peak within `spacing`.
+    """
+    if len(lane_votes) < 2:
+        return []
+    candidates = []
+    for lane, votes in enumerate(lane_votes):
+        for frame in find_peaks(np.pad(votes, 1), height=threshold, distance=spacing)[0] - 1:
+            candidates.append((float(votes[frame]), int(frame), lane))
+    kept = list(kept)
+    extra = []
+    # Strongest first, like the distance rule in find_peaks.
+    for score, frame, lane in sorted(candidates, key=lambda row: (-row[0], row[1], row[2])):
+        if all(
+            abs(frame - other) >= spacing
+            or distinct_lane_events(signals, frame, lane, other, other_lane)
+            for other, other_lane in kept
+        ):
+            kept.append((frame, lane))
+            extra.append((frame, score, lane))
+    return sorted(extra)
+
+
 def proposals(
     ffmpeg,
     video,
@@ -180,12 +248,17 @@ def proposals(
     on_progress=None,
     occlusion=None,
     on_occlusion=None,
+    independent_lanes=False,
+    on_recovered=None,
 ):
     # Decode a context margin on both sides. Suppress competing peaks once on the
     # combined timeline so a dive at a chunk boundary can generate just one clip.
     scores = []
     rescue_scores = []
     coverage = []
+    independent_lanes = independent_lanes and len(lanes) > 1
+    lane_scores = []
+    lane_signals = []
     first = round(start * FPS)
     last = round(end * FPS)
     for i in range(first, last, CHUNK_SECONDS * FPS):
@@ -199,13 +272,24 @@ def proposals(
         )
         gate = signals[: len(lanes)].max(axis=0)
         interior = slice(i - a, j - a)
-        x = gate if model is None else audiovisual_features(command, gate)
+        bands = audio_bands(command) if model is not None and independent_lanes else None
+        x = gate if model is None else audiovisual_features(command, gate, bands)
         if j < last and len(x[interior]) != j - i:
             raise ValueError("Incomplete video or audio in an interior chunk.")
         if len(x[interior]):
             scores.append(
                 x[interior] if model is None else probabilities(model, x[interior])
             )
+            if independent_lanes:
+                n = len(x[interior])
+                visual = signals[: len(lanes), interior][:, :n]
+                lane_signals.append(visual)
+                lane_scores.append(
+                    visual if model is None else np.stack([
+                        probabilities(model, audiovisual_features(command, row, bands)[interior][:n])
+                        for row in signals[: len(lanes)]
+                    ])
+                )
             if occlusion is not None:
                 coverage.append(visibility[interior][: len(x[interior])])
             if rescue is not None:
@@ -215,9 +299,9 @@ def proposals(
     if not scores:
         return []
     votes = np.concatenate(scores)
-    rows = pick_peaks(
-        votes, first, threshold, spacing=spacing, delay=0.2 if model is None else 0
-    )
+    delay = 0.2 if model is None else 0
+    rows = pick_peaks(votes, first, threshold, spacing=spacing, delay=delay)
+    rescued = []
     if rescue_scores:
         # A clear descent in the far board's flight path can stand on its own.
         # One second preserves adjacent dives while merging the two signals for a dive.
@@ -227,16 +311,31 @@ def proposals(
         ):
             left = bisect_right(times, t - 1)
             if left == len(times) or times[left] >= t + 1:
-                rows.append((t, threshold))
-    rows = sorted((t, score) for t, score in rows if start <= t < end)
-    if occlusion is None:
-        return rows
-    visibility = np.concatenate(coverage)
-    visible_rows = []
-    for t, score in rows:
-        evidence = event_score(visibility, round(t * FPS) - first)
-        if on_occlusion is not None:
-            on_occlusion(t, score, *evidence)
-        if not is_obstructed(*evidence):
-            visible_rows.append((t, score))
-    return visible_rows
+                rescued.append((t, threshold))
+    recovered = {}
+    if lane_scores:
+        visual = np.concatenate(lane_signals, axis=1)
+        kept = [(frame, lane_of(visual, frame)) for frame in (round((t - delay) * FPS) - first for t, _ in rows)]
+        kept += [(round((t - 0.2) * FPS) - first, None) for t, _ in rescued]
+        for frame, score, lane in independent_lane_peaks(
+            np.concatenate(lane_scores, axis=1), visual, kept, threshold, spacing,
+        ):
+            t = (first + frame) / FPS + delay
+            recovered[t] = lane
+            rows.append((t, score))
+    rows = sorted((t, score) for t, score in rows + rescued if start <= t < end)
+    if occlusion is not None:
+        visibility = np.concatenate(coverage)
+        visible_rows = []
+        for t, score in rows:
+            evidence = event_score(visibility, round(t * FPS) - first)
+            if on_occlusion is not None:
+                on_occlusion(t, score, *evidence)
+            if not is_obstructed(*evidence):
+                visible_rows.append((t, score))
+        rows = visible_rows
+    if on_recovered is not None:
+        for t, score in rows:
+            if t in recovered:
+                on_recovered(t, score, recovered[t])
+    return rows

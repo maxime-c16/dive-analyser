@@ -182,6 +182,9 @@ def _payload_for(row: Notification) -> str:
         body = rendered_body or ""
         if meta and meta["outcome"] in ("started", "empty", "failed") and row.session_id:
             url = f"/sessions/shared/{int(row.session_id)}"
+        elif meta and not meta.get("count") and meta.get("sorted") and row.session_id:
+            # Nothing left to assign: open what DiverID sorted.
+            url = f"/triage?tab=incomplete&session={int(row.session_id)}"
     return json.dumps(
         {
             "title": title,

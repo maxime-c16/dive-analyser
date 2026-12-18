@@ -228,7 +228,9 @@ function NotificationRow({
         )}
         {item.type === 'session_detection' && (
           <Link
-            to={detectionOpensSession ? `/sessions/shared/${item.session_id}` : item.session_id ? `/triage?session=${item.session_id}` : '/triage'}
+            to={detectionOpensSession ? `/sessions/shared/${item.session_id}` : item.session_id
+              // Nothing left to assign: open what DiverID sorted.
+              ? `/triage?${item.detection?.count === 0 && item.detection.sorted ? 'tab=incomplete&' : ''}session=${item.session_id}` : '/triage'}
             className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <Film className="h-4 w-4" aria-hidden />

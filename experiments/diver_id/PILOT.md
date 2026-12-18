@@ -1,5 +1,7 @@
 # Pilote Mes clips probables
 
+> Pilote retiré le 18/12/2026 : le classement automatique DiverID le remplace. L’application, le backend et le worker Mac n’exposent plus cette liste. Ce document reste comme trace de l’expérience.
+
 Dans **Détails des plongeons**, **Mes clips probables** ouvre la liste privée et permet de regarder chaque aperçu. **Passer** avance dans la liste sans changer le clip. **Confirmer et compléter** reprend l’attribution normale et ouvre le clip dans l’éditeur de détails. La publication passe ensuite par le contrôle habituel.
 
 Le pilote s’active uniquement pour le compte dont le fichier de suggestions existe et qui possède toujours le profil plongeur ciblé. Le backend recoupe chaque suggestion avec les droits de gestion de la vidéo, l’état en attente, l’ETag de l’enregistrement, la révision de coupe, la fenêtre et le point de détection. La confirmation refait ces vérifications sous les mêmes verrous que l’attribution courante. Une suggestion périmée retourne un conflit ou disparaît de la liste. Une liste chargée compte au plus 200 candidats et se parcourt par pages de 12.

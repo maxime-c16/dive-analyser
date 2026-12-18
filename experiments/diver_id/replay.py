@@ -9,7 +9,7 @@ import argparse
 import base64
 from collections import Counter, defaultdict
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from statistics import median
 
@@ -25,7 +25,9 @@ def load_clips(path):
             row["local_t"] = float(row["t"])
             if row["recorded_at"] and int(row["session"]):
                 row["key"] = f"s{row['session']}"
-                offset = datetime.fromisoformat(row["recorded_at"]) - datetime(1970, 1, 1)
+                start = datetime.fromisoformat(row["recorded_at"])
+                epoch = datetime(1970, 1, 1, tzinfo=timezone.utc if start.tzinfo else None)
+                offset = start - epoch
                 row["t"] = round(offset.total_seconds() + row["local_t"], 2)
             else:
                 row["key"], row["t"] = f"v{row['video']}", row["local_t"]

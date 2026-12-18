@@ -1,3 +1,4 @@
+import type { LikenessPayload } from '../components/session-video/diverLikeness'
 import type { RotationEntry } from '../components/session-video/diverRotation'
 import { api } from './api'
 import { clearLibraryCache } from './libraryCache'
@@ -49,6 +50,8 @@ export type ClipModifier = 'DB' | 'HU' | 'SD'
 
 export type ClipCandidate = {
   id: number
+  /** Only on the answer to an automatic assignment the server did not apply. */
+  auto_declined?: boolean
   session_video_id: number
   session_id: number | null
   session_date: string | null
@@ -100,6 +103,8 @@ export type ClipCandidate = {
   notes: string | null
   visibility: 'private' | 'public'
   metadata_complete: boolean
+  /** The diver was chosen by appearance matching and no reviewer has confirmed it since. */
+  auto_assigned?: boolean
   publish_requested: boolean
   extraction_status: 'none' | 'queued' | 'claimed' | 'extracting' | 'ready' | 'published' | 'failed'
   extraction_error: string | null
@@ -147,6 +152,33 @@ export type CandidatePatch = {
   modifiers?: ClipModifier[]
   notes?: string | null
   visibility?: 'private' | 'public'
+  auto_assigned?: boolean
+  /** With `auto_assigned`: this page's own name for that assignment, so only it retries or takes it back. */
+  auto_op?: string
+  /** With an automatic assignment: the session (`rotation_key`) it was decided in. */
+  auto_key?: string
+}
+
+/** How alike the take-off pictures of one session are; empty until the worker has looked at the clips. */
+export async function getSessionLikeness(key: string, signal?: AbortSignal): Promise<LikenessPayload> {
+  const { data } = await api.get<LikenessPayload>('/api/v1/clip-triage/identity', { params: { key }, signal })
+  return data
+}
+
+export type DiverIdStats = {
+  assigned: number
+  unreviewed: number
+  confirmed: number
+  changed: number
+  rejected: number
+  undone: number
+  /** Share right among clips a reviewer confirmed or renamed. */
+  precision: number | null
+}
+
+export async function getDiverIdStats(signal?: AbortSignal): Promise<DiverIdStats> {
+  const { data } = await api.get<DiverIdStats>('/api/v1/clip-triage/identity/stats', { signal })
+  return data
 }
 
 export async function getClipTriageSummary(signal?: AbortSignal): Promise<ClipTriageSummary> {
@@ -275,6 +307,13 @@ export async function patchClipCandidate(
   patch: CandidatePatch,
   signal?: AbortSignal,
 ): Promise<ClipCandidate> {
+  if (patch.auto_assigned !== undefined) {
+    // A route of its own: a backend without DiverID refuses it instead of reading it as a reviewer's answer.
+    const { data } = await api.post<ClipCandidate>(`/api/v1/clip-triage/candidates/${candidateId}/automatic`, {
+      op: patch.auto_op, ...(patch.auto_assigned ? { diver_id: patch.diver_id, key: patch.auto_key } : {}),
+    }, { signal })
+    return data
+  }
   const { data } = await api.patch<ClipCandidate>(`/api/v1/clip-triage/candidates/${candidateId}`, patch, { signal })
   if (patch.published_dive_id != null) clearLibraryCache()
   return data
@@ -350,40 +389,4 @@ export function formatClipTime(seconds: number): string {
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
     : `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
-}
-
-export type PersonalClipSuggestion = {
-  id: number
-  date: string | null
-  preview_url: string
-  token: string
-  resume_after?: number
-  start_s?: number
-  end_s?: number
-}
-
-export type PersonalClipPage = {
-  items: PersonalClipSuggestion[]
-  total: number
-  remaining: number
-  next_after: number | null
-}
-
-export async function listPersonalClipSuggestions(
-  sessionId: number | null,
-  after?: number,
-  signal?: AbortSignal,
-): Promise<PersonalClipPage> {
-  const { data } = await api.get<PersonalClipPage>('/api/v1/clip-triage/personal-suggestions', {
-    params: { session_id: sessionId ?? undefined, after },
-    signal,
-  })
-  return data
-}
-
-export async function confirmPersonalClipSuggestion(item: PersonalClipSuggestion): Promise<ClipCandidate> {
-  const { data } = await api.post<ClipCandidate>(`/api/v1/clip-triage/personal-suggestions/${item.id}/confirm`, {
-    token: item.token,
-  })
-  return data
 }

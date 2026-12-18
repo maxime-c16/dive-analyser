@@ -87,6 +87,7 @@ def encode_detection_notification(
     count: int,
     session_date: Optional[date] = None,
     eta_minutes: Optional[int] = None,
+    sorted_count: int = 0,
 ) -> tuple[str, str]:
     """Build canonical structured storage (title, body) for a session_detection row."""
     clean_outcome = outcome if outcome in DETECTION_OUTCOMES else "empty"
@@ -97,6 +98,8 @@ def encode_detection_notification(
     }
     if clean_outcome == "started" and eta_minutes is not None:
         payload["eta_minutes"] = eta_minutes
+    if clean_outcome == "ready" and sorted_count > 0:
+        payload["sorted"] = int(sorted_count)
     return f"session_detection:{clean_outcome}", json.dumps(payload, separators=(",", ":"))
 
 
@@ -126,6 +129,9 @@ def parse_detection_payload(row: Notification) -> Optional[dict]:
     minutes = parsed.get("eta_minutes")
     if outcome == "started" and type(minutes) is int and minutes > 0:
         meta["eta_minutes"] = minutes
+    already = parsed.get("sorted")
+    if outcome == "ready" and type(already) is int and already > 0:
+        meta["sorted"] = already
     return meta
 
 
@@ -150,7 +156,11 @@ def render_detection_notification(row: Notification) -> tuple[str, Optional[str]
     elif outcome == "ready":
         title = "Détection terminée — tri prêt"
         noun = "plongeon" if count == 1 else "plongeons"
-        body = f"{date_prefix}{count} {noun} à trier"
+        already = meta.get("sorted")
+        sorted_text = f"{already} déjà classé{'s' if already and already > 1 else ''} par DiverID"
+        body = f"{date_prefix}{count} {noun} à trier" + (f" · {sorted_text}" if already else "")
+        if already and not count:
+            body = f"{date_prefix}{sorted_text}"
     elif outcome == "failed":
         title = "Détection échouée"
         body = f"{date_prefix}Impossible d'analyser la session"

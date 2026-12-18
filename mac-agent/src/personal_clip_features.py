@@ -123,8 +123,27 @@ def crop_detector(detect, boxes, frame_shape):
 class PersonDetector:
     """COCO YOLO11 ONNX, reading only the person class."""
 
-    def __init__(self, path):
-        self.model = cv2.dnn.readNetFromONNX(str(path))
+    def __init__(self, path, *, coreml=False):
+        self.input_name = None
+        if coreml:
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 3
+            options.inter_op_num_threads = 1
+            self.model = ort.InferenceSession(str(path), sess_options=options,
+                                              providers=["CoreMLExecutionProvider", "CPUExecutionProvider"])
+            if "CoreMLExecutionProvider" not in self.model.get_providers():
+                raise RuntimeError("Core ML execution is unavailable")
+            self.input_name = self.model.get_inputs()[0].name
+        else:
+            self.model = cv2.dnn.readNetFromONNX(str(path))
+
+    def predict(self, blob):
+        if self.input_name is not None:
+            return self.model.run(None, {self.input_name: blob})[0]
+        self.model.setInput(blob)
+        return self.model.forward()
 
     def __call__(self, frames):
         results = []
@@ -136,8 +155,7 @@ class PersonDetector:
             image = np.full((640, 640, 3), 114, dtype=np.uint8)
             image[top:top+h_scaled, left:left+w_scaled] = cv2.resize(frame, (w_scaled, h_scaled))
             blob = cv2.dnn.blobFromImage(image, 1 / 255, (640, 640), swapRB=True)
-            self.model.setInput(blob)
-            predictions = self.model.forward()[0].T
+            predictions = self.predict(blob)[0].T
             person = predictions[predictions[:, 4] >= .16, :5]
             if not len(person):
                 results.append(np.empty((0, 5)))
