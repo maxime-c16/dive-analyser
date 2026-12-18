@@ -17,6 +17,7 @@ STUBS = {
 args="$*"
 case "$args" in
   *--doh-url*) printf '%s' "$(cat "$T/probe")" ;;
+  *controlplane.tailscale.com*) [[ -f "$T/offline" ]] && exit 7 ;;
   *api.telegram.org*)
     for a in "$@"; do case "$a" in text=*) printf '%s\n' "${a#text=}" >>"$T/messages" ;; esac; done ;;
 esac
@@ -146,6 +147,29 @@ class FunnelWatchdogTests(unittest.TestCase):
             self.tick(True)
         self.assertEqual(len(self.messages()), 2, self.messages())
         self.assertNotIn('staging', self.messages()[-1])
+
+    def test_staging_yields_even_when_the_internet_check_fails(self):
+        (self.t / 'staging').write_text('abc123\n')
+        (self.t / 'offline').write_text('')
+        self.tick(False)
+        self.assertNotIn('docker stop', self.calls())
+        self.tick(False)
+        self.assertIn('docker stop -t 20 abc123', self.calls())
+
+    def test_failed_probe_without_internet_restarts_the_stable_countdown(self):
+        self.tick(False)
+        self.tick(False)  # outage open
+        self.tick(True)  # countdown starts
+        (self.t / 'offline').write_text('')
+        for _ in range(4):
+            self.tick(False)  # 20 min with no internet
+        (self.t / 'offline').unlink()
+        self.tick(True)  # countdown restarts here, not from the stale start
+        recovered = [m for m in self.messages() if 'public again' in m]
+        self.assertEqual(recovered, [], self.messages())
+        for _ in range(3):
+            self.tick(True)
+        self.assertEqual(len([m for m in self.messages() if 'public again' in m]), 1, self.messages())
 
 
 if __name__ == '__main__':

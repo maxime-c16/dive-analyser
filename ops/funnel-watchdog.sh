@@ -151,15 +151,21 @@ if probe; then
     exit 0
 fi
 
+# Any failed probe restarts the "stable again" countdown of an open outage.
+rm -f "$STATE_DIR/up_since"
+
 if ! internet_up; then
-    [[ -f "$STATE_DIR/net_down_since" ]] || write_state net_down_since "$now"
+    # A thrashing server can fail this check too: from the second run in a
+    # row, staging still yields (stopping it needs no internet).
+    if [[ -f "$STATE_DIR/net_down_since" ]]; then
+        stop_staging
+    else
+        write_state net_down_since "$now"
+    fi
     log "public URL down but server has no internet; waiting"
     exit 0
 fi
 internet_returned
-
-# Any failed probe restarts the "stable again" countdown of an open outage.
-rm -f "$STATE_DIR/up_since"
 ((fails == 0)) && write_state down_since "$now" && down_since=$now
 fails=$((fails + 1))
 write_state fails "$fails"
