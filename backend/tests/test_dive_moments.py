@@ -68,6 +68,15 @@ def test_firsts_and_why(db):
     }
 
 
+def test_a_warm_up_jump_does_not_take_a_first_height_away(db):
+    dive = _world(db)
+    dive("Lea", "101B", "1m", 200)
+    dive("Lea", "100A", "5m", 10)  # a jump from 5 m first
+    real = dive("Lea", "101B", "5m", 2)
+    db.commit()
+    assert moments(db, [real])[real.id]["kind"] == "first_height"
+
+
 def test_no_first_without_history_or_after_an_earlier_private_dive(db):
     dive = _world(db)
     # New started recording 10 days ago: too soon to know what is a first.

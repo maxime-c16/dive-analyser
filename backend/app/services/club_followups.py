@@ -175,10 +175,11 @@ def _utc(local: datetime) -> datetime:
 
 
 def _week(db: Session, owned, user_id: int, start: datetime, end: datetime) -> _Week:
-    """What happened on ``owned`` plongeons from ``start`` to ``end`` (naive Paris times)."""
+    """What happened on ``owned`` plongeons from ``start`` to ``end`` (naive Paris
+    times); every stored instant, dive_datetime included, is naive UTC."""
     since, until = _utc(start), _utc(end)
-    dives = db.query(Dive).filter(involving(owned), Dive.is_lineup.is_(False), Dive.dive_datetime >= start,
-                                  Dive.dive_datetime < end).order_by(Dive.dive_datetime, Dive.id).all()
+    dives = db.query(Dive).filter(involving(owned), Dive.is_lineup.is_(False), Dive.dive_datetime >= since,
+                                  Dive.dive_datetime < until).order_by(Dive.dive_datetime, Dive.id).all()
     taps = _taps(owned, user_id, since, until)
     by_actor = {actor: (count, spread) for actor, count, spread in db.query(
         taps.c.actor, func.count(), func.count(func.distinct(taps.c.dive_id))).group_by(taps.c.actor)}

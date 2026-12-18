@@ -99,6 +99,18 @@ def test_week_email_needs_something_and_stops_after_wednesday(workspace, picture
     assert club_followups.due_for(db, carol, MONDAY, APP) is None
 
 
+def test_week_email_counts_dives_by_paris_week(workspace, pictures):
+    """dive_datetime is naive UTC: Sunday 13 Dec 23:30 UTC is already Monday in Paris."""
+    from app.models.dive import Dive
+    db, _login, dives, users, _ = workspace
+    alice = _alices_week(db, dives, users)
+    ref = db.get(Dive, dives['alice-public'])
+    db.add(Dive(session_id=ref.session_id, diver_id=ref.diver_id, dive_code='103B', height='1m', performance='G',
+                performance_numeric=3, dive_datetime=datetime(2026, 12, 13, 23, 30), visibility='public'))
+    db.commit()
+    assert 'Ta semaine : 2 plongeons' in club_followups.due_for(db, alice, MONDAY, APP).message['Subject']
+
+
 def test_the_e2e_test_account_never_reacts_in_an_email_nor_receives_one(workspace, pictures):
     db, _login, dives, users, _ = workspace
     alice = _alices_week(db, dives, users)

@@ -15,7 +15,7 @@ recording do not turn every dive into a first.
 from datetime import timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.models.dive import Dive
@@ -29,9 +29,12 @@ SUCCESS, PERFECT = 2, 4  # performance_numeric: M or better, P
 CHUNK = 500
 
 
+WARMUPS = ("100", "200", "300", "400")
+
+
 def countable_code(code: Optional[str]) -> bool:
     """A real dive, not a 100–400 warm-up jump."""
-    return bool(code) and not code.startswith(("100", "200", "300", "400"))
+    return bool(code) and not code.startswith(WARMUPS)
 
 
 def _countable(dive) -> bool:
@@ -60,6 +63,8 @@ def moments(db: Session, dives: Iterable) -> dict[int, dict]:
                               earlier.dive_datetime < page.dive_datetime, *_history(earlier))
 
     same_code = earlier.dive_code == page.dive_code
+    # A warm-up jump is never a first, so it does not take one away either.
+    real = and_(earlier.dive_code.is_not(None), *(earlier.dive_code.not_like(w + "%") for w in WARMUPS))
     out = {}
     with unscoped_reads(db):
         start = dict(db.execute(select(Diver.id, select(func.min(Dive.dive_datetime)).where(
@@ -69,7 +74,7 @@ def moments(db: Session, dives: Iterable) -> dict[int, dict]:
         for chunk in range(0, len(ids), CHUNK):
             rows = db.execute(select(
                 page.id, page.dive_datetime, page.performance_numeric,
-                before(), before(same_code),
+                before(real), before(same_code),
                 before(same_code, earlier.performance_numeric >= SUCCESS),
                 before(same_code, earlier.performance_numeric >= PERFECT),
             ).where(page.id.in_(ids[chunk:chunk + CHUNK]))).all()
