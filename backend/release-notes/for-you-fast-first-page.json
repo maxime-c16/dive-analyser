@@ -1,0 +1,8 @@
+{
+  "id": "for-you-fast-first-page",
+  "date": "2026-12-18",
+  "title": "For You opens in under a second",
+  "body": "For You used to take 4 to 10 seconds to show its first dives. It now opens in about half a second.",
+  "audience": "all",
+  "components": ["backend"]
+}

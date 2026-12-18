@@ -387,6 +387,14 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   clipViewer: {
     buffering: 'Loading…',
+    and: 'and',
+    aPartner: 'a partner',
+    moment: {
+      first_dive: 'First {{code}} from {{height}}',
+      first_success: 'First {{code}} landed from {{height}}',
+      first_perfect: 'First perfect {{code}} from {{height}}',
+      first_height: 'First dive from {{height}}',
+    },
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit fullscreen',
     fullscreenAfterPlay: 'Start playback to use fullscreen',
@@ -1546,7 +1554,19 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
       verifying: 'finishing',
     },
   },
+  ddLookup: {
+    title: 'DD table',
+    inputLabel: 'Dive number, for example 107B or 5253B 3m',
+    height: 'Height',
+    browse: 'Browse by group',
+    groups: { 1: 'Forward', 2: 'Back', 3: 'Reverse', 4: 'Inward', 5: 'Twisting', 6: 'Armstand' },
+    unknown: '{{code}}: not in the official table.',
+    undefined: 'Not defined from {{height}}',
+    offline: 'The table is not on this device yet. Go online once to keep it offline.',
+    source: 'Official World Aquatics 2022–2025 formula.',
+  },
   nav: {
+    ddTable: 'DD table',
     compact: { dives: 'Library', messages: 'Messages', community: 'Community', calendar: 'Calendar', evaluations: 'Evaluations' },
     diversShort: 'Divers',
     scoresShort: 'Scores',
@@ -1912,7 +1932,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     "handleTaken": "This handle is already taken. Choose another one.",
     "dives": "Dives",
     "activity": "Activity",
-    "achievements": "Achievements",
+    "achievements": "Badges",
     "profileSections": "Profile sections",
     "latest": "Latest dives first · only dives you can access appear here.",
     "openDive": "Watch {{code}} · {{height}}",
@@ -1922,6 +1942,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     "moreDives": "Load more dives"
 },
   profile: {
+    moments: 'Moments',
     counts: {
       dives_one: 'dive', dives_other: 'dives',
       codes_one: 'code', codes_other: 'codes',
@@ -2606,6 +2627,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   forYou: {
     title: 'For You',
+    mine: 'My dives',
+    tabs: 'Player feeds',
     entryHint: 'Dives picked for you',
     loading: 'Finding dives for you…',
     more: 'More like this',

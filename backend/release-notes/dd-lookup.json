@@ -1,0 +1,8 @@
+{
+  "id": "dd-lookup",
+  "date": "2026-12-18",
+  "title": "Look up any dive's DD",
+  "body": "Type a dive code, as you would write it, to see its degree of difficulty at each height, or browse every dive by group. Open it from the account menu, or tap the DD in a dive's caption.",
+  "audience": "all",
+  "components": ["backend", "frontend"]
+}

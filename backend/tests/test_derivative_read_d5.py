@@ -1,3 +1,4 @@
+from app.models.dive_sync_pair import DiveSyncPair
 """D5 read contract: shared derivative resolver + revision-bound HTTP proof.
 
 Covers the mission slice, all without a Mac, a media cache, or prod:
@@ -137,6 +138,7 @@ def db(tmp_path):
             SessionModel.__table__,
             Dive.__table__,
             Diver.__table__,
+            DiveSyncPair.__table__,
             MediaBlob.__table__,
             MediaBlobLocation.__table__,
             MediaRevision.__table__,
@@ -580,6 +582,7 @@ def test_old_schema_without_ledger_table_keeps_legacy_status(db, flags, fake_pre
             SessionModel.__table__,
             Dive.__table__,
             Diver.__table__,
+            DiveSyncPair.__table__,
             MediaBlob.__table__,
             MediaBlobLocation.__table__,
             MediaRevision.__table__,

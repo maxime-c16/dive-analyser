@@ -38,7 +38,7 @@ def test_migration_preserves_answers_and_concurrent_first_arrival(monkeypatch):
     pushes, emails = [], []
     monkeypatch.setattr('app.services.push_service.fanout_for_rows', lambda db, rows: pushes.extend(r.user_id for r in rows))
     monkeypatch.setattr('app.services.email_service.is_email_configured', lambda: True)
-    monkeypatch.setattr('app.services.email_service.send_message', lambda msg, address: emails.append(address) or (True, ''))
+    monkeypatch.setattr('app.services.email_service.send_message', lambda msg, address, **_kw: emails.append(address) or (True, ''))
     with factory() as db:
         users = {n: AppUser(email=f'{n}@test.invalid', display_name=n, role='diver', session_email_enabled=n!='bob')
                  for n in ('alice', 'bob', 'viewer')}

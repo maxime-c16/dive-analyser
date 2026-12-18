@@ -192,6 +192,12 @@ services:
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
       BATCH_EMAIL_DELAY_MINUTES: ${BATCH_EMAIL_DELAY_MINUTES:-45}
       CLAIM_TOKEN_TTL_SECONDS: ${CLAIM_TOKEN_TTL_SECONDS:-604800}
+      # Member emails beyond the batch email, default off (set in email.env).
+      # SESSION_EMAIL_ENABLED: all of them; WEEKLY_EMAIL_ENABLED: only the
+      # Monday "Ta semaine" email.
+      SESSION_EMAIL_ENABLED: "${SESSION_EMAIL_ENABLED:-false}"
+      WEEKLY_EMAIL_ENABLED: "${WEEKLY_EMAIL_ENABLED:-false}"
+      ADMIN_EMAIL_MIRROR: "${ADMIN_EMAIL_MIRROR:-hourly}"
       # Shared sessions (docs/features/SHARED_SESSIONS.md), default off.
       # Runtime values live in ~/.config/diveanalyzer/sessions.env on deb-serv
       # (loaded by ci/ship.sh), never in Git.

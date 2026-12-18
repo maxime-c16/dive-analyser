@@ -58,7 +58,7 @@ def _calendar_tables():
 def _legacy_tables():
     seed = {"app_users", "user_credentials", "user_sessions", "login_attempts", "divers", "user_diver_access",
             "sessions", "diver_invites", "diver_aliases", "security_audit_log", "dives", "dive_guests",
-            "photos_assets", "notifications", "notification_prefs", "push_subscriptions"}
+            "photos_assets", "notifications", "notification_prefs", "push_subscriptions", "dive_sync_pairs"}
     tables = {Base.metadata.tables[name] for name in seed if name in Base.metadata.tables}
     while True:
         deps = {fk.column.table for t in tables for fk in t.foreign_keys}

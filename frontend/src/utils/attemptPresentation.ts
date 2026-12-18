@@ -1,4 +1,4 @@
-import { format, parseISO } from "date-fns";
+import { format, isThisYear, parseISO } from "date-fns";
 import i18n from "../i18n";
 import { appLocale } from "./dateLocale";
 import { performanceScore10 } from "./performanceScoring";
@@ -34,6 +34,27 @@ export type Attempt = {
   notes?: string | null;
   video_uuid?: string | null;
   diver_id?: number | null;
+  /** Who is in the clip, as the player shows them. `user_id` links the
+   *  profile; it is null for a diver without an account. */
+  divers?: DivePerson[];
+  /** Why the clip matters: the diver's first of something, or null. */
+  moment?: DiveMoment | null;
+};
+
+export type DiveMoment = {
+  kind: "first_dive" | "first_success" | "first_perfect" | "first_height";
+  dive_code: string;
+  height: string;
+};
+
+/** Who is in a dive. A synchro dive lists both partners, its representative
+ * first; a partner nobody identified has no id and no name. */
+export type DivePerson = {
+  diver_id: number | null;
+  display_name: string | null;
+  user_id: number | null;
+  avatar_url: string | null;
+  avatar_hud?: import("../components/MemberAvatar").AvatarHud;
 };
 
 export const MODIFIERS = ["DB", "SD", "HU"] as const;
@@ -100,6 +121,16 @@ export function attemptScore(attempt: Attempt) {
 
 export function attemptDate(attempt: Attempt, pattern = "d MMM yyyy") {
   return format(parseISO(attempt.dive_datetime), pattern, { locale: appLocale() });
+}
+
+/**
+ * A short day ("21 nov."), with the year when it is not this one: the library
+ * spans several seasons. `time` is appended after a dot ("21 nov. 2025 · 11:33").
+ */
+export function attemptDay(attempt: Attempt, day = "d MMM", time = "") {
+  const at = parseISO(attempt.dive_datetime);
+  const pattern = `${isThisYear(at) ? day : `${day} yyyy`}${time ? ` · ${time}` : ""}`;
+  return format(at, pattern, { locale: appLocale() });
 }
 
 /** platform_type arrives as "springboard"/"platform" — display localized. */

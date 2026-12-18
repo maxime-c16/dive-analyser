@@ -152,7 +152,7 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
         session_ids = [sid for (sid,) in pending.with_entities(Dive.session_id).distinct()]
         msg = _session_email(db, user, diver, depositor, dives, session_ids, total, app_url, raw_token)
         db.commit()  # the reaction-link token, before the email carries it
-        ok, error = email_service.send_message(msg, user.email)
+        ok, error = email_service.send_message(msg, user.email, mirror=("session", user.id, user.display_name or ""))
         if not ok:
             raise RuntimeError(f"smtp: {error}")
         # The follow-ups (vote, result, ...) start from this delivery.
@@ -175,7 +175,7 @@ def _send_group(db, group: Group, dry_run: bool) -> str:
         settings_url=f"{app_url}/account",
         posters=email_service.posters_for_dives(db, dives),
     )
-    ok, error = email_service.send_message(msg, user.email)
+    ok, error = email_service.send_message(msg, user.email, mirror=("batch", user.id, user.display_name or ""))
     if not ok:
         raise RuntimeError(f"smtp: {error}")
     return f"sent to {user.email} ({total} clips, {group.sessions(db)} batches)"

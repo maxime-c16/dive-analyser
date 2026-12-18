@@ -31,10 +31,11 @@ import {
   SmilePlus,
   ThumbsUp,
 } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
 import {
   attemptDate,
+  attemptDay,
   ratingPhases,
   modifiersFor,
   performanceLabel,
@@ -62,6 +63,7 @@ import { useNavigationIntent } from "../../hooks/useNavigationIntent";
 import { getCodeAttempts } from "../../services/codeSummariesApi";
 import { libraryKey } from "../../services/libraryCache";
 import { useAuth } from "../../contexts/AuthContext";
+import MomentBadge from "../MomentBadge";
 import "./clipViewer.css";
 
 /**
@@ -227,6 +229,7 @@ export default function ClipViewer({
   onAnalyse,
   workflow,
   feed,
+  feedTabs,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
@@ -239,6 +242,8 @@ export default function ClipViewer({
   onAnalyse?: (attempt: Attempt) => void;
   workflow?: { title: string; backLabel: string; content: React.ReactNode; navigationDisabled?: boolean; positionLabel?: string; history?: { sessionLabel?: string; total: number; previous: boolean; next: boolean; loading: boolean; onPrevious: () => void; onNext: () => void } };
   feed?: ClipFeed;
+  /** "Pour toi / Mes plongeons" in the header, when this player is one of the two feeds. */
+  feedTabs?: { active: "forYou" | "mine"; onSelect: (tab: "forYou" | "mine") => void };
 }) {
   const { t, i18n } = useTranslation();
   const navigationBlocked = Boolean(workflow?.navigationDisabled);
@@ -305,6 +310,36 @@ export default function ClipViewer({
   // Focus goes back to whatever opened the sheet (Safari never focuses a
   // tapped button, so openers are passed in rather than read from focus).
   const sheetOpener = useRef<HTMLElement | null>(null);
+  const captionTextRef = useRef<HTMLButtonElement>(null);
+  const authorRef = useRef<HTMLDivElement>(null);
+  const routerNavigate = useNavigate();
+  /** The author block stays transparent to touches, so a swipe starting on
+   * it still pages; the video layer hands single taps here. The picture or
+   * name opens the diver's profile when they have an account. Otherwise,
+   * and on the dive line (cut with "…" when long), the tap opens the whole
+   * caption, like the line under them. Keyboard users have the name link
+   * and that line's button. */
+  const tapOnAuthor = (x: number, y: number) => {
+    // A cleared or fading caption (hold, clean view, hidden HUD) is not a target.
+    const caption = authorRef.current?.closest<HTMLElement>(".clip-caption");
+    const look = caption ? getComputedStyle(caption) : null;
+    if (!look || look.visibility === "hidden" || Number(look.opacity || 1) < 0.5) return false;
+    const under = (part: Element | null | undefined) => {
+      const box = part?.getBoundingClientRect();
+      return !!box && box.width > 0 && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    };
+    const author = authorRef.current;
+    if (!author) return false;
+    // Each picture and name of a synchro pair opens its own diver's profile.
+    const person = [...author.querySelectorAll<HTMLElement>("[data-profile]")].find(under);
+    if (person) {
+      routerNavigate(`/users/${person.dataset.profile}`);
+      return true;
+    }
+    if (![...author.children].some(under)) return false;
+    openCaptionSheet(captionTextRef.current);
+    return true;
+  };
   const openSheet = (next: PanelTab, opener?: HTMLElement | null) => {
     if (opener) sheetOpener.current = opener;
     setTab(next);
@@ -994,20 +1029,62 @@ export default function ClipViewer({
   const lang = i18n.language?.startsWith("fr") ? "fr" : "en";
   const fullName = diveCodeName(attempt.dive_code, lang);
   const diveName = fullName === attempt.dive_code ? "" : fullName;
+  const ddFact = attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null;
   const facts = [
     `${attempt.height} ${platformTypeName(attempt.platform_type)}`,
-    attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
+    ddFact,
     attempt.is_sync ? "SYNC" : t("analysis.individual"),
     ...modifiersFor(attempt),
     attemptDate(attempt),
   ].filter(Boolean);
   const description = attempt.notes || attempt.raw_caption;
   // Reels caption: who dove (the "username" row) and one line of facts.
-  const authorIdentity = attempt.person_name
-    ? { display_name: attempt.person_name }
-    : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
+  // Who dove: the clip's diver (name, picture, profile) when the server says;
+  // older payloads only carry the caption name, and no name means the viewer.
+  const diver = attempt.divers?.[0];
+  const authorIdentity = diver
+    ? { display_name: diver.display_name ?? t("clipViewer.aPartner"), avatar_url: diver.avatar_url, avatar_hud: diver.avatar_hud }
+    : attempt.person_name
+      ? { display_name: attempt.person_name }
+      : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
+  // A synchro dive shows both partners, Instagram-collab style.
+  const shown = attempt.divers?.length
+    ? attempt.divers.slice(0, 2).map((person, i) => ({
+      key: `${person.diver_id ?? "partner"}-${i}`, user_id: person.user_id,
+      display_name: person.display_name ?? t("clipViewer.aPartner"),
+      avatar_url: person.avatar_url, avatar_hud: person.avatar_hud,
+    }))
+    : [{ key: "author", user_id: null, ...authorIdentity }];
+  const collab = shown.length > 1;
+  // In the player the block is touch-transparent (tapOnAuthor reads
+  // data-profile); in the caption sheet the pictures are links.
+  const authorAvatars = (linked: boolean) => (
+    <span className={`reels-author-avatars${collab ? " is-collab" : ""}`}>
+      {shown.map((person) => linked && person.user_id != null ? (
+        <Link key={person.key} to={`/users/${person.user_id}`} tabIndex={-1} aria-hidden="true">
+          <MemberAvatar member={person} size={collab ? 30 : 40} />
+        </Link>
+      ) : (
+        <span key={person.key} data-profile={person.user_id ?? undefined}>
+          <MemberAvatar member={person} size={collab ? 30 : 40} />
+        </span>
+      ))}
+    </span>
+  );
+  const authorNames = (id?: string) => (
+    <span id={id} className="reels-author-names" title={shown.map((person) => person.display_name).join(` ${t("clipViewer.and")} `)}>
+      {shown.map((person, i) => (
+        <React.Fragment key={person.key}>
+          {i > 0 && <span className="reels-author-and"> {t("clipViewer.and")} </span>}
+          {person.user_id != null
+            ? <Link className="reels-author-name" to={`/users/${person.user_id}`} data-profile={person.user_id}>{person.display_name}</Link>
+            : <span className="reels-author-name">{person.display_name}</span>}
+        </React.Fragment>
+      ))}
+    </span>
+  );
   const captionLine = [
-    attemptDate(attempt, "d MMM · HH:mm"),
+    attemptDay(attempt, "d MMM", "HH:mm"),
     attempt.height,
     attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
     attempt.is_sync ? "SYNC" : null,
@@ -1139,7 +1216,16 @@ export default function ClipViewer({
           {workflow && <h2 id="clip-viewer-title" className="clip-workflow-title">{workflow.title}</h2>}
           <div className="clip-header-end">
             {studio && speedSelect}
-            {feed ? (
+            {feedTabs ? (
+              <nav className="clip-feed-tabs" aria-label={t("forYou.tabs")}>
+                {(["forYou", "mine"] as const).map((tab) => (
+                  <button key={tab} type="button" aria-current={feedTabs.active === tab ? "page" : undefined}
+                    onClick={() => { if (feedTabs.active !== tab) feedTabs.onSelect(tab); }}>
+                    {t(tab === "forYou" ? "forYou.title" : "forYou.mine")}
+                  </button>
+                ))}
+              </nav>
+            ) : feed ? (
               <span className="clip-counter clip-feed-title">{feed.title}</span>
             ) : (
             <span className="clip-counter" aria-live="polite" aria-atomic="true" title={t("clipNav.positionAria", { index: index + 1, total })}>
@@ -1216,6 +1302,7 @@ export default function ClipViewer({
                 onPinchStart={reels ? onReelsPinchStart : onPinchStart}
                 onPinchUpdate={reels ? onReelsPinchUpdate : onPinchUpdate}
                 onPinchEnd={reels ? onReelsPinchEnd : onPinchEnd}
+                onTapAt={reels ? tapOnAuthor : undefined}
                 onHudPauseChange={onHudPausedChange}
                 onHudPressChange={onHudPressChange}
                 intentRef={userIntentRef}
@@ -1249,7 +1336,7 @@ export default function ClipViewer({
               </div>
               <h2 id="clip-viewer-title">
                 {attempt.dive_code}
-                <span>{attemptDate(attempt, "d MMM · HH:mm")}</span>
+                <span>{attemptDay(attempt, "d MMM", "HH:mm")}</span>
                 {attempt.person_name
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}
@@ -1347,11 +1434,12 @@ export default function ClipViewer({
                 meId={user?.user_id}
                 onOpen={(item, opener) => openSheet(item.type === "comment" ? "comments" : "reactions", opener)}
               />
-              <div className="reels-author">
-                <MemberAvatar member={authorIdentity} size={40} />
+              {attempt.moment && <div className="reels-moment"><MomentBadge moment={attempt.moment} overlay /></div>}
+              <div className="reels-author" ref={authorRef}>
+                {authorAvatars(false)}
                 <div className="reels-author-lines">
                   <div className="reels-author-row">
-                    <span id="clip-viewer-author" className="reels-author-name" title={authorIdentity.display_name}>{authorIdentity.display_name}</span>
+                    {authorNames("clip-viewer-author")}
                     {attempt.visibility === "private" && (
                       <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                     )}
@@ -1365,6 +1453,7 @@ export default function ClipViewer({
                 </div>
               </div>
               <button
+                ref={captionTextRef}
                 type="button"
                 className="reels-text"
                 aria-haspopup="dialog"
@@ -1562,10 +1651,10 @@ export default function ClipViewer({
                 {reels && captionSheet && (
                   <section className="reels-caption-sheet">
                     <div className="reels-author">
-                      <MemberAvatar member={authorIdentity} size={40} />
+                      {authorAvatars(true)}
                       <div className="reels-author-lines">
                         <div className="reels-author-row">
-                          <span className="reels-author-name">{authorIdentity.display_name}</span>
+                          {authorNames()}
                           {attempt.visibility === "private" && (
                             <span className="clip-private" aria-label={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                           )}
@@ -1574,12 +1663,16 @@ export default function ClipViewer({
                       </div>
                       {analysisLink}
                     </div>
+                    {attempt.moment ? <p className="reels-caption-body reels-moment-body"><MomentBadge moment={attempt.moment} /></p> : null}
                     {description ? <p className="reels-caption-body">{description}</p> : null}
                     {ratingPhases(attempt) ? <p className="reels-caption-body">{ratingPhases(attempt)}</p> : null}
                     <time className="reels-caption-time" dateTime={attempt.dive_datetime}>{diveWhen(attempt.dive_datetime)}</time>
                     <div className="reels-caption-chips">
                       {attempt.performance && <span className={`reels-chip is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>}
-                      {facts.slice(0, -1).map((fact) => <span key={String(fact)} className="reels-chip">{fact}</span>)}
+                      {facts.slice(0, -1).map((fact) => fact === ddFact
+                        // The official-formula DD opens the DD table at this dive and height.
+                        ? <Link key={String(fact)} className="reels-chip" to={`/dd?code=${encodeURIComponent(attempt.dive_code)}&height=${encodeURIComponent(attempt.height)}`}>{fact}</Link>
+                        : <span key={String(fact)} className="reels-chip">{fact}</span>)}
                       <button type="button" className="reels-chip" onClick={() => openSheet("details")}>
                         <Info size={15} aria-hidden="true" />{t("clipViewer.diveDetails")}
                       </button>
@@ -1679,6 +1772,7 @@ export default function ClipViewer({
           <ReactionTray
             social={social}
             performance={attempt.performance}
+            moment={attempt.moment?.kind}
             busy={socialBusy}
             me={user ?? undefined}
             onReact={pickReaction}

@@ -37,6 +37,7 @@ import {
   BarChart3,
   Send,
   BookOpen,
+  Calculator,
   CalendarDays,
   ChevronDown,
   ChevronRight,
@@ -108,6 +109,8 @@ const loadEvaluationDemo = (): Promise<{ default: React.ComponentType }> =>
 const EvaluationDemo = lazy(loadEvaluationDemo);
 const loadForYou = () => import("./pages/ForYou");
 const ForYou = lazy(() => loadChunk(loadForYou));
+const loadDDLookup = () => import("./pages/DDLookup");
+const DDLookup = lazy(() => loadChunk(loadDDLookup));
 const loadNotifications = () => import("./pages/Notifications");
 const Notifications = lazy(() => loadChunk(loadNotifications));
 
@@ -117,7 +120,7 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/media/representatives': loadRepresentativeMedia, '/media/recall': loadMediaRecall,
   '/admin': loadAdmin, '/account': loadAccount, '/users': loadMemberProfile, '/notifications': loadNotifications,
   '/messages': loadMessages, '/evaluations': loadEvaluations, '/community': loadCommunity,
-  '/calendar': loadCalendar, '/triage': loadClipTriage, '/dives/for-you': loadForYou,
+  '/calendar': loadCalendar, '/triage': loadClipTriage, '/dives/for-you': loadForYou, '/dd': loadDDLookup,
 };
 
 function IntentNavLink({ primaryActive, end, caseSensitive, ...props }: React.ComponentProps<typeof NavLink> & { primaryActive?: boolean }) {
@@ -395,6 +398,7 @@ function MobileShell({ children }: { children: React.ReactNode }) {
           <nav aria-label={t("nav.accountNavigationAria")} className="grid gap-2">
             <IntentNavLink to="/account" onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><UserRound className="h-5 w-5" />{t("nav.account")}</IntentNavLink>
             {user && <IntentNavLink to={`/users/${user.user_id}`} onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><Users className="h-5 w-5" />{t("nav.myProfile")}</IntentNavLink>}
+            <IntentNavLink to="/dd" onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><Calculator className="h-5 w-5" />{t("nav.ddTable")}</IntentNavLink>
             <WhatsNewButton />
           </nav>
           {!friend && <div className="mt-5"><NavigationDisclosure compact review /></div>}
@@ -534,6 +538,9 @@ function Layout({ children }: { children: React.ReactNode }) {
 
             <div className="mt-auto shrink-0 pt-4">
               <div className="space-y-0.5 border-t border-app pt-3">
+                <IntentNavLink to="/dd" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-app-text hover:bg-[var(--app-hover)]">
+                  <Calculator className="h-4 w-4" />{t("nav.ddTable")}
+                </IntentNavLink>
                 <WhatsNewButton />
                 <NotificationsButton />
               </div>
@@ -759,6 +766,7 @@ function Router() {
                   />
                   <Route path="/admin/users/:userId" element={<OwnerGuard><AdminAccount /></OwnerGuard>} />
                   <Route path="/account" element={<Account />} />
+                  <Route path="/dd" element={<DDLookup />} />
                   <Route path="/messages" element={<Messages />} />
                   <Route path="/messages/:conversationId" element={<Messages />} />
                   <Route path="/community" element={<Community />} />

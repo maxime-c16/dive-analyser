@@ -116,6 +116,17 @@ def require_admin(user: AppUser = Depends(get_current_user)) -> AppUser:
     return user
 
 
+@router.get("/recap")
+def monthly_recap(month: Optional[str] = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                  db: Session = Depends(get_db), _admin: AppUser = Depends(require_admin)):
+    """The monthly recap's figures (last month by default) and the month before."""
+    from datetime import date as _date
+    from app.services import admin_recap
+    start = (_date.fromisoformat(f"{month}-01") if month
+             else admin_recap.previous_month(admin_recap.month_start(datetime.datetime.now(admin_recap.PARIS).date())))
+    return admin_recap.recap(db, start)
+
+
 def _origin_allowed(request: Request) -> bool:
     """Same CSRF defense-in-depth policy as the auth routes.
 
@@ -912,7 +923,7 @@ def create_diver_invite(
                 invite_url=invite_url,
                 expires_at=row.expires_at.strftime("%d/%m/%Y") if row.expires_at else None,
             )
-            email_sent, email_error = email_service.send_message(msg, recipient)
+            email_sent, email_error = email_service.send_message(msg, recipient, mirror=("invite", None, diver_name))
             email_error = email_error or None
         security_audit_log.record_event(
             db,

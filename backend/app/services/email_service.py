@@ -364,11 +364,25 @@ def render_invite_email(
     return msg
 
 
-def send_message(msg: EmailMessage, to_address: str) -> tuple[bool, str]:
-    """Send one message over SMTP STARTTLS. Never raises: (ok, error)."""
+def send_message(msg: EmailMessage, to_address: str,
+                 mirror: Optional[tuple[str, Optional[int], str]] = None) -> tuple[bool, str]:
+    """Send one message over SMTP STARTTLS. Never raises: (ok, error).
+
+    ``mirror`` = (kind, user_id, recipient name) for a member email: the
+    administrators' digest gets a copy (services/email_mirror.py).
+    """
     settings = get_settings()
     if not is_email_configured():
         return False, "email not configured"
+    ok, error = _smtp_send(msg, to_address, settings)
+    if mirror is not None:
+        from app.services import email_mirror
+
+        email_mirror.record(mirror[0], mirror[1], mirror[2], msg, ok, error)
+    return ok, error
+
+
+def _smtp_send(msg: EmailMessage, to_address: str, settings) -> tuple[bool, str]:
     try:
         with smtplib.SMTP(settings.smtp_host.strip(), int(settings.smtp_port), timeout=20) as smtp:
             smtp.ehlo()

@@ -118,12 +118,15 @@ def catalogue():
         for _ in range(2):
             _apply(engine, "add_reels.sql")
             _apply(engine, "add_reels_listing_indexes.sql")
+            _apply(engine, "add_reels_smack_index.sql")
+            _apply(engine, "add_dive_moments_indexes.sql")
             _startup(engine)
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
                 "WHERE i.indrelid = 'dives'::regclass AND c.relname LIKE 'ix_dives_reels_%'")).all())
-        assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True}
+        assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True,
+                         "ix_dives_reels_smacks": True}
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
@@ -284,6 +287,40 @@ def test_listing_indexes_bound_every_page_and_the_visit_still_reaches_every_clip
             assert pages <= N // reels_ranking.SCAN_BUDGET + len(expected) // 20 + 2
         assert len(served) == len(set(served))
         assert set(served) == expected
+
+
+def test_every_source_checks_eligibility_on_a_bounded_set_for_a_busy_viewer(catalogue, monkeypatch):
+    """The viewer follows ten divers (2,000 clips), shares twenty sessions
+    (2,000 clips), trains the one code every clip uses and the club liked
+    3,000 clips this month. Each retrieval source picks its candidates by index
+    and checks eligibility on a bounded set of them, however many clips match."""
+    from app.models.dive_social import DiveLike
+
+    engine = catalogue
+    ctx = reels_context.ViewerContext(
+        user_id=1, affinity={d: 1.0 for d in range(1, 11)}, shared_sessions={s: 1.0 for s in range(1, 21)},
+        training=reels_context.CodeMatcher({("101B", "3m"): 1.0}))
+    monkeypatch.setattr(reels_ranking, "load_context", lambda *a, **k: ctx)
+    with Session(engine) as db:
+        db.add(AppUser(id=2, email="other@example.test", display_name="Other", role="friend"))
+        db.flush()
+        liked = db.execute(text("SELECT id FROM dives WHERE id % 13 = 1 LIMIT 3000")).scalars().all()
+        db.execute(DiveLike.__table__.insert(), [
+            dict(dive_id=d, user_id=2, created_at=NOW - timedelta(days=d % 50)) for d in liked])
+        db.commit()
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM ANALYZE")
+
+        served, _, plans = _page(engine, db, None, 20, explain=True)
+        assert len(served) == 20
+        probes = 0
+        for plan in plans:
+            for node in _nodes(plan):
+                if node.get("Relation Name") == "media_cache_entries":
+                    probes += node["Actual Rows"] * node["Actual Loops"]
+        # One readiness probe per candidate checked: the walk's window, then
+        # a few hundred per source, never the thousands that match.
+        assert probes <= 4 * NODE_ROWS, probes
 
 
 def test_synchro_partners_read_only_the_viewers_pairs_and_merge_ties_before_the_bound(catalogue):

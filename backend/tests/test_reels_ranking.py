@@ -495,7 +495,7 @@ def test_session_intent_follows_more_like_this_and_clears_after_inactivity(world
     assert count_star(world.rank(limit=6, seed="s", history=stale, query=query)) <= count_star(after)
 
 
-def test_repeats_are_spread_and_failed_attempts_get_no_fun_bonus(world):
+def test_repeats_are_spread_failed_attempts_get_no_fun_bonus_and_smacks_do(world):
     world.member("viewer", diver=False)
     world.member("prolific")
     pool(world, divers=6, per=3)
@@ -514,9 +514,9 @@ def test_repeats_are_spread_and_failed_attempts_get_no_fun_bonus(world):
     assert len(prolific) <= 5
     assert all(b - a > 1 for a, b in zip(prolific, prolific[1:]))
     by_id = {p.dive.id: p for p in world.rank(limit=21)}
-    for d in (smack, failed):
-        if d.id in by_id:
-            assert by_id[d.id].features[ENTERTAINMENT] == 0
+    # A failed dive gets no fun bonus from its likes; a smack is fun anyway.
+    assert failed.id not in by_id or by_id[failed.id].features[ENTERTAINMENT] == 0
+    assert by_id[smack.id].features[ENTERTAINMENT] >= reels_ranking.SMACK_FUN
 
 
 def test_already_seen_clips_yield_to_fresh_ones_on_a_new_visit(world):
@@ -768,3 +768,21 @@ def test_social_feedback_counts_distinct_diver_sessions_before_cap(world, monkey
     affinity = reels_context.load_context(world.db, viewer, NOW).affinity
     assert affinity[world.divers["busy"]] == pytest.approx(1.0)
     assert affinity[world.divers["older"]] == pytest.approx(reels_context.decay(timedelta(days=1), 30))
+
+
+def test_milestone_firsts_lift_a_clip_more_than_a_first_recording():
+    from types import SimpleNamespace
+    from app.services import reels_ranking as rr
+    now = datetime(2026, 12, 18, 12)
+    dive = SimpleNamespace(id=7, diver_id=1, dive_code="107B", height="3m", session_id=1,
+                           dive_datetime=now - timedelta(days=1))
+    learned = SimpleNamespace(dive_exposures={}, diver={}, code={}, family={}, height={},
+                              diver_exposures={}, dive_reward={})
+
+    def value(kind=None):
+        moments = {7: {"kind": kind}} if kind else {}
+        return rr._base_values([dive], [[]], [], learned, "seed", now, moments)[0]
+
+    plain = value()
+    assert value("first_perfect") - plain == value("first_height") - plain > value("first_success") - plain
+    assert value("first_success") - plain > value("first_dive") - plain > 0

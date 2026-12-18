@@ -91,6 +91,17 @@ describe('AdminUsers', () => {
     expect(screen.getByText('Diver')).toBeInTheDocument()
   })
 
+  it('flags an account that owns several diver profiles', async () => {
+    installFetch((url) => url.startsWith('/api/v1/admin/users?') || url === '/api/v1/admin/users'
+      ? mockDirectory([adminUser, { ...diverUser, diver_count: 2 }])
+      : undefined)
+    render(<AdminUsers currentUserId={1} />)
+    const row = (await screen.findByText('diver@example.test')).closest('tr')!
+    expect(within(row).getByText('2 · merge')).toBeInTheDocument()
+    const adminRow = screen.getByText('admin@example.test').closest('tr')!
+    expect(within(adminRow).queryByText(/merge/)).toBeNull()
+  })
+
   it('searches by name or email', async () => {
     const { calls } = installFetch()
     render(<AdminUsers currentUserId={1} />)

@@ -1,0 +1,23 @@
+.dd-lookup { max-width: 640px; margin: 0 auto; padding: 16px; }
+.dd-lookup h1 { margin: 0 0 12px; font-size: 22px; font-weight: 700; }
+.dd-lookup-input input { width: 100%; padding: 12px 14px; border: 1px solid var(--app-border, #ccc); border-radius: 12px; background: transparent; color: inherit; font-size: 22px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
+.dd-lookup-heights { display: flex; gap: 6px; margin: 12px 0; }
+.dd-lookup-heights button, .dd-lookup-groups button, .dd-lookup-numbers button { flex: 1; min-height: 40px; padding: 6px 10px; border: 1px solid var(--app-border, #ccc); border-radius: 999px; background: transparent; color: inherit; font-weight: 600; white-space: nowrap; }
+.dd-lookup-heights button[aria-checked="true"], .dd-lookup-groups button[aria-pressed="true"] { background: var(--app-accent, #2563eb); border-color: transparent; color: #fff; }
+.dd-lookup-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.dd-lookup-card { padding: 14px; border: 1px solid var(--app-border, #ccc); border-radius: 16px; }
+.dd-lookup-card h2 { display: flex; flex-direction: column; gap: 2px; margin: 0; font-size: 18px; }
+.dd-lookup-card h2 span { font-size: 13px; font-weight: 400; opacity: .7; }
+.dd-lookup-value { margin: 8px 0; }
+.dd-lookup-dd { font-size: 44px; font-weight: 800; line-height: 1; }
+.dd-lookup-undefined { font-size: 16px; font-weight: 600; }
+.dd-lookup-row { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.dd-lookup-row li { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 4px 0; border-radius: 8px; font-size: 12px; }
+.dd-lookup-row li b { font-size: 15px; }
+.dd-lookup-row li[aria-current] { background: rgba(127, 127, 127, .15); }
+.dd-lookup-browse h2 { margin: 16px 0 8px; font-size: 15px; }
+.dd-lookup-groups, .dd-lookup-numbers { display: flex; flex-wrap: wrap; gap: 6px; }
+.dd-lookup-groups button, .dd-lookup-numbers button { flex: 0 0 auto; }
+.dd-lookup-numbers { margin-top: 10px; }
+.dd-lookup-none, .dd-lookup-source { opacity: .75; }
+.dd-lookup-source { margin-top: 24px; font-size: 12px; }

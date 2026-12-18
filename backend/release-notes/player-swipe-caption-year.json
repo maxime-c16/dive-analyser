@@ -1,0 +1,8 @@
+{
+  "id": "player-swipe-caption-year",
+  "date": "2026-12-18",
+  "title": "Swipes always change dives, and dates show their year",
+  "body": "A quick swipe no longer zooms into the video as if you were pinching. Tap a name or dive name cut short by \"…\" to read the whole caption. Dives from a previous year show that year next to the date.",
+  "audience": "all",
+  "components": ["frontend"]
+}

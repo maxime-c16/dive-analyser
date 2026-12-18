@@ -35,6 +35,8 @@ def test_slow_head_survives_real_pg_idle_timeout(pg_schema, flags, tmp_path, mon
               d5.UserSession, d5.UserDiverAccess, d5.LoginAttempt,
               d5.MediaPlaybackGrant, d5.SecurityAuditEvent]
     tables = {model.__table__ for model in models}
+    # Library reads include synchro partners (dive_access.involving).
+    tables.add(base.metadata.tables["dive_sync_pairs"])
     pending = list(tables)
     while pending:
         for fk in pending.pop().foreign_keys:

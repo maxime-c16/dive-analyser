@@ -39,6 +39,7 @@ export default function ImmersiveControls({
   onUserPauseIntent,
   onUserSeek,
   onUserTap,
+  onTapAt,
   autoMuted = false,
   mediaPresented = true,
   gestureOnly = false,
@@ -82,6 +83,10 @@ export default function ImmersiveControls({
   /** A surface tap was accepted: it supersedes any pending autoplay attempt
    *  before the double-tap delay decides between play/pause and Like. */
   onUserTap?: () => void;
+  /** A single tap at this screen point: true when the owner used it (for
+   *  example, it landed on a caption drawn over the clip), so play/pause
+   *  stays as it is. Overlays then need not catch touches that start swipes. */
+  onTapAt?: (x: number, y: number) => boolean;
   /** No playable video at all: the surface only carries swipes, so assistive
    *  tech skips it (the clip's state card speaks instead). */
   gestureOnly?: boolean;
@@ -197,6 +202,8 @@ export default function ImmersiveControls({
   pinchUpdateRef.current = onPinchUpdate;
   const pinchEndRef = useRef(onPinchEnd);
   pinchEndRef.current = onPinchEnd;
+  const tapAtRef = useRef(onTapAt);
+  tapAtRef.current = onTapAt;
   // HUD signals are deferred the same way, so a remount (source change) never
   // resubscribes the parent's effects to a stale closure.
   const hudPauseRef = useRef(onHudPauseChange);
@@ -496,6 +503,16 @@ export default function ImmersiveControls({
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* a pointer the page no longer tracks */ }
+          // A primary pointer lands only when no other finger touches the
+          // screen. Anything still listed lost its release (iOS drops some
+          // during a page change); kept, it would turn this swipe into a pinch.
+          if (event.isPrimary && pointers.current.size) {
+            pointers.current.clear();
+            if (pinch.current) {
+              pinch.current = null;
+              pinchEndRef.current?.(true);
+            }
+          }
           pointers.current.set(event.pointerId, {
             x: event.clientX,
             y: event.clientY,
@@ -628,8 +645,10 @@ export default function ImmersiveControls({
             like(box.width > 0 ? { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } : undefined);
           } else {
             if (!start.restoringSound) onUserTap?.();
+            const { clientX, clientY } = event;
             tapTimer.current = setTimeout(() => {
               tapTimer.current = undefined;
+              if (tapAtRef.current?.(clientX, clientY)) return;
               // A tap that restored autoplay audio should leave the clip running.
               if (!start.restoringSound) toggle();
             }, 260);

@@ -1,0 +1,8 @@
+{
+  "id": "weekly-email",
+  "date": "2026-12-18",
+  "title": "Your week, every Monday",
+  "body": "When emails are on, each diver gets one email on Monday morning about their week: their dives, their firsts, who reacted (one line per person), and how often their dives were watched in For You, next to the week before. It replaces the email sent after each round of reactions.",
+  "audience": "all",
+  "components": ["backend"]
+}

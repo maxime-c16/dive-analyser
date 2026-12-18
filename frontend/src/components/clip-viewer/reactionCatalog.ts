@@ -52,7 +52,17 @@ export function rememberReaction(kind: ReactionKind) {
 }
 
 /** The tray's first row: your last few reactions, then the ones that fit this rating. */
-export function quickReactions(performance: string | null | undefined, recents: ReactionKind[] = recentReactions()): Reaction[] {
-  const kinds = [...recents.slice(0, RECENTS_IN_QUICK), ...QUICK_BY_RATING[ratingGroup(performance)], ...QUICK_BY_RATING.any];
+/** A first comes with its own reactions (same as the club emails' MOMENT_REACTIONS). */
+const QUICK_BY_MOMENT: Record<string, ReactionKind[]> = {
+  first_perfect: ["trou", "dix"],
+  first_dive: ["unlocked", "hauteur"],
+  first_success: ["unlocked", "hauteur"],
+  first_height: ["unlocked", "hauteur"],
+};
+
+export function quickReactions(performance: string | null | undefined, recents: ReactionKind[] = recentReactions(),
+  moment?: string | null): Reaction[] {
+  const kinds = [...(moment ? QUICK_BY_MOMENT[moment] ?? [] : []), ...recents.slice(0, RECENTS_IN_QUICK),
+    ...QUICK_BY_RATING[ratingGroup(performance)], ...QUICK_BY_RATING.any];
   return [...new Set(kinds)].map((kind) => REACTION_BY_KIND[kind]).filter(Boolean).slice(0, QUICK_COUNT);
 }

@@ -1,5 +1,5 @@
 import React from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { act as hudAct, render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -18,6 +18,7 @@ vi.mock('../DiveVideoPlayer', () => ({
     onPinchStart?: () => void
     onPinchUpdate?: (ratio: number) => void
     onPinchEnd?: (cancelled: boolean) => void
+    onTapAt?: (x: number, y: number) => boolean
     onHudPauseChange?: (paused: boolean) => void
     onHudPressChange?: (pressing: boolean) => void
     autoScroll?: boolean
@@ -31,6 +32,9 @@ vi.mock('../DiveVideoPlayer', () => ({
       <button type="button" aria-label="Test pinch spread" onClick={() => props.onPinchUpdate?.(1.4)} />
       <button type="button" aria-label="Test pinch end" onClick={() => props.onPinchEnd?.(false)} />
       <button type="button" aria-label="Test pinch cancel" onClick={() => props.onPinchEnd?.(true)} />
+      {/* Stands in for a single tap on the video at a screen point. */}
+      <button type="button" aria-label="Test tap on name" data-used="" onClick={(event) => { event.currentTarget.dataset.used = String(props.onTapAt?.(30, 600) ?? 'none') }} />
+      <button type="button" aria-label="Test tap elsewhere" data-used="" onClick={(event) => { event.currentTarget.dataset.used = String(props.onTapAt?.(200, 200) ?? 'none') }} />
       {/* Stands in for the auto-hiding HUD signals from ImmersiveControls:
           the real playback stays paused, so the held-HUD behavior is driven
           directly through the same callbacks the transport would use. */}
@@ -417,6 +421,141 @@ it('tapping the caption opens it whole above the comments', async () => {
   await userEvent.click(within(sheet).getByRole('button', { name: 'Close panel' }))
   await userEvent.click(screen.getAllByRole('button', { name: /comment/i }).find((b) => b.getAttribute('aria-controls') === 'clip-review-panel')!)
   expect(sheet.querySelector('.reels-caption-sheet')).toBeNull()
+})
+
+it('a tap on the cut-off name or dive line opens the caption; elsewhere it stays a play/pause tap', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderClipViewer(1)
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  // jsdom lays nothing out: the name block sits bottom left, 260 px wide.
+  ;[...author.children].forEach((part) => {
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue({ left: 16, right: 276, top: 580, bottom: 630, width: 260, height: 50, x: 16, y: 580, toJSON: () => ({}) } as DOMRect)
+  })
+  const caption = document.querySelector<HTMLButtonElement>('.reels-text')!
+  const elsewhere = screen.getByRole('button', { name: 'Test tap elsewhere' })
+  await userEvent.click(elsewhere)
+  expect(elsewhere.dataset.used).toBe('false')
+  expect(caption).toHaveAttribute('aria-expanded', 'false')
+  const onName = screen.getByRole('button', { name: 'Test tap on name' })
+  await userEvent.click(onName)
+  expect(onName.dataset.used).toBe('true')
+  expect(caption).toHaveAttribute('aria-expanded', 'true')
+  expect(document.getElementById('clip-review-panel')!.querySelector('.reels-caption-sheet')).not.toBeNull()
+})
+
+function renderWithDiver(person: Attempt['divers']) {
+  const shown = { ...attempts[1], divers: person }
+  return render(
+    <MemoryRouter initialEntries={['/dives']}>
+      <Routes>
+        <Route path="/dives" element={
+          <ClipViewer attempt={shown} attempts={attempts.map((a) => (a.id === shown.id ? shown : a))}
+            onClose={() => {}} onMove={() => {}} playbackRate={1} onPlaybackRateChange={() => {}} />
+        } />
+        <Route path="/users/:id" element={<p>profile page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
+function placeAuthor() {
+  // jsdom lays nothing out: the picture at 16–56 px, the name and dive lines beside it.
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  const box = (left: number, right: number, top: number, bottom: number) =>
+    ({ left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+  vi.spyOn(author.querySelector('.reels-author-avatars')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
+  vi.spyOn(author.querySelector('.reels-author-avatars > *')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
+  vi.spyOn(author.querySelector('.reels-author-lines')!, 'getBoundingClientRect').mockReturnValue(box(66, 276, 580, 630))
+  vi.spyOn(author.querySelector('.reels-author-name')!, 'getBoundingClientRect').mockReturnValue(box(66, 120, 580, 600))
+}
+
+it("shows the diver's own name and picture, and a tap on either opens their profile", async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([{ diver_id: 41, display_name: 'Louis', user_id: 23, avatar_url: '/api/v1/users/23/avatar?v=1', avatar_hud: 'reticle' }])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getByRole('link', { name: 'Louis' })).toHaveAttribute('href', '/users/23')
+  expect(author.querySelector('img')).toHaveAttribute('src', '/api/v1/users/23/avatar?v=1')
+  placeAuthor()
+  // The stand-in tap lands at (30, 600): on the picture.
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(await screen.findByText('profile page')).toBeInTheDocument()
+})
+
+it('a diver without an account keeps the caption tap: there is no profile to open', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([{ diver_id: 8, display_name: 'GUI', user_id: null, avatar_url: null, avatar_hud: 'reticle' }])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).queryByRole('link')).toBeNull()
+  expect(within(author).getByText('GUI')).toBeInTheDocument()
+  placeAuthor()
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(document.querySelector('.reels-text')).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.queryByText('profile page')).toBeNull()
+})
+
+it('a synchro dive shows both partners, and each picture opens its own profile', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([
+    { diver_id: 41, display_name: 'Lea', user_id: 23, avatar_url: '/api/v1/users/23/avatar?v=1', avatar_hud: 'reticle' },
+    { diver_id: 36, display_name: 'Tom', user_id: 21, avatar_url: null, avatar_hud: 'reticle' },
+  ])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getByRole('link', { name: 'Lea' })).toHaveAttribute('href', '/users/23')
+  expect(within(author).getByRole('link', { name: 'Tom' })).toHaveAttribute('href', '/users/21')
+  expect(author.querySelectorAll('.reels-author-avatars.is-collab .member-avatar')).toHaveLength(2)
+  placeAuthor()
+  // The stand-in tap lands at (30, 600): this time on the second picture.
+  const box = { left: 16, right: 56, top: 580, bottom: 620, width: 40, height: 40, x: 16, y: 580, toJSON: () => ({}) } as DOMRect
+  const [first, second] = author.querySelectorAll<HTMLElement>('.reels-author-avatars > *')
+  vi.spyOn(first, 'getBoundingClientRect').mockReturnValue({ ...box, left: 0, right: 10, x: 0 })
+  vi.spyOn(second, 'getBoundingClientRect').mockReturnValue(box)
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(await screen.findByText('profile page')).toBeInTheDocument()
+})
+
+it('a synchro partner nobody identified reads as "a partner", without a profile', () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([
+    { diver_id: 41, display_name: 'Lea', user_id: 23, avatar_url: null, avatar_hud: 'reticle' },
+    { diver_id: null, display_name: null, user_id: null, avatar_url: null, avatar_hud: 'reticle' },
+  ])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getAllByRole('link')).toHaveLength(1)
+  expect(author.querySelector('#clip-viewer-author')?.textContent).toMatch(/^Lea (and|et) (a partner|un partenaire)$/)
+})
+
+it("a diver's first comes first in the caption, as a sticker", () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  const shown = { ...attempts[1], moment: { kind: 'first_dive' as const, dive_code: '107B', height: '3m' } }
+  render(
+    <MemoryRouter initialEntries={['/dives']}>
+      <ClipViewer attempt={shown} attempts={attempts.map((a) => (a.id === shown.id ? shown : a))}
+        onClose={() => {}} onMove={() => {}} playbackRate={1} onPlaybackRateChange={() => {}} />
+    </MemoryRouter>,
+  )
+  const badge = document.querySelector('.reels-moment .moment-badge')
+  expect(badge?.textContent).toMatch(/^(First 107B from|Premier 107B à) 3 m$/)
+  // A first recording stays quiet; milestones get the bright sticker.
+  expect(badge).toHaveClass('is-quiet')
+  expect(badge).not.toHaveClass('is-milestone')
 })
 
 it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {

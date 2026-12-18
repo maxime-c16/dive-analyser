@@ -14,9 +14,11 @@ export const WORD_MAX = 120;
  * group, and a free word at the bottom (posted as a comment). A pick sends
  * and closes; a tap on the dimmed video closes.
  */
-export default function ReactionTray({ social, performance, busy, me, onReact, onSay, onClose, returnFocus }: {
+export default function ReactionTray({ social, performance, moment, busy, me, onReact, onSay, onClose, returnFocus }: {
   social: Social | null;
   performance?: string | null;
+  /** The clip's moment kind: a first puts its own reactions first. */
+  moment?: string | null;
   /** The viewer, shown beside the word field like a story reply. */
   me?: Parameters<typeof MemberAvatar>[0]["member"];
   busy: boolean;
@@ -27,7 +29,7 @@ export default function ReactionTray({ social, performance, busy, me, onReact, o
   returnFocus?: () => HTMLElement | null;
 }) {
   const { t } = useTranslation();
-  const quick = useMemo(() => quickReactions(performance), [performance]);
+  const quick = useMemo(() => quickReactions(performance, undefined, moment), [performance, moment]);
   const [group, setGroup] = useState<string | null>(null);
   const [word, setWord] = useState("");
   const [failed, setFailed] = useState(false);

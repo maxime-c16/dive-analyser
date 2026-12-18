@@ -705,7 +705,7 @@ def test_sender_mails_each_diver_once_for_all_sessions(workspace, monkeypatch):
     sent = []
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
     monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
-    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to: sent.append((to, msg)) or (True, None))
+    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to, **_: sent.append((to, msg)) or (True, None))
     monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
     try:
         assert sender.main() == 0
@@ -949,7 +949,7 @@ def test_clips_added_after_an_email_get_a_new_email_that_claims_them(workspace, 
     sent = []
     monkeypatch.setattr(sender, "SessionLocal", lambda: db)
     monkeypatch.setattr(sender.email_service, "is_email_configured", lambda: True)
-    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to: sent.append(msg) or (True, None))
+    monkeypatch.setattr(sender.email_service, "send_message", lambda msg, to, **_: sent.append(msg) or (True, None))
     monkeypatch.setattr(sys, "argv", ["send_batch_emails.py"])
     try:
         assert sender.main() == 0

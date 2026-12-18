@@ -12,6 +12,7 @@ from app.services.workspace_access import require_workspace_read
 from app.models.session import Session as SessionModel
 from app.models.dive import Dive
 from app.schemas.session import SessionCreate, SessionUpdate
+from app.services.dive_access import involving
 from app.services.diver_identity import get_primary_diver
 from app.services.performance_scoring import dive_score_10, is_success
 
@@ -27,7 +28,7 @@ def _scope_filter(db: Session, diver_scope: str):
         return None
     context = db.info.get("member_access")
     if context:
-        return Dive.diver_id.in_(context["diver_ids"])
+        return involving(context["diver_ids"])
     primary = get_primary_diver(db)
     # Unattributed legacy attempts remain part of the primary user's history.
     return or_(Dive.diver_id == primary.id, (Dive.diver_id.is_(None) & Dive.person_name.is_(None)))
