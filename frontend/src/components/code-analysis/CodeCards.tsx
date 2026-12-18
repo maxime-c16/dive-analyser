@@ -21,8 +21,8 @@ function sortCodes(codes: CodeSummary[], sort: CodeSort) {
 
 /**
  * Library › par code: one card per code over the whole filtered Library.
- * The card opens the code's analysis; its thumbnail and score chips open
- * the clip in the viewer, as before.
+ * The whole card opens the code's analysis (the title link stretches over it);
+ * only the score chips open a single clip in the viewer.
  */
 export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: {
   codes: CodeSummary[]
@@ -50,10 +50,9 @@ export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: 
         const target = codeTarget(code.dive_code)
         return <article key={code.dive_code} className="ca-code-card ca-pop" style={{ '--i': Math.min(index, 6) } as React.CSSProperties}>
           <div className="ca-code-top">
-            <button type="button" className="ca-thumb" aria-label={t('dives.openLatestAttempt', { code: code.dive_code })}
-              onClick={() => onOpenClip(code.latest.id)}>
+            <div className="ca-thumb">
               <DiveThumbnail dive={code.latest as Attempt} compact />
-            </button>
+            </div>
             <div style={{ minWidth: 0 }}>
               <Link to={target.to} state={target.state} className="ca-code-link" aria-label={t('codeAnalysis.openCode', { code: code.dive_code })}>
                 <div className="ca-code-code">{code.dive_code}</div>

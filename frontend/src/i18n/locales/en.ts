@@ -2073,7 +2073,6 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   dives: {
     openCodeAttempt: 'Open {{code}} attempt',
-    openLatestAttempt: 'Open latest {{code}} attempt',
     avg: 'avg',
     best: 'best',
     last: 'last',

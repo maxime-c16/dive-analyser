@@ -49,7 +49,12 @@
 .ca-code-card { position: relative; display: block; min-width: 0; padding: 14px; border: 1px solid var(--app-border); border-radius: var(--ca-r); background: var(--app-panel); color: inherit; transition: border-color .2s, background-color .2s; }
 .ca-code-card:hover { border-color: var(--app-border-strong); }
 .ca-code-link { display: block; color: inherit; text-decoration: none; border-radius: 6px; }
-.ca-code-link:hover .ca-code-code { color: var(--app-accent); }
+/* The title link covers the whole card; score chips sit above it and open their clip. */
+.ca-code-link::after { content: ''; position: absolute; inset: 0; z-index: 1; border-radius: var(--ca-r); cursor: pointer; }
+.ca-code-link:focus-visible { outline: none; }
+.ca-code-link:focus-visible::after { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.ca-code-card:hover .ca-code-code { color: var(--app-accent); }
+.ca-code-card .ca-chip { position: relative; z-index: 2; }
 .ca-code-top { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: start; }
 .ca-code-top .ca-thumb { width: 64px; aspect-ratio: 1; padding: 0; }
 .ca-code-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; color: var(--app-text); }
@@ -61,7 +66,8 @@
 .ca-spark { display: block; width: 84px; height: 30px; }
 .ca-code-meta { display: flex; justify-content: space-between; gap: 8px; margin: 10px 0 8px; font-size: 12px; color: var(--app-muted); }
 .ca-code-card .ca-chips { margin-top: 10px; padding-right: 22px; }
-.ca-code-go { position: absolute; right: 12px; bottom: 14px; color: var(--app-muted); }
+.ca-code-go { position: absolute; right: 12px; bottom: 14px; color: var(--app-muted); pointer-events: none; }
+.ca-code-card:hover .ca-code-go { color: var(--app-accent); }
 
 /* ---- Code page ---- */
 .ca-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-bottom: 32px; }
