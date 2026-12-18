@@ -47,9 +47,8 @@ ci/staging.sh down --purge                         # also drop DB, images, stage
 Options for `up`: `--ref <ref>` (default `origin/master`; unmerged commits are
 the point and are labelled as such), `--data full|schema|none` (default
 `full`), `--down-after-smoke` (tear the stack down after the checks pass —
-used by the nightly gate), `--force` (start even when free memory is under
-`DIVE_STAGING_MIN_AVAIL_KB`, default 1200000 kB), `--i-trust-this-code` (see
-below).
+used by the nightly gate), `--force` (skip the host guard below),
+`--i-trust-this-code` (see below).
 
 The database is a full `pg_dump` from the production container streamed into
 the staging one (121 MB, seconds). Full data means you can log into the
@@ -174,9 +173,16 @@ that already staged green is skipped.
   exactly that run's locks. `ci/staging.sh status` shows who holds what. A
   lock with no owner record is never guessed stale: check that nothing is
   running, then `rmdir` it.
-- `up` refuses to start the stack when free RAM is below
-  `DIVE_STAGING_MIN_AVAIL_KB` and staging is not already running; `--force`
-  overrides.
+- `up` refuses to start when the host is already stalling: memory or disk
+  PSI `full avg60` at or above `DIVE_STAGING_MAX_PRESSURE` (default 20 %;
+  normal on deb-serv is under 10 % memory, under 20 % disk). It also refuses
+  when free RAM is below `DIVE_STAGING_MIN_AVAIL_KB` (default 2000000 kB) and
+  staging is not already running. `--force` overrides both. On 2026-12-18 a
+  full-data staging run on a normally loaded deb-serv (~2.8 GB available)
+  pushed it into thrashing and kept the public URL down ~3 h.
+- While the public URL is down, the Funnel watchdog (`ops/funnel-watchdog.sh`)
+  stops a running staging stack and says so in its recovery message. Bring
+  it back with `ci/staging.sh up` once the server is calm.
 - Everything is bounded: builds run niced under `timeout` (like all CI jobs),
   health checks use the shared `ci_wait_http` deadline helper, and the nightly
   job tears the stack down after a green smoke test.
