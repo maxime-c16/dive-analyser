@@ -283,8 +283,11 @@ def render_week_email(
     quiet = [m for m in firsts if m["kind"] == "first_dive" and (m["dive_code"], m["height"]) not in told]
     this = {**this, "firsts": len(milestones) + len(quiet)}
     mail = _Mail(style, f"Salut {recipient_name}")
-    stats = [(dives, "PLONGEONS"), (this["firsts"], "PREMIÈRES FOIS" if this["firsts"] > 1 else "PREMIÈRE FOIS"),
-             (social, "RÉACTIONS" if social > 1 else "RÉACTION")]
+    stats = [(dives, "PLONGEONS" if dives > 1 else "PLONGEON"),
+             (this["firsts"], "PREMIÈRES FOIS" if this["firsts"] > 1 else "PREMIÈRE FOIS"),
+             (social, "RÉACTIONS" if social > 1 else "RÉACTION"),
+             (this["views"], "VUES" if this["views"] > 1 else "VUE")]
+    stats = [stat for stat in stats if stat[0]][:3]  # an empty tile says nothing
     big = _count(dives, "PLONGEON") if dives else _count(social, "RÉACTION")
     said = [part for count, part in ((dives, _count(dives, "plongeon")),
                                      (this["firsts"], _count(this["firsts"], "première fois", "premières fois")),

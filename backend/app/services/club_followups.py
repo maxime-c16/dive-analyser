@@ -233,7 +233,8 @@ def week(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Du
     firsts = [{"id": dive_id, "kind": m["kind"], "dive_code": m["dive_code"], "height": m["height"]}
               for dive_id, m in this.moments.items()]
     firsts.sort(key=lambda m: (dive_moments.KINDS.index(m["kind"]), by_id[m["id"]].dive_datetime))
-    best = sorted(this.dives, key=lambda d: (
+    shown_dives = [d for d in this.dives if dive_moments.countable_code(d.dive_code)] or this.dives
+    best = sorted(shown_dives, key=lambda d: (
         d.id in this.moments and this.moments[d.id]["kind"] != "first_dive", this.tapped.get(d.id, 0),
         _RANK.get(d.performance, -1), d.dive_datetime))[-3:]
     shown = best + [by_id[m["id"]] for m in firsts[:1]]

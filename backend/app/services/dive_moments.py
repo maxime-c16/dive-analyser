@@ -29,10 +29,14 @@ SUCCESS, PERFECT = 2, 4  # performance_numeric: M or better, P
 CHUNK = 500
 
 
+def countable_code(code: Optional[str]) -> bool:
+    """A real dive, not a 100–400 warm-up jump."""
+    return bool(code) and not code.startswith(("100", "200", "300", "400"))
+
+
 def _countable(dive) -> bool:
-    code = dive.dive_code or ""
-    return bool(dive.diver_id and code and dive.height and dive.dive_datetime and not dive.is_sync
-                and not dive.__dict__.get("is_lineup") and not code.startswith(("100", "200", "300", "400")))
+    return bool(dive.diver_id and countable_code(dive.dive_code) and dive.height and dive.dive_datetime
+                and not dive.is_sync and not dive.__dict__.get("is_lineup"))
 
 
 def _history(row):
