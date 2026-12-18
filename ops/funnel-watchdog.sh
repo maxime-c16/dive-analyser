@@ -117,8 +117,11 @@ stop_staging() {
     [[ -n "$ids" ]] || return 0
     log "stopping the staging stack to free memory for production"
     # shellcheck disable=SC2086 # one container id per word
-    timeout --kill-after=10 60 docker stop -t 20 $ids >/dev/null 2>&1 || log "staging stop did not finish"
-    write_state staging_stopped 1
+    if timeout --kill-after=10 60 docker stop -t 20 $ids >/dev/null 2>&1; then
+        write_state staging_stopped 1
+    else
+        log "staging stop did not finish"
+    fi
 }
 
 hhmm() { date -d "@$1" +%H:%M; }

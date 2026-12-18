@@ -26,7 +26,7 @@ exit 0
 echo "docker $*" >>"$T/calls"
 case "$1" in
   ps) cat "$T/staging" 2>/dev/null ;;
-  stop) rm -f "$T/staging" ;;
+  stop) [[ -f "$T/stop_fails" ]] && exit 1; rm -f "$T/staging" ;;
 esac
 ''',
     'tailscale': '#!/bin/bash\necho "tailscale $*" >>"$T/calls"\n',
@@ -123,6 +123,17 @@ class FunnelWatchdogTests(unittest.TestCase):
             self.tick(True)
         self.assertIn('staging stack was stopped', self.messages()[-1])
         self.assertEqual(len(self.messages()), 2)
+
+    def test_failed_staging_stop_is_not_reported_as_stopped(self):
+        (self.t / 'staging').write_text('abc123\n')
+        (self.t / 'stop_fails').write_text('')
+        self.tick(False)
+        self.tick(False)
+        self.assertIn('docker stop', self.calls())
+        for _ in range(4):
+            self.tick(True)
+        self.assertEqual(len(self.messages()), 2, self.messages())
+        self.assertNotIn('staging', self.messages()[-1])
 
 
 if __name__ == '__main__':
