@@ -15,7 +15,7 @@ recording do not turn every dive into a first.
 from datetime import timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import and_, exists, func, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.models.dive import Dive
@@ -60,7 +60,10 @@ def moments(db: Session, dives: Iterable) -> dict[int, dict]:
 
     def before(*same):
         return exists().where(earlier.diver_id == page.diver_id, earlier.height == page.height, *same,
-                              earlier.dive_datetime < page.dive_datetime, *_history(earlier))
+                              earlier.dive_datetime <= page.dive_datetime,
+                              # Dives imported with one timestamp (a meet): the lower id came first.
+                              tuple_(earlier.dive_datetime, earlier.id) < tuple_(page.dive_datetime, page.id),
+                              *_history(earlier))
 
     same_code = earlier.dive_code == page.dive_code
     # A warm-up jump is never a first, so it does not take one away either.

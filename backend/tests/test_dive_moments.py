@@ -101,3 +101,13 @@ def test_a_dive_recorded_at_the_same_time_as_a_first_perfect_is_not_one(db):
     assert moments(db, [perfect, twin]) == {
         perfect.id: {"kind": "first_perfect", "dive_code": "103B", "height": "3m"},
     }
+
+
+def test_dives_sharing_a_timestamp_get_one_first(db):
+    """A meet imported with one time for all its dives: the first one listed is the first."""
+    dive = _world(db)
+    dive("Lea", "101B", "1m", 200)
+    one = dive("Lea", "101B", "10m", 4, perf="P")
+    two = dive("Lea", "101B", "10m", 4, perf="P")
+    db.commit()
+    assert moments(db, [one, two]) == {one.id: {"kind": "first_height", "dive_code": "101B", "height": "10m"}}
