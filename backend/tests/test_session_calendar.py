@@ -94,7 +94,7 @@ def test_first_video_notifies_non_absent_once_all_transports(sessions_env, monke
         pushes.extend((r.user_id, r._push_payload['url']) for r in rows)
     monkeypatch.setattr('app.services.push_service.fanout_for_rows', push)
     monkeypatch.setattr('app.services.email_service.is_email_configured', lambda: True)
-    monkeypatch.setattr('app.services.email_service.send_message', lambda msg, address: emails.append((address, msg.get_content())) or (True, ''))
+    monkeypatch.setattr('app.services.email_service.send_message', lambda msg, address, **_: emails.append((address, msg.get_content())) or (True, ''))
     video = service.ingest_object(db, KEY)
     sid = video.session_id
     service.ingest_object(db, KEY)

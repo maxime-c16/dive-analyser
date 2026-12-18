@@ -460,7 +460,7 @@ def test_mint_can_send_the_invite_email(client, db, flags, monkeypatch):
     flags.email_from = "Dive Analyser <no-reply@dive.test>"
     sent = {}
 
-    def fake_send(msg, to_address):
+    def fake_send(msg, to_address, **_):
         sent["to"] = to_address
         sent["subject"] = msg["Subject"]
         return True, ""
