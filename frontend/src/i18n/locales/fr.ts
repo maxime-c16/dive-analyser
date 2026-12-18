@@ -2075,7 +2075,6 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   dives: {
     openCodeAttempt: 'Ouvrir le plongeon {{code}}',
-    openLatestAttempt: 'Ouvrir le dernier plongeon {{code}}',
     avg: 'moy.',
     best: 'meilleur',
     last: 'dernier',
