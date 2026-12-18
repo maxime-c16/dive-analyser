@@ -31,6 +31,7 @@ import MemberAvatar from './components/MemberAvatar'
 import { WhatsNewProvider, WhatsNewButton } from "./components/WhatsNew";
 import { NotificationsProvider, NotificationsButton } from "./components/Notifications";
 import PushWelcomePrompt from "./components/PushWelcomePrompt";
+import { journeyOpen } from "./components/GettingStarted";
 import { MessagesUnreadProvider, MessagesUnreadBadge, useMessagesUnreadAria } from "./components/MessagesUnread";
 import {
   BarChart3,
@@ -501,7 +502,7 @@ function Layout({ children }: { children: React.ReactNode }) {
   const skipToMainContent = useSkipToMainContent();
   return (
     <div className="min-h-screen min-w-0 bg-app text-app-text">
-      {user && !accountRoute && <PushWelcomePrompt key={user.user_id} accountId={user.user_id} />}
+      {user && !accountRoute && !journeyOpen(user) && <PushWelcomePrompt key={user.user_id} accountId={user.user_id} />}
       <a href="#main-content" className="skip-link" onClick={skipToMainContent}>
         {t("nav.skipToContent")}
       </a>

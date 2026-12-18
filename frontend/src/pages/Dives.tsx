@@ -31,7 +31,7 @@ import {
   type Attempt,
 } from "../utils/attemptPresentation";
 import AddVideos from "../components/AddVideos";
-import NewMemberWelcome from "../components/NewMemberWelcome";
+import GettingStarted from "../components/GettingStarted";
 import { MobileShellActions } from "../navigation/mobileShellActions";
 import DiveThumbnail from "../components/DiveThumbnail";
 import CodeCards, { type CodeSort } from "../components/code-analysis/CodeCards";
@@ -1092,7 +1092,7 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
-      <NewMemberWelcome />
+      <GettingStarted />
       {sessionId && <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-app bg-app-panel px-3 text-sm">
         {validDate(day) && user?.features?.calendar
           ? <Link className="inline-flex min-h-11 items-center gap-2 text-app-accent" state={{ revealDay: true }} to={calendarDayUrl(day, location.state)}>

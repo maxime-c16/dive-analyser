@@ -783,6 +783,9 @@ export default function Account() {
               </div>
               <h3 className="mt-5 border-t border-app pt-4 text-sm font-semibold text-app-text">{t('account.notifOnDevice')}</h3>
               <PushOptInSection />
+              <Link to="/dives?onboarding=1" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:min-h-9">
+                {t('onboarding.reopen')}
+              </Link>
             </section>
           )}
 
