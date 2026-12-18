@@ -34,6 +34,17 @@ export type Attempt = {
   notes?: string | null;
   video_uuid?: string | null;
   diver_id?: number | null;
+  /** Who is in the clip, as the player shows them. `user_id` links the
+   *  profile; it is null for a diver without an account. */
+  divers?: DivePerson[];
+};
+
+export type DivePerson = {
+  diver_id: number;
+  display_name: string;
+  user_id: number | null;
+  avatar_url: string | null;
+  avatar_hud?: import("../components/MemberAvatar").AvatarHud;
 };
 
 export const MODIFIERS = ["DB", "SD", "HU"] as const;

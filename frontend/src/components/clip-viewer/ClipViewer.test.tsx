@@ -1,5 +1,5 @@
 import React from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { act as hudAct, render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -444,6 +444,61 @@ it('a tap on the cut-off name or dive line opens the caption; elsewhere it stays
   expect(onName.dataset.used).toBe('true')
   expect(caption).toHaveAttribute('aria-expanded', 'true')
   expect(document.getElementById('clip-review-panel')!.querySelector('.reels-caption-sheet')).not.toBeNull()
+})
+
+function renderWithDiver(person: Attempt['divers']) {
+  const shown = { ...attempts[1], divers: person }
+  return render(
+    <MemoryRouter initialEntries={['/dives']}>
+      <Routes>
+        <Route path="/dives" element={
+          <ClipViewer attempt={shown} attempts={attempts.map((a) => (a.id === shown.id ? shown : a))}
+            onClose={() => {}} onMove={() => {}} playbackRate={1} onPlaybackRateChange={() => {}} />
+        } />
+        <Route path="/users/:id" element={<p>profile page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
+function placeAuthor() {
+  // jsdom lays nothing out: the picture at 16–56 px, the name and dive lines beside it.
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  const box = (left: number, right: number, top: number, bottom: number) =>
+    ({ left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+  vi.spyOn(author.querySelector('.member-avatar')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
+  vi.spyOn(author.querySelector('.reels-author-lines')!, 'getBoundingClientRect').mockReturnValue(box(66, 276, 580, 630))
+  vi.spyOn(author.querySelector('.reels-author-name')!, 'getBoundingClientRect').mockReturnValue(box(66, 120, 580, 600))
+}
+
+it("shows the diver's own name and picture, and a tap on either opens their profile", async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([{ diver_id: 41, display_name: 'Louis', user_id: 23, avatar_url: '/api/v1/users/23/avatar?v=1', avatar_hud: 'reticle' }])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getByRole('link', { name: 'Louis' })).toHaveAttribute('href', '/users/23')
+  expect(author.querySelector('img')).toHaveAttribute('src', '/api/v1/users/23/avatar?v=1')
+  placeAuthor()
+  // The stand-in tap lands at (30, 600): on the picture.
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(await screen.findByText('profile page')).toBeInTheDocument()
+})
+
+it('a diver without an account keeps the caption tap: there is no profile to open', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([{ diver_id: 8, display_name: 'GUI', user_id: null, avatar_url: null, avatar_hud: 'reticle' }])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).queryByRole('link')).toBeNull()
+  expect(within(author).getByText('GUI')).toBeInTheDocument()
+  placeAuthor()
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(document.querySelector('.reels-text')).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.queryByText('profile page')).toBeNull()
 })
 
 it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {

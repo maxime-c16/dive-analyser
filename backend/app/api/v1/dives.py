@@ -45,7 +45,7 @@ LIST_COLUMN_NAMES = (
 LIST_COLUMNS = tuple(getattr(Dive, _name) for _name in LIST_COLUMN_NAMES)
 
 
-def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, evaluation_map: dict[int, dict] | None = None, owner_ids=None) -> dict:
+def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, evaluation_map: dict[int, dict] | None = None, owner_ids=None, people: dict[int, dict] | None = None) -> dict:
     """Serialize a dive with formula DD as the live display source of truth.
 
     ``dives.official_dd`` is retained as a migration/audit column and can be
@@ -71,6 +71,9 @@ def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, 
     context exists: a deployment without user auth (or a machine-key call)
     proves nothing about which account the caller owns, so the jury prompt
     never degrades into an anonymous read (review-bot P1).
+
+    ``divers`` is who the player shows (name, picture, profile link). List
+    callers pass ``people`` from one ``dive_people.people`` call per page.
     """
     payload = {name: getattr(dive, name) for name in LIST_COLUMN_NAMES}
     context = db.info.get("member_access")
@@ -112,6 +115,11 @@ def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, 
     if context and not payload["can_manage"]:
         for key in ("notes", "raw_caption", "video_path", "video_filename", "pre_dive_emotion", "post_dive_emotion", "confidence_rating"):
             payload.pop(key, None)
+    from app.services import dive_people
+
+    if people is None:
+        people = dive_people.people(db, [dive.diver_id])
+    payload["divers"] = dive_people.for_dive(dive, people)
     live_dd = formula_dd(dive)
     payload["official_dd"] = live_dd
     payload["official_dd_source"] = REFERENCE_ID if live_dd is not None else None
@@ -225,7 +233,10 @@ def list_dives(
     evaluation_map = evaluation_request_map(db, [dive.id for dive in dives])
     context = db.info.get("member_access")
     owner_ids = frozenset(context["diver_ids"]) if context else None
-    return [_public_dive(dive, db, federate_map, evaluation_map, owner_ids) for dive in dives]
+    from app.services import dive_people
+
+    people = dive_people.people(db, [dive.diver_id for dive in dives])
+    return [_public_dive(dive, db, federate_map, evaluation_map, owner_ids, people) for dive in dives]
 
 
 def _library_visuals(db: Session, uuids: list[str]) -> dict[str, dict]:
@@ -388,7 +399,10 @@ def library_code_community(
     payload = community_for_code(db, query, code, own)
     best_ids = [member.pop("best_id") for member in payload["members"]]
     best = {dive.id: dive for dive in db.query(Dive).options(Load(Dive).load_only(*LIST_COLUMNS, raiseload=True)).filter(Dive.id.in_(best_ids)).all()} if best_ids else {}
-    rows = {dive_id: _public_dive(dive, db) for dive_id, dive in best.items()}
+    from app.services import dive_people
+
+    people = dive_people.people(db, [dive.diver_id for dive in best.values()])
+    rows = {dive_id: _public_dive(dive, db, people=people) for dive_id, dive in best.items()}
     visuals = _library_visuals(db, [row["video_uuid"] for row in rows.values() if row.get("video_uuid")])
     for member, dive_id in zip(payload["members"], best_ids):
         row = rows.get(dive_id)

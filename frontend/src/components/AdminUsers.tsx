@@ -374,7 +374,12 @@ export default function AdminUsers({ currentUserId, onManage, initialQuery = '',
                       {user.is_active ? 'Active' : 'Disabled'}
                     </span>
                   </td>
-                  <td className="px-4 py-3 tabular-nums text-app-muted">{user.diver_count ?? '—'}</td>
+                  <td className="px-4 py-3 tabular-nums text-app-muted">
+                    {/* Two profiles on one account split a diver's dives, picture and trophies. */}
+                    {(user.diver_count ?? 0) > 1
+                      ? <span className="font-medium text-amber-200" title="Several diver profiles: merge them with scripts/merge_divers.py">{user.diver_count} · merge</span>
+                      : user.diver_count ?? '—'}
+                  </td>
                   <td className="px-4 py-3 tabular-nums text-app-muted">{user.live_sessions}</td>
                   <td className="px-4 py-3 text-right">
                     <button

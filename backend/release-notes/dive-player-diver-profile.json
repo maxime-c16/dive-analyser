@@ -1,0 +1,8 @@
+{
+  "id": "dive-player-diver-profile",
+  "date": "2026-12-18",
+  "title": "See who dove, and tap them to open their profile",
+  "body": "Dives now show the diver's own name and profile picture. Tap the picture or the name to open their profile.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

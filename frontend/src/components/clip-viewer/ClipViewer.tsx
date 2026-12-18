@@ -31,7 +31,7 @@ import {
   SmilePlus,
   ThumbsUp,
 } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
 import {
   attemptDate,
@@ -308,23 +308,34 @@ export default function ClipViewer({
   const sheetOpener = useRef<HTMLElement | null>(null);
   const captionTextRef = useRef<HTMLButtonElement>(null);
   const authorRef = useRef<HTMLDivElement>(null);
-  /** The name and dive lines end in "…" when long. A tap on them (avatar
-   * included) opens the whole caption, like the line under them. They stay
-   * transparent to touches so a swipe starting there still pages; keyboard
-   * users reach the same sheet through that line's button. */
+  const routerNavigate = useNavigate();
+  /** The author block stays transparent to touches, so a swipe starting on
+   * it still pages; the video layer hands single taps here. The picture or
+   * name opens the diver's profile when they have an account. Otherwise,
+   * and on the dive line (cut with "…" when long), the tap opens the whole
+   * caption, like the line under them. Keyboard users have the name link
+   * and that line's button. */
   const tapOnAuthor = (x: number, y: number) => {
     // A cleared or fading caption (hold, clean view, hidden HUD) is not a target.
     const caption = authorRef.current?.closest<HTMLElement>(".clip-caption");
     const look = caption ? getComputedStyle(caption) : null;
     if (!look || look.visibility === "hidden" || Number(look.opacity || 1) < 0.5) return false;
-    const parts = authorRef.current ? [...authorRef.current.children] : [];
-    const hit = parts.some((part) => {
-      const box = part.getBoundingClientRect();
-      return box.width > 0 && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
-    });
-    if (hit) openCaptionSheet(captionTextRef.current);
-    return hit;
+    const under = (part: Element | null | undefined) => {
+      const box = part?.getBoundingClientRect();
+      return !!box && box.width > 0 && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    };
+    const author = authorRef.current;
+    if (!author) return false;
+    const profile = profileUserIdRef.current;
+    if (profile != null && (under(author.querySelector(".member-avatar")) || under(author.querySelector(".reels-author-name")))) {
+      routerNavigate(`/users/${profile}`);
+      return true;
+    }
+    if (![...author.children].some(under)) return false;
+    openCaptionSheet(captionTextRef.current);
+    return true;
   };
+  const profileUserIdRef = useRef<number | null>(null);
   const openSheet = (next: PanelTab, opener?: HTMLElement | null) => {
     if (opener) sheetOpener.current = opener;
     setTab(next);
@@ -1023,9 +1034,15 @@ export default function ClipViewer({
   ].filter(Boolean);
   const description = attempt.notes || attempt.raw_caption;
   // Reels caption: who dove (the "username" row) and one line of facts.
-  const authorIdentity = attempt.person_name
-    ? { display_name: attempt.person_name }
-    : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
+  // Who dove: the clip's diver (name, picture, profile) when the server says;
+  // older payloads only carry the caption name, and no name means the viewer.
+  const diver = attempt.divers?.[0];
+  const authorIdentity = diver
+    ? { display_name: diver.display_name, avatar_url: diver.avatar_url, avatar_hud: diver.avatar_hud }
+    : attempt.person_name
+      ? { display_name: attempt.person_name }
+      : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
+  profileUserIdRef.current = diver?.user_id ?? null;
   const captionLine = [
     attemptDay(attempt, "d MMM", "HH:mm"),
     attempt.height,
@@ -1372,7 +1389,11 @@ export default function ClipViewer({
                 <MemberAvatar member={authorIdentity} size={40} />
                 <div className="reels-author-lines">
                   <div className="reels-author-row">
-                    <span id="clip-viewer-author" className="reels-author-name" title={authorIdentity.display_name}>{authorIdentity.display_name}</span>
+                    {diver?.user_id != null ? (
+                      <Link id="clip-viewer-author" className="reels-author-name" to={`/users/${diver.user_id}`} title={authorIdentity.display_name}>{authorIdentity.display_name}</Link>
+                    ) : (
+                      <span id="clip-viewer-author" className="reels-author-name" title={authorIdentity.display_name}>{authorIdentity.display_name}</span>
+                    )}
                     {attempt.visibility === "private" && (
                       <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                     )}
@@ -1584,10 +1605,14 @@ export default function ClipViewer({
                 {reels && captionSheet && (
                   <section className="reels-caption-sheet">
                     <div className="reels-author">
-                      <MemberAvatar member={authorIdentity} size={40} />
+                      {diver?.user_id != null ? (
+                        <Link to={`/users/${diver.user_id}`} tabIndex={-1} aria-hidden="true"><MemberAvatar member={authorIdentity} size={40} /></Link>
+                      ) : <MemberAvatar member={authorIdentity} size={40} />}
                       <div className="reels-author-lines">
                         <div className="reels-author-row">
-                          <span className="reels-author-name">{authorIdentity.display_name}</span>
+                          {diver?.user_id != null
+                            ? <Link className="reels-author-name" to={`/users/${diver.user_id}`}>{authorIdentity.display_name}</Link>
+                            : <span className="reels-author-name">{authorIdentity.display_name}</span>}
                           {attempt.visibility === "private" && (
                             <span className="clip-private" aria-label={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                           )}

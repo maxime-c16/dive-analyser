@@ -418,3 +418,29 @@ def test_only_a_private_dive_hides_from_members_and_there_is_no_library_opt_out(
     assert can_user_access_video(db, db.query(AppUser).filter_by(display_name='viewer').one(),
                                  'alice-public-video').allowed
     assert viewer.get(f'/api/v1/dives/{private_id}').status_code == 404
+
+
+def test_dives_name_who_is_in_them_with_picture_and_profile(workspace):
+    db, login, dives, users, session_id = workspace
+    alice = db.get(AppUser, users['alice'].id)
+    alice.display_name, alice.avatar_updated_at = 'Alice Martin', datetime(2026, 12, 1, 9, 30)
+    unclaimed = Diver(display_name='GUI', canonical_name='gui')
+    db.add(unclaimed)
+    db.flush()
+    unclaimed_id = unclaimed.id
+    db.add(Dive(session_id=session_id, dive_code='103B', performance='G', performance_numeric=3, height='1m',
+                dive_datetime=datetime.now(), diver_id=unclaimed.id, visibility='public'))
+    db.commit()
+    alice_diver = db.get(Dive, dives['alice-public']).diver_id
+    client = login('bob')
+    rows = {row['id']: row for row in client.get('/api/v1/dives?diver_scope=all').json()}
+    assert rows[dives['alice-public']]['divers'] == [{
+        'diver_id': alice_diver, 'display_name': 'Alice Martin',
+        'user_id': users['alice'].id, 'avatar_url': f"/api/v1/users/{users['alice'].id}/avatar?v=2026-12-01T09:30:00",
+        'avatar_hud': 'reticle'}]
+    gui = next(row for row in rows.values() if row['dive_code'] == '103B')
+    assert gui['divers'] == [{'diver_id': unclaimed_id, 'display_name': 'GUI', 'user_id': None,
+                              'avatar_url': None, 'avatar_hud': 'reticle'}]
+    # One dive answers the same as the list.
+    single = client.get(f"/api/v1/dives/{dives['alice-public']}").json()
+    assert single['divers'] == rows[dives['alice-public']]['divers']
