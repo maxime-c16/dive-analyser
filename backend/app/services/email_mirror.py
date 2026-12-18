@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 EVERY = timedelta(hours=1)
 MAX_ATTACHED = 20          # originals attached to one digest; the rest are listed
+BATCH = 200                # rows one digest carries, oldest first; the rest wait for the next pass
 KEEP_SUMMARY = timedelta(days=90)
 KINDS = {
     "club:week": "Ta semaine", "club:reactions": "Réactions", "club:vote": "Vote du jour", "club:result": "Résultat du vote",
@@ -96,7 +97,7 @@ def _admins(db: Session) -> list[AppUser]:
 def due(db: Session, now: datetime) -> list[SentEmail]:
     """What the next digest carries, oldest first; empty when nothing is due yet."""
     pending = list(db.execute(select(SentEmail).where(SentEmail.mirrored_at.is_(None))
-                              .order_by(SentEmail.sent_at, SentEmail.id)).scalars())
+                              .order_by(SentEmail.sent_at, SentEmail.id).limit(BATCH)).scalars())
     if not pending:
         return []
     if any(not row.ok for row in pending):

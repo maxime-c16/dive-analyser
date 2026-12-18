@@ -111,6 +111,16 @@ def test_the_e2e_test_admin_never_gets_the_digest(factory):
     assert sent_to == ["admin@example.test"]
 
 
+def test_a_digest_carries_a_bounded_batch_oldest_first(factory, monkeypatch):
+    monkeypatch.setattr(email_mirror, "BATCH", 2)
+    for minutes in (30, 20, 10):
+        _record(factory, ok=False, when=NOW - timedelta(minutes=minutes))
+    db = factory()
+    assert email_mirror.send_digest(db, NOW, "https://app.test", lambda m, to: (True, "")) == 2
+    left = db.query(SentEmail).filter(SentEmail.mirrored_at.is_(None)).all()
+    assert [row.sent_at for row in left] == [NOW - timedelta(minutes=10)]
+
+
 def test_recording_never_breaks_a_send(factory, monkeypatch):
     def broken():
         raise RuntimeError("database down")
