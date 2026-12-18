@@ -173,6 +173,8 @@ interface DiveVideoPlayerProps {
   onPinchStart?: () => void
   onPinchUpdate?: (ratio: number, center: { x: number; y: number }) => void
   onPinchEnd?: (cancelled: boolean) => void
+  /** A single tap on the immersive surface: true when the owner used it (see ImmersiveControls). */
+  onTapAt?: (x: number, y: number) => boolean
   /** Auto-hiding HUD: real paused-state changes from the immersive player. */
   onHudPauseChange?: (paused: boolean) => void
   /** Auto-hiding HUD: the immersive player's sustained press (2× hold). */
@@ -205,7 +207,7 @@ interface DiveVideoPlayerProps {
   onPresentedVideo?: (video: HTMLVideoElement | null) => void
 }
 
-function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false, sheetMuteSlot = null, onPresentedVideo, onUserSeek }: DiveVideoPlayerProps) {
+function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlaybackRateChange, immersive = false, onAspectRatioChange, onLike = () => {}, onNavigate = () => {}, dragEnabled = false, onDragUpdate, onDragEnd, onPinchStart, onPinchUpdate, onPinchEnd, onTapAt, onHudPauseChange, onHudPressChange, intentRef, reels = false, qualitySlot = null, autoScroll = false, sheetMuteSlot = null, onPresentedVideo, onUserSeek }: DiveVideoPlayerProps) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement>(null)
   const soundRef = useRef<HTMLVideoElement>(null)
@@ -1639,7 +1641,7 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
         </div>
       )}
 
-      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} autoMuted={autoMuted} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserSeek={onUserSeek} onUserTap={() => { playAttempt.current++ }} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
+      {immersive && phase.kind === 'ready' && !decodeError && <ImmersiveControls key={videoEpoch} autoMuted={autoMuted} videoRef={videoRef} soundRef={soundRef} playbackRate={playbackRate} onPlaybackRateChange={onPlaybackRateChange} mediaPresented={framePresented} waitCovered={recovering} onLike={onLike} onNavigate={onNavigate} dragEnabled={dragEnabled} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd} onPinchStart={onPinchStart} onPinchUpdate={onPinchUpdate} onPinchEnd={onPinchEnd} onTapAt={onTapAt} onHudPauseChange={onHudPauseChange} onHudPressChange={onHudPressChange} reels={reels} autoScroll={autoScroll} sheetMuteSlot={sheetMuteSlot} onUserSeek={onUserSeek} onUserTap={() => { playAttempt.current++ }} onUserPlayIntent={() => reportUserPlaybackIntent('play')} onUserPauseIntent={() => reportUserPlaybackIntent('pause')} />}
 
       {/* Failed initial status lookup that did NOT end playback (a seeded
           warm clip): a separate, non-covering status check affordance. */}

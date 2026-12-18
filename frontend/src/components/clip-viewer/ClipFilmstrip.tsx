@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Attempt } from '../../utils/attemptPresentation'
-import { attemptDate, ratingShort, ratingText } from '../../utils/attemptPresentation'
+import { attemptDate, attemptDay, ratingShort, ratingText } from '../../utils/attemptPresentation'
 import DiveThumbnail from '../DiveThumbnail'
 
 /**
@@ -34,7 +34,7 @@ export default function ClipFilmstrip({
   return (
     <nav className={`clip-filmstrip${history ? ' is-history' : ''}`} aria-label={t(history ? 'technique.codeHistory' : 'clipViewer.sameDay')}>
       <p className="clip-filmstrip-day">
-        <span>{history ? history.sessionLabel ?? t('technique.codeHistory') : attemptDate(attempt, 'EEEE d MMMM')}</span>
+        <span>{history ? history.sessionLabel ?? t('technique.codeHistory') : attemptDay(attempt, 'EEEE d MMMM')}</span>
         <span>{history ? t('technique.loadedClips', { loaded: items.length, total: history.total }) : items.length}</span>
       </p>
       {history && <div className="clip-filmstrip-controls">{history?.previous && <button className="clip-filmstrip-paging" disabled={disabled || history.loading} onClick={history.onPrevious}>{t('technique.earlierClips')}</button>}{history?.next && <button className="clip-filmstrip-paging" disabled={disabled || history.loading} onClick={history.onNext}>{t('technique.laterClips')}</button>}</div>}
@@ -49,7 +49,7 @@ export default function ClipFilmstrip({
               onClick={() => item.id !== attempt.id && onSelect(item)}
             >
               <span className="clip-filmstrip-thumb"><DiveThumbnail dive={item} compact /></span>
-              <span className="clip-filmstrip-code">{history ? (item as Attempt & {session_index?:number}).session_index || history.sessionLabel ? t('technique.diveNumber',{number:(item as Attempt & { session_index?: number }).session_index ?? items.indexOf(item)+1}) : attemptDate(item, 'd MMM') : item.dive_code}</span>
+              <span className="clip-filmstrip-code">{history ? (item as Attempt & {session_index?:number}).session_index || history.sessionLabel ? t('technique.diveNumber',{number:(item as Attempt & { session_index?: number }).session_index ?? items.indexOf(item)+1}) : attemptDay(item, 'd MMM') : item.dive_code}</span>
               <span className="clip-filmstrip-height">{history ? history.sessionLabel ? '' : attemptDate(item, 'HH:mm') : item.height}</span>
               <span className="clip-filmstrip-score">{ratingShort(item.performance)}</span>
             </button>

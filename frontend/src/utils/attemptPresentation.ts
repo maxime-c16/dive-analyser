@@ -1,4 +1,4 @@
-import { format, parseISO } from "date-fns";
+import { format, isThisYear, parseISO } from "date-fns";
 import i18n from "../i18n";
 import { appLocale } from "./dateLocale";
 import { performanceScore10 } from "./performanceScoring";
@@ -100,6 +100,16 @@ export function attemptScore(attempt: Attempt) {
 
 export function attemptDate(attempt: Attempt, pattern = "d MMM yyyy") {
   return format(parseISO(attempt.dive_datetime), pattern, { locale: appLocale() });
+}
+
+/**
+ * A short day ("21 nov."), with the year when it is not this one: the library
+ * spans several seasons. `time` is appended after a dot ("21 nov. 2025 · 11:33").
+ */
+export function attemptDay(attempt: Attempt, day = "d MMM", time = "") {
+  const at = parseISO(attempt.dive_datetime);
+  const pattern = `${isThisYear(at) ? day : `${day} yyyy`}${time ? ` · ${time}` : ""}`;
+  return format(at, pattern, { locale: appLocale() });
 }
 
 /** platform_type arrives as "springboard"/"platform" — display localized. */

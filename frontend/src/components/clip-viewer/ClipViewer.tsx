@@ -35,6 +35,7 @@ import { Link, useLocation } from "react-router-dom";
 import type { Attempt } from "../../utils/attemptPresentation";
 import {
   attemptDate,
+  attemptDay,
   ratingPhases,
   modifiersFor,
   performanceLabel,
@@ -305,6 +306,25 @@ export default function ClipViewer({
   // Focus goes back to whatever opened the sheet (Safari never focuses a
   // tapped button, so openers are passed in rather than read from focus).
   const sheetOpener = useRef<HTMLElement | null>(null);
+  const captionTextRef = useRef<HTMLButtonElement>(null);
+  const authorRef = useRef<HTMLDivElement>(null);
+  /** The name and dive lines end in "…" when long. A tap on them (avatar
+   * included) opens the whole caption, like the line under them. They stay
+   * transparent to touches so a swipe starting there still pages; keyboard
+   * users reach the same sheet through that line's button. */
+  const tapOnAuthor = (x: number, y: number) => {
+    // A cleared or fading caption (hold, clean view, hidden HUD) is not a target.
+    const caption = authorRef.current?.closest<HTMLElement>(".clip-caption");
+    const look = caption ? getComputedStyle(caption) : null;
+    if (!look || look.visibility === "hidden" || Number(look.opacity || 1) < 0.5) return false;
+    const parts = authorRef.current ? [...authorRef.current.children] : [];
+    const hit = parts.some((part) => {
+      const box = part.getBoundingClientRect();
+      return box.width > 0 && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    });
+    if (hit) openCaptionSheet(captionTextRef.current);
+    return hit;
+  };
   const openSheet = (next: PanelTab, opener?: HTMLElement | null) => {
     if (opener) sheetOpener.current = opener;
     setTab(next);
@@ -1007,7 +1027,7 @@ export default function ClipViewer({
     ? { display_name: attempt.person_name }
     : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
   const captionLine = [
-    attemptDate(attempt, "d MMM · HH:mm"),
+    attemptDay(attempt, "d MMM", "HH:mm"),
     attempt.height,
     attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
     attempt.is_sync ? "SYNC" : null,
@@ -1216,6 +1236,7 @@ export default function ClipViewer({
                 onPinchStart={reels ? onReelsPinchStart : onPinchStart}
                 onPinchUpdate={reels ? onReelsPinchUpdate : onPinchUpdate}
                 onPinchEnd={reels ? onReelsPinchEnd : onPinchEnd}
+                onTapAt={reels ? tapOnAuthor : undefined}
                 onHudPauseChange={onHudPausedChange}
                 onHudPressChange={onHudPressChange}
                 intentRef={userIntentRef}
@@ -1249,7 +1270,7 @@ export default function ClipViewer({
               </div>
               <h2 id="clip-viewer-title">
                 {attempt.dive_code}
-                <span>{attemptDate(attempt, "d MMM · HH:mm")}</span>
+                <span>{attemptDay(attempt, "d MMM", "HH:mm")}</span>
                 {attempt.person_name
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}
@@ -1347,7 +1368,7 @@ export default function ClipViewer({
                 meId={user?.user_id}
                 onOpen={(item, opener) => openSheet(item.type === "comment" ? "comments" : "reactions", opener)}
               />
-              <div className="reels-author">
+              <div className="reels-author" ref={authorRef}>
                 <MemberAvatar member={authorIdentity} size={40} />
                 <div className="reels-author-lines">
                   <div className="reels-author-row">
@@ -1365,6 +1386,7 @@ export default function ClipViewer({
                 </div>
               </div>
               <button
+                ref={captionTextRef}
                 type="button"
                 className="reels-text"
                 aria-haspopup="dialog"

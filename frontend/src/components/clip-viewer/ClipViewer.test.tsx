@@ -18,6 +18,7 @@ vi.mock('../DiveVideoPlayer', () => ({
     onPinchStart?: () => void
     onPinchUpdate?: (ratio: number) => void
     onPinchEnd?: (cancelled: boolean) => void
+    onTapAt?: (x: number, y: number) => boolean
     onHudPauseChange?: (paused: boolean) => void
     onHudPressChange?: (pressing: boolean) => void
     autoScroll?: boolean
@@ -31,6 +32,9 @@ vi.mock('../DiveVideoPlayer', () => ({
       <button type="button" aria-label="Test pinch spread" onClick={() => props.onPinchUpdate?.(1.4)} />
       <button type="button" aria-label="Test pinch end" onClick={() => props.onPinchEnd?.(false)} />
       <button type="button" aria-label="Test pinch cancel" onClick={() => props.onPinchEnd?.(true)} />
+      {/* Stands in for a single tap on the video at a screen point. */}
+      <button type="button" aria-label="Test tap on name" data-used="" onClick={(event) => { event.currentTarget.dataset.used = String(props.onTapAt?.(30, 600) ?? 'none') }} />
+      <button type="button" aria-label="Test tap elsewhere" data-used="" onClick={(event) => { event.currentTarget.dataset.used = String(props.onTapAt?.(200, 200) ?? 'none') }} />
       {/* Stands in for the auto-hiding HUD signals from ImmersiveControls:
           the real playback stays paused, so the held-HUD behavior is driven
           directly through the same callbacks the transport would use. */}
@@ -417,6 +421,29 @@ it('tapping the caption opens it whole above the comments', async () => {
   await userEvent.click(within(sheet).getByRole('button', { name: 'Close panel' }))
   await userEvent.click(screen.getAllByRole('button', { name: /comment/i }).find((b) => b.getAttribute('aria-controls') === 'clip-review-panel')!)
   expect(sheet.querySelector('.reels-caption-sheet')).toBeNull()
+})
+
+it('a tap on the cut-off name or dive line opens the caption; elsewhere it stays a play/pause tap', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderClipViewer(1)
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  // jsdom lays nothing out: the name block sits bottom left, 260 px wide.
+  ;[...author.children].forEach((part) => {
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue({ left: 16, right: 276, top: 580, bottom: 630, width: 260, height: 50, x: 16, y: 580, toJSON: () => ({}) } as DOMRect)
+  })
+  const caption = document.querySelector<HTMLButtonElement>('.reels-text')!
+  const elsewhere = screen.getByRole('button', { name: 'Test tap elsewhere' })
+  await userEvent.click(elsewhere)
+  expect(elsewhere.dataset.used).toBe('false')
+  expect(caption).toHaveAttribute('aria-expanded', 'false')
+  const onName = screen.getByRole('button', { name: 'Test tap on name' })
+  await userEvent.click(onName)
+  expect(onName.dataset.used).toBe('true')
+  expect(caption).toHaveAttribute('aria-expanded', 'true')
+  expect(document.getElementById('clip-review-panel')!.querySelector('.reels-caption-sheet')).not.toBeNull()
 })
 
 it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {

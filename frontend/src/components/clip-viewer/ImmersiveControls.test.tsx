@@ -247,6 +247,64 @@ it("a second finger landing mid-drag cancels the feed drag instead of paging", (
   expect(onDragEnd).toHaveBeenCalledOnce();
   expect(t.onNavigate).not.toHaveBeenCalled();
 });
+it("a swipe after a lost finger release pages instead of pinching", () => {
+  const onDragEnd = vi.fn();
+  const onPinchStart = vi.fn();
+  const t = setup(0.5, { dragEnabled: true, onDragEnd, onPinchStart });
+  // The last swipe's release never reached the surface.
+  fireEvent.pointerDown(t.surface, finger(1, 100, 300));
+  // The next swipe is a new primary touch with another id.
+  fireEvent.pointerDown(t.surface, { ...finger(7, 120, 400), isPrimary: true });
+  expect(onPinchStart).not.toHaveBeenCalled();
+  fireEvent.pointerMove(t.surface, { ...finger(7, 120, 300), isPrimary: true });
+  fireEvent.pointerMove(t.surface, { ...finger(7, 120, 150), isPrimary: true });
+  fireEvent.pointerUp(t.surface, { ...finger(7, 120, 150), isPrimary: true });
+  expect(onPinchStart).not.toHaveBeenCalled();
+  expect(onDragEnd).toHaveBeenCalledOnce();
+  expect(onDragEnd.mock.calls[0][0]).toMatchObject({ cancelled: false, dy: -250 });
+});
+it("a lost release in the middle of a pinch ends it once the next touch starts", () => {
+  const onPinchStart = vi.fn();
+  const onPinchEnd = vi.fn();
+  const t = setup(0.5, { onPinchStart, onPinchEnd });
+  fireEvent.pointerDown(t.surface, finger(1, 100, 300));
+  fireEvent.pointerDown(t.surface, finger(2, 300, 300));
+  expect(onPinchStart).toHaveBeenCalledOnce();
+  // Neither finger's release arrived; a fresh one-finger tap follows.
+  fireEvent.pointerDown(t.surface, { ...finger(9, 150, 150), isPrimary: true });
+  expect(onPinchEnd).toHaveBeenCalledOnce();
+  expect(onPinchEnd).toHaveBeenCalledWith(true);
+  fireEvent.pointerUp(t.surface, { ...finger(9, 150, 150), isPrimary: true });
+  act(() => vi.advanceTimersByTime(270));
+  expect(t.play).toHaveBeenCalledOnce();
+  expect(onPinchStart).toHaveBeenCalledOnce();
+});
+it("a single tap the owner uses (caption under the finger) leaves playback alone", () => {
+  const video = document.createElement("video");
+  const videoRef = createRef<HTMLVideoElement>();
+  Object.assign(videoRef, { current: video });
+  const play = vi.spyOn(video, "play");
+  const onTapAt = vi.fn((_x: number, y: number) => y > 500);
+  render(<ImmersiveControls videoRef={videoRef} playbackRate={1} onLike={vi.fn()} onTapAt={onTapAt} />);
+  const surface = screen.getByRole("button", { name: "Play video" });
+  fireEvent.pointerDown(surface, { clientX: 40, clientY: 600, button: 0 });
+  fireEvent.pointerUp(surface, { clientX: 40, clientY: 600 });
+  act(() => vi.advanceTimersByTime(270));
+  expect(onTapAt).toHaveBeenLastCalledWith(40, 600);
+  expect(play).not.toHaveBeenCalled();
+  fireEvent.pointerDown(surface, { clientX: 40, clientY: 200, button: 0 });
+  fireEvent.pointerUp(surface, { clientX: 40, clientY: 200 });
+  act(() => vi.advanceTimersByTime(270));
+  expect(play).toHaveBeenCalledOnce();
+  // A double tap still likes and never asks the owner.
+  onTapAt.mockClear();
+  fireEvent.pointerDown(surface, { clientX: 40, clientY: 600, button: 0 });
+  fireEvent.pointerUp(surface, { clientX: 40, clientY: 600 });
+  fireEvent.pointerDown(surface, { clientX: 40, clientY: 600, button: 0 });
+  fireEvent.pointerUp(surface, { clientX: 40, clientY: 600 });
+  act(() => vi.advanceTimersByTime(270));
+  expect(onTapAt).not.toHaveBeenCalled();
+});
 it("a normal one-finger tap still works after a pinch ended", () => {
   const t = setup();
   fireEvent.pointerDown(t.surface, finger(1, 100, 300));
