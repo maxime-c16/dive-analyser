@@ -31,9 +31,12 @@
 # next `up`, by `unlock`, or by ops/auto-deploy.sh before a release.
 #
 # Memory: the stack adds ~0.7-0.8 GB while up. `up` refuses to start it when
-# the host has less than DIVE_STAGING_MIN_AVAIL_KB (default 1200000 kB)
-# available and staging is not already running — deb-serv is small and already
-# busy. Run `ci/staging.sh down` when you are done.
+# the host has less than DIVE_STAGING_MIN_AVAIL_KB (default 2000000 kB)
+# available and staging is not already running, or when the host is already
+# stalling on memory or disk (PSI "full" avg60 >= DIVE_STAGING_MAX_PRESSURE,
+# default 20 %) — deb-serv is small and already busy, and production shares
+# it. The Funnel watchdog stops a running stack while the public URL is down.
+# Run `ci/staging.sh down` when you are done.
 #
 # Full docs: docs/STAGING.md
 
@@ -104,7 +107,7 @@ run_on_server() {
     else
         [ $# -gt 0 ] && quoted="$(printf '%q ' "$@")" || quoted=""
         ssh -o BatchMode=yes -o ConnectTimeout=10 "$SERVER_SSH" \
-            "SHIP_FROM=$(printf '%q' "$SHIP_FROM") DIVE_COMPOSE_CMD=$(printf '%q' "${DIVE_COMPOSE_CMD:-}") DIVE_STAGING_ROOT=$(printf '%q' "${DIVE_STAGING_ROOT:-}") DIVE_STAGING_MIN_AVAIL_KB=$(printf '%q' "${DIVE_STAGING_MIN_AVAIL_KB:-}") DIVE_STAGING_LAN_IP=$(printf '%q' "${DIVE_STAGING_LAN_IP:-}") DIVE_CI_TIMEOUT=$(printf '%q' "${DIVE_CI_TIMEOUT:-}") LOG_TAIL=$(printf '%q' "${LOG_TAIL:-}") bash -s -- $quoted" <<<"$script"
+            "SHIP_FROM=$(printf '%q' "$SHIP_FROM") DIVE_COMPOSE_CMD=$(printf '%q' "${DIVE_COMPOSE_CMD:-}") DIVE_STAGING_ROOT=$(printf '%q' "${DIVE_STAGING_ROOT:-}") DIVE_STAGING_MIN_AVAIL_KB=$(printf '%q' "${DIVE_STAGING_MIN_AVAIL_KB:-}") DIVE_STAGING_MAX_PRESSURE=$(printf '%q' "${DIVE_STAGING_MAX_PRESSURE:-}") DIVE_STAGING_LAN_IP=$(printf '%q' "${DIVE_STAGING_LAN_IP:-}") DIVE_CI_TIMEOUT=$(printf '%q' "${DIVE_CI_TIMEOUT:-}") LOG_TAIL=$(printf '%q' "${LOG_TAIL:-}") bash -s -- $quoted" <<<"$script"
     fi
 }
 
@@ -321,19 +324,38 @@ staging_stack_running() {
     done
     return 0
 }
+# Whole percent of the last minute in which every task waited on $1 (memory
+# or io). 0 when the kernel has no PSI. Normal on deb-serv: p90 7 % memory,
+# 16 % io; 2026-12-18 with staging up: ~60-75 % and production unreachable.
+host_pressure() {
+    local line field
+    line="$(grep "^full" "${DIVE_STAGING_PSI_DIR:-/proc/pressure}/$1" 2>/dev/null)"
+    for field in $line; do
+        case "$field" in avg60=*) field="${field#avg60=}"; echo "${field%%.*}"; return ;; esac
+    done
+    echo 0
+}
 memory_guard() {
-    local want_force="${1:-0}" avail
+    local want_force="${1:-0}" avail mem_p io_p max_p
     avail="$(awk "/MemAvailable/{print \$2}" /proc/meminfo 2>/dev/null || echo 999999999)"
+    mem_p="$(host_pressure memory)"; io_p="$(host_pressure io)"
+    max_p="${DIVE_STAGING_MAX_PRESSURE:-20}"
+    if [ "$want_force" != 1 ] && { [ "$mem_p" -ge "$max_p" ] || [ "$io_p" -ge "$max_p" ]; }; then
+        echo "✗ the host is already stalling (memory ${mem_p} %, disk ${io_p} % over the last minute; limit ${max_p} %)."
+        echo "  Building and running staging now would make production unreachable."
+        echo "  Wait until it calms down, or pass --force to start it anyway."
+        exit 3
+    fi
     if [ "$want_force" != 1 ] \
         && ! staging_stack_running \
-        && [ "$avail" -lt "${DIVE_STAGING_MIN_AVAIL_KB:-1200000}" ]; then
-        echo "✗ only ${avail} kB MemAvailable — the staging stack needs ~800 MB."
+        && [ "$avail" -lt "${DIVE_STAGING_MIN_AVAIL_KB:-2000000}" ]; then
+        echo "✗ only ${avail} kB MemAvailable — the staging stack needs ~800 MB plus room for production."
         echo "  Free memory first (e.g. ci/staging.sh down --purge, or stop big containers),"
         echo "  or pass --force to start it anyway."
         exit 3
     fi
     [ "$want_force" = 1 ] \
-        && echo "! --force: starting below the memory guard (${avail} kB available)"
+        && echo "! --force: skipping the host guard (${avail} kB available, memory ${mem_p} %, disk ${io_p} %)"
     return 0
 }
 

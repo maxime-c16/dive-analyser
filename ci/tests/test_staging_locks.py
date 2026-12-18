@@ -37,12 +37,15 @@ class StagingLockTests(unittest.TestCase):
         self.stage = self.home / 'dive-staging'
         self.slock = self.state / 'staging.lock'
         self.dlock = self.state / 'deploy.lock'
+        # Host pressure as /proc/pressure shows it; empty = calm host.
+        self.psi = self.home / 'psi'
+        self.psi.mkdir()
 
     def server(self, *args, **env):
         return subprocess.run(
             ['bash', str(STAGING), '__server', *args], capture_output=True, text=True, timeout=60,
             env={**os.environ, 'HOME': str(self.home), 'DIVE_STAGING_ROOT': str(self.stage),
-                 'DIVE_STAGING_GIT_ROOT': str(ROOT), **env})
+                 'DIVE_STAGING_GIT_ROOT': str(ROOT), 'DIVE_STAGING_PSI_DIR': str(self.psi), **env})
 
     def stream(self, run):
         """What the client streams before `up`: staged code and trusted config."""
@@ -151,6 +154,31 @@ class StagingLockTests(unittest.TestCase):
             self.server(gone)
         self.assertTrue(self.slock.is_dir())
         self.assertTrue(self.dlock.is_dir())
+
+    def pressure(self, memory, io):
+        for name, full in (('memory', memory), ('io', io)):
+            (self.psi / name).write_text(
+                'some avg10=99.60 avg60=98.97 avg300=98.62 total=1\n'
+                f'full avg10=77.39 avg60={full} avg300=73.87 total=1\n')
+
+    def test_up_refuses_while_the_host_is_stalling(self):
+        # 2026-12-18: staging on a thrashing host kept production unreachable.
+        incoming = self.stream('run-p')
+        self.pressure(memory='3.10', io='72.44')
+        result = self.server('up', 'a' * 40, 'aaaaaaa', 'none', '0', '0', '0', 'loopback', 'run-p',
+                             DIVE_STAGING_MIN_AVAIL_KB='0')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('stalling (memory 3 %, disk 72 %', result.stdout)
+        self.assertFalse(self.slock.exists())
+        self.assertFalse(incoming.exists())
+
+    def test_normal_pressure_passes_to_the_memory_floor(self):
+        self.stream('run-n')
+        self.pressure(memory='7.00', io='16.00')
+        result = self.up('run-n')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertNotIn('stalling', result.stdout)
+        self.assertIn('MemAvailable', result.stdout)
 
 
 if __name__ == '__main__':

@@ -13,8 +13,8 @@
 # for recovery:
 #   2 consecutive failures -> re-announce Funnel
 #   still down 5 min later -> restart tailscaled, re-announce Funnel
-#   still down 15 min later -> stop repairing, notify once
-# Each repair is recorded and announced before it runs, and every tailscale
+#   still down 15 min later -> stop repairing
+# Each repair is recorded before it runs, and every tailscale
 # call has its own time limit: on 1.106 the Funnel commands can take 1-2 min,
 # and a run killed by systemd mid-repair used to lose the repair, so the next
 # run waited another 15 min and repeated it (2026-12-14: two ~40 min outages,
@@ -22,6 +22,16 @@
 # Nothing is repaired while the server has no internet at all. Telegram is
 # unreachable then too: the outage is recorded and reported, with any message
 # that failed to send, on the first run after the connection returns.
+#
+# One Telegram message when an outage starts, one when it is over. "Over"
+# means the URL stayed up for RECOVERY_STABLE_SECONDS: a server that flaps
+# (2026-12-18: up 5-15 min, down again, ~20 alerts in 3 h) is one outage.
+# Escalation, repairs and the give-up only go to the journal.
+#
+# A running staging stack (ci/staging.sh) is stopped while the public URL is
+# down: on 2026-12-18 it pushed deb-serv into memory/disk thrashing and kept
+# production unreachable for ~3 h. Production comes first; restart staging
+# with `ci/staging.sh up` once the server is calm.
 set -euo pipefail
 
 PUBLIC_URL="${PUBLIC_URL:-https://dive-analyser.tail32dd14.ts.net/login}"
@@ -34,6 +44,7 @@ FAILS_BEFORE_REPAIR=2
 REANNOUNCE_SETTLE_SECONDS=300
 RESTART_SETTLE_SECONDS=900
 TAILSCALE_CMD_TIMEOUT=60
+RECOVERY_STABLE_SECONDS=900
 
 mkdir -p "$STATE_DIR"
 exec 9>"$STATE_DIR/lock"
@@ -97,7 +108,25 @@ reannounce_funnel() {
 record_repair() {
     write_state repairs $((repairs + 1))
     write_state last_repair "$now"
+    write_state outage_repairs $(($(read_state outage_repairs) + 1))
 }
+
+stop_staging() {
+    local ids
+    ids=$(timeout 30 docker ps -q --filter label=com.docker.compose.project=dive-staging 2>/dev/null) || return 0
+    [[ -n "$ids" ]] || return 0
+    log "stopping the staging stack to free memory for production"
+    # shellcheck disable=SC2086 # one container id per word
+    if timeout --kill-after=10 60 docker stop -t 20 $ids >/dev/null 2>&1; then
+        write_state staging_stopped 1
+    else
+        # Staging may still be running: the recovery message must not say otherwise.
+        rm -f "$STATE_DIR/staging_stopped"
+        log "staging stop did not finish"
+    fi
+}
+
+hhmm() { date -d "@$1" +%H:%M; }
 
 now=$(date +%s)
 fails=$(read_state fails)
@@ -105,28 +134,50 @@ repairs=$(read_state repairs)
 last_repair=$(read_state last_repair)
 down_since=$(read_state down_since)
 
+outage_since=$(read_state outage_since "")
+
 if probe; then
     internet_returned
-    if ((repairs > 0)); then
-        notify "Dive Analyzer is public again (down ~$(((now - down_since) / 60)) min, $repairs repair(s))."
-    fi
     rm -f "$STATE_DIR"/{fails,repairs,last_repair,down_since}
+    [[ -n "$outage_since" ]] || exit 0
+    up_since=$(read_state up_since "")
+    [[ -n "$up_since" ]] || { write_state up_since "$now"; up_since=$now; }
+    ((now - up_since >= RECOVERY_STABLE_SECONDS)) || exit 0
+    msg="Dive Analyzer is public again since $(hhmm "$up_since") (outage from $(hhmm "$outage_since"), ~$(((up_since - outage_since) / 60)) min, $(read_state outage_repairs) automatic repair(s))."
+    [[ -f "$STATE_DIR/staging_stopped" ]] &&
+        msg+=" The staging stack was stopped to free memory; restart it with ci/staging.sh up when needed."
+    notify "$msg"
+    rm -f "$STATE_DIR"/{outage_since,up_since,outage_repairs,staging_stopped}
     exit 0
 fi
 
+# Any failed probe restarts the "stable again" countdown of an open outage.
+rm -f "$STATE_DIR/up_since"
+
 if ! internet_up; then
-    [[ -f "$STATE_DIR/net_down_since" ]] || write_state net_down_since "$now"
+    # A thrashing server can fail this check too: from the second run in a
+    # row, staging still yields (stopping it needs no internet).
+    if [[ -f "$STATE_DIR/net_down_since" ]]; then
+        stop_staging
+    else
+        write_state net_down_since "$now"
+    fi
     log "public URL down but server has no internet; waiting"
     exit 0
 fi
 internet_returned
-
 ((fails == 0)) && write_state down_since "$now" && down_since=$now
 fails=$((fails + 1))
 write_state fails "$fails"
 log "public URL probe failed ($fails in a row)"
 
 ((fails < FAILS_BEFORE_REPAIR)) && exit 0
+stop_staging
+if [[ -z "$outage_since" ]]; then
+    write_state outage_since "$down_since"
+    notify "Dive Analyzer public URL down since $(hhmm "$down_since"). The watchdog is repairing it and will send one message when it is back."
+fi
+
 case "$repairs" in
 0) settle=0 ;;
 1) settle=$REANNOUNCE_SETTLE_SECONDS ;;
@@ -138,19 +189,19 @@ down_min=$(((now - down_since) / 60))
 case "$repairs" in
 0)
     record_repair
-    notify "Dive Analyzer public URL down ~${down_min} min. Re-announcing Tailscale Funnel."
+    log "down ~${down_min} min: re-announcing Tailscale Funnel"
     reannounce_funnel
     ;;
 1)
     record_repair
-    notify "Dive Analyzer still down after Funnel re-announce (~${down_min} min). Restarting tailscaled."
+    log "still down after Funnel re-announce (~${down_min} min): restarting tailscaled"
     timeout --kill-after=10 "$TAILSCALE_CMD_TIMEOUT" systemctl restart tailscaled || log "tailscaled restart did not finish"
     sleep 20
     reannounce_funnel
     ;;
 2)
     record_repair
-    notify "Dive Analyzer still down after restarting tailscaled (~${down_min} min). Watchdog stopped repairing; check: sudo tailscale funnel status, docker ps."
+    log "still down after restarting tailscaled (~${down_min} min): stopped repairing; check sudo tailscale funnel status, docker ps"
     ;;
 *)
     exit 0
