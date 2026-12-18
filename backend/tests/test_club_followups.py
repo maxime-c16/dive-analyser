@@ -67,6 +67,26 @@ def test_reactions_email_names_three_people_and_counts_the_rest(workspace, pictu
     assert body.count('✨ Propre') == 6 and '+ 3 autres' in body
 
 
+def test_the_e2e_test_account_never_reacts_in_an_email_nor_receives_one(workspace, pictures):
+    db, _login, dives, users, _ = workspace
+    alice, now = users['alice'], datetime.utcnow()
+    robot = AppUser(email='e2e-regression@local', display_name='e2e-regression', role='friend')
+    fan = AppUser(email='fan@example.test', display_name='fan', role='friend')
+    db.add_all([robot, fan])
+    db.flush()
+    db.add_all([DiveReaction(dive_id=dives['alice-public'], user_id=robot.id, kind='propre', created_at=now - timedelta(hours=1)),
+                DiveLike(dive_id=dives['alice-public'], user_id=robot.id, created_at=now - timedelta(hours=1))])
+    db.commit()
+    assert club_followups.due_for(db, alice, now, APP) is None  # only the robot tapped
+    db.add(DiveReaction(dive_id=dives['alice-public'], user_id=fan.id, kind='propre', created_at=now - timedelta(minutes=50)))
+    db.commit()
+    due = club_followups.due_for(db, alice, now, APP)
+    assert due.message['Subject'] == '[Dive Analyser] Ton 101B a fait réagir fan'
+    assert 'e2e-regression' not in _html(due)
+    assert club_followups.is_test_account(robot) and not club_followups.is_test_account(fan)
+    assert club_followups.due_for(db, robot, now + timedelta(days=1), APP) is None
+
+
 def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
     db, login, dives, users, session_id = workspace
     alice, bob, now = users['alice'], users['bob'], datetime.utcnow()
@@ -168,3 +188,34 @@ def test_answer_link_needs_a_valid_token_and_a_visible_session(workspace):
     for raw in (token, 'nope'):
         response = client.post('/api/v1/email-actions/interest', json={'token': raw, 'occurrence_id': 999, 'state': 'interested'})
         assert response.status_code == 404
+
+
+def test_preview_sends_the_due_emails_to_the_admin_only_and_keeps_nothing(workspace, pictures, monkeypatch):
+    from argparse import Namespace
+    from types import SimpleNamespace
+
+    from app.models.dive_social import EmailActionToken
+    from scripts import send_club_emails
+
+    db, login, dives, users, _ = workspace
+    bob_id = users['bob'].id
+    admin = db.get(AppUser, users['viewer'].id)
+    admin.is_admin, admin.email = True, 'admin@example.test'
+    db.commit()
+    admin_id = admin.id
+    assert login('bob').put(f"/api/v1/dives/{dives['alice-public']}/like", json={'liked': True}).status_code == 200
+    db.query(DiveLike).update({DiveLike.created_at: datetime.utcnow() - timedelta(hours=2)})
+    db.commit()
+    sent = []
+    monkeypatch.setattr(send_club_emails, 'SessionLocal', lambda: db)
+    monkeypatch.setattr(send_club_emails.email_service, 'is_email_configured', lambda: True)
+    monkeypatch.setattr(send_club_emails.email_service, 'send_message',
+                        lambda message, to: sent.append((message['Subject'], to)) or (True, ''))
+    settings = SimpleNamespace(app_public_url=APP, session_email_enabled=False)
+    assert send_club_emails.preview(Namespace(preview_to=admin_id, limit=20, dry_run=False), settings) == 0
+    assert sent == [('[Aperçu → alice] [Dive Analyser] Ton 101B a fait réagir bob', 'admin@example.test')]
+    # Nothing logged, and the one-tap links lead nowhere: no token was kept.
+    assert db.query(ClubEmailLog).count() == 0
+    assert db.query(EmailActionToken).count() == 0
+    # Only an administrator can receive previews.
+    assert send_club_emails.preview(Namespace(preview_to=bob_id, limit=20, dry_run=False), settings) == 1

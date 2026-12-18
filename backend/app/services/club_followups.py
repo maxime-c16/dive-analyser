@@ -20,7 +20,7 @@ from email.message import EmailMessage
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, extract, func, literal, select, union_all
+from sqlalchemy import and_, case, extract, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased
 
 from app.models.calendar import CalendarEvent, EventOccurrence, OccurrenceInterest
@@ -107,6 +107,18 @@ def _session_label(db: Session, session_id: int) -> str:
 
 SHOWN_TAPS = 6     # reaction lines in the email
 SHOWN_PEOPLE = 10  # reactors considered for a plongeon to answer with
+# The E2E suite signs in as e2e-regression@local (docs/audits/UI-U8…). Its
+# taps are tests: they never make anyone "react", and it gets no email.
+TEST_EMAIL_SUFFIXES = ("@local",)
+
+
+def _test_accounts():
+    return select(AppUser.id).where(or_(*[func.lower(AppUser.email).like(f"%{suffix}")
+                                          for suffix in TEST_EMAIL_SUFFIXES]))
+
+
+def is_test_account(user: AppUser) -> bool:
+    return (user.email or "").lower().endswith(TEST_EMAIL_SUFFIXES)
 
 
 def _taps(owned, user_id: int, since: datetime):
@@ -114,10 +126,12 @@ def _taps(owned, user_id: int, since: datetime):
     likes = select(DiveLike.created_at.label("at"), DiveLike.dive_id.label("dive_id"),
                    DiveLike.user_id.label("actor"), literal(dive_reactions.LIKE).label("kind")).join(
         Dive, Dive.id == DiveLike.dive_id).where(
-        Dive.diver_id.in_(owned), DiveLike.user_id != user_id, DiveLike.created_at > since)
+        Dive.diver_id.in_(owned), DiveLike.user_id != user_id, DiveLike.created_at > since,
+        DiveLike.user_id.notin_(_test_accounts()))
     reacts = select(DiveReaction.created_at, DiveReaction.dive_id, DiveReaction.user_id, DiveReaction.kind).join(
         Dive, Dive.id == DiveReaction.dive_id).where(
-        Dive.diver_id.in_(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since)
+        Dive.diver_id.in_(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since,
+        DiveReaction.user_id.notin_(_test_accounts()))
     return union_all(likes, reacts).subquery("taps")
 
 def reactions(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
@@ -383,7 +397,7 @@ def recipients(db: Session, now: datetime) -> list[int]:
 
 def due_for(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
     """The one email this person should get now, if any."""
-    if not user.is_active or not user.email or not email_service.email_enabled(db, user.id):
+    if not user.is_active or not user.email or is_test_account(user) or not email_service.email_enabled(db, user.id):
         return None
     last = _last(db, user.id)
     if last is not None and last > now - THROTTLE:
