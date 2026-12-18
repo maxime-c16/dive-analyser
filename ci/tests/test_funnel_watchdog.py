@@ -135,6 +135,18 @@ class FunnelWatchdogTests(unittest.TestCase):
         self.assertEqual(len(self.messages()), 2, self.messages())
         self.assertNotIn('staging', self.messages()[-1])
 
+    def test_later_failed_stop_clears_an_earlier_successful_one(self):
+        (self.t / 'staging').write_text('abc123\n')
+        self.tick(False)
+        self.tick(False)  # stopped
+        (self.t / 'staging').write_text('abc123\n')  # someone restarts staging mid-outage
+        (self.t / 'stop_fails').write_text('')
+        self.tick(False)
+        for _ in range(4):
+            self.tick(True)
+        self.assertEqual(len(self.messages()), 2, self.messages())
+        self.assertNotIn('staging', self.messages()[-1])
+
 
 if __name__ == '__main__':
     unittest.main()

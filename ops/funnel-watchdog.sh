@@ -120,6 +120,8 @@ stop_staging() {
     if timeout --kill-after=10 60 docker stop -t 20 $ids >/dev/null 2>&1; then
         write_state staging_stopped 1
     else
+        # Staging may still be running: the recovery message must not say otherwise.
+        rm -f "$STATE_DIR/staging_stopped"
         log "staging stop did not finish"
     fi
 }
