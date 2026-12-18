@@ -166,7 +166,7 @@ def notify_session(db, video):
                 msg['Subject'] = 'Nouvelle séance en ligne'
                 msg['From'] = get_settings().email_from
                 msg.set_content(title + '\n' + get_settings().app_public_url.rstrip('/') + path)
-                email_service.send_message(msg, email)
+                email_service.send_message(msg, email, mirror=("calendar", row.user_id, ""))
         if len(users) < _NOTIFY_BATCH_SIZE:
             return True
     # Batch cap reached with members remaining: cursor is committed, a later

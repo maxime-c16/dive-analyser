@@ -82,7 +82,8 @@ def main() -> int:
             except IntegrityError:
                 db.rollback()
                 continue
-            ok, error = email_service.send_message(due.message, user.email)
+            ok, error = email_service.send_message(due.message, user.email,
+                                                   mirror=(f"club:{due.kind}", user.id, user.display_name or ""))
             if ok:
                 sent += 1
                 print(f"{label}: sent")

@@ -912,7 +912,7 @@ def create_diver_invite(
                 invite_url=invite_url,
                 expires_at=row.expires_at.strftime("%d/%m/%Y") if row.expires_at else None,
             )
-            email_sent, email_error = email_service.send_message(msg, recipient)
+            email_sent, email_error = email_service.send_message(msg, recipient, mirror=("invite", None, diver_name))
             email_error = email_error or None
         security_audit_log.record_event(
             db,

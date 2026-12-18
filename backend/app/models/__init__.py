@@ -3,6 +3,7 @@
 from app.models.session import Session
 from app.models.dive import Dive
 from app.models.dive_sync_pair import DiveSyncPair
+from app.models.sent_email import SentEmail
 from app.models.dive_code import DiveCode
 from app.models.cache import AnalyticsCache
 from app.models.job import Job
@@ -66,6 +67,7 @@ from app.models.user_auth import (
 __all__ = [
     "Session",
     "Dive",
+    "SentEmail",
     "DiveCode",
     "AnalyticsCache",
     "Job",

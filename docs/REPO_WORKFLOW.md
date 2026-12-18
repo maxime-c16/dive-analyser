@@ -636,6 +636,25 @@ The token authorizes this send endpoint only. Remove it and recreate the
 backend to disable token-based sends. Session-based sends remain available.
 The backend creates the shared receipt table at startup.
 
+### Admin copy of member emails
+
+Apply `backend/migrations/add_sent_emails.sql` **before** deploying the backend
+that ships it (additive, idempotent). Without it, emails still go out and only
+the copy is skipped. The email cron (`ops/send-batch-emails.sh`) then runs
+`scripts/send_admin_email_digest.py`. Administrators get one digest an hour, or
+sooner after a failure. Each digest carries the originals with the members'
+personal link tokens replaced. `ADMIN_EMAIL_MIRROR=off` disables it.
+`scripts/send_club_emails.py --preview-to <admin id>` sends the club emails due
+now to that administrator only, even while `SESSION_EMAIL_ENABLED` is off.
+
+### Merging a diver's duplicate profiles
+
+Back up the tables first. Then run `python -m scripts.merge_divers --list` in the
+backend container, then `--keep <id> --drop <id>` (a dry run), then add `--apply`.
+The dropped name becomes an alias of the kept profile. A merge across two
+accounts, of the primary diver, or one that would pair a diver with themself is
+refused.
+
 ### Support diagnostics and processing
 
 The support API is under `/api/v1/admin/support`. It accepts an admin session.
