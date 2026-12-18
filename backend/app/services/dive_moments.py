@@ -73,25 +73,26 @@ def moments(db: Session, dives: Iterable) -> dict[int, dict]:
                 before(same_code, earlier.performance_numeric >= SUCCESS),
                 before(same_code, earlier.performance_numeric >= PERFECT),
             ).where(page.id.in_(ids[chunk:chunk + CHUNK]))).all()
-            for dive_id, at, score, height, code, success, perfect in rows:
+            for dive_id, at, score, *seen in rows:
                 first = start.get(dives[dive_id].diver_id)
                 if first is None or at - first < HISTORY:
                     continue
-                kind = _kind(score or 0, height, code, success, perfect)
+                kind = _kind(score or 0, *seen)
                 if kind:
                     dive = dives[dive_id]
                     out[dive_id] = {"kind": kind, "dive_code": dive.dive_code, "height": dive.height}
     return out
 
 
-def _kind(score, height, code, success, perfect) -> Optional[str]:
-    """Each flag says an earlier dive exists: at this height, of this code, a success, a perfect."""
-    if not height:
+def _kind(score, seen_height, seen_code, seen_success, seen_perfect) -> Optional[str]:
+    """Each flag says an earlier dive exists at this height: any dive, this
+    code, this code as a success, this code as a perfect."""
+    if not seen_height:
         return "first_height"
-    if score >= PERFECT and not perfect:
+    if score >= PERFECT and not seen_perfect:
         return "first_perfect"
-    if not code:
+    if not seen_code:
         return "first_dive"
-    if score >= SUCCESS and not success:
+    if score >= SUCCESS and not seen_success:
         return "first_success"
     return None

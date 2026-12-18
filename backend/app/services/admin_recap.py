@@ -32,6 +32,7 @@ from app.services.dive_access import unscoped_reads
 PARIS = ZoneInfo("Europe/Paris")
 SEND_AT = time(8, 0)
 KIND = "admin_recap"
+TRIES = 3  # failed sends to one administrator before giving up for the month
 DORMANT = timedelta(days=30)
 RETURN_WINDOW = timedelta(hours=48)
 HIDE_BIT = 64  # reels.Signal.hide
@@ -254,29 +255,43 @@ def render(data: dict, app_url: str) -> EmailMessage:
 
 # --- Sending -------------------------------------------------------------------
 
+def _waiting(db: Session, since: datetime) -> list[AppUser]:
+    """Active administrators still owed this month's recap: no successful
+    send since `since`, and fewer than TRIES failed ones (a dead address
+    does not retry forever)."""
+    with unscoped_reads(db):
+        admins = db.query(AppUser).filter(AppUser.is_admin.is_(True), AppUser.is_active.is_(True),
+                                          AppUser.email.is_not(None)).order_by(AppUser.id).all()
+        rows = db.execute(select(SentEmail.user_id, SentEmail.ok).where(
+            SentEmail.kind == KIND, SentEmail.sent_at >= since)).all()
+    done = {user_id for user_id, ok in rows if ok}
+    failed = Counter(user_id for user_id, ok in rows if not ok)
+    return [a for a in admins if a.id not in done and failed[a.id] < TRIES]
+
+
 def due_month(db: Session, now_utc: datetime) -> Optional[date]:
     """The month to recap, once it is the 1st (or later) after 08:00 Paris
-    time and no recap went out since; None otherwise."""
+    time and an administrator is still owed it; None otherwise."""
     paris = now_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(PARIS)
     this_month = month_start(paris.date())
     if paris.date() == this_month and paris.time() < SEND_AT:
         return None
     since, _ = _bounds(this_month)
-    with unscoped_reads(db):
-        done = db.execute(select(func.count()).where(SentEmail.kind == KIND, SentEmail.sent_at >= since)).scalar()
-    return None if done else previous_month(this_month)
+    return previous_month(this_month) if _waiting(db, since) else None
 
 
 def send(db: Session, now_utc: datetime, app_url: str, deliver: Callable[[EmailMessage, str], tuple[bool, str]],
          month: Optional[date] = None) -> int:
-    """Send the recap to every active administrator; the number sent."""
+    """Send the recap to every administrator still owed it; the number sent."""
     start = month or due_month(db, now_utc)
     if start is None:
         return 0
+    paris = now_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(PARIS)
+    since, _ = _bounds(month_start(paris.date()))
+    admins = _waiting(db, since)
+    if not admins:
+        return 0
     message = render(recap(db, start), app_url)
-    with unscoped_reads(db):
-        admins = db.query(AppUser).filter(AppUser.is_admin.is_(True), AppUser.is_active.is_(True),
-                                          AppUser.email.is_not(None)).order_by(AppUser.id).all()
     sent = 0
     for admin in admins:
         ok, error = deliver(message, admin.email)

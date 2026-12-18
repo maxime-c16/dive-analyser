@@ -92,3 +92,27 @@ def test_sent_once_on_the_first_after_eight_paris_time(db):
     # The recap is already "mirrored": the hourly admin copy does not carry it.
     from app.services import email_mirror
     assert admin_recap.KIND not in {row.kind for row in email_mirror.due(db, datetime(2026, 12, 1, 9))}
+
+
+def test_a_failed_recap_is_retried_for_that_administrator_only(db):
+    admin = _club(db)
+    other = AppUser(email="other-admin@example.test", display_name="Other", role="friend", is_admin=True)
+    db.add(other)
+    db.commit()
+    first = datetime(2026, 12, 1, 7, 5)
+    deliveries = []
+
+    def flaky(message, to):
+        deliveries.append(to)
+        return (to != other.email, "" if to != other.email else "smtp down")
+
+    assert admin_recap.send(db, first, "https://club.example", flaky) == 1
+    assert deliveries == [admin.email, other.email]
+    # Next cron run: only the administrator whose send failed is owed it.
+    assert admin_recap.due_month(db, datetime(2026, 12, 1, 8, 5)) == date(2026, 11, 1)
+    deliveries.clear()
+    assert admin_recap.send(db, datetime(2026, 12, 1, 8, 5), "https://club.example", flaky) == 0
+    assert deliveries == [other.email]
+    # After TRIES failures the month gives up on that address.
+    admin_recap.send(db, datetime(2026, 12, 1, 9, 5), "https://club.example", flaky)
+    assert admin_recap.due_month(db, datetime(2026, 12, 1, 10, 5)) is None
