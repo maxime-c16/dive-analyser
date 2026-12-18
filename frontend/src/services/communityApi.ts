@@ -57,6 +57,11 @@ export const communityDirectory = routeRead('community:directory', () => getMemb
 export function getProfileDives(id: number, before?: string): Promise<DivePage> {
   return request(`/${id}/dives${before ? `?before=${encodeURIComponent(before)}` : ''}`)
 }
+export type ProfileMoment = import('../utils/attemptPresentation').DiveMoment & { dive_id: number; dive_datetime: string }
+/** The member's latest firsts among the dives I may see, newest first. */
+export function getProfileMoments(id: number): Promise<{ items: ProfileMoment[] }> {
+  return request(`/${id}/moments`)
+}
 export function saveProfile(data: { display_name: string; handle: string | null; bio: string }): Promise<MemberIdentity> {
   return request('/me/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
 }

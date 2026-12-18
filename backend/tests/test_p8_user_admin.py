@@ -1,3 +1,4 @@
+from app.models.dive_sync_pair import DiveSyncPair
 """P8 multi-user productionization tests (MEDIA_BACKBONE_P8 §11/§44/§45).
 
 Covers: operator CLI lifecycle (create/disable/enable/reset/bind/unbind/
@@ -76,6 +77,7 @@ def db():
             SessionModel.__table__,
             Dive.__table__,
             Diver.__table__,
+            DiveSyncPair.__table__,
             MediaBlobLocation.__table__,
             MediaRevision.__table__,
             AppUser.__table__,

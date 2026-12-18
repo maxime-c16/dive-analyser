@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
-import { Activity, ArrowLeft, Grid3x3, Hash, Heart, Layers, MessageCircle, TrendingUp, Trophy } from 'lucide-react'
+import { Activity, ArrowLeft, BadgeCheck, Grid3x3, Hash, Heart, Layers, MessageCircle, TrendingUp } from 'lucide-react'
 import {
   getUserProfile,
   getUserActivity,
@@ -13,6 +13,7 @@ import { getMemberCodes } from '../services/communityApi'
 import MemberAvatar from '../components/MemberAvatar'
 import MemberLink from '../components/activity/MemberLink'
 import ProfileDiveGrid from '../components/ProfileDiveGrid'
+import ProfileMoments from '../components/ProfileMoments'
 import ProfileMessageButton from '../components/messages/ProfileMessageButton'
 import { useAuth } from '../contexts/AuthContext'
 import ProfileEditor from '../components/ProfileEditor'
@@ -38,7 +39,7 @@ const PROFILE_TABS = ['dives', 'codes', 'activity', 'achievements'] as const
 type ProfileTab = (typeof PROFILE_TABS)[number]
 type MemberCodes = Awaited<ReturnType<typeof getMemberCodes>>
 
-const TAB_ICONS = { dives: Grid3x3, codes: Hash, activity: Activity, achievements: Trophy } as const
+const TAB_ICONS = { dives: Grid3x3, codes: Hash, activity: Activity, achievements: BadgeCheck } as const
 const ACTIVITY_ICONS = { dive_like: Heart, comment: MessageCircle, comment_like: Heart } as const
 
 /** Day-grouped feed of the member's likes and comments, with real avatars. */
@@ -257,7 +258,10 @@ export default function MemberProfile() {
 
     {/* Every panel exists (tabs point at it); its content loads on first visit. */}
     {PROFILE_TABS.map(key => <div key={key} id={`profile-panel-${key}`} className="cm-tabpanel" role="tabpanel" aria-labelledby={`profile-tab-${key}`} hidden={key !== tab}>{(key === tab || opened.has(key)) && <>
-      {key === 'dives' && <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />}
+      {key === 'dives' && <>
+        <ProfileMoments key={`moments-${profile.user_id}`} userId={profile.user_id} />
+        <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />
+      </>}
       {key === 'codes' && (codes === null ? codesFailed
           ? <p role="alert" className="cm-alert">{t('profile.codesError')} <button type="button" onClick={() => loadCodes(profile.user_id, () => currentUserId.current === String(profile.user_id))}>{t('common.retry')}</button></p>
           : <div className="ca-skeleton" style={{ height: 240 }} />

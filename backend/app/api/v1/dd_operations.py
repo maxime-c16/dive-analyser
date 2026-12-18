@@ -1,7 +1,7 @@
 """API endpoints for DD (Difficulty Degree) operations"""
 
 from typing import List, Dict, Literal
-from fastapi import APIRouter, HTTPException, Depends, Query, Request
+from fastapi import APIRouter, HTTPException, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 from decimal import Decimal
 
@@ -11,7 +11,7 @@ from app.services.dd_calculator import DDCalculator
 from app.services.dd_lookup_manager import DDLookupManager
 from app.services.dd_auto_assign import DDAutoAssigner
 from app.services.dd_overview_service import DDOverviewService
-from app.services.world_aquatics_dd import OfficialDDUndefined, calculate_official_dd
+from app.services.world_aquatics_dd import OfficialDDUndefined, calculate_official_dd, official_table
 from app.services.workspace_access import require_workspace_read
 
 
@@ -28,6 +28,14 @@ def get_dd_overview(
     """Return a live, attempt-traceable DD view from the versioned formula."""
     scope = effective_diver_scope(request, db, scope)
     return DDOverviewService(db).overview(diver_id=diver_id, scope=scope)
+
+
+@router.get("/table")
+def dd_table(response: Response) -> Dict:
+    """Every official-formula DD at every height, for the DD lookup to keep
+    offline. It changes only with the rulebook version (reference_id)."""
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return official_table()
 
 
 @router.get("/lookup/{dive_code}/{height}")

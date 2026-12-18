@@ -1,3 +1,4 @@
+from app.models.dive_sync_pair import DiveSyncPair
 """P6 backend matrix: B2-default playback with authenticated legacy
 fallback, legacy IDOR closure, rate-limit DoS resistance, session cleanup,
 and Origin (CSRF defense-in-depth) validation.
@@ -71,6 +72,7 @@ def db(tmp_path):
             SessionModel.__table__,
             Dive.__table__,
             Diver.__table__,
+            DiveSyncPair.__table__,
             MediaBlobLocation.__table__,
             MediaRevision.__table__,
             PhotosAsset.__table__,

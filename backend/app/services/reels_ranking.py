@@ -29,6 +29,7 @@ from app.models.dive import Dive
 from app.models.dive_social import DiveLike, DiveReaction, SessionVote
 from app.models.dive_sync_pair import DiveSyncPair
 from app.models.user_auth import AppUser
+from app.services import dive_moments
 from app.services.reels_context import (
     ViewerContext, decay, family, guarded, has_tables, load_context, norm_code, norm_height,
 )
@@ -40,6 +41,13 @@ MAX_HISTORY = 300
 # Retrieval bounds control cost only; they never decide how many clips of a
 # source reach the viewer.
 RECENT, ARRIVALS, SOCIAL_ROWS, SESSION_ROWS, CODE_ROWS, ENGAGED_ROWS, EXPLORE_ROWS = 120, 40, 100, 80, 100, 50, 80
+SMACK_ROWS = 30
+# Smacks are fun to watch: every smack gets at least this entertainment
+# value, likes or not (a club choice, 18 Dec 2026). Failed dives that are not
+# smacks still get no engagement bonus.
+SMACK_FUN = 0.6
+# A diver's first (dive_moments) adds this much, halving every MOMENT_HALF_LIFE days.
+MOMENT_BONUS, MOMENT_HALF_LIFE = 0.15, 14
 # Exploration reads at most ANCHORS * WINDOW raw dive IDs, from seeded
 # positions in the ID range, before eligibility is checked.
 EXPLORE_ANCHORS, EXPLORE_WINDOW = 8, 64
@@ -359,6 +367,7 @@ def _retrieve(db: Session, query, ctx: ViewerContext, learned: _Learned, seed: s
         # Clear older references stay eligible next to new arrivals.
         sources.append(_source(db, base, walk, Dive.dive_code.in_(codes),
                                (Dive.performance_numeric.desc(), *newest), CODE_ROWS))
+    sources.append(_source(db, base, walk, Dive.is_smack.is_(True), newest, SMACK_ROWS))
     if has_tables(db, "dive_likes"):
         engaged = select(DiveLike.dive_id).where(DiveLike.created_at >= now - timedelta(days=60))
         sources.append(_source(db, base, walk, Dive.id.in_(engaged), newest, ENGAGED_ROWS))
@@ -462,14 +471,15 @@ def _features(db: Session, dives: list[Dive], ctx: ViewerContext, learned: _Lear
             discovery = novelty * unseen * (0.35 + 0.65 * adjacency)
 
         # Entertainment: distinct members who liked/reacted, highlights, both
-        # absolute and relative to the diver's usual reception. Failed
-        # attempts and smacks never get an engagement bonus.
-        if d.is_smack or (d.performance or "").upper() == "F":
+        # absolute and relative to the diver's usual reception. A smack is
+        # fun whatever its likes; other failed attempts get no bonus.
+        n = engagement.get(d.id, 0.0)
+        relative = n / (diver_mean.get(d.diver_id, 0.0) + 1.0)
+        entertainment = 0.6 * (1 - math.exp(-n / 4)) + 0.4 * (1 - math.exp(-relative / 2))
+        if d.is_smack:
+            entertainment = max(entertainment, SMACK_FUN)
+        elif (d.performance or "").upper() == "F":
             entertainment = 0.0
-        else:
-            n = engagement.get(d.id, 0.0)
-            relative = n / (diver_mean.get(d.diver_id, 0.0) + 1.0)
-            entertainment = 0.6 * (1 - math.exp(-n / 4)) + 0.4 * (1 - math.exp(-relative / 2))
         rows.append([round(_clamp(v), 4) for v in (social, training, competition, discovery, entertainment)])
     return rows
 
@@ -511,7 +521,8 @@ def _influence(ctx: ViewerContext, learned: _Learned, features: list[list[float]
     return [e / total for e in exps]
 
 
-def _base_values(dives, features, influence, learned: _Learned, seed: str, now: datetime) -> list[float]:
+def _base_values(dives, features, influence, learned: _Learned, seed: str, now: datetime,
+                 moments: Optional[dict] = None) -> list[float]:
     explore = 0.10 / (1 + sum(learned.dive_exposures.values()) / 150) + 0.02
     values = []
     for d, f in zip(dives, features):
@@ -519,6 +530,8 @@ def _base_values(dives, features, influence, learned: _Learned, seed: str, now: 
         v = sum(w * x for w, x in zip(influence, f))
         age = now - (d.dive_datetime or now)
         v += 0.08 * decay(age, 10)  # recent club moments
+        if moments and d.id in moments:  # a first: why this clip matters
+            v += MOMENT_BONUS * decay(age, MOMENT_HALF_LIFE)
         v += 0.12 * learned.diver.get(m.diver_id, 0.0) + 0.08 * learned.code.get(m.code, 0.0)
         v += 0.04 * learned.family.get(family(m.code), 0.0) + 0.03 * learned.height.get(m.height, 0.0)
         # Exploration among similarly promising clips, favouring uncertainty.
@@ -565,7 +578,8 @@ def rank(db: Session, user: AppUser, query, history: list[Feedback], now: dateti
         return []
     features = _features(db, dives, ctx, learned, user.id, now)
     influence = _influence(ctx, learned, features)
-    base = _base_values(dives, features, influence, learned, str(seed), now)
+    moments = guarded(db, lambda: dive_moments.moments(db, dives), {})
+    base = _base_values(dives, features, influence, learned, str(seed), now, moments)
     metas = [_meta(d) for d in dives]
 
     remaining = list(range(len(dives)))

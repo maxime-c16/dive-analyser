@@ -1,0 +1,8 @@
+{
+  "id": "synchro-both-divers",
+  "date": "2026-12-18",
+  "title": "Synchro dives appear for both divers",
+  "body": "A synchro dive now appears in both partners' libraries, profiles and calendars, and both of you get its reactions. The player shows both pictures and names, and each one opens that diver's profile. Only the diver it is stored under can edit it.",
+  "audience": "all",
+  "components": ["backend", "frontend"]
+}

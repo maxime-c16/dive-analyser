@@ -15,6 +15,7 @@ must never fall back to a heuristic.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from decimal import Decimal
 import re
 from typing import Mapping
@@ -342,3 +343,43 @@ def calculate_official_dd(dive_code: str, height: str) -> DDResult:
         components["flying_position"] = _fly_component(direction, units, platform=platform)
     dd = sum(components.values(), _D("0")).quantize(_D("0.1"))
     return DDResult(dive_code=f"{numeric}{position}", height=official_height, platform_type="platform" if platform else "springboard", dd=dd, components=components)
+
+
+HEIGHT_ORDER = ("1m", "3m", "5m", "7.5m", "10m")
+
+
+def _candidate_numbers():
+    for group in (1, 2, 3, 4):
+        for flying in (0, 1):
+            for units in range(1, 12):
+                yield f"{group}{flying}{units}"
+    for direction in (1, 2, 3, 4):
+        for units in range(1, 10):
+            for twists in range(1, 10):
+                yield f"5{direction}{units}{twists}"
+    for direction in range(0, 5):
+        for units in range(1, 10):
+            yield f"6{direction}{units}"
+            for twists in range(1, 10):
+                yield f"6{direction}{units}{twists}"
+
+
+@lru_cache(maxsize=1)
+def official_table() -> dict:
+    """Every dive the reference formula defines, with its DD at each height:
+    ``{reference_id, heights, dives: {code: {height: dd}}}``. Small enough
+    (a few thousand values) for a client to keep and use offline."""
+    dives: dict[str, dict[str, float]] = {}
+    for numeric in _candidate_numbers():
+        for position in "ABCD":
+            code = f"{numeric}{position}"
+            values = {}
+            for height in HEIGHT_ORDER:
+                try:
+                    values[height] = float(calculate_official_dd(code, height).dd)
+                except OfficialDDUndefined:
+                    continue
+            if values:
+                dives[code] = values
+    return {"reference_id": REFERENCE_ID, "reference_label": REFERENCE_LABEL, "heights": list(HEIGHT_ORDER),
+            "dives": dives}

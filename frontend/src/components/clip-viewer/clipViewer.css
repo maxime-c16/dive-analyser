@@ -2994,7 +2994,15 @@
   min-width: 0;
   margin-bottom: 10px;
 }
-.reels-author > .member-avatar { flex: none; }
+.reels-author-avatars { display: flex; flex: none; align-items: center; }
+/* Why the clip matters, above who dove: "🎉 Premier 107B à 3 m". */
+.reels-moment { margin: 0 0 8px; font-size: 14px; font-weight: 700; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reels-author-avatars > * { display: flex; }
+/* Two partners: the second picture tucks under the first's edge. */
+.reels-author-avatars.is-collab > * + * { margin-left: -10px; }
+.reels-author-avatars.is-collab > :first-child { position: relative; z-index: 1; }
+.reels-author-names { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
+.reels-author-and { flex: none; white-space: pre; font-size: 15px; font-weight: 600; }
 .reels-author-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .reels-author-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .reels-author .member-avatar-hud { display: none; }
@@ -3632,6 +3640,7 @@ button.reels-sheet-row:active { background: rgba(255, 255, 255, 0.06); }
 .reels-caption-sheet .reels-author { position: static; display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
 .reels-caption-sheet .reels-author-lines { flex: 1; min-width: 0; }
 .reels-caption-sheet .reels-author-name { font-size: 15px; font-weight: 700; color: #fff; }
+.reels-caption-sheet .reels-author-and { font-weight: 700; color: #fff; }
 a.reels-author-name { color: inherit; text-decoration: none; }
 a.reels-author-name:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; border-radius: 4px; }
 .reels-caption-sheet .reels-dive-line { margin: 2px 0 0; font-size: 14px; color: var(--reels-muted); text-shadow: none; }
@@ -4185,3 +4194,8 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   border-color: var(--app-accent);
   color: var(--app-accent);
 }
+
+/* "Pour toi / Mes plongeons": the two feeds of the player, Instagram style. */
+.clip-feed-tabs { display: flex; gap: 4px; }
+.clip-feed-tabs button { padding: 6px 10px; border: 0; background: none; color: inherit; font-size: 15px; font-weight: 600; opacity: .6; }
+.clip-feed-tabs button[aria-current="page"] { opacity: 1; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }

@@ -228,6 +228,7 @@ export default function ClipViewer({
   onAnalyse,
   workflow,
   feed,
+  feedTabs,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
@@ -240,6 +241,8 @@ export default function ClipViewer({
   onAnalyse?: (attempt: Attempt) => void;
   workflow?: { title: string; backLabel: string; content: React.ReactNode; navigationDisabled?: boolean; positionLabel?: string; history?: { sessionLabel?: string; total: number; previous: boolean; next: boolean; loading: boolean; onPrevious: () => void; onNext: () => void } };
   feed?: ClipFeed;
+  /** "Pour toi / Mes plongeons" in the header, when this player is one of the two feeds. */
+  feedTabs?: { active: "forYou" | "mine"; onSelect: (tab: "forYou" | "mine") => void };
 }) {
   const { t, i18n } = useTranslation();
   const navigationBlocked = Boolean(workflow?.navigationDisabled);
@@ -326,16 +329,16 @@ export default function ClipViewer({
     };
     const author = authorRef.current;
     if (!author) return false;
-    const profile = profileUserIdRef.current;
-    if (profile != null && (under(author.querySelector(".member-avatar")) || under(author.querySelector(".reels-author-name")))) {
-      routerNavigate(`/users/${profile}`);
+    // Each picture and name of a synchro pair opens its own diver's profile.
+    const person = [...author.querySelectorAll<HTMLElement>("[data-profile]")].find(under);
+    if (person) {
+      routerNavigate(`/users/${person.dataset.profile}`);
       return true;
     }
     if (![...author.children].some(under)) return false;
     openCaptionSheet(captionTextRef.current);
     return true;
   };
-  const profileUserIdRef = useRef<number | null>(null);
   const openSheet = (next: PanelTab, opener?: HTMLElement | null) => {
     if (opener) sheetOpener.current = opener;
     setTab(next);
@@ -1025,9 +1028,10 @@ export default function ClipViewer({
   const lang = i18n.language?.startsWith("fr") ? "fr" : "en";
   const fullName = diveCodeName(attempt.dive_code, lang);
   const diveName = fullName === attempt.dive_code ? "" : fullName;
+  const ddFact = attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null;
   const facts = [
     `${attempt.height} ${platformTypeName(attempt.platform_type)}`,
-    attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
+    ddFact,
     attempt.is_sync ? "SYNC" : t("analysis.individual"),
     ...modifiersFor(attempt),
     attemptDate(attempt),
@@ -1038,11 +1042,51 @@ export default function ClipViewer({
   // older payloads only carry the caption name, and no name means the viewer.
   const diver = attempt.divers?.[0];
   const authorIdentity = diver
-    ? { display_name: diver.display_name, avatar_url: diver.avatar_url, avatar_hud: diver.avatar_hud }
+    ? { display_name: diver.display_name ?? t("clipViewer.aPartner"), avatar_url: diver.avatar_url, avatar_hud: diver.avatar_hud }
     : attempt.person_name
       ? { display_name: attempt.person_name }
       : { display_name: user?.display_name || t("reactions.you"), avatar_url: user?.avatar_url, avatar_hud: user?.avatar_hud };
-  profileUserIdRef.current = diver?.user_id ?? null;
+  // A synchro dive shows both partners, Instagram-collab style.
+  const shown = attempt.divers?.length
+    ? attempt.divers.slice(0, 2).map((person, i) => ({
+      key: `${person.diver_id ?? "partner"}-${i}`, user_id: person.user_id,
+      display_name: person.display_name ?? t("clipViewer.aPartner"),
+      avatar_url: person.avatar_url, avatar_hud: person.avatar_hud,
+    }))
+    : [{ key: "author", user_id: null, ...authorIdentity }];
+  const collab = shown.length > 1;
+  // In the player the block is touch-transparent (tapOnAuthor reads
+  // data-profile); in the caption sheet the pictures are links.
+  const authorAvatars = (linked: boolean) => (
+    <span className={`reels-author-avatars${collab ? " is-collab" : ""}`}>
+      {shown.map((person) => linked && person.user_id != null ? (
+        <Link key={person.key} to={`/users/${person.user_id}`} tabIndex={-1} aria-hidden="true">
+          <MemberAvatar member={person} size={collab ? 30 : 40} />
+        </Link>
+      ) : (
+        <span key={person.key} data-profile={person.user_id ?? undefined}>
+          <MemberAvatar member={person} size={collab ? 30 : 40} />
+        </span>
+      ))}
+    </span>
+  );
+  const authorNames = (id?: string) => (
+    <span id={id} className="reels-author-names" title={shown.map((person) => person.display_name).join(` ${t("clipViewer.and")} `)}>
+      {shown.map((person, i) => (
+        <React.Fragment key={person.key}>
+          {i > 0 && <span className="reels-author-and"> {t("clipViewer.and")} </span>}
+          {person.user_id != null
+            ? <Link className="reels-author-name" to={`/users/${person.user_id}`} data-profile={person.user_id}>{person.display_name}</Link>
+            : <span className="reels-author-name">{person.display_name}</span>}
+        </React.Fragment>
+      ))}
+    </span>
+  );
+  const momentLine = attempt.moment
+    ? t(`clipViewer.moment.${attempt.moment.kind}`, {
+      code: attempt.moment.dive_code, height: attempt.moment.height.replace(/^(\d+(?:\.\d+)?)m$/i, "$1 m"),
+    })
+    : null;
   const captionLine = [
     attemptDay(attempt, "d MMM", "HH:mm"),
     attempt.height,
@@ -1176,7 +1220,16 @@ export default function ClipViewer({
           {workflow && <h2 id="clip-viewer-title" className="clip-workflow-title">{workflow.title}</h2>}
           <div className="clip-header-end">
             {studio && speedSelect}
-            {feed ? (
+            {feedTabs ? (
+              <nav className="clip-feed-tabs" aria-label={t("forYou.tabs")}>
+                {(["forYou", "mine"] as const).map((tab) => (
+                  <button key={tab} type="button" aria-current={feedTabs.active === tab ? "page" : undefined}
+                    onClick={() => { if (feedTabs.active !== tab) feedTabs.onSelect(tab); }}>
+                    {t(tab === "forYou" ? "forYou.title" : "forYou.mine")}
+                  </button>
+                ))}
+              </nav>
+            ) : feed ? (
               <span className="clip-counter clip-feed-title">{feed.title}</span>
             ) : (
             <span className="clip-counter" aria-live="polite" aria-atomic="true" title={t("clipNav.positionAria", { index: index + 1, total })}>
@@ -1385,15 +1438,12 @@ export default function ClipViewer({
                 meId={user?.user_id}
                 onOpen={(item, opener) => openSheet(item.type === "comment" ? "comments" : "reactions", opener)}
               />
+              {momentLine && <p className="reels-moment">{momentLine}</p>}
               <div className="reels-author" ref={authorRef}>
-                <MemberAvatar member={authorIdentity} size={40} />
+                {authorAvatars(false)}
                 <div className="reels-author-lines">
                   <div className="reels-author-row">
-                    {diver?.user_id != null ? (
-                      <Link id="clip-viewer-author" className="reels-author-name" to={`/users/${diver.user_id}`} title={authorIdentity.display_name}>{authorIdentity.display_name}</Link>
-                    ) : (
-                      <span id="clip-viewer-author" className="reels-author-name" title={authorIdentity.display_name}>{authorIdentity.display_name}</span>
-                    )}
+                    {authorNames("clip-viewer-author")}
                     {attempt.visibility === "private" && (
                       <span className="clip-private" aria-label={t("clipViewer.private")} title={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                     )}
@@ -1605,14 +1655,10 @@ export default function ClipViewer({
                 {reels && captionSheet && (
                   <section className="reels-caption-sheet">
                     <div className="reels-author">
-                      {diver?.user_id != null ? (
-                        <Link to={`/users/${diver.user_id}`} tabIndex={-1} aria-hidden="true"><MemberAvatar member={authorIdentity} size={40} /></Link>
-                      ) : <MemberAvatar member={authorIdentity} size={40} />}
+                      {authorAvatars(true)}
                       <div className="reels-author-lines">
                         <div className="reels-author-row">
-                          {diver?.user_id != null
-                            ? <Link className="reels-author-name" to={`/users/${diver.user_id}`}>{authorIdentity.display_name}</Link>
-                            : <span className="reels-author-name">{authorIdentity.display_name}</span>}
+                          {authorNames()}
                           {attempt.visibility === "private" && (
                             <span className="clip-private" aria-label={t("clipViewer.private")}><Lock size={12} aria-hidden="true" /></span>
                           )}
@@ -1621,12 +1667,16 @@ export default function ClipViewer({
                       </div>
                       {analysisLink}
                     </div>
+                    {momentLine ? <p className="reels-caption-body reels-moment-body">{momentLine}</p> : null}
                     {description ? <p className="reels-caption-body">{description}</p> : null}
                     {ratingPhases(attempt) ? <p className="reels-caption-body">{ratingPhases(attempt)}</p> : null}
                     <time className="reels-caption-time" dateTime={attempt.dive_datetime}>{diveWhen(attempt.dive_datetime)}</time>
                     <div className="reels-caption-chips">
                       {attempt.performance && <span className={`reels-chip is-${attempt.performance}`}>{performanceLabel(attempt.performance)}</span>}
-                      {facts.slice(0, -1).map((fact) => <span key={String(fact)} className="reels-chip">{fact}</span>)}
+                      {facts.slice(0, -1).map((fact) => fact === ddFact
+                        // The official-formula DD opens the DD table at this dive and height.
+                        ? <Link key={String(fact)} className="reels-chip" to={`/dd?code=${encodeURIComponent(attempt.dive_code)}&height=${encodeURIComponent(attempt.height)}`}>{fact}</Link>
+                        : <span key={String(fact)} className="reels-chip">{fact}</span>)}
                       <button type="button" className="reels-chip" onClick={() => openSheet("details")}>
                         <Info size={15} aria-hidden="true" />{t("clipViewer.diveDetails")}
                       </button>
@@ -1726,6 +1776,7 @@ export default function ClipViewer({
           <ReactionTray
             social={social}
             performance={attempt.performance}
+            moment={attempt.moment?.kind}
             busy={socialBusy}
             me={user ?? undefined}
             onReact={pickReaction}

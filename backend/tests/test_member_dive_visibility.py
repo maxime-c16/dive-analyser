@@ -444,3 +444,77 @@ def test_dives_name_who_is_in_them_with_picture_and_profile(workspace):
     # One dive answers the same as the list.
     single = client.get(f"/api/v1/dives/{dives['alice-public']}").json()
     assert single['divers'] == rows[dives['alice-public']]['divers']
+
+
+def test_a_synchro_dive_belongs_to_both_partners_without_sharing_its_management(workspace):
+    from app.models.dive_sync_pair import DiveSyncPair
+
+    db, login, dives, users, session_id = workspace
+    alice_diver = db.get(Dive, dives['alice-public']).diver_id
+    bob_diver = db.get(Dive, dives['bob-public']).diver_id
+
+    def synchro(visibility, pair=None, conflict=False):
+        dive = Dive(session_id=session_id, dive_code='5132D', performance='G', performance_numeric=3, height='3m',
+                    dive_datetime=datetime.now(), diver_id=alice_diver, visibility=visibility, is_sync=True)
+        db.add(dive)
+        db.flush()
+        if pair:
+            db.add(DiveSyncPair(dive_id=dive.id, first_diver_id=pair[0], second_diver_id=pair[1], source='reviewed',
+                                complete=None not in pair, conflict=conflict, caption_sha256='c' * 64,
+                                latest_caption_sha256='c' * 64, evidence={}))
+        return dive.id
+
+    # Stored under Alice, the representative; Bob is first in the reviewed pair.
+    private = synchro('private', (bob_diver, alice_diver))
+    public = synchro('public', (alice_diver, bob_diver))
+    disputed = synchro('private', (alice_diver, bob_diver), conflict=True)
+    unknown = synchro('public', (alice_diver, None))
+    unpaired = synchro('public')
+    db.commit()
+
+    bob = login('bob')
+    mine = {row['id']: row for row in bob.get('/api/v1/dives').json()}
+    assert {private, public} <= set(mine) and disputed not in mine
+    assert mine[private]['can_manage'] is False and 'notes' not in mine[private]
+    assert bob.get(f'/api/v1/dives/{private}').status_code == 200
+    assert bob.put(f'/api/v1/dives/{private}', json={'notes': 'mine now'}).status_code == 403
+    names = [person['display_name'] for person in mine[private]['divers']]
+    assert names == ['alice', 'bob']  # the representative first
+    assert [p['user_id'] for p in mine[private]['divers']] == [users['alice'].id, users['bob'].id]
+    # A partner nobody identified is a placeholder, not a missing person.
+    rows = {row['id']: row for row in bob.get('/api/v1/dives?diver_scope=all').json()}
+    for dive_id in (unknown, unpaired):
+        assert [p['display_name'] for p in rows[dive_id]['divers']] == ['alice', None]
+
+    # Bob's profile shows the public one to others; the private one stays private.
+    viewer = login('viewer')
+    grid = {row['id'] for row in viewer.get(f"/api/v1/users/{users['bob'].id}/dives").json()['items']}
+    assert public in grid and private not in grid
+    assert viewer.get(f'/api/v1/dives/{private}').status_code == 404
+    totals = viewer.get(f"/api/v1/users/{users['bob'].id}/codes").json()['totals']
+    assert totals['attempt_count'] == 2  # his public dive and the public synchro
+
+
+def test_profile_moments_are_the_latest_firsts_the_viewer_may_see(workspace):
+    from datetime import timedelta
+
+    db, login, dives, users, session_id = workspace
+    alice_diver = db.get(Dive, dives['alice-public']).diver_id
+
+    def dive(code, days_ago, visibility='public'):
+        row = Dive(session_id=session_id, dive_code=code, performance='G', performance_numeric=3, height='3m',
+                   dive_datetime=datetime.now() - timedelta(days=days_ago), diver_id=alice_diver, visibility=visibility)
+        db.add(row)
+        db.flush()
+        return row.id
+
+    dive('101B', 120)  # recorded history long before
+    first = dive('107B', 3)
+    dive('107B', 1)  # a second one is no moment
+    hidden = dive('109C', 2, 'private')
+    db.commit()
+
+    seen = login('viewer').get(f"/api/v1/users/{users['alice'].id}/moments").json()['items']
+    assert [(m['dive_id'], m['kind'], m['dive_code']) for m in seen] == [(first, 'first_dive', '107B')]
+    own = login('alice').get(f"/api/v1/users/{users['alice'].id}/moments").json()['items']
+    assert [m['dive_id'] for m in own] == [hidden, first]

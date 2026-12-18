@@ -387,6 +387,14 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   clipViewer: {
     buffering: 'Chargement…',
+    and: 'et',
+    aPartner: 'un partenaire',
+    moment: {
+      first_dive: '🎉 Premier {{code}} à {{height}}',
+      first_success: '✅ Premier {{code}} réussi à {{height}}',
+      first_perfect: '💎 Premier {{code}} parfait à {{height}}',
+      first_height: '🏔️ Premier plongeon à {{height}}',
+    },
     fullscreen: 'Plein écran',
     exitFullscreen: 'Quitter le plein écran',
     fullscreenAfterPlay: 'Lancez la lecture pour passer en plein écran',
@@ -1547,7 +1555,19 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
       verifying: 'finalisation',
     },
   },
+  ddLookup: {
+    title: 'Table des DD',
+    inputLabel: 'Numéro du plongeon, par exemple 107B ou 5253B 3m',
+    height: 'Hauteur',
+    browse: 'Chercher par groupe',
+    groups: { 1: 'Avant', 2: 'Arrière', 3: 'Renversé', 4: 'Retourné', 5: 'Vrille', 6: 'Équilibre' },
+    unknown: '{{code}} : pas dans la table officielle.',
+    undefined: 'Non défini à {{height}}',
+    offline: 'La table n’est pas encore sur cet appareil. Reconnectez-vous une fois pour l’avoir hors ligne.',
+    source: 'Formule officielle World Aquatics 2022–2025.',
+  },
   nav: {
+    ddTable: 'Table des DD',
     compact: { dives: 'Biblio', messages: 'Messages', community: 'Commun.', calendar: 'Calendrier', evaluations: 'Évaluations' },
     diversShort: 'Plongeurs',
     scoresShort: 'Notes',
@@ -1914,7 +1934,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     "handleTaken": "Ce pseudo est déjà utilisé. Choisissez-en un autre.",
     "dives": "Plongeons",
     "activity": "Activité",
-    "achievements": "Succès",
+    "achievements": "Badges",
     "profileSections": "Sections du profil",
     "latest": "Les plus récents en premier · seuls les plongeons accessibles sont affichés.",
     "openDive": "Voir {{code}} · {{height}}",
@@ -1924,6 +1944,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     "moreDives": "Voir plus de plongeons"
 },
   profile: {
+    moments: 'Moments',
     counts: {
       dives_one: 'plongeon', dives_other: 'plongeons',
       codes_one: 'code', codes_other: 'codes',
@@ -2608,6 +2629,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   forYou: {
     title: 'Pour vous',
+    mine: 'Mes plongeons',
+    tabs: 'Fils du lecteur',
     entryHint: 'Des plongeons choisis pour vous',
     loading: 'Recherche de plongeons pour vous…',
     more: 'Plus comme celui-ci',

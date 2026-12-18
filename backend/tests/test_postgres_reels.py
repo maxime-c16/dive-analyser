@@ -118,12 +118,15 @@ def catalogue():
         for _ in range(2):
             _apply(engine, "add_reels.sql")
             _apply(engine, "add_reels_listing_indexes.sql")
+            _apply(engine, "add_reels_smack_index.sql")
+            _apply(engine, "add_dive_moments_indexes.sql")
             _startup(engine)
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
                 "WHERE i.indrelid = 'dives'::regclass AND c.relname LIKE 'ix_dives_reels_%'")).all())
-        assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True}
+        assert valid == {"ix_dives_reels_recent": True, "ix_dives_reels_arrivals": True,
+                         "ix_dives_reels_smacks": True}
         with engine.connect() as conn:
             valid = dict(conn.execute(text(
                 "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "

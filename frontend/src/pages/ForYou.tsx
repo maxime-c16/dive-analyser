@@ -11,6 +11,7 @@ import { createFeedEvents, type FeedEvents } from '../services/reelsFeedEvents'
 import { createWatchTracker, type WatchTracker } from '../utils/reelsWatch'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
+import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab } from '../utils/playerTabs'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
 
@@ -34,6 +35,12 @@ export default function ForYou() {
 
 type Load = 'loading' | 'ready' | 'error' | 'unavailable'
 
+/** The feed as it was when "Mes plongeons" opened: coming back resumes it
+ * (same visit, same clips, same place) instead of starting a new one. */
+type Kept = { account: number; items: FeedItem[]; selectedId: number | null; cursor: string | null; at: number }
+let kept: Kept | null = null
+const KEPT_MS = 30 * 60_000
+
 /** Appends a page's new clips; a clip already in the feed keeps its place and impression. */
 export function appendFeedItems(current: FeedItem[], incoming: FeedItem[]): FeedItem[] {
   const known = new Set(current.map(item => item.attempt.id))
@@ -54,10 +61,16 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   refreshRef.current = refresh
   const navigate = useNavigate()
   const location = useLocation()
-  const [items, setItems] = useState<FeedItem[]>([])
-  const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [load, setLoad] = useState<Load>('loading')
+  const [resume] = useState(() => {
+    const back = (location.state as { tab?: string } | null)?.tab === 'forYou'
+    const found = back && kept && kept.account === account && Date.now() - kept.at < KEPT_MS ? kept : null
+    kept = null
+    return found
+  })
+  const [items, setItems] = useState<FeedItem[]>(() => resume?.items ?? [])
+  const [selectedId, setSelectedId] = useState<number | null>(() => resume?.selectedId ?? null)
+  const [cursor, setCursor] = useState<string | null>(() => resume?.cursor ?? null)
+  const [load, setLoad] = useState<Load>(() => (resume ? 'ready' : 'loading'))
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreFailed, setMoreFailed] = useState(false)
   const [emptyPages, setEmptyPages] = useState(0)
@@ -143,7 +156,12 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     }
   }, [])
 
+  const resumedRef = useRef(Boolean(resume))
   useEffect(() => {
+    if (resumedRef.current) {
+      resumedRef.current = false
+      return
+    }
     setLoad('loading')
     void fetchPage(null, true)
     return () => {
@@ -311,6 +329,14 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     if (current && !more.has(current.impression_id)) void choose({ item: current, position: index, kind: 'more' })
   }
 
+  const showMine = useCallback(async () => {
+    const active = selection.current
+    kept = { account, items: active.items, selectedId: active.current?.attempt.id ?? null, cursor, at: Date.now() }
+    rememberPlayerTab('mine')
+    const id = await mineClip()
+    navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, from: (location.state as { from?: string } | null)?.from } })
+  }, [account, cursor, location.state, navigate])
+
   const close = useCallback(() => {
     const from = (location.state as { from?: string } | null)?.from
     if (from) navigate(from, { replace: true })
@@ -415,6 +441,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
           setItems(list => list.filter(item => item.impression_id !== current.impression_id))
         }}
         feed={feed}
+        feedTabs={{ active: 'forYou', onSelect: () => void showMine() }}
       />
     </Suspense>
   )

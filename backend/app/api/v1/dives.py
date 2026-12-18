@@ -16,7 +16,7 @@ from app.services.workspace_access import require_workspace_user
 from app.models.dive import Dive
 from app.models.session import Session as SessionModel
 from app.schemas.dive import DiveCreate, DiveUpdate
-from app.services.dive_access import apply_self_scope, owned_diver_ids
+from app.services.dive_access import apply_self_scope, involving, owned_diver_ids
 from app.services.diver_identity import get_primary_diver, invalidate_analysis_cache, resolve_diver
 from app.services.difficulty_adjustment import formula_dd
 from app.services.performance_scoring import ORDINAL_SCORE
@@ -45,7 +45,7 @@ LIST_COLUMN_NAMES = (
 LIST_COLUMNS = tuple(getattr(Dive, _name) for _name in LIST_COLUMN_NAMES)
 
 
-def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, evaluation_map: dict[int, dict] | None = None, owner_ids=None, people: dict[int, dict] | None = None) -> dict:
+def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, evaluation_map: dict[int, dict] | None = None, owner_ids=None, people: dict[int, list[dict]] | None = None, moments: dict[int, dict] | None = None) -> dict:
     """Serialize a dive with formula DD as the live display source of truth.
 
     ``dives.official_dd`` is retained as a migration/audit column and can be
@@ -73,7 +73,8 @@ def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, 
     never degrades into an anonymous read (review-bot P1).
 
     ``divers`` is who the player shows (name, picture, profile link). List
-    callers pass ``people`` from one ``dive_people.people`` call per page.
+    callers pass ``people`` from one ``dive_people.cast`` call per page.
+    ``moment`` says why the clip matters (a first), or is null.
     """
     payload = {name: getattr(dive, name) for name in LIST_COLUMN_NAMES}
     context = db.info.get("member_access")
@@ -118,8 +119,12 @@ def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, 
     from app.services import dive_people
 
     if people is None:
-        people = dive_people.people(db, [dive.diver_id])
-    payload["divers"] = dive_people.for_dive(dive, people)
+        people = dive_people.cast(db, [dive])
+    payload["divers"] = people.get(dive.id, [])
+    if moments is None:
+        from app.services.dive_moments import moments as dive_moments
+        moments = dive_moments(db, [dive])
+    payload["moment"] = moments.get(dive.id)
     live_dd = formula_dd(dive)
     payload["official_dd"] = live_dd
     payload["official_dd_source"] = REFERENCE_ID if live_dd is not None else None
@@ -216,7 +221,7 @@ def list_dives(
     # the bounded window. Unknown diver_ids answer an empty page ("missing,
     # not forbidden") — the scope above never widens.
     if diver_id is not None:
-        query = query.filter(Dive.diver_id == diver_id)
+        query = query.filter(involving((diver_id,)))
     from app.services.library_query import decode_cursor
     if cursor:
         before_date, before_id = decode_cursor(cursor)
@@ -235,8 +240,10 @@ def list_dives(
     owner_ids = frozenset(context["diver_ids"]) if context else None
     from app.services import dive_people
 
-    people = dive_people.people(db, [dive.diver_id for dive in dives])
-    return [_public_dive(dive, db, federate_map, evaluation_map, owner_ids, people) for dive in dives]
+    from app.services.dive_moments import moments as dive_moments
+
+    people, moments = dive_people.cast(db, dives), dive_moments(db, dives)
+    return [_public_dive(dive, db, federate_map, evaluation_map, owner_ids, people, moments) for dive in dives]
 
 
 def _library_visuals(db: Session, uuids: list[str]) -> dict[str, dict]:
@@ -401,8 +408,10 @@ def library_code_community(
     best = {dive.id: dive for dive in db.query(Dive).options(Load(Dive).load_only(*LIST_COLUMNS, raiseload=True)).filter(Dive.id.in_(best_ids)).all()} if best_ids else {}
     from app.services import dive_people
 
-    people = dive_people.people(db, [dive.diver_id for dive in best.values()])
-    rows = {dive_id: _public_dive(dive, db, people=people) for dive_id, dive in best.items()}
+    from app.services.dive_moments import moments as dive_moments
+
+    people, moments = dive_people.cast(db, best.values()), dive_moments(db, best.values())
+    rows = {dive_id: _public_dive(dive, db, people=people, moments=moments) for dive_id, dive in best.items()}
     visuals = _library_visuals(db, [row["video_uuid"] for row in rows.values() if row.get("video_uuid")])
     for member, dive_id in zip(payload["members"], best_ids):
         row = rows.get(dive_id)

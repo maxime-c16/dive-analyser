@@ -676,13 +676,13 @@ def occurrence_local_day(occurrence: EventOccurrence, event: CalendarEvent) -> d
 def linkable_dives_query(db: Session, user: AppUser, occurrence: EventOccurrence, event: CalendarEvent):
     """The caller's own dives on the occurrence's local date(s). Ownership
     uses the existing OWNER bindings; nothing about media access changes."""
-    from app.services.dive_access import owned_diver_ids
+    from app.services.dive_access import involving, owned_diver_ids
 
     first = occurrence_local_day(occurrence, event)
     last = (occurrence.end_date - timedelta(days=1)) if occurrence.is_all_day else first
     owned = owned_diver_ids(db, user.id)
     return db.query(Dive).filter(
-        Dive.diver_id.in_(owned or (-1,)),
+        involving(owned),
         Dive.dive_datetime >= datetime.combine(first, time()),
         Dive.dive_datetime < datetime.combine(last + timedelta(days=1), time()))
 

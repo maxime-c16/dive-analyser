@@ -495,7 +495,7 @@ def test_session_intent_follows_more_like_this_and_clears_after_inactivity(world
     assert count_star(world.rank(limit=6, seed="s", history=stale, query=query)) <= count_star(after)
 
 
-def test_repeats_are_spread_and_failed_attempts_get_no_fun_bonus(world):
+def test_repeats_are_spread_failed_attempts_get_no_fun_bonus_and_smacks_do(world):
     world.member("viewer", diver=False)
     world.member("prolific")
     pool(world, divers=6, per=3)
@@ -514,9 +514,9 @@ def test_repeats_are_spread_and_failed_attempts_get_no_fun_bonus(world):
     assert len(prolific) <= 5
     assert all(b - a > 1 for a, b in zip(prolific, prolific[1:]))
     by_id = {p.dive.id: p for p in world.rank(limit=21)}
-    for d in (smack, failed):
-        if d.id in by_id:
-            assert by_id[d.id].features[ENTERTAINMENT] == 0
+    # A failed dive gets no fun bonus from its likes; a smack is fun anyway.
+    assert failed.id not in by_id or by_id[failed.id].features[ENTERTAINMENT] == 0
+    assert by_id[smack.id].features[ENTERTAINMENT] >= reels_ranking.SMACK_FUN
 
 
 def test_already_seen_clips_yield_to_fresh_ones_on_a_new_visit(world):

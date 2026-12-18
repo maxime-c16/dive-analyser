@@ -1,0 +1,8 @@
+{
+  "id": "player-feed-tabs",
+  "date": "2026-12-18",
+  "title": "Switch between For You and your dives",
+  "body": "The player has two tabs at the top: For You and My dives. Each one picks up where you left it.",
+  "audience": "all",
+  "components": ["frontend"]
+}

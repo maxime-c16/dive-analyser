@@ -252,7 +252,7 @@ describe("MemberProfile", () => {
     expect(next).toHaveFocus();
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", next.id);
     await user.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Badges" })).toHaveFocus();
   });
 
   it("opens the achievements tab from the toast link and lists what the member unlocked", async () => {
@@ -265,7 +265,7 @@ describe("MemberProfile", () => {
     const user = userEvent.setup();
     renderAt("/users/9?tab=achievements");
     expect(await screen.findByText("First comment")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Badges" })).toHaveAttribute("aria-selected", "true");
     await user.click(screen.getByRole("tab", { name: "Dives" }));
     expect(screen.getByText("First comment")).not.toBeVisible();
   });
@@ -289,7 +289,7 @@ describe("MemberProfile", () => {
     expect(screen.getByRole("tab", { name: "Dives" })).toHaveAttribute("aria-selected", "true");
     await userEvent.setup().click(screen.getByRole("link", { name: "Go achievements" }));
     expect(await screen.findByText("First comment")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Achievements" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Badges" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("lets the owner edit their bio and keeps the form after a handle conflict", async () => {

@@ -9,13 +9,14 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, WebSocketException
 from starlette.requests import HTTPConnection
-from sqlalchemy import and_, event, or_, select
+from sqlalchemy import and_, event, or_, select, union
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from app.config import get_settings
 from app.database import Base, get_db
 from app.models.dive import Dive
 from app.models.diver import Diver
+from app.models.dive_sync_pair import DiveSyncPair
 from app.models.photos_asset import PhotosAsset
 from app.models.session import Session as TrainingSession
 from app.models.user_auth import UserDiverAccess
@@ -62,8 +63,35 @@ def lock_diver_for_ownership_change(db: Session, diver_id: int) -> Optional[Dive
     return db.query(Diver).filter(Diver.id == diver_id).with_for_update().first()
 
 
+_PAIRS = DiveSyncPair.__table__.c
+
+
+def _reviewed_pairs():
+    # Must match the predicate of ix_dive_sync_pairs_reviewed_first/second.
+    return and_(_PAIRS.source == "reviewed", _PAIRS.conflict.is_(False))
+
+
+def synchro_dive_ids(ids):
+    """Dives where one of `ids` is a reviewed synchro participant. Core table
+    columns keep this subquery out of the member read criteria it feeds."""
+    return union(select(_PAIRS.dive_id).where(_reviewed_pairs(), _PAIRS.first_diver_id.in_(ids)),
+                 select(_PAIRS.dive_id).where(_reviewed_pairs(), _PAIRS.second_diver_id.in_(ids)))
+
+
+def involving(ids):
+    """A diver's dives: the ones stored under them and the reviewed synchro
+    dives they did with a partner, whoever the representative diver is.
+    Reading only: managing a dive stays with its representative's owners."""
+    if isinstance(ids, (list, tuple, set, frozenset)):
+        ids = tuple(ids)
+        if not ids:
+            return Dive.id.in_(())
+    # Otherwise a subquery of diver ids, used as is.
+    return or_(Dive.diver_id.in_(ids), Dive.id.in_(synchro_dive_ids(ids)))
+
+
 def visible_dive_clause(ids: tuple[int, ...], is_admin: bool = False, depositor_user_id=None):
-    clauses = [Dive.diver_id.in_(ids),
+    clauses = [involving(ids),
                club_visible_clause(),
                Dive.diver_id.is_(None) if is_admin else False]
     if depositor_user_id is not None:
@@ -115,7 +143,7 @@ def require_dive_owner(db: Session, user, dive: Dive) -> None:
 def apply_self_scope(db: Session, query):
     """None means legacy scoping; an empty binding set means no own dives."""
     context = db.info.get(CONTEXT_KEY)
-    return query.filter(Dive.diver_id.in_(context["diver_ids"])) if context else None
+    return query.filter(involving(context["diver_ids"])) if context else None
 
 
 @event.listens_for(Session, "do_orm_execute")
@@ -135,7 +163,10 @@ def scope_member_reads(state):
                 (TrainingSession, TrainingSession.id.in_(
                     select(Dive.session_id).where(visible_dive_clause(ids, is_admin, depositor_user_id)))),
                 (Diver, or_(Diver.id.in_(ids), Diver.id.in_(
-                    select(Dive.diver_id).where(visible_dive_clause(ids, is_admin, depositor_user_id)))))]
+                    select(Dive.diver_id).where(visible_dive_clause(ids, is_admin, depositor_user_id))),
+                    # The partner of a visible synchro dive, shown next to its representative.
+                    Diver.id.in_(select(_PAIRS.first_diver_id).where(_PAIRS.dive_id.in_(visible_ids))),
+                    Diver.id.in_(select(_PAIRS.second_diver_id).where(_PAIRS.dive_id.in_(visible_ids)))))]
     # Scope derived dive records and media identities too. The mapper registry
     # covers every imported model; no route can accidentally omit a filter.
     # DirectMessage is excluded: every messaging endpoint explicitly checks

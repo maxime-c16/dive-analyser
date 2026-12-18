@@ -1,0 +1,93 @@
+"""Why a clip matters: a diver's first dive from a height, first of a dive at
+a height, first success or first perfect on it.
+
+Computed per page of dives, never stored: a clip imported later from an
+older session moves the "first" to the right dive by itself. Each clip asks
+"was there an earlier one?" through the partial indexes of
+migrations/add_dive_moments_indexes.sql, so a page reads a few index rows per
+clip, never the divers' whole history. Individual dives only; synchro keeps
+its own history, as the code statistics do.
+
+A recording only knows what it saw. A "first" counts when the diver's
+recorded history starts at least HISTORY earlier, so the first weeks of
+recording do not turn every dive into a first.
+"""
+from datetime import timedelta
+from typing import Iterable, Optional
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.orm import Session, aliased
+
+from app.models.dive import Dive
+from app.models.diver import Diver
+from app.services.dive_access import unscoped_reads
+
+HISTORY = timedelta(days=30)
+# The strongest reason first; a dive shows one.
+KINDS = ("first_height", "first_perfect", "first_dive", "first_success")
+SUCCESS, PERFECT = 2, 4  # performance_numeric: M or better, P
+CHUNK = 500
+
+
+def _countable(dive) -> bool:
+    code = dive.dive_code or ""
+    return bool(dive.diver_id and code and dive.height and dive.dive_datetime and not dive.is_sync
+                and not dive.__dict__.get("is_lineup") and not code.startswith(("100", "200", "300", "400")))
+
+
+def _history(row):
+    # Same predicate as the partial indexes.
+    return (row.is_lineup.is_(False), row.is_sync.is_not(True))
+
+
+def moments(db: Session, dives: Iterable) -> dict[int, dict]:
+    """``{dive_id: {kind, dive_code, height}}`` for the dives that are a first.
+
+    Reads the page's divers' dives, private ones included, so a public clip
+    is never called a first when an earlier private one exists; the answer
+    only says something about the clip it is attached to."""
+    dives = {dive.id: dive for dive in dives if _countable(dive)}
+    if not dives:
+        return {}
+    page, earlier = aliased(Dive, name="page"), aliased(Dive, name="earlier")
+
+    def before(*same):
+        return exists().where(earlier.diver_id == page.diver_id, earlier.height == page.height, *same,
+                              earlier.dive_datetime < page.dive_datetime, *_history(earlier))
+
+    same_code = earlier.dive_code == page.dive_code
+    out = {}
+    with unscoped_reads(db):
+        start = dict(db.execute(select(Diver.id, select(func.min(Dive.dive_datetime)).where(
+            Dive.diver_id == Diver.id, *_history(Dive)).scalar_subquery()).where(
+            Diver.id.in_(sorted({dive.diver_id for dive in dives.values()})))).all())
+        ids = sorted(dives)
+        for chunk in range(0, len(ids), CHUNK):
+            rows = db.execute(select(
+                page.id, page.dive_datetime, page.performance_numeric,
+                before(), before(same_code),
+                before(same_code, earlier.performance_numeric >= SUCCESS),
+                before(same_code, earlier.performance_numeric >= PERFECT),
+            ).where(page.id.in_(ids[chunk:chunk + CHUNK]))).all()
+            for dive_id, at, score, height, code, success, perfect in rows:
+                first = start.get(dives[dive_id].diver_id)
+                if first is None or at - first < HISTORY:
+                    continue
+                kind = _kind(score or 0, height, code, success, perfect)
+                if kind:
+                    dive = dives[dive_id]
+                    out[dive_id] = {"kind": kind, "dive_code": dive.dive_code, "height": dive.height}
+    return out
+
+
+def _kind(score, height, code, success, perfect) -> Optional[str]:
+    """Each flag says an earlier dive exists: at this height, of this code, a success, a perfect."""
+    if not height:
+        return "first_height"
+    if score >= PERFECT and not perfect:
+        return "first_perfect"
+    if not code:
+        return "first_dive"
+    if score >= SUCCESS and not success:
+        return "first_success"
+    return None

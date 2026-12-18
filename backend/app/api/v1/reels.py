@@ -11,7 +11,7 @@ from app.api.v1.dives import _library_visuals, _public_dive
 from app.database import get_db
 from app.models.reels import ReelPreference
 from app.models.user_auth import AppUser
-from app.services import dive_people, reels
+from app.services import dive_moments, dive_people, reels
 from app.services.evaluation_access import request_map
 from app.services.fediverse import optin_map
 
@@ -62,9 +62,10 @@ def feed(payload: Page, db: Session = Depends(get_db), user: AppUser = Depends(m
         owned = frozenset(db.info["member_access"]["diver_ids"])
         optins, evaluations = optin_map(db, ids), request_map(db, ids)
         visuals = _library_visuals(db, [dive.video_uuid for dive, _ in rows])
-        people = dive_people.people(db, [dive.diver_id for dive, _ in rows])
+        people = dive_people.cast(db, [dive for dive, _ in rows])
+        moments = dive_moments.moments(db, [dive for dive, _ in rows])
         for dive, impression_id in rows:
-            attempt = _public_dive(dive, db, optins, evaluations, owned, people)
+            attempt = _public_dive(dive, db, optins, evaluations, owned, people, moments)
             attempt.update(visuals.get(dive.video_uuid, {}))
             items.append({"impression_id": impression_id, "attempt": attempt})
     db.commit()

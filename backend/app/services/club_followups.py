@@ -30,7 +30,7 @@ from app.models.dive_social import ClubEmailLog, DiveLike, DiveReaction, Session
 from app.models.session import Session as TrainingSession
 from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import calendar_access, calendar_launch, club_emails, dive_reactions, email_service, session_email
-from app.services.dive_access import owned_diver_ids, unscoped_reads, visible_dive_clause
+from app.services.dive_access import involving, owned_diver_ids, unscoped_reads, visible_dive_clause
 
 logger = logging.getLogger(__name__)
 
@@ -126,11 +126,11 @@ def _taps(owned, user_id: int, since: datetime):
     likes = select(DiveLike.created_at.label("at"), DiveLike.dive_id.label("dive_id"),
                    DiveLike.user_id.label("actor"), literal(dive_reactions.LIKE).label("kind")).join(
         Dive, Dive.id == DiveLike.dive_id).where(
-        Dive.diver_id.in_(owned), DiveLike.user_id != user_id, DiveLike.created_at > since,
+        involving(owned), DiveLike.user_id != user_id, DiveLike.created_at > since,
         DiveLike.user_id.notin_(_test_accounts()))
     reacts = select(DiveReaction.created_at, DiveReaction.dive_id, DiveReaction.user_id, DiveReaction.kind).join(
         Dive, Dive.id == DiveReaction.dive_id).where(
-        Dive.diver_id.in_(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since,
+        involving(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since,
         DiveReaction.user_id.notin_(_test_accounts()))
     return union_all(likes, reacts).subquery("taps")
 

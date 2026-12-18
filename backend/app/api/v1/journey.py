@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.dive import Dive
+from app.services.dive_access import involving
 from app.services.milestones import (
     MilestoneDetector,
     JourneyNarrator,
@@ -73,7 +74,7 @@ def get_attempts(db: Session) -> List[DiveAttempt]:
     """Convert database records to DiveAttempt objects for personal dives only."""
     query = db.query(Dive)
     context = db.info.get("member_access")
-    query = query.filter(Dive.diver_id.in_(context["diver_ids"])) if context else query.filter(Dive.person_name.is_(None))
+    query = query.filter(involving(context["diver_ids"])) if context else query.filter(Dive.person_name.is_(None))
     dives = query.filter(
         Dive.dive_code.isnot(None),
         Dive.performance.isnot(None),

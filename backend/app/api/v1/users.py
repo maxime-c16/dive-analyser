@@ -43,9 +43,12 @@ from app.models.photos_asset import PhotosAsset
 from app.models.dive_share import DiveGuest, DiveGuestLike
 from app.models.dive_social import DiveComment, DiveCommentLike, DiveGuestCommentLike, DiveLike
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services.dive_access import owned_diver_ids, visible_dive_clause
+from app.services.dive_access import involving, owned_diver_ids, visible_dive_clause
 from app.services import achievements
 from app.services.member_avatar import avatar_identity
+
+# The profile's Moments row: the latest firsts among the newest dives.
+PROFILE_MOMENTS, MOMENT_SCAN = 6, 300
 
 router = APIRouter(prefix="/users")
 
@@ -328,7 +331,7 @@ def profile_codes(user_id: int, user: AppUser = Depends(get_current_user), db: S
     from app.services.code_summaries import summarize_library_query
     _active_user(db, user_id)
     query = db.query(Dive).filter(
-        Dive.diver_id.in_(owned_diver_ids(db, user_id)), Dive.is_lineup.is_(False),
+        involving(owned_diver_ids(db, user_id)), Dive.is_lineup.is_(False),
         visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin)),
     )
     payload = summarize_library_query(db, query, datetime.now())
@@ -342,13 +345,31 @@ def profile_codes(user_id: int, user: AppUser = Depends(get_current_user), db: S
     return payload
 
 
+@router.get("/{user_id}/moments")
+def profile_moments(user_id: int, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The member's latest firsts (dive_moments), among dives visible to me, newest first."""
+    from app.services.dive_moments import moments
+    _active_user(db, user_id)
+    owned = owned_diver_ids(db, user_id)
+    if not owned:
+        return {"items": []}
+    recent = db.query(Dive).filter(
+        Dive.diver_id.in_(owned), Dive.is_sync.is_not(True), Dive.is_lineup.is_(False),
+        Dive.dive_datetime.is_not(None), visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin)),
+    ).order_by(Dive.dive_datetime.desc(), Dive.id.desc()).limit(MOMENT_SCAN).all()
+    found = moments(db, recent)
+    items = [dict(dive_id=dive.id, dive_datetime=dive.dive_datetime.isoformat() + "Z", **found[dive.id])
+             for dive in recent if dive.id in found][:PROFILE_MOMENTS]
+    return {"items": items}
+
+
 @router.get("/{user_id}/dives")
 def profile_dives(user_id: int, before: str | None = None,
                   limit: int = Query(30, ge=1, le=60),
                   user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
     _active_user(db, user_id)
     stamp = func.coalesce(Dive.dive_datetime, Dive.created_at)
-    query = db.query(Dive).filter(Dive.diver_id.in_(owned_diver_ids(db, user_id)),
+    query = db.query(Dive).filter(involving(owned_diver_ids(db, user_id)),
                                  visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin)))
     if before:
         try:

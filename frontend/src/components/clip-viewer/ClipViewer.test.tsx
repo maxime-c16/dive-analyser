@@ -466,7 +466,8 @@ function placeAuthor() {
   const author = document.querySelector<HTMLElement>('.reels-author')!
   const box = (left: number, right: number, top: number, bottom: number) =>
     ({ left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect
-  vi.spyOn(author.querySelector('.member-avatar')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
+  vi.spyOn(author.querySelector('.reels-author-avatars')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
+  vi.spyOn(author.querySelector('.reels-author-avatars > *')!, 'getBoundingClientRect').mockReturnValue(box(16, 56, 580, 620))
   vi.spyOn(author.querySelector('.reels-author-lines')!, 'getBoundingClientRect').mockReturnValue(box(66, 276, 580, 630))
   vi.spyOn(author.querySelector('.reels-author-name')!, 'getBoundingClientRect').mockReturnValue(box(66, 120, 580, 600))
 }
@@ -499,6 +500,58 @@ it('a diver without an account keeps the caption tap: there is no profile to ope
   await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
   expect(document.querySelector('.reels-text')).toHaveAttribute('aria-expanded', 'true')
   expect(screen.queryByText('profile page')).toBeNull()
+})
+
+it('a synchro dive shows both partners, and each picture opens its own profile', async () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([
+    { diver_id: 41, display_name: 'Lea', user_id: 23, avatar_url: '/api/v1/users/23/avatar?v=1', avatar_hud: 'reticle' },
+    { diver_id: 36, display_name: 'Tom', user_id: 21, avatar_url: null, avatar_hud: 'reticle' },
+  ])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getByRole('link', { name: 'Lea' })).toHaveAttribute('href', '/users/23')
+  expect(within(author).getByRole('link', { name: 'Tom' })).toHaveAttribute('href', '/users/21')
+  expect(author.querySelectorAll('.reels-author-avatars.is-collab .member-avatar')).toHaveLength(2)
+  placeAuthor()
+  // The stand-in tap lands at (30, 600): this time on the second picture.
+  const box = { left: 16, right: 56, top: 580, bottom: 620, width: 40, height: 40, x: 16, y: 580, toJSON: () => ({}) } as DOMRect
+  const [first, second] = author.querySelectorAll<HTMLElement>('.reels-author-avatars > *')
+  vi.spyOn(first, 'getBoundingClientRect').mockReturnValue({ ...box, left: 0, right: 10, x: 0 })
+  vi.spyOn(second, 'getBoundingClientRect').mockReturnValue(box)
+  await userEvent.click(screen.getByRole('button', { name: 'Test tap on name' }))
+  expect(await screen.findByText('profile page')).toBeInTheDocument()
+})
+
+it('a synchro partner nobody identified reads as "a partner", without a profile', () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  renderWithDiver([
+    { diver_id: 41, display_name: 'Lea', user_id: 23, avatar_url: null, avatar_hud: 'reticle' },
+    { diver_id: null, display_name: null, user_id: null, avatar_url: null, avatar_hud: 'reticle' },
+  ])
+  const author = document.querySelector<HTMLElement>('.reels-author')!
+  expect(within(author).getAllByRole('link')).toHaveLength(1)
+  expect(author.querySelector('#clip-viewer-author')?.textContent).toMatch(/^Lea (and|et) (a partner|un partenaire)$/)
+})
+
+it("a diver's first comes first in the caption, as the club says it", () => {
+  onTestFinished(stubPhoneLayout())
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url.endsWith('/comments') ? { items: [], next_before: null } : { liked: false, like_count: 0, comment_count: 0 },
+  }))
+  const shown = { ...attempts[1], moment: { kind: 'first_dive' as const, dive_code: '107B', height: '3m' } }
+  render(
+    <MemoryRouter initialEntries={['/dives']}>
+      <ClipViewer attempt={shown} attempts={attempts.map((a) => (a.id === shown.id ? shown : a))}
+        onClose={() => {}} onMove={() => {}} playbackRate={1} onPlaybackRateChange={() => {}} />
+    </MemoryRouter>,
+  )
+  expect(document.querySelector('.reels-moment')?.textContent).toMatch(/^🎉 (First 107B from|Premier 107B à) 3 m$/)
 })
 
 it('Reels: auto-scroll waits while a sheet is open, whose sound slot and focus return stay in reach', async () => {

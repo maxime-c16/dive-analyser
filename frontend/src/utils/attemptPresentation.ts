@@ -37,11 +37,21 @@ export type Attempt = {
   /** Who is in the clip, as the player shows them. `user_id` links the
    *  profile; it is null for a diver without an account. */
   divers?: DivePerson[];
+  /** Why the clip matters: the diver's first of something, or null. */
+  moment?: DiveMoment | null;
 };
 
+export type DiveMoment = {
+  kind: "first_dive" | "first_success" | "first_perfect" | "first_height";
+  dive_code: string;
+  height: string;
+};
+
+/** Who is in a dive. A synchro dive lists both partners, its representative
+ * first; a partner nobody identified has no id and no name. */
 export type DivePerson = {
-  diver_id: number;
-  display_name: string;
+  diver_id: number | null;
+  display_name: string | null;
   user_id: number | null;
   avatar_url: string | null;
   avatar_hud?: import("../components/MemberAvatar").AvatarHud;

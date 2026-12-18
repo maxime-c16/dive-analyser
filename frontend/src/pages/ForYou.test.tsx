@@ -1,6 +1,6 @@
 import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ForYou, { appendFeedItems, FEED_PREFETCH_REMAINING } from './ForYou'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
@@ -13,7 +13,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }))
 
 /** The viewer stand-in: shows the current clip and exposes the feed hooks. */
-let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed } | null = null
+let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed; feedTabs?: { onSelect: (tab: 'forYou' | 'mine') => void } } | null = null
 vi.mock('../components/clip-viewer/ClipViewer', () => ({
   default: (props: NonNullable<typeof viewer>) => {
     viewer = props
@@ -355,4 +355,44 @@ it('pauses a long run of empty pages and resumes from the saved cursor', async (
   fireEvent.click(resume)
   expect(await screen.findByText('clip 7')).toBeInTheDocument()
   expect(requests[3].cursor).toBe(prefix + '.3')
+})
+
+
+describe('the "My dives" tab', () => {
+  it('opens the newest own dive, and coming back resumes the same feed at the same clip', async () => {
+    localStorage.removeItem('player-tab-mine-clip')
+    pages = [{ items: [1, 2, 3], next: 'c'.repeat(32) + '.1' }]
+    const { api } = await import('../services/api')
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { items: [{ id: 42 }] } } as never)
+    let where = ''
+    function Where() {
+      const location = useLocation()
+      where = location.pathname + location.search
+      return <p>Library</p>
+    }
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/dives/for-you']}>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/dives" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('clip 1')
+    act(() => viewer!.onMove({ id: 2 } as Attempt))
+    await act(async () => { viewer!.feedTabs!.onSelect('mine') })
+    await waitFor(() => expect(where).toBe('/dives?scope=self&clip=42'))
+    expect(localStorage.getItem('player-tab')).toBe('mine')
+    unmount()
+
+    const before = requests.length
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/dives/for-you', state: { tab: 'forYou' } }]}>
+        <Routes><Route path="/dives/for-you" element={<ForYou />} /></Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('clip 2')).toBeInTheDocument()
+    expect(requests.length).toBe(before)  // same visit, nothing fetched again
+    get.mockRestore()
+  })
 })

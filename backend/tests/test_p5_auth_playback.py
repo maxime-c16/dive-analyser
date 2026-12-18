@@ -1,3 +1,4 @@
+from app.models.dive_sync_pair import DiveSyncPair
 """P5 backend security matrix: user auth, ownership authorization, and the
 authenticated B2 playback grant route.
 
@@ -74,6 +75,7 @@ def db():
             SessionModel.__table__,
             Dive.__table__,
             Diver.__table__,
+            DiveSyncPair.__table__,
             MediaBlobLocation.__table__,
             MediaRevision.__table__,
             AppUser.__table__,

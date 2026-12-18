@@ -15,6 +15,17 @@ shared account management rights for the second participant. A later source
 caption that contradicts/cannot resolve a reviewed pair sets `conflict`; it
 never overwrites the pair. Source metadata continues to update.
 
+## Both partners see the dive
+
+A reviewed, non-conflicting pair makes the dive one of each participant's
+dives for reading: `dive_access.involving()` adds them to the member's read
+scope, "my dives", the profile grid and counts, journey milestones, calendar
+links and reaction emails. Editing and deleting stay with the
+representative's owners (`can_manage_dive` is unchanged). The dive payload's
+`divers` lists both partners, the representative first. A partner nobody
+identified has `diver_id: null` and `display_name: null`, and the player shows
+"et un partenaire".
+
 ## Rollout
 
 1. Take a private DB backup and preserve the private review export/journal.

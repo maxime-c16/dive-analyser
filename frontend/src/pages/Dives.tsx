@@ -1,4 +1,5 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
+import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab } from "../utils/playerTabs";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { loadChunk } from "../utils/chunkLoad";
@@ -914,8 +915,22 @@ function DiveLibrary() {
     } });
   };
   const moveToClip = (dive: Dive) => {
+    if (playerTabs) keepMineClip(dive.id);
     update({ clip: String(dive.id) });
   };
+  // Reached from the player's "Mes plongeons" tab: the tabs stay, and "Pour
+  // vous" resumes the For You feed where it was.
+  const playerTabs = Boolean((location.state as { playerTabs?: boolean } | null)?.playerTabs);
+  const showForYou = () => {
+    if (selected) keepMineClip(selected.id);
+    rememberPlayerTab("forYou");
+    navigate("/dives/for-you", { state: { tab: "forYou", from: (location.state as { from?: string } | null)?.from } });
+  };
+  const [lastTab] = useState(lastPlayerTab);
+  const [mineEntry, setMineEntry] = useState<number | null>(null);
+  useEffect(() => {
+    if (lastTab === "mine" && user) void mineClip().then(setMineEntry);
+  }, [lastTab, user]);
   const closeViewer = () => {
     const clean = new URLSearchParams(searchParams);
     clean.delete('clip');
@@ -1076,8 +1091,9 @@ function DiveLibrary() {
         </button>
         {user && (
           <Link
-            to="/dives/for-you"
-            state={{ from: `${location.pathname}${location.search}` }}
+            // The player opens on the feed used last on this device.
+            to={mineEntry ? mineClipUrl(mineEntry) : "/dives/for-you"}
+            state={{ from: `${location.pathname}${location.search}`, ...(mineEntry ? MINE_STATE : {}) }}
             className="library-for-you touch-target"
           >
             <span className="library-for-you-icon" aria-hidden="true"><Sparkles className="h-4 w-4" /></span>
@@ -1423,6 +1439,7 @@ function DiveLibrary() {
           onPlaybackRateChange={setPlaybackRate}
           onUpdate={updated => { clearLibraryCache(); setDives(current => current.map(dive => dive.id === updated.id ? updated as Dive : dive)); }}
           onDelete={() => { clearLibraryCache(); setDives(current => current.filter(dive => dive.id !== selected.id)); closeViewer(); }}
+          feedTabs={playerTabs ? { active: "mine", onSelect: showForYou } : undefined}
           />
         </Suspense>
       )}
