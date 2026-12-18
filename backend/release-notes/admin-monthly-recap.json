@@ -2,7 +2,10 @@
   "id": "admin-monthly-recap",
   "date": "2026-12-18",
   "title": "Monthly recap for administrators",
-  "body": "On the first of each month, administrators get an email with last month's figures next to the month before: members, clips, reactions, emails and For You.",
+  "body": "On the first of each month, administrators get an email with last month's figures next to the month before: members, clips, firsts, reactions, emails and For You. The Recap tab in Administration shows the same figures for any month.",
   "audience": "admin",
-  "components": ["backend"]
+  "components": [
+    "backend",
+    "frontend"
+  ]
 }

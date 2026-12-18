@@ -1,7 +1,7 @@
 import { fmtNum } from '../utils/formatNumber'
 import SignupReviews from "../components/session-video/SignupReviews"
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, Building2, AlertTriangle, CheckCircle2, Database, Gift, HardDrive, Loader2, Mail, Radio, RefreshCw, Server, Users, Video } from 'lucide-react'
+import { Activity, BarChart3, Building2, AlertTriangle, CheckCircle2, Database, Gift, HardDrive, Loader2, Mail, Radio, RefreshCw, Server, Users, Video } from 'lucide-react'
 import { getOperationsStatus, type OperationsStatus } from '../services/operationsApi'
 import { useAuth } from '../contexts/AuthContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -9,6 +9,7 @@ import AdminUsers from '../components/AdminUsers'
 import AdminDiverInvites from '../components/AdminDiverInvites'
 import HeldBatchEmails from '../components/HeldBatchEmails'
 import AdminClubs from '../components/AdminClubs'
+import AdminRecap from '../components/AdminRecap'
 import PageLoading from '../components/PageLoading'
 
 function bytes(value?: number | null) {
@@ -52,9 +53,11 @@ export default function Admin() {
   const directoryChange = useCallback((query: string, status: string, offset: number) => {
     setSearch(previous => { const next = new URLSearchParams(previous); for (const [key, value] of Object.entries({ q: query, status: status === 'all' ? '' : status, offset: offset ? String(offset) : '' })) { if (value) next.set(key, value); else next.delete(key) }; return next }, { replace: true })
   }, [setSearch])
-  type AdminTab = 'users' | 'invites' | 'emails' | 'clubs' | 'system'
+  type AdminTab = 'users' | 'invites' | 'emails' | 'clubs' | 'recap' | 'system'
   const requestedTab = search.get('tab')
-  const tab: AdminTab = requestedTab && ['invites', 'emails', 'clubs', 'system'].includes(requestedTab) ? requestedTab as AdminTab : 'users'
+  const tab: AdminTab = requestedTab && ['invites', 'emails', 'clubs', 'recap', 'system'].includes(requestedTab) ? requestedTab as AdminTab : 'users'
+  const recapMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(search.get('month') ?? '') ? search.get('month') : null
+  const setRecapMonth = (month: string) => setSearch(previous => { const next = new URLSearchParams(previous); next.set('month', month); return next }, { replace: true })
   const setTab = (value: AdminTab) => setSearch(previous => { const next = new URLSearchParams(previous); if (value === 'users') next.delete('tab'); else next.set('tab', value); return next }, { replace: true })
   const [status, setStatus] = useState<OperationsStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -136,6 +139,7 @@ export default function Admin() {
           Emails
         </button>
         <button type="button" onClick={() => setTab('clubs')} aria-current={tab === 'clubs' ? 'true' : undefined} className={`touch-target inline-flex items-center gap-2 border px-4 text-sm font-medium ${tab === 'clubs' ? 'border-app-strong bg-app-panel text-app-text' : 'border-app text-app-muted hover:text-app-text'}`}><Building2 className="h-4 w-4" aria-hidden />Clubs</button>
+        <button type="button" onClick={() => setTab('recap')} aria-current={tab === 'recap' ? 'true' : undefined} className={`touch-target inline-flex items-center gap-2 border px-4 text-sm font-medium ${tab === 'recap' ? 'border-app-strong bg-app-panel text-app-text' : 'border-app text-app-muted hover:text-app-text'}`}><BarChart3 className="h-4 w-4" aria-hidden />Recap</button>
         <button
           type="button"
           onClick={() => setTab('system')}
@@ -159,6 +163,8 @@ export default function Admin() {
       <AdminClubs />
     ) : tab === 'emails' ? (
       <HeldBatchEmails />
+    ) : tab === 'recap' ? (
+      <AdminRecap month={recapMonth} onMonth={setRecapMonth} />
     ) : (
     <>
     <div className="sm:flex sm:items-end sm:justify-between">
