@@ -475,8 +475,18 @@ def recipients(db: Session, now: datetime) -> list[int]:
     return sorted(delivered | owners)
 
 
-def due_for(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
-    """The one email this person should get now, if any."""
+def enabled_kinds(settings) -> Optional[tuple[str, ...]]:
+    """Which follow-ups may go out: all of them, only the weekly one, or none."""
+    if settings.session_email_enabled:
+        return tuple(build.__name__ for build in BUILDERS)
+    if settings.weekly_email_enabled:
+        return ("week",)
+    return None
+
+
+def due_for(db: Session, user: AppUser, now: datetime, app_url: str,
+            kinds: Optional[tuple[str, ...]] = None) -> Optional[Due]:
+    """The one email this person should get now, if any (among ``kinds``; default all)."""
     if not user.is_active or not user.email or is_test_account(user) or not email_service.email_enabled(db, user.id):
         return None
     last = _last(db, user.id)
@@ -484,6 +494,8 @@ def due_for(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional
         return None
     with unscoped_reads(db):
         for build in BUILDERS:
+            if kinds is not None and build.__name__ not in kinds:
+                continue
             try:
                 due = build(db, user, now, app_url)
             except Exception:

@@ -647,6 +647,13 @@ personal link tokens replaced. `ADMIN_EMAIL_MIRROR=off` disables it.
 `scripts/send_club_emails.py --preview-to <admin id>` sends the club emails due
 now to that administrator only, even while `SESSION_EMAIL_ENABLED` is off.
 
+Member emails beyond the batch email are off by default. Set them in
+`~/.config/diveanalyzer/email.env` on deb-serv, then redeploy: `ci/ship.sh` loads
+that file for Compose. `WEEKLY_EMAIL_ENABLED=true` sends only the Monday "Ta
+semaine" email (from 08:00 Paris time). `SESSION_EMAIL_ENABLED=true` turns on
+every member email: the session recap, the vote, its result, the next session,
+"avant / maintenant" and the weekly email.
+
 ### Firsts, smacks and the monthly admin recap
 
 Apply `backend/migrations/add_reels_smack_index.sql` and

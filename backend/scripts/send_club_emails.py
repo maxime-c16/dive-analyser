@@ -3,7 +3,8 @@
 
 Reactions received, the vote for the plongeon du jour and its result, the
 next session, and "the same plongeon some months apart". At most one per
-person per pass and per 20 hours. Off unless SESSION_EMAIL_ENABLED is on.
+person per pass and per 20 hours. Off unless SESSION_EMAIL_ENABLED is on;
+WEEKLY_EMAIL_ENABLED alone sends only the Monday "Ta semaine" email.
 Run from cron next to send_batch_emails.py (see ops/send-batch-emails.sh);
 safe to run often: each (person, kind, subject) is logged before it is sent.
 
@@ -44,8 +45,9 @@ def main() -> int:
     settings = get_settings()
     if args.preview_to is not None:
         return preview(args, settings)
-    if not settings.session_email_enabled:
-        print("club emails are off (SESSION_EMAIL_ENABLED); nothing to do")
+    kinds = club_followups.enabled_kinds(settings)
+    if kinds is None:
+        print("club emails are off (SESSION_EMAIL_ENABLED, WEEKLY_EMAIL_ENABLED); nothing to do")
         return 0
     if not email_service.is_email_configured() and not args.dry_run:
         print("email not configured (SMTP_HOST empty); nothing to do")
@@ -66,7 +68,7 @@ def main() -> int:
             user = db.get(AppUser, user_id)
             if user is None:
                 continue
-            due = club_followups.due_for(db, user, now, app_url)
+            due = club_followups.due_for(db, user, now, app_url, kinds)
             if due is None:
                 db.rollback()
                 continue

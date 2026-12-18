@@ -281,3 +281,24 @@ def test_week_email_tells_a_dive_once_and_counts_what_it_lists():
     assert '402C à 3 m : premier réussi.' in text and text.count('402C') == 1
     assert '7 premiers plongeons enregistrés : ' in text and 'et 1 autre.' in text
     assert '30 plongeons (=)' in text and 'réaction' not in text
+
+
+def test_the_weekly_switch_sends_the_week_email_and_nothing_else(workspace, pictures, monkeypatch):
+    from email.message import EmailMessage
+    from types import SimpleNamespace
+
+    db, _login, dives, users, _ = workspace
+    alice = _alices_week(db, dives, users)
+
+    def vote(db, user, now, app_url):  # a follow-up that would otherwise go first
+        return club_followups.Due('vote', '1', EmailMessage())
+
+    monkeypatch.setattr(club_followups, 'BUILDERS', (vote, club_followups.week))
+    assert club_followups.due_for(db, alice, MONDAY, APP).kind == 'vote'
+    weekly_only = club_followups.enabled_kinds(SimpleNamespace(session_email_enabled=False, weekly_email_enabled=True))
+    assert weekly_only == ('week',)
+    assert club_followups.due_for(db, alice, MONDAY, APP, weekly_only).kind == 'week'
+    off = SimpleNamespace(session_email_enabled=False, weekly_email_enabled=False)
+    assert club_followups.enabled_kinds(off) is None
+    every = SimpleNamespace(session_email_enabled=True, weekly_email_enabled=False)
+    assert club_followups.enabled_kinds(every) == ('vote', 'week')

@@ -259,6 +259,9 @@ class Settings(BaseSettings):
     # Delivery email as a session recap (who else dived, one-tap reactions)
     # instead of the "N plongeons à récupérer" list. Off until reviewed.
     session_email_enabled: bool = os.getenv("SESSION_EMAIL_ENABLED", "false").lower() in ("1", "true", "yes")
+    # The Monday "Ta semaine" email alone, without the other member emails
+    # SESSION_EMAIL_ENABLED turns on (session recap, vote, next session...).
+    weekly_email_enabled: bool = os.getenv("WEEKLY_EMAIL_ENABLED", "false").lower() in ("1", "true", "yes")
     # Copy of every member email to the administrators: "hourly" digest or "off".
     admin_email_mirror: str = os.getenv("ADMIN_EMAIL_MIRROR", "hourly").strip().lower()
     # Diver invitation-link lifetime (seconds, default 7 days). These are
