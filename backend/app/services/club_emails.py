@@ -236,53 +236,103 @@ def render_session_email(
     return mail.build(f"{whose}{own_total} plongeon{plural} en ligne{when}", f"Salut {recipient_name}", settings_url)
 
 
-def render_reactions_email(
+# A diver's firsts (services/dive_moments): picture badge, line wording.
+_FIRSTS = {
+    "first_perfect": ("PREMIER PARFAIT", "premier parfait"),
+    "first_height": ("NOUVELLE HAUTEUR", "premier plongeon à cette hauteur"),
+    "first_success": ("PREMIER RÉUSSI", "premier réussi"),
+    "first_dive": ("PREMIÈRE FOIS", "premier enregistré"),
+}
+
+
+def _count(count: int, word: str, plural: str = "") -> str:
+    return f"{count} {word if count == 1 else (plural or word + 's')}"
+
+
+def _metres(height: str) -> str:
+    return height[:-1] + " m" if height.endswith("m") and not height.endswith(" m") else height
+
+
+def render_week_email(
     *,
     recipient_name: str,
-    dive: dict,
-    reactions: list[tuple[str, str]],
-    give_back: list[dict],
-    several: bool = False,
-    count: Optional[int] = None,
-    people: Optional[list[str]] = None,
-    people_total: int = 0,
-    dive_url: str,
-    react_url: str,
+    week_label: str,
+    this: dict,
+    before: dict,
+    best: list[dict],
+    firsts: list[dict],
+    people: list[tuple[str, str]],
+    people_total: int,
+    week_url: str,
     settings_url: str,
     photos: dict[int, bytes],
     style: art.Style = STYLE,
 ) -> EmailMessage:
-    """The day after: who reacted to your plongeon, and a way to answer in kind.
+    """Monday morning: your week.
 
-    ``reactions``: (name, label) newest first. ``give_back``: plongeons of the
-    people who reacted, {id, dive_code, diver_name}. ``several``: the reactions
-    are spread over more than the one plongeon shown. ``count``: all the
-    reactions when ``reactions`` holds only the newest; ``people`` /
-    ``people_total``: the newest names and how many people reacted in all.
+    ``this``: {dives, firsts, reactions (comments included), views, viewers};
+    ``before``: {dives, reactions, views} of the week before. ``best``: up to
+    three plongeons {id, dive_code, performance}, best last. ``firsts``:
+    {id, kind, dive_code, height}, milestones first. ``people``: one
+    (name, what they did) per person, most involved first.
     """
-    count = len(reactions) if count is None else count
-    who = _names(people if people is not None else [name for name, _label in reactions], people_total)
-    code = dive["dive_code"]
-    target = "tes plongeons" if several else f"ton {code}"
-    headline = f"Tes plongeons ont fait réagir {who}" if several else f"Ton {code} a fait réagir {who}"
+    dives, social = this["dives"], this["reactions"]
     mail = _Mail(style, f"Salut {recipient_name}")
+    stats = [(dives, "PLONGEONS"), (this["firsts"], "PREMIÈRES FOIS" if this["firsts"] > 1 else "PREMIÈRE FOIS"),
+             (social, "RÉACTIONS" if social > 1 else "RÉACTION")]
+    big = _count(dives, "PLONGEON") if dives else _count(social, "RÉACTION")
+    words = (f"Ta semaine du {week_label} : {_count(dives, 'plongeon')}, "
+             f"{_count(this['firsts'], 'première fois', 'premières fois')}, {_count(social, 'réaction')}.")
     mail.picture(
         "hero",
-        art.feature(style, badge=target.upper(), big=f"{count} RÉACTION{'S' if count > 1 else ''}",
-                    small=who.upper(), photo=photos.get(dive["id"]), tag=code, ghost=str(count), seed=dive["id"]),
-        f"{headline}.", dive_url)
-    mail.lines(reactions[:6])
-    if count > 6:
-        mail.say(f"+ {count - 6} autre{'s' if count > 7 else ''}")
-    mail.button("Revoir mes plongeons" if several else "Revoir mon plongeon", dive_url)
-    if give_back:
+        art.hero(style, kicker=f"DU {week_label}".upper(), headline=["TA SEMAINE", big.upper()],
+                 cards=[(photos[d["id"]], d["dive_code"], _BADGES.get(d.get("performance"))) for d in best if d["id"] in photos],
+                 stats=stats, seed=best[-1]["id"] if best else 0),
+        words, week_url)
+
+    # Next to the week before.
+    compared = []
+    for key, word, plural in (("dives", "plongeon", ""), ("reactions", "réaction", ""), ("views", "vue dans Pour toi",
+                                                                                         "vues dans Pour toi")):
+        now, then = this[key], before.get(key, 0)
+        if now or then:
+            change = now - then
+            compared.append(_count(now, word, plural) + (f" ({'+' if change > 0 else ''}{change})" if change else " (=)"))
+    if compared:
+        mail.say("Par rapport à la semaine d’avant : " + ", ".join(compared) + ".")
+
+    milestones = [m for m in firsts if m["kind"] != "first_dive"]
+    quiet = [m for m in firsts if m["kind"] == "first_dive"]
+    if milestones:
+        top = milestones[0]
+        badge, line = _FIRSTS[top["kind"]]
         mail.picture(
-            "others",
-            art.row(style, kicker="À TON TOUR", seed=give_back[0]["id"],
-                    cards=_cards(give_back, photos, lambda d: f"{d['diver_name'].upper()} · {d['dive_code']}")),
-            "À ton tour de voir ceux de " + _names([d["diver_name"] for d in give_back]) + ".", dive_url)
-        mail.pills("Renvoie un bravo :", [(f"👏 {d['diver_name']}", _react(react_url, d["id"], "like"), False) for d in give_back])
-    return mail.build(headline, f"Salut {recipient_name}", settings_url)
+            "moment",
+            art.feature(style, badge=badge, big=top["dive_code"], small=_metres(top["height"]).upper(),
+                        photo=photos.get(top["id"]), seed=top["id"]),
+            f"{top['dive_code']} à {_metres(top['height'])} : {line}.", week_url)
+        mail.lines([(f"{m['dive_code']} à {_metres(m['height'])}", _FIRSTS[m["kind"]][1]) for m in milestones[:6]])
+    if quiet:
+        codes = ", ".join(f"{m['dive_code']} à {_metres(m['height'])}" for m in quiet[:6])
+        more = f" et {len(quiet) - 6} autres" if len(quiet) > 6 else ""
+        mail.say(f"{_count(len(quiet), 'premier plongeon enregistré', 'premiers plongeons enregistrés')} : {codes}{more}.")
+
+    if people:
+        mail.say("Ils ont réagi :" if people_total > 1 else "Une réaction :")
+        mail.lines(people)
+        if people_total > len(people):
+            mail.say(f"+ {_count(people_total - len(people), 'autre personne', 'autres personnes')}")
+    if this["views"]:
+        mail.say(f"Tes plongeons ont été vus {this['views']} fois dans Pour toi, "
+                 f"par {_count(this['viewers'], 'personne')}.")
+    mail.button("Voir mes plongeons", week_url)
+
+    parts = [part for count, part in (
+        (dives, _count(dives, "plongeon")),
+        (this["firsts"], _count(this["firsts"], "première fois", "premières fois")),
+        (social, _count(social, "réaction")),
+    ) if count] or [_count(this["views"], "vue dans Pour toi", "vues dans Pour toi")]
+    return mail.build("Ta semaine : " + ", ".join(parts), f"Salut {recipient_name}", settings_url)
 
 
 def render_vote_email(

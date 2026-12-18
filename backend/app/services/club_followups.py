@@ -3,7 +3,8 @@
 The delivery email (scripts/send_batch_emails.py) logs the sessions it
 covered. Everything here follows from that log and from what people did since:
 
-- reactions: someone reacted to your plongeon (30 min after the last tap);
+- week: your week, on Monday morning: your plongeons, your firsts, who
+  reacted (one line per person), views in For You, next to the week before;
 - result: the plongeon du jour, a day after the vote went out;
 - vote: pick the plongeon du jour, a day after delivery;
 - next_session: the next training on the calendar, a day or two ahead;
@@ -15,7 +16,7 @@ recipient is one they may already see in the app.
 """
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
@@ -26,17 +27,21 @@ from sqlalchemy.orm import Session, aliased
 from app.models.calendar import CalendarEvent, EventOccurrence, OccurrenceInterest
 from app.models.dive import Dive
 from app.models.diver import Diver
-from app.models.dive_social import ClubEmailLog, DiveLike, DiveReaction, SessionVote
+from app.models.dive_social import ClubEmailLog, DiveComment, DiveLike, DiveReaction, SessionVote
 from app.models.session import Session as TrainingSession
+from app.models.reels import ReelImpression, ReelVisit
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services import calendar_access, calendar_launch, club_emails, dive_reactions, email_service, session_email
+from app.services import (calendar_access, calendar_launch, club_emails, dive_moments, dive_reactions, email_service,
+                          session_email)
 from app.services.dive_access import involving, owned_diver_ids, unscoped_reads, visible_dive_clause
 
 logger = logging.getLogger(__name__)
 
 THROTTLE = timedelta(hours=20)
-SETTLE = timedelta(minutes=30)        # let a burst of reactions finish
 REACTIONS_WINDOW = timedelta(days=3)
+WEEK_FROM_HOUR, WEEK_UNTIL_DAY = 8, 2  # Monday 08:00 Paris; still sent until Wednesday if missed
+WEEK_PEOPLE = 6                       # one line per person who reacted
+PARIS = ZoneInfo("Europe/Paris")
 VOTE_AFTER, VOTE_UNTIL = timedelta(hours=20), timedelta(days=4)
 RESULT_AFTER, RESULT_UNTIL = timedelta(hours=20), timedelta(days=5)
 MIN_VOTES = 2
@@ -105,8 +110,6 @@ def _session_label(db: Session, session_id: int) -> str:
 
 # --- reactions ---------------------------------------------------------------
 
-SHOWN_TAPS = 6     # reaction lines in the email
-SHOWN_PEOPLE = 10  # reactors considered for a plongeon to answer with
 # The E2E suite signs in as e2e-regression@local (docs/audits/UI-U8…). Its
 # taps are tests: they never make anyone "react", and it gets no email.
 TEST_EMAIL_SUFFIXES = ("@local",)
@@ -121,65 +124,137 @@ def is_test_account(user: AppUser) -> bool:
     return (user.email or "").lower().endswith(TEST_EMAIL_SUFFIXES)
 
 
-def _taps(owned, user_id: int, since: datetime):
-    """Likes and reactions on ``owned`` plongeons by other people since ``since``: at, dive_id, actor, kind."""
+def _taps(owned, user_id: int, since: datetime, until: datetime):
+    """Likes and reactions on ``owned`` plongeons by other people in [since, until): at, dive_id, actor, kind."""
     likes = select(DiveLike.created_at.label("at"), DiveLike.dive_id.label("dive_id"),
                    DiveLike.user_id.label("actor"), literal(dive_reactions.LIKE).label("kind")).join(
         Dive, Dive.id == DiveLike.dive_id).where(
-        involving(owned), DiveLike.user_id != user_id, DiveLike.created_at > since,
+        involving(owned), DiveLike.user_id != user_id, DiveLike.created_at >= since, DiveLike.created_at < until,
         DiveLike.user_id.notin_(_test_accounts()))
     reacts = select(DiveReaction.created_at, DiveReaction.dive_id, DiveReaction.user_id, DiveReaction.kind).join(
         Dive, Dive.id == DiveReaction.dive_id).where(
-        involving(owned), DiveReaction.user_id != user_id, DiveReaction.created_at > since,
+        involving(owned), DiveReaction.user_id != user_id, DiveReaction.created_at >= since,
+        DiveReaction.created_at < until,
         DiveReaction.user_id.notin_(_test_accounts()))
     return union_all(likes, reacts).subquery("taps")
 
-def reactions(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
+# --- your week -----------------------------------------------------------------
+
+@dataclass
+class _Week:
+    dives: list
+    moments: dict
+    taps: dict        # actor -> (taps, plongeons tapped)
+    tapped: dict      # dive_id -> taps
+    comments: dict    # actor -> comments
+    views: int
+    viewers: int
+
+    @property
+    def reactions(self) -> int:
+        return sum(count for count, _spread in self.taps.values())
+
+    def idle(self) -> bool:
+        return not (self.dives or self.taps or self.comments or self.views)
+
+
+def week_bounds(now: datetime) -> Optional[tuple[datetime, datetime, str]]:
+    """Last Monday to Sunday (Paris) as naive Paris times, and its ISO week; None
+    before Monday 08:00 or after Wednesday. ``now`` is naive UTC."""
+    local = now.replace(tzinfo=timezone.utc).astimezone(PARIS)
+    if local.weekday() > WEEK_UNTIL_DAY or (local.weekday() == 0 and local.hour < WEEK_FROM_HOUR):
+        return None
+    monday = (local - timedelta(days=local.weekday())).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    start = monday - timedelta(days=7)
+    year, number, _day = start.isocalendar()
+    return start, monday, f"{year}-W{number:02d}"
+
+
+def _utc(local: datetime) -> datetime:
+    return local.replace(tzinfo=PARIS).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _week(db: Session, owned, user_id: int, start: datetime, end: datetime) -> _Week:
+    """What happened on ``owned`` plongeons from ``start`` to ``end`` (naive Paris times)."""
+    since, until = _utc(start), _utc(end)
+    dives = db.query(Dive).filter(involving(owned), Dive.is_lineup.is_(False), Dive.dive_datetime >= start,
+                                  Dive.dive_datetime < end).order_by(Dive.dive_datetime, Dive.id).all()
+    taps = _taps(owned, user_id, since, until)
+    by_actor = {actor: (count, spread) for actor, count, spread in db.query(
+        taps.c.actor, func.count(), func.count(func.distinct(taps.c.dive_id))).group_by(taps.c.actor)}
+    by_dive = dict(db.query(taps.c.dive_id, func.count()).group_by(taps.c.dive_id).all())
+    comments = dict(db.query(DiveComment.user_id, func.count()).join(Dive, Dive.id == DiveComment.dive_id).filter(
+        involving(owned), DiveComment.user_id.isnot(None), DiveComment.user_id != user_id,
+        DiveComment.user_id.notin_(_test_accounts()), DiveComment.created_at >= since,
+        DiveComment.created_at < until).group_by(DiveComment.user_id).all())
+    seen = db.query(ReelVisit.user_id.label("viewer"), ReelImpression.dive_id).join(
+        ReelVisit, ReelVisit.id == ReelImpression.visit_id).join(Dive, Dive.id == ReelImpression.dive_id).filter(
+        involving(owned), ReelVisit.user_id != user_id, ReelVisit.user_id.notin_(_test_accounts()),
+        ReelImpression.first_view >= since, ReelImpression.first_view < until).distinct().subquery()
+    views, viewers = db.query(func.count(), func.count(func.distinct(seen.c.viewer))).select_from(seen).one()
+    return _Week(dives, dive_moments.moments(db, dives) if dives else {}, by_actor, by_dive, comments,
+                 views or 0, viewers or 0)
+
+
+def _plural(count: int, word: str, plural: str = "") -> str:
+    return f"{count} {word if count == 1 else (plural or word + 's')}"
+
+
+def week(db: Session, user: AppUser, now: datetime, app_url: str) -> Optional[Due]:
+    bounds = week_bounds(now)
+    if bounds is None:
+        return None
+    start, end, ref = bounds
+    if _sent(db, user.id, "week", ref):
+        return None
     owned = owned_diver_ids(db, user.id)
     if not owned:
         return None
-    since = max(_last(db, user.id, "reactions") or now - REACTIONS_WINDOW, now - REACTIONS_WINDOW)
-    taps = _taps(owned, user.id, since)
-    last, count, people, spread = db.query(
-        func.max(taps.c.at), func.count(), func.count(func.distinct(taps.c.actor)),
-        func.count(func.distinct(taps.c.dive_id))).one()
-    if not count or last > now - SETTLE:
+    this = _week(db, owned, user.id, start, end)
+    if this.idle():
         return None
-    hero_id = db.query(taps.c.dive_id).group_by(taps.c.dive_id).order_by(
-        func.count().desc(), taps.c.dive_id.desc()).limit(1).scalar()
-    hero = db.get(Dive, hero_id)
-    several = spread > 1
-    shown = db.query(taps.c.dive_id, taps.c.actor, taps.c.kind).order_by(taps.c.at.desc()).limit(SHOWN_TAPS).all()
-    recent_actors = [actor for actor, _at in db.query(taps.c.actor, func.max(taps.c.at).label("at")).group_by(
-        taps.c.actor).order_by(func.max(taps.c.at).desc()).limit(SHOWN_PEOPLE)]
-    actors = {u.id: u for u in db.query(AppUser).filter(
-        AppUser.id.in_({row.actor for row in shown} | set(recent_actors)))}
-    codes = dict(db.query(Dive.id, Dive.dive_code).filter(Dive.id.in_({row.dive_id for row in shown})).all())
-    lines = [(_name(actors[row.actor]), dive_reactions.LABELS.get(row.kind, row.kind)
-              + (f" · {codes.get(row.dive_id, '')}" if several else "")) for row in shown]
+    before = _week(db, owned, user.id, start - timedelta(days=7), start)
 
-    # Something of theirs to answer with: each reactor's latest plongeon you may see and have not liked.
-    give_back: list[Dive] = []
-    names: dict[int, str] = {}
-    for actor_id in recent_actors:
-        theirs = owned_diver_ids(db, actor_id)
-        if not theirs or len(give_back) >= 3:
-            continue
-        liked = db.query(DiveLike.dive_id).filter(DiveLike.user_id == user.id)
-        dive = db.query(Dive).filter(Dive.diver_id.in_(theirs), _visible(db, user), Dive.id.notin_(liked)).order_by(
-            (Dive.session_id == hero.session_id).desc(), Dive.dive_datetime.desc(), Dive.id.desc()).first()
-        if dive is not None:
-            give_back.append(dive)
-            names[dive.id] = db.query(Diver.display_name).filter(Diver.id == dive.diver_id).scalar() or _name(actors[actor_id])
-    photos = _photos(db, [hero] + give_back)
-    message = club_emails.render_reactions_email(
-        recipient_name=_name(user), dive={"id": hero.id, "dive_code": hero.dive_code}, several=several, reactions=lines,
-        count=count, people=[_name(actors[a]) for a in recent_actors[:3]], people_total=people,
-        give_back=[{"id": d.id, "dive_code": d.dive_code, "diver_name": names[d.id]} for d in give_back if d.id in photos],
-        dive_url=f"{app_url}/dives?clip={hero.id}",
-        react_url=f"{app_url}/react#t={dive_reactions.mint_email_token(db, user.id)}",
-        settings_url=f"{app_url}/account", photos=photos)
-    return Due("reactions", now.strftime("%Y%m%dT%H%M%S"), message)
+    # One line per person, most involved first.
+    people = sorted(set(this.taps) | set(this.comments), key=lambda actor: (
+        -(this.taps.get(actor, (0, 0))[0] + this.comments.get(actor, 0)), actor))
+    names = {u.id: _name(u) for u in db.query(AppUser).filter(AppUser.id.in_(people or [-1]))}
+    lines = []
+    for actor in people[:WEEK_PEOPLE]:
+        count, spread = this.taps.get(actor, (0, 0))
+        parts = []
+        if count:
+            parts.append(_plural(count, "réaction") + (f" sur {_plural(spread, 'plongeon')}" if spread > 1 else ""))
+        if this.comments.get(actor):
+            parts.append(_plural(this.comments[actor], "commentaire"))
+        lines.append((names.get(actor, "Quelqu’un"), " · ".join(parts)))
+
+    by_id = {dive.id: dive for dive in this.dives}
+    firsts = [{"id": dive_id, "kind": m["kind"], "dive_code": m["dive_code"], "height": m["height"]}
+              for dive_id, m in this.moments.items()]
+    firsts.sort(key=lambda m: (dive_moments.KINDS.index(m["kind"]), by_id[m["id"]].dive_datetime))
+    best = sorted(this.dives, key=lambda d: (
+        d.id in this.moments and this.moments[d.id]["kind"] != "first_dive", this.tapped.get(d.id, 0),
+        _RANK.get(d.performance, -1), d.dive_datetime))[-3:]
+    shown = best + [by_id[m["id"]] for m in firsts[:1]]
+    photos = _photos(db, list({d.id: d for d in shown}.values()))
+    message = club_emails.render_week_email(
+        recipient_name=_name(user), week_label=_week_label(start),
+        this={"dives": len(this.dives), "firsts": len(firsts), "reactions": this.reactions + sum(this.comments.values()),
+              "views": this.views, "viewers": this.viewers},
+        before={"dives": len(before.dives), "reactions": before.reactions + sum(before.comments.values()),
+                "views": before.views},
+        best=[{"id": d.id, "dive_code": d.dive_code, "performance": d.performance} for d in best],
+        firsts=firsts, people=lines, people_total=len(people),
+        week_url=f"{app_url}/dives", settings_url=f"{app_url}/account", photos=photos)
+    return Due("week", ref, message)
+
+
+def _week_label(start: datetime) -> str:
+    end = start + timedelta(days=6)
+    if start.month == end.month:
+        return f"{start.day} au {end.day} {_MONTHS[end.month - 1]}"
+    return f"{start.day} {_MONTHS[start.month - 1]} au {end.day} {_MONTHS[end.month - 1]}"
 
 
 # --- plongeon du jour ----------------------------------------------------------
@@ -380,16 +455,19 @@ def then_now(db: Session, user: AppUser, now: datetime, app_url: str) -> Optiona
 
 
 BUILDERS: tuple[Callable[[Session, AppUser, datetime, str], Optional[Due]], ...] = (
-    reactions, result, vote, next_session, then_now)
+    week, result, vote, next_session, then_now)
 
 
 def recipients(db: Session, now: datetime) -> list[int]:
-    """People a follow-up could concern: delivered to lately, or reacted to lately."""
+    """People a follow-up could concern: delivered to lately, filmed lately, or reacted to lately."""
     delivered = {user_id for (user_id,) in db.query(ClubEmailLog.user_id).filter(
         ClubEmailLog.kind == "session", ClubEmailLog.sent_at >= now - NEXT_ACTIVE).distinct()}
     since = now - REACTIONS_WINDOW
     divers = {diver_id for model in (DiveLike, DiveReaction) for (diver_id,) in db.query(Dive.diver_id).join(
         model, model.dive_id == Dive.id).filter(model.created_at > since, Dive.diver_id.isnot(None)).distinct()}
+    # Filmed in the last two weeks: their week is worth a look.
+    divers |= {diver_id for (diver_id,) in db.query(Dive.diver_id).filter(
+        Dive.dive_datetime > now - timedelta(days=14), Dive.diver_id.isnot(None)).distinct()}
     owners = {user_id for (user_id,) in db.query(UserDiverAccess.user_id).filter(
         UserDiverAccess.diver_id.in_(divers or (-1,)), UserDiverAccess.access_kind == "OWNER")}
     return sorted(delivered | owners)

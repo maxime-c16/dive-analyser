@@ -32,7 +32,7 @@ EVERY = timedelta(hours=1)
 MAX_ATTACHED = 20          # originals attached to one digest; the rest are listed
 KEEP_SUMMARY = timedelta(days=90)
 KINDS = {
-    "club:reactions": "Réactions", "club:vote": "Vote du jour", "club:result": "Résultat du vote",
+    "club:week": "Ta semaine", "club:reactions": "Réactions", "club:vote": "Vote du jour", "club:result": "Résultat du vote",
     "club:next_session": "Prochaine séance", "club:then_now": "Avant / maintenant",
     "session": "Séance en ligne", "batch": "Plongeons déposés", "invite": "Invitation",
     "calendar": "Nouvelle séance (calendrier)",

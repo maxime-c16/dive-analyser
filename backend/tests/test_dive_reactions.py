@@ -218,9 +218,13 @@ def test_club_emails_draw_their_pictures_and_survive_without(monkeypatch):
     assert 'Aussi au bassin : Tom' in msg.get_body(('html',)).get_content()
 
     others = [
-        club_emails.render_reactions_email(
-            recipient_name='Sam', dive={'id': 1, 'dive_code': '105B'}, reactions=[('Léa', 'Bravo'), ('Tom', 'Belle entrée')],
-            give_back=[lea, tom], dive_url='https://app.test/d', react_url=react, photos=photos, **urls),
+        club_emails.render_week_email(
+            recipient_name='Sam', week_label='7 au 13 déc.',
+            this={'dives': 3, 'firsts': 1, 'reactions': 2, 'views': 9, 'viewers': 4},
+            before={'dives': 0, 'reactions': 0, 'views': 0}, best=[{'id': 1, 'dive_code': '105B', 'performance': 'G'}],
+            firsts=[{'id': 1, 'kind': 'first_perfect', 'dive_code': '105B', 'height': '3m'}],
+            people=[('Léa', '1 réaction'), ('Tom', '1 commentaire')], people_total=2,
+            week_url='https://app.test/d', photos=photos, **urls),
         club_emails.render_vote_email(
             recipient_name='Sam', session_label='samedi 12 décembre', candidates=[lea, tom], vote_url=react,
             session_url='https://app.test/s', photos=photos, **urls),
@@ -236,7 +240,7 @@ def test_club_emails_draw_their_pictures_and_survive_without(monkeypatch):
             photos=photos, **urls),
     ]
     assert [msg['Subject'] for msg in others] == [
-        '[Dive Analyser] Ton 105B a fait réagir Léa et Tom',
+        '[Dive Analyser] Ta semaine : 3 plongeons, 1 première fois, 2 réactions',
         '[Dive Analyser] Plongeon du jour : tu votes pour qui ? (samedi 12 décembre)',
         '[Dive Analyser] Léa rafle le plongeon du jour (5134D, 4 voix)',
         '[Dive Analyser] Regarde ton 105B, 3 mois après',

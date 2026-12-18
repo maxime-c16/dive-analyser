@@ -30,61 +30,86 @@ def _delivered(db, users, session_id, ago):
         club_followups.log(db, user.id, 'session', session_id, datetime.utcnow() - ago)
 
 
-def test_reactions_email_waits_for_the_burst_then_goes_once(workspace, pictures):
-    db, login, dives, users, _ = workspace
-    alice, now = users['alice'], datetime.utcnow()
-    assert login('bob').put(f"/api/v1/dives/{dives['alice-public']}/like", json={'liked': True}).status_code == 200
-    assert club_followups.recipients(db, now) == [alice.id]
-    assert club_followups.due_for(db, alice, now, APP) is None  # still settling
-
-    later = now + timedelta(hours=1)
-    due = club_followups.due_for(db, alice, later, APP)
-    assert (due.kind, due.message['Subject']) == ('reactions', '[Dive Analyser] Ton 101B a fait réagir bob')
-    body = _html(due)
-    assert f"{APP}/dives?clip={dives['alice-public']}" in body
-    # Something of bob's to answer with, and never his private plongeon.
-    assert f"d={dives['bob-public']}&amp;k=like" in body and f"d={dives['bob-private']}&" not in body
-
-    club_followups.log(db, alice.id, due.kind, due.ref, later)
-    assert club_followups.due_for(db, alice, later + timedelta(hours=1), APP) is None
-    assert club_followups.due_for(db, alice, later + timedelta(days=1), APP) is None  # nothing new since
-    assert club_followups.due_for(db, users['bob'], later, APP) is None
+# Monday 15 Dec 2026, 08:30 in Paris; the week told is 7 to 13 Dec.
+MONDAY = datetime(2026, 12, 14, 7, 30)
+IN_WEEK = datetime(2026, 12, 10, 18, 0)
 
 
-def test_reactions_email_names_three_people_and_counts_the_rest(workspace, pictures):
-    db, _login, dives, users, _ = workspace
-    alice, now = users['alice'], datetime.utcnow()
-    for index in range(9):
-        fan = AppUser(email=f'fan{index}@example.test', display_name=f'fan{index}', role='friend')
-        db.add(fan)
-        db.flush()
-        db.add(DiveReaction(dive_id=dives['alice-public'], user_id=fan.id, kind='propre',
-                            created_at=now - timedelta(minutes=50 - index)))
+def _alices_week(db, dives, users):
+    """alice: two plongeons that week (one at a new height), one the week before, older history."""
+    from app.models.dive import Dive
+    alice_dive = db.get(Dive, dives['alice-public'])
+    alice_dive.dive_datetime = IN_WEEK
+    private = db.get(Dive, dives['alice-private'])
+    private.dive_datetime = IN_WEEK + timedelta(hours=1)
+    for when, code, height in ((datetime(2026, 10, 1, 18), '103B', '1m'), (datetime(2026, 12, 3, 18), '103B', '1m')):
+        db.add(Dive(session_id=alice_dive.session_id, diver_id=alice_dive.diver_id, dive_code=code, height=height,
+                    performance='G', performance_numeric=3, dive_datetime=when, visibility='public'))
     db.commit()
-    due = club_followups.due_for(db, alice, now, APP)
-    assert due.message['Subject'] == '[Dive Analyser] Ton 101B a fait réagir fan8, fan7, fan6 et 6 autres'
-    body = _html(due)
-    assert body.count('✨ Propre') == 6 and '+ 3 autres' in body
+    return users['alice']
+
+
+def _fan(db, name, email=None):
+    fan = AppUser(email=email or f'{name}@example.test', display_name=name, role='friend')
+    db.add(fan)
+    db.flush()
+    return fan
+
+
+def test_week_email_goes_on_monday_once_with_one_line_per_person(workspace, pictures):
+    from app.models.dive_social import DiveComment
+    db, _login, dives, users, _ = workspace
+    alice = _alices_week(db, dives, users)
+    bob, fan = users['bob'], _fan(db, 'fan')
+    tapped = IN_WEEK + timedelta(days=1)
+    db.add_all([DiveLike(dive_id=dives['alice-public'], user_id=bob.id, created_at=tapped),
+                DiveLike(dive_id=dives['alice-private'], user_id=bob.id, created_at=tapped),
+                DiveReaction(dive_id=dives['alice-public'], user_id=bob.id, kind='propre', created_at=tapped),
+                DiveComment(dive_id=dives['alice-public'], user_id=bob.id, body='Belle entrée', created_at=tapped),
+                DiveReaction(dive_id=dives['alice-public'], user_id=fan.id, kind='propre', created_at=tapped),
+                # Outside the week: not counted.
+                DiveLike(dive_id=dives['alice-public'], user_id=fan.id, created_at=MONDAY + timedelta(minutes=5))])
+    db.commit()
+    assert alice.id in club_followups.recipients(db, MONDAY)
+    assert club_followups.due_for(db, alice, MONDAY - timedelta(hours=1), APP) is None  # before 08:00 Paris
+
+    due = club_followups.due_for(db, alice, MONDAY, APP)
+    assert (due.kind, due.ref) == ('week', '2026-W50')
+    assert due.message['Subject'] == '[Dive Analyser] Ta semaine : 2 plongeons, 1 première fois, 5 réactions'
+    text = due.message.get_body(('plain',)).get_content()
+    # One line per person, however many taps: bob first (4), then fan (1).
+    assert 'bob : 3 réactions sur 2 plongeons · 1 commentaire' in text
+    assert 'fan : 1 réaction\n' in text and text.count('bob :') == 1
+    assert '101B à 3 m : premier plongeon à cette hauteur' in text
+    assert 'Par rapport à la semaine d’avant : 2 plongeons (+1), 5 réactions (+5).' in text
+    assert f'{APP}/dives' in text
+
+    club_followups.log(db, alice.id, due.kind, due.ref, MONDAY)
+    assert club_followups.due_for(db, alice, MONDAY + timedelta(days=1), APP) is None  # once a week
+
+
+def test_week_email_needs_something_and_stops_after_wednesday(workspace, pictures):
+    db, _login, dives, users, _ = workspace
+    alice = _alices_week(db, dives, users)
+    assert club_followups.due_for(db, alice, MONDAY + timedelta(days=3), APP) is None  # Thursday: too late
+    assert club_followups.due_for(db, alice, MONDAY + timedelta(days=2), APP).kind == 'week'
+    # carol has no plongeon and nobody looked at anything of hers.
+    carol = _fan(db, 'carol')
+    db.commit()
+    assert club_followups.due_for(db, carol, MONDAY, APP) is None
 
 
 def test_the_e2e_test_account_never_reacts_in_an_email_nor_receives_one(workspace, pictures):
     db, _login, dives, users, _ = workspace
-    alice, now = users['alice'], datetime.utcnow()
-    robot = AppUser(email='e2e-regression@local', display_name='e2e-regression', role='friend')
-    fan = AppUser(email='fan@example.test', display_name='fan', role='friend')
-    db.add_all([robot, fan])
-    db.flush()
-    db.add_all([DiveReaction(dive_id=dives['alice-public'], user_id=robot.id, kind='propre', created_at=now - timedelta(hours=1)),
-                DiveLike(dive_id=dives['alice-public'], user_id=robot.id, created_at=now - timedelta(hours=1))])
+    alice = _alices_week(db, dives, users)
+    robot = _fan(db, 'e2e-regression', 'e2e-regression@local')
+    db.add_all([DiveReaction(dive_id=dives['alice-public'], user_id=robot.id, kind='propre', created_at=IN_WEEK),
+                DiveLike(dive_id=dives['alice-public'], user_id=robot.id, created_at=IN_WEEK)])
     db.commit()
-    assert club_followups.due_for(db, alice, now, APP) is None  # only the robot tapped
-    db.add(DiveReaction(dive_id=dives['alice-public'], user_id=fan.id, kind='propre', created_at=now - timedelta(minutes=50)))
-    db.commit()
-    due = club_followups.due_for(db, alice, now, APP)
-    assert due.message['Subject'] == '[Dive Analyser] Ton 101B a fait réagir fan'
-    assert 'e2e-regression' not in _html(due)
-    assert club_followups.is_test_account(robot) and not club_followups.is_test_account(fan)
-    assert club_followups.due_for(db, robot, now + timedelta(days=1), APP) is None
+    due = club_followups.due_for(db, alice, MONDAY, APP)
+    assert 'réaction' not in due.message['Subject'] and 'e2e-regression' not in _html(due)
+    assert club_followups.is_test_account(robot) and not club_followups.is_test_account(users['bob'])
+    assert club_followups.due_for(db, robot, MONDAY, APP) is None
 
 
 def test_vote_then_result_follow_a_delivery(workspace, pictures, monkeypatch):
@@ -203,17 +228,25 @@ def test_preview_sends_the_due_emails_to_the_admin_only_and_keeps_nothing(worksp
     admin.is_admin, admin.email = True, 'admin@example.test'
     db.commit()
     admin_id = admin.id
+    _alices_week(db, dives, users)
     assert login('bob').put(f"/api/v1/dives/{dives['alice-public']}/like", json={'liked': True}).status_code == 200
-    db.query(DiveLike).update({DiveLike.created_at: datetime.utcnow() - timedelta(hours=2)})
+    db.query(DiveLike).update({DiveLike.created_at: IN_WEEK})
     db.commit()
     sent = []
+
+    class Monday(datetime):
+        @classmethod
+        def utcnow(cls):
+            return MONDAY
+    monkeypatch.setattr(send_club_emails, 'datetime', Monday)
     monkeypatch.setattr(send_club_emails, 'SessionLocal', lambda: db)
     monkeypatch.setattr(send_club_emails.email_service, 'is_email_configured', lambda: True)
     monkeypatch.setattr(send_club_emails.email_service, 'send_message',
                         lambda message, to: sent.append((message['Subject'], to)) or (True, ''))
     settings = SimpleNamespace(app_public_url=APP, session_email_enabled=False)
     assert send_club_emails.preview(Namespace(preview_to=admin_id, limit=20, dry_run=False), settings) == 0
-    assert sent == [('[Aperçu → alice] [Dive Analyser] Ton 101B a fait réagir bob', 'admin@example.test')]
+    assert sent == [('[Aperçu → alice] [Dive Analyser] Ta semaine : 2 plongeons, 1 première fois, 1 réaction',
+                     'admin@example.test')]
     # Nothing logged, and the one-tap links lead nowhere: no token was kept.
     assert db.query(ClubEmailLog).count() == 0
     assert db.query(EmailActionToken).count() == 0
