@@ -4,7 +4,7 @@
  * - figure-name search across the whole authorized scope (client mirrors API);
  * - period filter (`period` URL param → `date_from`);
  * - sequential pagination (one control at a time, truthful remaining count);
- * - code-card "Open latest attempt" resolves an attempt beyond the loaded page.
+ * - a code-card score chip resolves an attempt beyond the loaded page.
  */
 import React from 'react'
 import { BrowserRouter } from 'react-router-dom'
@@ -325,7 +325,7 @@ it('never stacks the two pagination controls and reports truthful remaining coun
   expect(loadMore()).toBeNull()
 }, 20000)
 
-// ---- Open latest attempt beyond the loaded page ----
+// ---- Open a code-card attempt beyond the loaded page ----
 
 it('advances the manual Load-more cursor past the resumed depth', async () => {
   // Page cursors advance p2 → p3 → p4 during the saved-depth resume; a
@@ -405,13 +405,13 @@ it('holds the scroll anchor until the resumed depth finished walking', async () 
   if (originalHeight) Object.defineProperty(document.documentElement, 'scrollHeight', originalHeight!)
 })
 
-it('opens the latest attempt of a code even when it is not on the loaded pages', async () => {
+it('opens a code-card attempt even when it is not on the loaded pages', async () => {
   vi.mocked(api.get).mockImplementation((url: string) => {
     if (url === '/api/v1/divers') return Promise.resolve({ data: divers })
     if (url === '/api/v1/dives/library/codes') {
       return Promise.resolve({ data: {
         generated_at: '2026-07-10T10:00:00',
-        codes: [codeSummary('103C', 99, [1, 2]), codeSummary('101A', 3, [3])],
+        codes: [{ ...codeSummary('103C', 99, [1]), recent: [{ id: 99, performance: 'G', score: 7, dive_datetime: '2026-07-05T10:00:00', height: '1m' }] }, codeSummary('101A', 3, [3])],
         activity: { current: { attempt_count: 3, session_count: 1, code_count: 2, median: 7 }, previous: { attempt_count: 0, session_count: 0, code_count: 0, median: null }, months: [], weeks: [] },
       } })
     }
@@ -419,8 +419,8 @@ it('opens the latest attempt of a code even when it is not on the loaded pages',
     return Promise.resolve({ data: { items: [dive(1, '103B', 1), dive(2, '103B', 1)], next_cursor: null } })
   })
   renderAt('/dives?view=codes&scope=all')
-  expect(await screen.findByRole('button', { name: /Open latest 103C attempt/ })).toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: /Open latest 103C attempt/ }))
+  expect(await screen.findByRole('button', { name: /Open 103C attempt from/ })).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /Open 103C attempt from/ }))
   expect(await screen.findByText('Native player uuid-99')).toBeInTheDocument()
 })
 
