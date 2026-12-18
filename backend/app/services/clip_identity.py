@@ -755,16 +755,17 @@ def sort_video(db: Session, video_id: int) -> int:
     if found is None:
         return 0
     clips, steps, rule, _, reviewers = found
+    targets = sortable(clips, steps, rule)
     # Clips of an older recording of the session are references, never targets.
     cutoff = datetime.utcnow() - SORT_ON_ARRIVAL
     recent = {
         clip_id for (clip_id,) in db.query(SessionClipCandidate.id).filter(
+            SessionClipCandidate.id.in_([clip_id for clip_id, _, _ in targets]),
             SessionClipCandidate.session_video_id.in_([item.id for item in videos.values() if item.created_at >= cutoff]),
-            SessionClipCandidate.triage_status == "pending",
         )
-    }
+    } if targets else set()
     done = 0
-    for clip_id, diver_id, reference_id in sortable(clips, steps, rule):
+    for clip_id, diver_id, reference_id in targets:
         actor = db.get(AppUser, reviewers.get(reference_id)) if reviewers.get(reference_id) else None
         if clip_id not in recent or actor is None or not actor.is_active:
             continue
