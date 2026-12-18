@@ -10,6 +10,7 @@ import AdminDiverInvites from '../components/AdminDiverInvites'
 import HeldBatchEmails from '../components/HeldBatchEmails'
 import AdminClubs from '../components/AdminClubs'
 import AdminRecap from '../components/AdminRecap'
+import DiverIdStats from '../components/session-video/DiverIdStats'
 import PageLoading from '../components/PageLoading'
 
 function bytes(value?: number | null) {
@@ -171,6 +172,8 @@ export default function Admin() {
       <h2 className="text-xl font-semibold text-app-text">Operations</h2>
       <button type="button" onClick={() => void refreshSystem.current?.()} disabled={loading} className="touch-target mt-4 inline-flex items-center justify-center gap-2 border border-app-strong bg-app-panel px-4 text-sm font-medium text-app-text disabled:opacity-50 sm:mt-0"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh</button>
     </div>
+
+    {user?.features?.shared_sessions && <DiverIdStats />}
 
     {error && <div role="alert" className="flex gap-3 border border-amber-700/60 bg-amber-950/20 p-4 text-sm text-amber-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
     {loading && !status && <PageLoading message="Loading…" />}

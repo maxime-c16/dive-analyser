@@ -194,6 +194,7 @@ __all__ = [
     "SessionDetectionJob",
     "ClipTriageEvent",
     "PersonalClipSuggestion",
+    "SessionClipIdentity",
     "TechniqueTrack",
     "Technique",
     "TechniqueEpisode",
@@ -240,7 +241,7 @@ from app.models.dive_series import DiveSeries
 from app.models.session_video import SessionVideo, SessionVideoShare, SessionVideoGuestAccess, SessionVideoPlaybackIssue
 from app.models.session_clip_triage import (
     SessionClipRun, SessionClipCandidate, SessionClipRunMatch,
-    SessionDetectionJob, ClipTriageEvent, PersonalClipSuggestion,
+    SessionDetectionJob, ClipTriageEvent, PersonalClipSuggestion, SessionClipIdentity,
 )
 
 from app.models.technique_history import TechniqueTrack, Technique, TechniqueEpisode, TechniqueAssignment, TechniqueRevision, TechniqueSessionState

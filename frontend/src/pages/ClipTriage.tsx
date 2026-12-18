@@ -32,12 +32,13 @@ import { MobileShellActions } from '../navigation/mobileShellActions'
 import { useBottomAction, useMobileViewport } from '../navigation/useMobileNavigation'
 import { framesRendered } from '../components/session-video/playability'
 import { TriageAutocomplete, TriageDiverPicker } from '../components/session-video/TriageAutocomplete'
-import { PersonalClipSuggestions } from '../components/session-video/PersonalClipSuggestions'
 import { useVideoPinchZoom } from '../components/session-video/useVideoPinchZoom'
 import { TriageJourney, type JourneyCard } from '../components/session-video/TriageJourney'
 import { TriageAssignBar, type AssignMode } from '../components/session-video/TriageAssignBar'
 import { TriageDiverSearch } from '../components/session-video/TriageDiverSearch'
 import { isNameKey, rankDivers } from '../components/session-video/diverTypeAhead'
+import { nextReview, solveSession } from '../components/session-video/diverSession'
+import { decodeLikeness, sortable, type Likeness, type LocalState, type Sorted } from '../components/session-video/diverLikeness'
 import { rankRotation, type RotationEntry } from '../components/session-video/diverRotation'
 import { triageTelemetry } from '../services/triageTelemetry'
 import { triageLocal, useStoreVersion, useWantedMedia } from '../services/triageLocal'
@@ -47,12 +48,12 @@ import {
   downloadVideoGroundTruth,
   formatClipTime,
   getClipTriageCandidate,
+  getSessionLikeness,
   getClipTriageReviewPace,
   getClipTriageSummary,
   listClipTriageCandidates,
   listClipTriageDivers,
   listClipTriageSessions,
-  listPersonalClipSuggestions,
   patchClipCandidate,
   readyTriagePreviews,
   retryClipExtraction,
@@ -63,7 +64,6 @@ import {
   type ClipTriageSessionSummary,
   type ClipTriageSummary,
   type ReviewPace,
-  type PersonalClipPage,
   type TriageDiver,
 } from '../services/clipTriageApi'
 import { performanceLabel } from '../utils/attemptPresentation'
@@ -163,6 +163,23 @@ type UndoEntry = {
   visibleTab?: TabKey
   originGen: number
   wasIncompleteDraft?: boolean
+  /** Clips sorted without a tap because of this answer; undone with it. */
+  sorted?: { id: number; candidate?: ClipCandidate }[]
+  /** Undo before they were sent cancels them; after, it takes back only those that landed. */
+  sortedState?: { cancelled: boolean; restored: boolean; writes: Map<number, Promise<boolean>>; ops: Map<number, string> }
+}
+
+type HeldSort = {
+  item: Sorted
+  /** The likeness of the clip's own session: the queue may have moved on to another one. */
+  data: Likeness
+  key: string
+  op: string
+  candidate?: ClipCandidate
+  state: NonNullable<UndoEntry['sortedState']>
+  sessionId: number | null
+  after: number
+  gen: number
 }
 
 type Draft = {
@@ -376,31 +393,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [summary, setSummary] = useState<ClipTriageSummary | null>(null)
   const [reviewPace, setReviewPace] = useState<ReviewPace>({})
   const canManageQueue = summary?.can_manage === true
-  const personalScope = tab === 'incomplete' && canManageQueue && diverFilter == null ? queueScope : null
-  const personalResume = useRef<{ sessionId: number | null; after: number } | null>(null)
-  const [personal, setPersonal] = useState<{ scope: string; page: PersonalClipPage | null } | null>(null)
-  useEffect(() => {
-    if (personalScope == null) {
-      setPersonal(null)
-      return
-    }
-    const controller = new AbortController()
-    const after = personalResume.current?.sessionId === sessionFilter ? personalResume.current.after : undefined
-    void listPersonalClipSuggestions(sessionFilter, after, controller.signal).catch(error => {
-      if (!controller.signal.aborted && after != null && error?.response?.status === 409) {
-        personalResume.current = null
-        return listPersonalClipSuggestions(sessionFilter, undefined, controller.signal)
-      }
-      return null
-    }).then(page => {
-      if (!controller.signal.aborted) setPersonal({ scope: personalScope, page })
-    }).catch(() => {
-      if (!controller.signal.aborted) setPersonal({ scope: personalScope, page: null })
-    })
-    return () => controller.abort()
-  }, [personalScope, sessionFilter])
-  const waitingForPersonal = personalScope != null && personal?.scope !== personalScope
-  const personalPage = personalScope != null && personal?.scope === personalScope ? personal.page : null
   useEffect(() => {
     if (!canManageQueue) return
     const controller = new AbortController()
@@ -435,6 +427,14 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const [activeId, setActiveId] = useState<number | null>(null)
   const [draftState, setDraft] = useState<{ candidateId: number; value: Draft } | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [likeness, setLikeness] = useState<{ key: string; data: Likeness } | null>(null)
+  const likenessLocal = useRef(new Map<number, LocalState>())
+  const likenessRef = useRef(likeness)
+  likenessRef.current = likeness
+  const likenessLoaded = useRef<{ key: string | null; at: number }>({ key: null, at: 0 })
+  /** Clips sorted on screen whose assignment waits for the answers it rests on to be saved. */
+  const heldSorts = useRef(new Map<number, HeldSort>())
+  const [likenessTick, setLikenessTick] = useState(0)
   const [expressMode, setExpressMode] = useState(false)
   const [trimOpen, setTrimOpen] = useState(false)
   const [expandedPlayer, setExpandedPlayer] = useState(false)
@@ -1374,20 +1374,137 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     undoTimer.current = window.setTimeout(() => setUndoEntry(null), 6500)
   }, [])
 
+  // Sorting shows at once, even with no connection; an assignment is sent only when
+  // the answers the server confirmed support it, and comes back to the queue otherwise.
+  const flushSorted = useCallback(() => {
+    const held = heldSorts.current
+    if (!held.size) return
+    const view = new Map(likenessLocal.current)
+    for (const id of held.keys()) view.set(id, 'open')
+    const sure = new Map<number, number>()
+    for (const data of new Set([...held.values()].map((entry) => entry.data))) {
+      for (const item of sortable(data, view)) sure.set(item.id, item.diver_id)
+    }
+    const unsaved = [...likenessLocal.current.values()].some((now) => typeof now === 'object' && now.saved === false)
+    for (const [id, { item, op, key, candidate, state, sessionId, after, gen }] of [...held]) {
+      const live = () => mountedRef.current && gen === generation.current
+      const back = (clip?: ClipCandidate) => {
+        if (!live()) return
+        likenessLocal.current.set(id, 'manual')
+        forgetRotation(id)
+        // Undo already brought it back.
+        if (state.restored || !clip || clip.skipped_at) return
+        setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
+        setItems((prev) => (prev.some((it) => it.id === clip.id) ? prev : [...prev, clip]))
+      }
+      // A change of tab or filter in between only stops the updates to the list on screen.
+      if (state.cancelled) {
+        held.delete(id)
+      } else if (sure.get(id) === item.diver_id) {
+        held.delete(id)
+        triageTelemetry.track('auto_assigned', { candidate_id: id, session_id: sessionId, data: { diver_id: item.diver_id, after } })
+        state.ops.set(id, op)
+        state.writes.set(id, queuePatch(id, {
+          triage_status: 'kept', diver_id: item.diver_id, sync_partner_id: null, confirm_publish: false, auto_assigned: true, auto_op: op, auto_key: key,
+        }, 'assign').then((saved) => {
+          if (saved.triage_status === 'pending') {
+            // Declined: the clip stays unnamed and returns to the queue.
+            back(saved)
+            return false
+          }
+          if (!saved.auto_declined) return true
+          // Answered first by the server or another reviewer: not this page's to take back.
+          if (state.restored && live()) {
+            setItems((prev) => prev.filter((it) => it.id !== id))
+            setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
+          }
+          return false
+        }).catch(() => {
+          // Refused for good: back in the queue, unnamed.
+          back(candidate)
+          return false
+        }))
+      } else if (!unsaved) {
+        // An answer it rested on was refused or undone.
+        held.delete(id)
+        back(candidate)
+      }
+    }
+  }, [queuePatch, forgetRotation])
+
+  // With no connection, go on with a clip whose preview is already on the phone.
+  const playableNext = useCallback((rest: ClipCandidate[], wanted: number | null) => {
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) return wanted
+    const playable = (item?: ClipCandidate) => mediaStoreRef.current?.get(item?.preview_url)?.status === 'ready'
+    return playable(rest.find((item) => item.id === wanted)) ? wanted : rest.find(playable)?.id ?? wanted
+  }, [])
+
   const roster = useMemo(() => Array.from(new Map(
     [...recents.divers, ...divers].map((diver) => [diver.id, diver]),
   ).values()), [recents.divers, divers])
-  const quickOrder = useRef<{ clipId: number | null; ids: number[]; likely: number | null; ranking: number[] }>(
+  const rosterIds = useMemo(() => new Set(roster.map((diver) => diver.id)), [roster])
+  const grouped = tab === 'pending' && draft?.assignment_mode === 'solo' && Boolean(active?.rotation_key)
+  const sessionMatches = useMemo(() => grouped && active?.rotation_key
+    ? solveSession(items, [...rotation.values()], active.rotation_key, rosterIds)
+    : null, [grouped, active?.rotation_key, items, rotation, rosterIds])
+  const likenessKey = tab === 'pending' ? active?.rotation_key ?? null : null
+  useEffect(() => {
+    if (!likenessKey) return
+    const controller = new AbortController()
+    // Another session: its own likeness. What was answered and sorted in the last one stays, by clip.
+    if (likenessLoaded.current.key !== likenessKey) setLikeness(null)
+    const asked = Date.now()
+    likenessLoaded.current = { key: likenessKey, at: asked }
+    // Optional: without it every clip simply stays with the reviewer.
+    Promise.resolve().then(() => getSessionLikeness(likenessKey, controller.signal)).then((payload) => {
+      const data = decodeLikeness(payload)
+      if (controller.signal.aborted) return
+      setLikeness(data ? { key: likenessKey, data } : null)
+      // What the server now knows replaces this page's memory of saved answers: another
+      // reviewer may have renamed, rejected or skipped a clip. Answers on their way stay.
+      for (const clip of data?.clips ?? []) {
+        const now = likenessLocal.current.get(clip.id)
+        // An answer saved after this was asked is newer than what the server said.
+        // Undone here, yet the server still holds a name or a skip for it: it stays with the reviewer.
+        if (now === 'open' && clip.state !== 'pending') likenessLocal.current.set(clip.id, 'manual')
+        if (typeof now !== 'object' || now.saved === false || (now.at ?? 0) >= asked || heldSorts.current.has(clip.id)) continue
+        if (!now.auto || clip.state !== 'pending') likenessLocal.current.delete(clip.id)
+      }
+      // Clips named meanwhile, by the server or someone else, leave the queue; the one on screen stays.
+      const named = new Set((data?.clips ?? []).flatMap((clip) => (
+        clip.state === 'named' && !likenessLocal.current.has(clip.id) && clip.id !== activeIdRef.current ? [clip.id] : []
+      )))
+      const gone = itemsRef.current.filter((item) => named.has(item.id) && item.rotation_key === likenessKey).length
+      if (!gone || tabRef.current !== 'pending') return
+      setItems((prev) => prev.filter((item) => !named.has(item.id)))
+      setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + gone }))
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [likenessKey, likenessTick])
+  useEffect(() => {
+    // Back online or back in front: the server may have sorted clips meanwhile.
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && Date.now() - likenessLoaded.current.at > 60_000) setLikenessTick((tick) => tick + 1)
+    }
+    window.addEventListener('online', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.removeEventListener('online', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  const quickOrder = useRef<{ grouped?: boolean; clipId: number | null; ids: number[]; likely: number | null; ranking: number[] }>(
     { clipId: null, ids: [], likely: null, ranking: [] },
   )
-  if (quickOrder.current.clipId !== activeCandidateId || !quickOrder.current.ids.length) {
+  if (quickOrder.current.grouped !== grouped || quickOrder.current.clipId !== activeCandidateId || !quickOrder.current.ids.length) {
     // Likely divers for this turn first, then recent ones; frozen per clip so chips never jump.
-    const rosterIds = new Set(roster.map((diver) => diver.id))
-    const likely = tab === 'pending'
-      ? rankRotation(rotation.values(), active?.rotation_key, active?.rotation_t, active?.id).filter((id) => rosterIds.has(id))
-      : []
+    const match = active && sessionMatches?.get(active.id)
+    const likely = tab !== 'pending' ? [] : match?.ranking ??
+      rankRotation(rotation.values(), active?.rotation_key, active?.rotation_t, active?.id)
+        .filter((id) => rosterIds.has(id))
     quickOrder.current = {
       clipId: activeCandidateId,
+      grouped,
       ids: Array.from(new Set([...likely, ...roster.map((diver) => diver.id)])).slice(0, 6),
       likely: likely[0] ?? null,
       ranking: likely,
@@ -1582,16 +1699,77 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     // Queue decisions never wait for the network; only a published dive's edit does.
     const optimistic = !editingRecent
     const position = itemsRef.current.findIndex((item) => item.id === snapshot.id)
-    const nextActiveId = itemsRef.current[position + 1]?.id ?? null
+    let nextActiveId: number | null = itemsRef.current[position + 1]?.id ?? null
     const rotationEntry: RotationEntry | null = pending && snapshot.rotation_key && snapshot.rotation_t != null
       ? { id: snapshot.id, key: snapshot.rotation_key, t: snapshot.rotation_t, diver_ids: [diverId, ...draft.other_diver_ids] }
       : null
+    if (pending) {
+      likenessLocal.current.set(snapshot.id, draft.assignment_mode === 'solo' ? { diver: diverId, auto: false, saved: false } : 'closed')
+    }
+    // Clips that clearly show an already named diver sort themselves after this answer.
+    const sorted: Sorted[] = grouped && rotationEntry && draft.assignment_mode === 'solo' && likeness?.key === rotationEntry.key
+      ? sortable(likeness.data, likenessLocal.current, true) : []
+    const sortedIds = new Set(sorted.map((item) => item.id))
+    const sortedState = { cancelled: false, restored: false, writes: new Map<number, Promise<boolean>>(), ops: new Map<number, string>() }
+    const sortedEntries: RotationEntry[] = rotationEntry
+      ? sorted.map((item) => ({ id: item.id, key: rotationEntry.key, t: item.t, diver_ids: [item.diver_id] })) : []
+    const sortedCandidates = sorted.map((item) => ({
+      id: item.id, candidate: itemsRef.current.find((candidate) => candidate.id === item.id),
+    }))
+    for (const [index, item] of sorted.entries()) {
+      likenessLocal.current.set(item.id, { diver: item.diver_id, auto: true })
+      heldSorts.current.set(item.id, {
+        item, data: likeness!.data, key: likeness!.key, op: crypto.randomUUID(), candidate: sortedCandidates[index].candidate, state: sortedState, sessionId: snapshot.session_id, after: snapshot.id, gen: opGen,
+      })
+    }
+    const dropSorted = () => {
+      for (const item of sorted) {
+        likenessLocal.current.set(item.id, 'manual')
+        heldSorts.current.delete(item.id)
+        // One already sent on the strength of saved answers is taken back, as Undo does.
+        void sortedState.writes.get(item.id)?.then((landed) => (landed ? queuePatch(item.id, {
+          triage_status: 'pending', auto_assigned: false, auto_op: sortedState.ops.get(item.id),
+        }, 'undo') : undefined)).catch(() => undefined)
+      }
+      if (!sorted.length) return
+      setRotation((previous) => {
+        const next = new Map(previous)
+        for (const item of sorted) next.delete(item.id)
+        return next
+      })
+    }
+    if (sorted.length) {
+      const next = itemsRef.current.find((item, index) => index > position && !sortedIds.has(item.id))
+      nextActiveId = next?.id ?? null
+    }
+    if (grouped && rotationEntry && draft.assignment_mode === 'solo') {
+      // Recompute after the human decision, even if it contradicted our guess.
+      // Keep the underlying page order intact for pagination, rollback and undo.
+      const remaining = itemsRef.current.filter(item => item.id !== snapshot.id && !sortedIds.has(item.id))
+      const confirmed = new Map(rotation).set(snapshot.id, rotationEntry)
+      for (const entry of sortedEntries) confirmed.set(entry.id, entry)
+      // A diver just picked from remote search might not yet be a recent.
+      const eligible = rosterIds.has(diverId) ? rosterIds : new Set(rosterIds).add(diverId)
+      const matches = solveSession(remaining, [...confirmed.values()], rotationEntry.key, eligible)
+      nextActiveId = nextReview(matches, diverId) ?? remaining[0]?.id ?? null
+    }
+    if (pending) {
+      nextActiveId = playableNext(itemsRef.current.filter((item) => item.id !== snapshot.id && !sortedIds.has(item.id)), nextActiveId)
+    }
     const advanceAssignment = () => {
-      if (rotationEntry) setRotation((previous) => new Map(previous).set(rotationEntry.id, rotationEntry))
+      if (rotationEntry) {
+        setRotation((previous) => {
+          const next = new Map(previous).set(rotationEntry.id, rotationEntry)
+          for (const entry of sortedEntries) next.set(entry.id, entry)
+          return next
+        })
+      }
       hapticPulse(14)
-      triggerFlash('kept', t('clipTriage.flashKept', { diver: diverName }))
-      setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
-      setItems((prev) => prev.filter((it) => it.id !== snapshot.id))
+      triggerFlash('kept', sorted.length
+        ? t('clipTriage.flashKeptSorted', { diver: diverName, count: sorted.length })
+        : t('clipTriage.flashKept', { diver: diverName }))
+      setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 + sorted.length }))
+      setItems((prev) => prev.filter((it) => it.id !== snapshot.id && !sortedIds.has(it.id)))
       setActiveId(nextActiveId)
     }
     const advanceDetails = () => {
@@ -1633,10 +1811,14 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         candidate: pending ? snapshot : asTyped,
         label: complete
           ? t('clipTriage.undoKeptComplete', { code: codeClean, diver: diverName })
-          : t('clipTriage.undoKeptDraft', { diver: diverName }),
+          : sorted.length
+            ? t('clipTriage.undoKeptSorted', { diver: diverName, count: sorted.length })
+            : t('clipTriage.undoKeptDraft', { diver: diverName }),
         previousTab: tab,
         originGen: opGen,
         wasIncompleteDraft: !pending && !complete,
+        sorted: sortedCandidates,
+        sortedState,
       }
       : null
     setQueueActionPending(snapshot.id, true)
@@ -1653,6 +1835,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     try {
       if (optimistic) {
         await queuePatch(snapshot.id, patch, pending ? 'assign' : complete ? 'publish' : 'save_draft')
+        // Only once the reviewer's own answer is saved: it is what they rest on.
+        if (pending && draft.assignment_mode === 'solo' && typeof likenessLocal.current.get(snapshot.id) === 'object') {
+          likenessLocal.current.set(snapshot.id, { diver: diverId, auto: false, saved: true, at: Date.now() })
+          // Vectors keep arriving while a session is reviewed: read them again now and then.
+          if (Date.now() - likenessLoaded.current.at > 60_000) setLikenessTick((tick) => tick + 1)
+        }
       } else {
         await enqueueCandidateOp(snapshot.id, async () => {
           try {
@@ -1678,6 +1866,11 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (opGen !== generation.current) return
       if (editingRecent) closeRecentEdit()
     } catch {
+      if (optimistic && pending) {
+        // Whatever is on screen by now: the refused answer is no reference, and what rested on it comes back.
+        likenessLocal.current.set(snapshot.id, 'open')
+        dropSorted()
+      }
       if (!mountedRef.current || opGen !== generation.current) return
       if (!editingRecent && patch.trimmed_start_s != null) trimDirtyRef.current.add(snapshot.id)
       if (optimistic) {
@@ -1691,6 +1884,12 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         if (pending) {
           setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - 1) }))
           forgetRotation(snapshot.id)
+          if (sorted.length) {
+            // They come back unnamed.
+            const back = sortedCandidates.flatMap((item) => (item.candidate ? [item.candidate] : []))
+            setItems((prev) => [...prev, ...back.filter((item) => !prev.some((it) => it.id === item.id))])
+            setTriagedByTab((prev) => ({ ...prev, pending: Math.max(0, prev.pending - sorted.length) }))
+          }
         } else {
           setTriagedByTab((prev) => ({ ...prev, incomplete: Math.max(0, prev.incomplete - 1) }))
           if (!complete) setDeferredDraftsInPass((n) => Math.max(0, n - 1))
@@ -1701,8 +1900,10 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       setError(t('clipTriage.saveError'))
     } finally {
       setQueueActionPending(snapshot.id, false)
+      // Saved or refused, what was sorted on screen can now be sent or must come back.
+      flushSorted()
     }
-  }, [active, draft, ownDraft, tab, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
+  }, [flushSorted, active, draft, ownDraft, tab, grouped, likeness, rotation, rosterIds, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
     clearCandidateTimer, enqueueCandidateOp, queuePatch, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
   // A new clip starts on its first missing step.
@@ -1783,6 +1984,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const commitReject = useCallback(async () => {
     if (!active || editingRecent || inFlightRemovedRef.current.has(active.id)) return
     logDecision('reject')
+    likenessLocal.current.set(active.id, 'closed')
     clearCandidateTimer(active.id)
     pendingPatchesRef.current.delete(active.id)
     trimDirtyRef.current.delete(active.id)
@@ -1790,7 +1992,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     const snapshot = active
     const opGen = generation.current
     const remaining = itemsRef.current.filter((it) => it.id !== snapshot.id)
-    const nextActiveId = remaining[0]?.id ?? null
+    const nextActiveId = playableNext(remaining, remaining[0]?.id ?? null)
 
     const rejectTab: 'pending' | 'incomplete' = tab === 'incomplete' ? 'incomplete' : 'pending'
     setQueueActionPending(snapshot.id, true)
@@ -1824,6 +2026,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   const commitSkip = useCallback(async () => {
     if (tab !== 'pending' || !active || inFlightRemovedRef.current.has(active.id)) return
     logDecision('skip', { likely: quickOrder.current.likely })
+    likenessLocal.current.set(active.id, 'closed')
     const snapshot = active
     const opGen = generation.current
     flushAutosave(snapshot.id)
@@ -1831,7 +2034,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     triggerFlash('skipped', t('clipTriage.flashSkipped'))
     const remaining = itemsRef.current.filter((item) => item.id !== snapshot.id)
     setItems(remaining)
-    setActiveId(remaining[0]?.id ?? null)
+    setActiveId(playableNext(remaining, remaining[0]?.id ?? null))
     setTriagedByTab((prev) => ({ ...prev, pending: prev.pending + 1 }))
     setUndo({ candidate: snapshot, label: t('clipTriage.flashSkipped'), previousTab: tab, originGen: opGen })
     try {
@@ -1871,13 +2074,38 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (undoTab) setTriagedByTab((prev) => ({ ...prev, [undoTab]: Math.max(0, prev[undoTab] + delta) }))
       if (entry.wasIncompleteDraft) setDeferredDraftsInPass((n) => Math.max(0, n + delta))
     }
+    const sorted = entry.sorted ?? []
+    if (entry.sortedState) entry.sortedState.cancelled = true
+    if (entry.previousTab === 'pending') {
+      // A clip taken back from DiverID earlier stays with the reviewer.
+      const known = likenessRef.current?.data.clips.find((clip) => clip.id === entry.candidate.id)
+      likenessLocal.current.set(entry.candidate.id, !known || known.state === 'pending' ? 'open' : 'manual')
+    }
     if (sameTab) {
       // The clip comes back at once; the server catches up through the outbox.
       forgetRotation(entry.candidate.id)
-      setItems((prev) => [entry.candidate, ...prev.filter((it) => it.id !== entry.candidate.id)])
+      const back = [entry.candidate, ...sorted.flatMap((item) => (item.candidate ? [item.candidate] : []))]
+      setItems((prev) => [...back, ...prev.filter((it) => !back.some((item) => item.id === it.id))])
       setActiveId(entry.candidate.id)
-      countBack(-1)
+      countBack(-1 - sorted.length)
+      if (entry.sortedState) entry.sortedState.restored = true
     }
+    // What sorted itself because of this answer is undone with it, and stays with the reviewer.
+    for (const item of sorted) {
+      likenessLocal.current.set(item.id, 'manual')
+      forgetRotation(item.id)
+      // Only an automatic assignment is taken back: a name a reviewer gave since stays.
+      heldSorts.current.delete(item.id)
+      void entry.sortedState?.writes.get(item.id)?.then((landed) => (
+        landed ? queuePatch(item.id, { triage_status: 'pending', auto_assigned: false, auto_op: entry.sortedState?.ops.get(item.id) }, 'undo') : undefined
+      )).then((clip) => {
+        // Someone named it since: it is theirs now, not back in this queue.
+        if (!clip || (clip.triage_status === 'pending' && !clip.skipped_at) || !sameTab || !mountedRef.current || entry.originGen !== generation.current) return
+        setItems((prev) => prev.filter((it) => it.id !== item.id))
+        countBack(1)
+      }).catch(() => undefined)
+    }
+    flushSorted()
     setPendingQueueActions((count) => count + 1)
     try {
       const restored = await queuePatch(entry.candidate.id, undoPatch, 'undo')
@@ -1914,7 +2142,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
   useEffect(() => {
     if (loading || !active) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof Element && e.target.closest('.triage-personal-dialog')) return
       if (diverEditTarget) {
         if (e.key === 'Escape' && !e.isComposing) closeDiverEdit()
         return
@@ -2170,10 +2397,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   useEffect(() => {
     if (tab === 'recent' || loadedQueueScope !== queueScope || !summary?.can_manage
-      || loading || loadingMore || hasMore || items.length || pendingQueueActions || error
-      || waitingForPersonal || personalPage?.items.length) return
+      || loading || loadingMore || hasMore || items.length || pendingQueueActions || error) return
     void setTab(tab === 'pending' ? 'incomplete' : 'recent', undefined, true)
-  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, waitingForPersonal, personalPage?.total, setTab])
+  }, [tab, loadedQueueScope, queueScope, summary?.can_manage, loading, loadingMore, hasMore, items.length, pendingQueueActions, error, setTab])
 
   const loadMoreSessions = useCallback(async () => {
     if (!sessionsHasMore || sessionsNextOffset == null || loadingMoreSessions) return
@@ -2247,9 +2473,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
 
   const showEditor = !loading && (tab !== 'recent' || editingRecent) && Boolean(active && draft)
   // An empty queue normally moves on to the next tab (effect above). When that move is held back
-  // (own likely clips to confirm, decisions still sending), say the queue is done instead of spinning.
+  // (decisions still sending), say the queue is done instead of spinning.
   const queueEmpty = tab !== 'recent' && loadedQueueScope === queueScope && !loading && !loadingMore && !hasMore
-    && items.length === 0 && !error && !waitingForPersonal && Boolean(pendingQueueActions || personalPage?.items.length)
+    && items.length === 0 && !error && Boolean(pendingQueueActions)
   const showMobileFullscreen = Boolean(isMobile && summary?.can_manage !== false && showEditor)
   const mobileViewport = useMobileViewport()
   const keyboardOpen = showMobileFullscreen && mobileViewport.editing && window.innerHeight - mobileViewport.height > 150
@@ -2333,6 +2559,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     >
       <span>
         {assignedNames || t('clipTriage.unassigned')}
+        {active.auto_assigned && draft?.diver_id === active.diver_id ? ` · ${t('clipTriage.autoAssigned')}` : ''}
         {/* The step bar autosaves quietly; only a failure is worth the room. */}
         {showMobileFullscreen && saveState === 'saving' && !journeyOn ? ` · ${t('clipTriage.saving')}` : ''}
         {showMobileFullscreen && saveState === 'error' ? ` · ${t('clipTriage.saveErrorShort')}` : ''}
@@ -3101,19 +3328,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
     </div>
   )
 
-  const personalSuggestions = personalPage && personalPage.items.length > 0 && (
-    <PersonalClipSuggestions
-      key={personalScope}
-      firstPage={personalPage}
-      sessionId={sessionFilter}
-      onOpen={() => videoRef.current?.pause()}
-      onConfirmed={(id, after) => {
-        personalResume.current = { sessionId: sessionFilter, after }
-        void setTab('incomplete', id)
-      }}
-    />
-  )
-
   if (showMobileFullscreen && active && draft) {
     return (
       <div
@@ -3161,7 +3375,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                 </button>
               ) : <span className="w-[42px] shrink-0" aria-hidden="true" />}
             </header>
-            {personalSuggestions}
             {reviewProgress}
             {syncChip}
           </div>
@@ -3441,7 +3654,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         </div>
       </header>
 
-      {!queueEmpty && personalSuggestions}
       {!showEditor && !loading && (!queueEmpty || diverFilter != null) && reviewControls}
 
       {error && <p role="alert" className="border-l-2 border-red-400 bg-app-panel px-3 py-2 text-sm text-red-300">{error}</p>}
@@ -3668,7 +3880,6 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
         <div className="app-panel triage-queue-empty" role="status">
           <Check size={22} aria-hidden className="text-app-accent" />
           <p>{t(diverFilter != null ? 'clipTriage.emptyList' : tab === 'pending' ? 'clipTriage.pendingEmpty' : 'clipTriage.incompleteEmpty')}</p>
-          {personalSuggestions}
           <Link to="/dives" className="touch-target inline-flex items-center justify-center gap-2 rounded-lg border border-app-accent px-4 text-sm font-semibold text-app-accent">
             {t('clipTriage.finishReview')}
           </Link>
@@ -3710,6 +3921,9 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
                         {item.dive_code ? <span className="font-mono">{item.dive_code} · </span> : null}
                         {[item.diver_name, item.sync_partner_name].filter(Boolean).join(' + ') || t('clipTriage.unassigned')}
                       </span>
+                      {item.auto_assigned && (
+                        <span className="triage-pill border-app text-app-muted">{t('clipTriage.autoAssigned')}</span>
+                      )}
                       {item.triage_status === 'rejected' && (
                         <span className="triage-pill triage-pill-red">{t('clipTriage.statusRejected')}</span>
                       )}

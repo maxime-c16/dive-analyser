@@ -148,7 +148,7 @@ def test_concurrent_recordings_join_existing_training_and_queue_detection(monkey
                     return [notification_service.parse_detection_payload(row)["outcome"] for row in rows]
 
             outcomes = list(pool.map(claim, ("test-worker-1", "test-worker-2")))
-        assert sorted(outcomes) == [[], ["started"]]
+        assert outcomes == [[], []]
         with factory() as db:
             summary = session_detection.training_progress(db, training_id, db.get(AppUser, owner_id))
             assert (summary["running"], summary["queued"]) == (2, 0)

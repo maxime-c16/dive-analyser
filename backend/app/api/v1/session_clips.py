@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 import hashlib
 import json
 import math
@@ -28,7 +29,9 @@ from app.database import get_db
 from app.models.session_video import SessionVideo
 from app.models.user_auth import AppUser
 from app.security import verify_media_worker_key
-from app.services import browser_upload, clip_previews, notification_service, personal_clip_suggestions, session_detection
+from app.services import (
+    browser_upload, clip_identity, clip_previews, notification_service, session_detection,
+)
 from app.services import session_clip_triage as triage
 from app.services.media_agents import authenticate_media_agent, require_leasing_agent
 from app.services.offload import run_to_completion
@@ -448,37 +451,6 @@ def clip_triage_review_pace(
     return triage.review_pace(db, user)
 
 
-@router.get("/clip-triage/personal-suggestions", dependencies=[Depends(require_enabled)])
-def list_personal_suggestions(
-    response: Response,
-    session_id: int | None = Query(default=None, ge=1),
-    after: int | None = Query(default=None),
-    user: AppUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    secure_headers(response)
-    return personal_clip_suggestions.list_suggestions(db, user, session_id=session_id, after=after)
-
-
-class PersonalSuggestionAction(BaseModel):
-    token: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
-@router.post(
-    "/clip-triage/personal-suggestions/{candidate_id}/confirm",
-    dependencies=[Depends(require_enabled), Depends(same_origin)],
-)
-def confirm_personal_suggestion(
-    candidate_id: int,
-    response: Response,
-    payload: PersonalSuggestionAction = Depends(_bounded_model_dep(PersonalSuggestionAction, MAX_CLIP_CONTROL_JSON_BYTES)),
-    user: AppUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    secure_headers(response)
-    return personal_clip_suggestions.confirm_suggestion(db, user, candidate_id, payload.token)
-
-
 @router.get("/clip-triage/sessions", dependencies=[Depends(require_enabled)])
 def list_triage_sessions(
     response: Response,
@@ -674,6 +646,41 @@ def patch_candidate(
     data = payload.model_dump(exclude_unset=True)
     if not data:
         raise HTTPException(422, "Nothing to update")
+    updated = triage.update_candidate(db, user, candidate_id, data)
+    secure_headers(response)
+    return updated
+
+
+class AutomaticInput(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    # The diver appearance matching chose; absent to take that assignment back.
+    diver_id: Optional[int] = Field(default=None, gt=0)
+    op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
+    # The session the page decided in (`rotation_key`).
+    key: Optional[str] = Field(default=None, max_length=24, pattern=r"^[sv][0-9]+$")
+
+
+@router.post(
+    "/clip-triage/candidates/{candidate_id}/automatic",
+    dependencies=[Depends(require_enabled), Depends(same_origin)],
+)
+def automatic_assignment(
+    candidate_id: int,
+    response: Response,
+    payload: AutomaticInput = Depends(_bounded_model_dep(AutomaticInput, MAX_CLIP_CONTROL_JSON_BYTES)),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The review page's automatic assignment or its take-back.
+
+    A route of its own: a backend without DiverID answers 404 instead of
+    reading a queued automatic write as a reviewer's answer.
+    """
+    data = {"triage_status": "pending", "auto_assigned": False, "auto_op": payload.op} if payload.diver_id is None else {
+        "triage_status": "kept", "diver_id": payload.diver_id, "sync_partner_id": None,
+        "confirm_publish": False, "auto_assigned": True, "auto_op": payload.op, "auto_key": payload.key,
+    }
     updated = triage.update_candidate(db, user, candidate_id, data)
     secure_headers(response)
     return updated
@@ -1035,21 +1042,63 @@ def next_clip_preview_jobs(
 ):
     _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
     return {"jobs": clip_previews.next_preview_jobs(
-        db, limit=payload.limit, personal_target=personal_clip_suggestions.automation_target(payload.agent_id),
+        db, limit=payload.limit,
         renders_current=(payload.preview_version or 0) >= clip_previews.PREVIEW_VERSION,
     )}
 
 
-@router.post("/media/clip-previews/personal", dependencies=[Depends(require_enabled)])
-def publish_automatic_personal_suggestions(
-    payload: personal_clip_suggestions.AutomaticSuggestions = Depends(
-        _bounded_model_dep(personal_clip_suggestions.AutomaticSuggestions, MAX_CLIP_CONTROL_JSON_BYTES)
+@router.post("/media/clip-identity/jobs", dependencies=[Depends(require_enabled)])
+def next_clip_identity_jobs(
+    payload: clip_identity.IdentityJobsInput = Depends(
+        _bounded_model_dep(clip_identity.IdentityJobsInput, MAX_CLIP_CONTROL_JSON_BYTES)
     ),
     api_key: dict = Depends(verify_media_worker_key),
     db: Session = Depends(get_db),
 ):
     _worker_agent_auth(db, payload.agent_id, api_key, leasing=True)
-    return personal_clip_suggestions.publish_automatic(db, payload)
+    return {"jobs": clip_identity.next_jobs(db, model=payload.model, assets=payload.assets, limit=payload.limit)}
+
+
+@router.post("/media/clip-identity/{candidate_id}", status_code=204, dependencies=[Depends(require_enabled)])
+def store_clip_identity(
+    candidate_id: int,
+    payload: clip_identity.IdentityResult = Depends(
+        _bounded_model_dep(clip_identity.IdentityResult, MAX_CLIP_CONTROL_JSON_BYTES)
+    ),
+    api_key: dict = Depends(verify_media_worker_key),
+    db: Session = Depends(get_db),
+):
+    _worker_agent_auth(db, payload.agent_id, api_key, leasing=False)
+    try:
+        clip_identity.store(db, candidate_id, payload)
+    except LookupError:
+        raise HTTPException(409, "Clip changed; result discarded") from None
+    return Response(status_code=204)
+
+
+@router.get("/clip-triage/identity", dependencies=[Depends(require_enabled)])
+def get_session_identity(
+    response: Response,
+    key: str = Query(..., min_length=2, max_length=24, pattern=r"^[sv][0-9]+$"),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """How alike the clips on one rotation clock look, for automatic sorting."""
+    secure_headers(response)
+    return clip_identity.session_identity(db, user, key)
+
+
+@router.get("/clip-triage/identity/stats", dependencies=[Depends(require_enabled)])
+def get_identity_stats(
+    response: Response,
+    days: Optional[int] = Query(default=None, ge=1, le=3650),
+    user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """How automatic assignments held up once a reviewer looked at them."""
+    secure_headers(response)
+    since = datetime.utcnow() - timedelta(days=days) if days else None
+    return clip_identity.auto_stats(db, user, since)
 
 
 @router.put("/media/clip-previews/{candidate_id}", status_code=204, dependencies=[Depends(require_enabled)])

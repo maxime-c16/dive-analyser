@@ -132,6 +132,9 @@ describe('ClipTriage fast workflow', () => {
   })
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 }, clips: [], similarity: '',
+    })
     // These cases cover the classic phone layout; the step bar has its own tests below.
     window.localStorage.setItem('triage.detailsLayout', 'classic')
     media.status.clear()
@@ -139,7 +142,6 @@ describe('ClipTriage fast workflow', () => {
     framesRenderedMock.mockReturnValue(true)
     vi.spyOn(triageApi, 'readyTriagePreviews').mockResolvedValue([])
     vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(sampleSummary)
-    vi.spyOn(triageApi, 'listPersonalClipSuggestions').mockResolvedValue({ items: [], total: 0, remaining: 0, next_after: null })
     vi.spyOn(triageApi, 'getClipTriageReviewPace').mockResolvedValue({ pending: { mobile: 10, desktop: 10 } })
     vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
       items: [makeCandidate(10, 120), makeCandidate(11, 240)],
@@ -161,49 +163,6 @@ describe('ClipTriage fast workflow', () => {
     await expectActiveClip(120)
     expect(triageApi.listClipTriageCandidates).toHaveBeenCalledTimes(2)
   })
-
-  it('keeps the second tab open for suggestions and opens details after confirmation', async () => {
-    const suggestion = { id: 21, preview_url: '/preview/21', token: 'test-token', date: null, resume_after: -21 }
-    const saved = makeCandidate(21, 360, { triage_status: 'kept', diver_id: 1, diver_name: 'Maxime' })
-    const proto = HTMLDialogElement.prototype
-    const savedShow = Object.getOwnPropertyDescriptor(proto, 'showModal')
-    const savedClose = Object.getOwnPropertyDescriptor(proto, 'close')
-    Object.defineProperties(proto, {
-      showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', '') } },
-      close: { configurable: true, value(this: HTMLDialogElement) {
-        this.removeAttribute('open')
-        this.dispatchEvent(new Event('close'))
-      } },
-    })
-    onTestFinished(() => {
-      if (savedShow) Object.defineProperty(proto, 'showModal', savedShow)
-      else Reflect.deleteProperty(proto, 'showModal')
-      if (savedClose) Object.defineProperty(proto, 'close', savedClose)
-      else Reflect.deleteProperty(proto, 'close')
-    })
-    vi.mocked(triageApi.listPersonalClipSuggestions).mockResolvedValueOnce({
-      items: [suggestion], total: 1, remaining: 1, next_after: null,
-    })
-    vi.mocked(triageApi.listClipTriageCandidates).mockResolvedValue({
-      items: [], has_more: false, next_offset: null, divers: sampleDivers,
-    })
-    vi.spyOn(triageApi, 'getClipTriageCandidate').mockResolvedValue(saved)
-    const confirm = vi.spyOn(triageApi, 'confirmPersonalClipSuggestion').mockResolvedValue(saved)
-    render(<MemoryRouter initialEntries={['/?tab=incomplete']}><ClipTriage /></MemoryRouter>)
-
-    const user = userEvent.setup()
-    const open = await screen.findByRole('button', { name: /mes clips probables|likely my clips/i }, { timeout: 5000 })
-    // The empty details queue says it is done instead of spinning, and drops the pointless filters.
-    expect(screen.getByText(/tous les plongeons ont leurs détails|every dive has its details/i)).toBeInTheDocument()
-    expect(screen.queryByText(/chargement de la page|loading page/i)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /filtrer par plongeur|filter by diver/i })).not.toBeInTheDocument()
-    await user.click(open)
-    expect(confirm).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: /confirmer et compléter|confirm and add details/i }))
-    expect(confirm).toHaveBeenCalledWith(suggestion)
-    await waitFor(() => expect(triageApi.listPersonalClipSuggestions).toHaveBeenCalledWith(null, -21, expect.any(AbortSignal)))
-    await expectActiveClip(360)
-  }, 10000)
 
   it('autoadvances on reject with serialized undo and supports 1-tap express keep without fabricating height', async () => {
     const order: string[] = []
@@ -1538,6 +1497,275 @@ describe('ClipTriage fast workflow', () => {
       dive_code: '103B', height: '3m', platform_type: 'springboard', performance: 'M', confirm_publish: true,
     })))
   })
+  it.each([false, true])('DiverID advances to a likely repeat without assigning it (mobile: %s)', async (mobile) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }))
+    const divers = [...sampleDivers, { ...sampleDivers[0], id: 3, display_name: 'Inès', is_own: false }]
+    const items = [9, 10, 11, 12].map(i => makeCandidate(i, i * 20, { rotation_key: 's', rotation_t: i * 20 }))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items, has_more: false, next_offset: null, divers,
+      rotation: Array.from({ length: 9 }, (_, i) => ({ id: i + 100, key: 's', t: i * 20, diver_ids: [1 + i % 3] })),
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({
+      ...items[0], triage_status: 'kept', diver_id: 1,
+    })
+    vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 }, clips: [], similarity: '',
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    expect(patch).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(240)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith(9, expect.objectContaining({ diver_id: 1 }))
+  })
+
+  it('DiverID sorts a clip that clearly shows a named diver, and Undo takes it back', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const items = [9, 10, 11, 12].map(i => makeCandidate(i, i * 20, { rotation_key: 's', rotation_t: i * 20 }))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items, has_more: false, next_offset: null, divers: sampleDivers, rotation: [],
+    })
+    // Clips 100, 101, 9 and 11 look alike; 10 and 12 look like someone else.
+    const ids = [100, 101, 9, 10, 11, 12]
+    const group = [0, 0, 0, 1, 0, 1]
+    const bytes = new Int8Array(36)
+    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) bytes[a * 6 + b] = a === b ? 127 : group[a] === group[b] ? 114 : -38
+    const likeness = vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 },
+      clips: ids.map((id, index) => ({
+        id, t: id * 20, state: index < 2 ? 'named' as const : 'pending' as const, diver_id: index < 2 ? 1 : null, auto: false, doubt: false,
+      })),
+      similarity: btoa(String.fromCharCode(...new Uint8Array(bytes.buffer))),
+    })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => ({
+      ...items.find(item => item.id === id)!, ...body,
+    } as ClipCandidate))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalledWith('s', expect.anything()))
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(11, expect.objectContaining({
+      triage_status: 'kept', diver_id: 1, auto_assigned: true,
+    })))
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[0][0]).toBe(9)
+    await expectActiveClip(200)
+
+    await user.click(screen.getByRole('button', { name: /Annuler|Undo/i }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(11, expect.objectContaining({ triage_status: 'pending', auto_assigned: false })))
+    await expectActiveClip(180)
+  })
+
+  it('a clip the server refused to sort comes back to the queue', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const items = [9, 10, 11, 12].map(i => makeCandidate(i, i * 20, { rotation_key: 's', rotation_t: i * 20 }))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items, has_more: false, next_offset: null, divers: sampleDivers, rotation: [],
+    })
+    // Clips 100, 101, 9 and 11 look alike; 10 and 12 look like someone else.
+    const ids = [100, 101, 9, 10, 11, 12]
+    const group = [0, 0, 0, 1, 0, 1]
+    const bytes = new Int8Array(36)
+    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) bytes[a * 6 + b] = a === b ? 127 : group[a] === group[b] ? 114 : -38
+    const likeness = vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 },
+      clips: ids.map((id, index) => ({
+        id, t: id * 20, state: index < 2 ? 'named' as const : 'pending' as const, diver_id: index < 2 ? 1 : null, auto: false, doubt: false,
+      })),
+      similarity: btoa(String.fromCharCode(...new Uint8Array(bytes.buffer))),
+    })
+    // Another reviewer took clip 11 back a moment ago: the server leaves it pending.
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => (
+      id === 11 ? items.find(item => item.id === 11)! : { ...items.find(item => item.id === id)!, ...body } as ClipCandidate
+    ))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalledWith('s', expect.anything()))
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(11, expect.objectContaining({
+      triage_status: 'kept', diver_id: 1, auto_assigned: true,
+    })))
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[0][0]).toBe(9)
+    await expectActiveClip(200)
+    // It is reviewed by hand after the clips that were already waiting.
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(240)
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(220)
+  })
+
+  it('Undo before the answer is saved sends no automatic assignment at all', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const items = [9, 10, 11, 12].map(i => makeCandidate(i, i * 20, { rotation_key: 's', rotation_t: i * 20 }))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items, has_more: false, next_offset: null, divers: sampleDivers, rotation: [],
+    })
+    // Clips 100, 101, 9 and 11 look alike; 10 and 12 look like someone else.
+    const ids = [100, 101, 9, 10, 11, 12]
+    const group = [0, 0, 0, 1, 0, 1]
+    const bytes = new Int8Array(36)
+    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) bytes[a * 6 + b] = a === b ? 127 : group[a] === group[b] ? 114 : -38
+    const likeness = vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 },
+      clips: ids.map((id, index) => ({
+        id, t: id * 20, state: index < 2 ? 'named' as const : 'pending' as const, diver_id: index < 2 ? 1 : null, auto: false, doubt: false,
+      })),
+      similarity: btoa(String.fromCharCode(...new Uint8Array(bytes.buffer))),
+    })
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => {
+      if (id === 9 && body.triage_status === 'kept') await held
+      return { ...items.find(item => item.id === id)!, ...body } as ClipCandidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalledWith('s', expect.anything()))
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(200)
+    await user.click(screen.getByRole('button', { name: /Annuler|Undo/i }))
+    await expectActiveClip(180)
+    release()
+    await waitFor(() => expect(patch.mock.calls.some(([id, body]) => id === 9 && body.triage_status === 'pending')).toBe(true))
+    expect(patch.mock.calls.filter(([id]) => id === 11)).toEqual([])
+  })
+
+  // Clips of one session that look alike, but for `unlike`; `named` of them already carry Maxime's name.
+  const alikeSession = (named: number[], open: number[], unlike: number[] = []) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const items = open.map(i => makeCandidate(i, i * 20, { rotation_key: 's', rotation_t: i * 20 }))
+    vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+      items, has_more: false, next_offset: null, divers: sampleDivers, rotation: [],
+    })
+    const ids = [...named, ...open]
+    const bytes = Int8Array.from({ length: ids.length * ids.length }, (_, cell) => {
+      const [a, b] = [ids[Math.floor(cell / ids.length)], ids[cell % ids.length]]
+      return a === b ? 127 : unlike.includes(a) === unlike.includes(b) ? 114 : -38
+    })
+    const likeness = vi.spyOn(triageApi, 'getSessionLikeness').mockResolvedValue({
+      rule: { score: 0.4, margin: 0.4, nearest: 3, least: 2 },
+      clips: ids.map((id, index) => ({
+        id, t: id * 20, state: index < named.length ? 'named' as const : 'pending' as const,
+        diver_id: index < named.length ? 1 : null, auto: false, doubt: false,
+      })),
+      similarity: btoa(String.fromCharCode(...new Uint8Array(bytes.buffer))),
+    })
+    return { items, likeness }
+  }
+
+  it('clips sorted at the end of a session are still sent when the queue moves on to another session', async () => {
+    const { items, likeness } = alikeSession([100, 101], [9, 11, 12], [12])
+    items[2].rotation_key = 't'
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => ({
+      ...items.find(item => item.id === id)!, ...body,
+    } as ClipCandidate))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalledWith('s', expect.anything()))
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(240)
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(11, expect.objectContaining({ diver_id: 1, auto_assigned: true })))
+  })
+
+  it('Undo leaves alone a clip the server had already sorted', async () => {
+    const { items, likeness } = alikeSession([100, 101], [9, 11, 12])
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => ({
+      ...items.find(item => item.id === id)!, ...body, ...(id === 11 ? { auto_declined: true } : {}),
+    } as ClipCandidate))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalled())
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await waitFor(() => expect(patch.mock.calls.filter(([, body]) => body.auto_assigned === true)).toHaveLength(2))
+    await user.click(screen.getByRole('button', { name: /Annuler|Undo/i }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(12, expect.objectContaining({ triage_status: 'pending', auto_assigned: false })))
+    expect(patch.mock.calls.filter(([id, body]) => id === 11 && body.triage_status === 'pending')).toEqual([])
+    await expectActiveClip(180)
+  })
+
+  it('a clip whose automatic assignment fails for good comes back to the queue', async () => {
+    const { items, likeness } = alikeSession([100, 101], [9, 10, 11], [10])
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => {
+      if (id === 11) throw Object.assign(new Error('forbidden'), { response: { status: 403 } })
+      return { ...items.find(item => item.id === id)!, ...body } as ClipCandidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalled())
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await waitFor(() => expect(patch.mock.calls.some(([id]) => id === 11)).toBe(true))
+    await expectActiveClip(200)
+    await user.click(screen.getByRole('button', { name: 'Léo' }))
+    await expectActiveClip(220)
+  })
+
+  it('answers not saved yet sort on screen, and the assignments follow once they are saved', async () => {
+    const { items, likeness } = alikeSession([], [9, 10, 11, 12, 13], [13])
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => {
+      if (!body.auto_assigned) await held
+      return { ...items.find(item => item.id === id)!, ...body } as ClipCandidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalled())
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(200)
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    // Sorted on screen at once, as with no connection; sent only once both answers are saved.
+    await expectActiveClip(260)
+    expect(patch.mock.calls.filter(([, body]) => body.auto_assigned)).toEqual([])
+    release()
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(12, expect.objectContaining({ diver_id: 1, auto_assigned: true })))
+    expect(patch).toHaveBeenCalledWith(11, expect.objectContaining({ diver_id: 1, auto_assigned: true }))
+    await expectActiveClip(260)
+  })
+
+  it('clips sorted on an answer the server then refuses come back to the queue', async () => {
+    const { items, likeness } = alikeSession([], [9, 10, 11, 13], [13])
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const patch = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, body) => {
+      await held
+      if (id === 9) throw Object.assign(new Error('forbidden'), { response: { status: 403 } })
+      return { ...items.find(item => item.id === id)!, ...body } as ClipCandidate
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/triage']}><ClipTriage /></MemoryRouter>)
+    await expectActiveClip(180)
+    await waitFor(() => expect(likeness).toHaveBeenCalled())
+    await user.click(screen.getByRole('button', { name: '1-tap' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await user.click(screen.getByRole('button', { name: 'Maxime' }))
+    await expectActiveClip(260)
+    release()
+    // The refused clip returns to the front; clip 11 was never sent and waits at the end.
+    await expectActiveClip(180)
+    await waitFor(() => expect(patch.mock.calls.some(([id]) => id === 10)).toBe(true))
+    expect(patch.mock.calls.filter(([, body]) => body.auto_assigned)).toEqual([])
+  })
+
   it.each([false, true])('suggests whose turn it is and assigns via shortcut (mobile: %s)', async (mobile) => {
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
       matches: mobile,

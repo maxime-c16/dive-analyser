@@ -650,8 +650,7 @@ def _needs_preview(candidate):
 
 
 def next_preview_jobs(
-    db: Session, *, limit: int = 1, personal_target: dict[str, int] | None = None,
-    renders_current: bool = False,
+    db: Session, *, limit: int = 1, renders_current: bool = False,
 ) -> list[dict[str, Any]]:
     """Unfinished review windows without a preview, newest recording first.
 
@@ -684,11 +683,6 @@ def next_preview_jobs(
             SessionVideo.object_key,
             SessionVideo.etag,
             SessionVideo.color_transfer,
-            SessionVideo.id,
-            SessionClipCandidate.cut_revision,
-            SessionClipCandidate.detector_meta,
-            SessionClipCandidate.triage_status,
-            SessionClipCandidate.diver_id,
         )
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .where(
@@ -740,14 +734,14 @@ def next_preview_jobs(
                     if renders_current and len(upgrades) < limit:
                         upgrades.append(row)
                     continue
-                job = _preview_job(row, now, personal_target)
+                job = _preview_job(row, now)
                 if job is not None:
                     jobs.append(job)
             if jobs:
                 break  # stay on this page: it may still hold unrendered rows
             _scan_offset += len(rows)
         for row in upgrades[: limit - len(jobs)]:
-            job = _preview_job(row, now, personal_target)
+            job = _preview_job(row, now)
             if job is not None:
                 jobs.append(job)
     except sv_service.SessionsStorageUnavailable:
@@ -755,16 +749,14 @@ def next_preview_jobs(
     return jobs
 
 
-def _preview_job(
-    row: Any, now: float, personal_target: dict[str, int] | None
-) -> Optional[dict[str, Any]]:
+def _preview_job(row: Any, now: float) -> Optional[dict[str, Any]]:
     """Claim one scanned window and describe its render; None when not needed now.
 
     Raises SessionsStorageUnavailable (claim released) when the source cannot be signed.
     """
     from app.services import session_videos as sv_service
 
-    cid, start_s, end_s, bucket, key, etag, transfer, video_id, revision, meta, status, diver_id = row
+    cid, start_s, end_s, bucket, key, etag, transfer = row
     lease = _claim(cid, now)
     if lease is None:
         return None
@@ -773,16 +765,6 @@ def _preview_job(
     except sv_service.SessionsStorageUnavailable:
         _release(cid, lease)
         raise
-    hit = meta.get("t_s") if isinstance(meta, dict) else None
-    personal = (
-        {
-            "id": cid, "video_id": video_id, "revision": revision, "etag": etag,
-            "start_s": start_s, "end_s": end_s, "detection_s": round(hit, 3),
-        }
-        if personal_target is not None and cid > personal_target["start_after_id"] and etag
-        and status == "pending" and diver_id is None
-        and type(hit) in (float, int) and start_s + 3 <= hit <= end_s - .15 else None
-    )
     return {
         "candidate_id": cid,
         "start_s": start_s,
@@ -791,16 +773,6 @@ def _preview_job(
         "source_etag": etag,
         "source_url": url,
         "lease": lease,  # echoed on upload so only this render releases it
-        **(
-            {
-                "personal": personal,
-                "personal_target": {
-                    "owner_user_id": personal_target["owner_user_id"],
-                    "diver_id": personal_target["diver_id"],
-                },
-            }
-            if personal else {}
-        ),
     }
 
 

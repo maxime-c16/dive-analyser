@@ -23,12 +23,24 @@ def decoder_profiles(stream, *, mac, use_fast=True):
     if not mac:
         return [software]
     hardware = (["-hwaccel", "videotoolbox"], standard)
+    # For AVC through 1080p, avoid transferring every full-resolution frame
+    # from VideoToolbox. Bound CPU use and keep the hardware retry available.
+    width, height = stream.get("width") or 0, stream.get("height") or 0
+    if (
+        use_fast and stream.get("codec_name") == "h264"
+        and stream.get("pix_fmt") in ("yuv420p", "yuv420p10le")
+        and 0 < min(width, height) <= 1080 and max(width, height) <= 1920
+    ):
+        return [(["-threads", "4"], standard), hardware, software]
     side_data = stream.get("side_data_list", [])
     display = next((item for item in side_data if "rotation" in item), {})
     # Match the linear part of an upright, unmirrored quarter-turn matrix.
     # A roll or mirror needs the standard autorotate graph.
     matrix = [line.partition(":")[2].split() for line in display.get("displaymatrix", "").strip().splitlines()]
     quarter_turn = len(matrix) == 3 and matrix[:2] == [["0", "65536", "0"], ["-65536", "0", "0"]]
+    # No display transform means the same late transfer works in landscape.
+    # A matrix with zero rotation could still be mirrored, so exclude it.
+    upright = not any("displaymatrix" in item or "rotation" in item for item in side_data)
     # Keep the frames on the GPU until fps drops unused frames. This profile
     # preserves the exact orientation and gray pixels of the standard graph
     # for the measured portrait iPhone HEVC Main 10 format.
@@ -36,12 +48,11 @@ def decoder_profiles(stream, *, mac, use_fast=True):
         use_fast
         and stream.get("codec_name") == "hevc"
         and stream.get("pix_fmt") == "yuv420p10le"
-        and display.get("rotation") == -90
-        and quarter_turn
+        and (upright or (display.get("rotation") == -90 and quarter_turn))
     ):
         late_transfer = (
             [*hardware[0], "-hwaccel_output_format", "videotoolbox_vld", "-noautorotate"],
-            "fps=15,hwdownload,format=p010le,transpose=clock,scale=320:320",
+            "fps=15,hwdownload,format=p010le," + ("" if upright else "transpose=clock,") + "scale=320:320",
         )
         return [late_transfer, hardware, software]
     return [hardware, software]
@@ -78,6 +89,8 @@ def scan(args, on_progress=None):
     camera_seconds = {}
     rows = []
     occlusion_report = []
+    independent_lanes = getattr(args, "independent_lanes", False)
+    recovered = []
     for start, stop, view, background in spans:
         if view is None:
             if on_progress is not None:
@@ -115,16 +128,26 @@ def scan(args, on_progress=None):
                     [round(t, 3), round(float(score), 5), *map(float, signals)]
                 )
             ) if args.occlusion_report is not None else None,
+            independent_lanes=independent_lanes,
+            on_recovered=(
+                lambda t, score, lane, camera=camera: recovered.append(
+                    [round(t, 3), round(float(score), 5), camera, lane]
+                )
+            ) if independent_lanes else None,
         ))
     if args.occlusion_report is not None:
         args.occlusion_report.write_text(json.dumps({
             "events": occlusion_report,
             "spans": [[start, stop, view[0] if view else None] for start, stop, view, _ in spans],
         }, allow_nan=False))
-    return {
+    result = {
         "camera": max(camera_seconds, key=camera_seconds.get),
         "events": [[round(t, 3), round(float(score), 5)] for t, score in rows],
     }
+    if independent_lanes:
+        # Events added by per-lane peaks, also listed in "events".
+        result["recovered"] = sorted(recovered)
+    return result
 
 
 def main():
@@ -138,6 +161,10 @@ def main():
     parser.add_argument("--global-camera", action="store_true", help="Use one camera calibration for benchmarking")
     parser.add_argument("--occlusion-report", type=Path, help="Record local calibration and occlusion diagnostics")
     parser.add_argument("--progress", action="store_true", help="Report PROGRESS lines on stderr")
+    parser.add_argument(
+        "--independent-lanes", action="store_true",
+        help="Offline scans: also propose close dives from separate boards using per-lane peaks",
+    )
     args = parser.parse_args()
     try:
         print(json.dumps(scan(args, report_progress if args.progress else None), allow_nan=False))

@@ -184,18 +184,8 @@ async def process_clip_preview_once(
     config: Config, sync_client: SyncClient, agent_id: str, previews: PreviewSource | None = None,
 ) -> int:
     """Publish a bounded batch, returning the number of successful uploads."""
-    from .personal_clip_jobs import (
-        PersonalQueueFull,
-        flush_personal_suggestions,
-        observe_personal_preview,
-        personal_queue_full,
-    )
-
-    await flush_personal_suggestions(sync_client, agent_id)
     jobs = await sync_client.next_clip_preview_jobs(agent_id, limit=PREVIEW_BATCH, preview_version=PREVIEW_VERSION)
-    # Personal inference and its SQLite queue share a model. Only rendering
-    # and uploading can overlap. A failed window must not cancel its peers.
-    personal = asyncio.Lock()
+    # Rendering and uploading overlap. A failed window must not cancel its peers.
     slots = asyncio.Semaphore(PREVIEW_WORKERS)
 
     async def publish(job):
@@ -208,8 +198,6 @@ async def process_clip_preview_once(
             return 0
         out_dir = Path(config.media.temp_dir).expanduser() / f"clip-preview-{candidate_id}"
         try:
-            if "personal" in job and await personal_queue_full(job.get("personal_target")):
-                raise PersonalQueueFull("Personal suggestion queue reached capacity")
             shutil.rmtree(out_dir, ignore_errors=True)
             out_dir.mkdir(parents=True, exist_ok=True)
             local = previews.lookup(job) if previews else None
@@ -229,8 +217,6 @@ async def process_clip_preview_once(
                     ffmpeg_path=config.media.ffmpeg_path, ffprobe_path=config.media.ffprobe_path,
                     job=job, out_dir=out_dir,
                 )
-            async with personal:
-                await observe_personal_preview(config.media.ffmpeg_path, path, job)
             await sync_client.upload_clip_preview(
                 candidate_id=candidate_id,
                 agent_id=agent_id,
@@ -243,8 +229,6 @@ async def process_clip_preview_once(
             return 1
         except asyncio.CancelledError:
             raise
-        except PersonalQueueFull:
-            logger.warning("Clip preview %s deferred: personal suggestion queue full", candidate_id)
         except SyncHTTPError as exc:
             if exc.status_code == 409:
                 logger.info("Clip preview %s discarded: candidate window changed", candidate_id)
@@ -260,7 +244,4 @@ async def process_clip_preview_once(
     unique = {int(job["candidate_id"]): job for job in jobs}
     async with asyncio.TaskGroup() as group:
         tasks = [group.create_task(publish(job)) for job in unique.values()]
-    processed = sum(task.result() for task in tasks)
-    if processed:
-        await flush_personal_suggestions(sync_client, agent_id)
-    return processed
+    return sum(task.result() for task in tasks)

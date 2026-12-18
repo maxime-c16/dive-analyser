@@ -599,14 +599,69 @@ docker exec -i dive-analyser-postgres-1 psql -U diving -d diving_analyzer_db \
 To roll the code back, deploy the previous images. On startup they recreate
 the tables empty. The dump restores the old data if anyone needs it.
 
-### Automatic personal clip suggestions
+### Retired personal clip suggestions
 
-Apply `backend/migrations/add_personal_clip_suggestions.sql` before merging the
-automatic personal triage feature. The table stores worker suggestions before
-acknowledgement and uses additive foreign keys and indexes. Previous versions
-can keep running after this migration. Deploy frontend and backend, then the
-Mac worker. See [pilot activation](../experiments/diver_id/PILOT.md#alimenter-le-lot-depuis-le-mac-serveur)
-for the private profile, worker binding and rollback.
+DiverID sorting replaced the "Mes clips probables" shortlist. Its endpoints,
+worker job and page are gone. The `personal_clip_suggestions` table and
+`backend/migrations/add_personal_clip_suggestions.sql` stay until the table is
+dropped after a dump. An older Mac worker logs a delivery warning until it is
+updated. `~/.diveanalyzer/personal-clip/` on the worker can then be removed.
+
+### DiverID automatic sorting
+
+Apply `backend/migrations/add_session_clip_identities.sql` before or after the
+backend deploy. The table is additive. Until it exists, the worker gets no
+identity jobs and nothing is sorted.
+
+Deploy backend and frontend, then the Mac worker. The worker computes nothing
+until both model files exist in `~/.diveanalyzer/diver-identity/`. See
+[the worker's install steps](../mac-agent/docs/mac-media-node-operations.md).
+The Operations page shows how automatic assignments held up under review.
+
+Every worker must hold the same two model files: copy them from one export,
+do not export again per Mac. The backend remembers the digest of the first
+worker's files (`.diver-identity-assets-<model id>` on the shared media volume) and gives
+no vector work to a worker holding other files; it logs a warning instead.
+If the first files were broken, install the right ones on every Mac and delete
+that marker file: the next poll registers them. To
+change the export on purpose, change the model id in backend and worker.
+
+Sorting needs no user setting: the backend assigns a clip when its vector
+arrives, and the review page after each answer. A late automatic write never
+replaces a reviewer's name, skip, rejection or Undo. The owner's
+ready-to-triage alert waits up to 45 minutes after the last scan for the
+vectors, only while a worker asked for vector work in the last 10 minutes
+(a marker file on the shared media volume, so both web processes agree).
+The hold is checked when the worker polls and at each periodic session
+reconcile, so the alert can follow the last vector, or the end of the hold, by
+a few minutes. On a
+session's first scan the alert rarely shows a sorted count: nothing is sorted
+before a reviewer has named a diver twice.
+
+To turn it off, set `DIVER_IDENTITY_ENABLED=false` in the backend environment
+(Compose passes it through) and restart the backend. Jobs, likeness and automatic assignments stop at once. Removing the model
+files only stops new vectors. Assignments already made stay as they are.
+
+The first run computes a vector for every kept or still-pending clip of every
+recording (skipped clips are left out), newest first. Those older vectors teach
+the likeness; clips are assigned on arrival only for recordings uploaded in the
+last 14 days, and by the review page when a reviewer works on a session. Only
+recordings that display as 1080 x 1920 give crops; others get no vector.
+Cost: about 9 seconds of idle Mac time per clip. The worker
+reads a retained local original when it has one, else an 11-second window from
+B2 per clip. Vectors run one clip at a time and only when the Mac has no cut or
+package work, so they wait while a media migration keeps it busy. A recording
+that cannot be read is offered again; after three lost leases the clip is tried
+again a day later. The projection is refitted in the background every 15
+minutes from at most 6,000 named clips, a few tens of MB per web process.
+
+Each row holds a 1280-number vector derived from take-off pictures of a diver.
+It is deleted with its clip. Vectors of deleted recordings are never read. To
+remove them all: `DELETE FROM session_clip_identities;` (the worker then
+recomputes unless the switch is off). Deleting a recording in the app keeps
+its rows until its clips are purged; to remove one recording's vectors at
+once: `DELETE FROM session_clip_identities WHERE candidate_id IN (SELECT id
+FROM session_clip_candidates WHERE session_video_id = <id>);`.
 
 ### Official team messages
 

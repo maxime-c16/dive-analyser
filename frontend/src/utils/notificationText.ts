@@ -27,12 +27,15 @@ export function notificationText(
     if (sender) body = t('notifications.generated.messageFrom', { name:sender[1] })
   }
   if (item.type === 'session_detection' && item.detection) {
-    const { outcome, count, date, eta_minutes } = item.detection
+    const { outcome, count, date, eta_minutes, sorted } = item.detection
     title = t(`notifications.generated.${detectionTitles[outcome]}`)
     const time = eta_minutes ? formatRemaining(eta_minutes * 60, language) : null
     const detail = {
       started: time ? t('notifications.generated.detectionStartedEstimate', { time }) : t('notifications.generated.detectionStartedBody'),
-      ready: t('notifications.generated.detectionToTriage', { count }),
+      ready: [
+        ...(count || !sorted ? [t('notifications.generated.detectionToTriage', { count })] : []),
+        ...(sorted ? [t('notifications.generated.detectionSorted', { count: sorted })] : []),
+      ].join(' · '),
       failed: t('notifications.generated.detectionFailedBody'),
       empty: t('notifications.generated.detectionNone'),
     }[outcome]

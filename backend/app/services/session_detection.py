@@ -479,14 +479,7 @@ def lease(db: Session, agent_id: str, *, notifications: list | None = None) -> d
         "video_id": video.id, "lease_token": job.claim_token, "etag": job.source_etag,
         "size_bytes": video.size_bytes, "source_url": url,
     }
-    session_id, owner_id, day = video.session_id, video.owner_user_id, video.recorded_date
     db.commit()
-    if notifications is not None and session_id is not None and owner_id is not None:
-        notification = notify_detection_started(
-            db, session_id, owner_id, day, result["video_id"], result["lease_token"],
-        )
-        if notification is not None:
-            notifications.append(notification)
     return result
 
 
@@ -772,7 +765,12 @@ def _session_has_active_work(db: Session, session_id: int, owner: AppUser, now: 
         .limit(1)
         .first()
     )
-    return active_job is not None
+    if active_job is not None:
+        return True
+    from app.services import clip_identity
+
+    # "Ready" means ready to review: wait, within a bound, for the clips DiverID is still preparing.
+    return clip_identity.holds_review(db, db.query(SessionVideo.id).filter(*base, SessionVideo.status == "ready"), now)
 
 
 def _session_settlement_stats(db: Session, session_id: int, owner: AppUser) -> dict:
@@ -839,63 +837,6 @@ def _clear_settlement_checks(db: Session, session_id: int, owner_id: int) -> Non
     ).update({SessionDetectionJob.next_settlement_at: None}, synchronize_session=False)
 
 
-def notify_detection_started(
-    db: Session, session_id: int, owner_id: int, recorded_date, video_id: int, lease_token: str,
-) -> Notification | None:
-    """Alert once per group of overlapping scans, after the worker claims its first recording."""
-    try:
-        training = lock_training_session(db, session_id)
-        owner = db.query(AppUser).filter(AppUser.id == owner_id, AppUser.is_active.is_(True)).first()
-        if training is None or owner is None:
-            db.rollback()
-            return None
-        job = SessionDetectionJob
-        running, queued = _active_job_states(datetime.utcnow())
-        jobs = _session_jobs(db, session_id, owner, job.session_video_id).filter(SessionVideo.owner_user_id == owner_id)
-        claimed = jobs.filter(job.session_video_id == video_id, job.claim_token == lease_token, running).first()
-        if claimed is None:
-            db.rollback()
-            return None
-        # A finished sibling remains in the group until settlement clears its marker.
-        first_queued_at = (
-            jobs.with_entities(func.min(job.queued_at))
-            .filter(or_(running, queued, job.next_settlement_at.is_not(None)))
-            .scalar()
-        )
-        if first_queued_at is None:
-            db.rollback()
-            return None
-        already_started = db.query(Notification.id).filter(
-            Notification.user_id == owner_id,
-            Notification.session_id == session_id,
-            Notification.type == "session_detection",
-            Notification.title == notification_service.DETECTION_STARTED_TITLE,
-            Notification.created_at >= first_queued_at,
-        ).first()
-        if already_started:
-            db.rollback()
-            return None
-        progress = training_progress(db, session_id, owner)
-        seconds = progress["etaSeconds"] if progress else None
-        title, body = notification_service.encode_detection_notification(
-            outcome="started",
-            count=0,
-            session_date=recorded_date or training.date,
-            eta_minutes=max(1, math.ceil(seconds / 60)) if seconds else None,
-        )
-        row = notification_service.create(
-            db, user_id=owner_id, type="session_detection", title=title, body=body,
-            defer_push=True, session_id=session_id,
-        )
-        if row is None:
-            db.rollback()
-        return row
-    except (SQLAlchemyError, HTTPException) as exc:
-        logger.warning("session detection start notification failed for session %s (%s)", session_id, type(exc).__name__)
-        db.rollback()
-        return None
-
-
 def notify_session_ready_if_settled(
     db: Session,
     *,
@@ -949,7 +890,15 @@ def notify_session_ready_if_settled(
         failed_count = stats["failed_count"]
         total_proposals = stats["total_proposals"]
 
-        if pending_count > 0:
+        from app.services import clip_identity
+
+        open_n, sorted_n = clip_identity.review_counts(
+            db, db.query(SessionVideo.id).filter(*_scoped_video_filters(session_id, owner)),
+        )
+        if open_n is not None:
+            pending_count = open_n
+        # Clips DiverID named still wait for their details.
+        if pending_count > 0 or sorted_n > 0:
             outcome = "ready"
         elif completed_count > 0 and total_proposals > 0:
             # Detections succeeded and were already triaged/skipped; never falsely report 0 detected.
@@ -968,6 +917,7 @@ def notify_session_ready_if_settled(
             outcome=outcome,
             count=pending_count,
             session_date=day,
+            sorted_count=sorted_n if outcome == "ready" else 0,
         )
         row = notification_service.create(
             db,

@@ -23,3 +23,15 @@ it('localizes a detection start alert with the provisional scan duration', () =>
   expect(alert.title).toBe('Dive detection started')
   expect(alert.body).toContain('Allow about 15 min for scanning')
 })
+
+it('says how many clips DiverID already sorted when triage is ready', () => {
+  const alert = notificationText({
+    type: 'session_detection', title: 'session_detection:ready', body: null,
+    detection: { outcome: 'ready', count: 31, date: null, sorted: 12 },
+  }, fr)
+  expect(alert.body).toBe('31 plongeons à trier · 12 déjà classés par DiverID')
+  expect(notificationText({
+    type: 'session_detection', title: 'session_detection:ready', body: null,
+    detection: { outcome: 'ready', count: 0, date: null, sorted: 2 },
+  }, fr).body).toBe('2 déjà classés par DiverID')
+})

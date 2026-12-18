@@ -1,0 +1,11 @@
+{
+  "id": "diverid-review",
+  "date": "2026-12-18",
+  "title": "DiverID sorts clips of a diver you already named",
+  "body": "Once you have named a diver twice in a session, clips that clearly show the same diver are assigned automatically, including clips that arrive later. They carry a DiverID mark in Details. Undo takes them back with your own answer. Clips that are not clear stay in the queue. After each answer the queue moves to the clip most likely to show the same diver, and the name buttons put the likely diver first. The \"Likely my clips\" shortlist is removed. Session owners no longer get an alert when detection starts; the ready-to-triage alert now arrives once the clips are prepared.",
+  "audience": "all",
+  "components": [
+    "frontend",
+    "backend"
+  ]
+}

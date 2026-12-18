@@ -27,6 +27,23 @@ Installed paths:
 - Config: `/Users/Shared/services/data/diveanalyzer/state/config.yaml`
 - Logs: `/Users/Shared/services/logs/diveanalyzer`
 
+## Diver identity vectors
+
+Optional, Apple Silicon only (no onnxruntime wheel for Intel macOS). The agent
+leases these jobs alongside review previews, after cuts and packages, and only when both model files
+exist in the agent user's `~/.diveanalyzer/diver-identity/`:
+
+```bash
+# On a machine with torch and ultralytics (see experiments/diver_id):
+python experiments/diver_id/export_identity_onnx.py --output /tmp/diver-identity
+# On the worker, as the agent user:
+mkdir -p ~/.diveanalyzer/diver-identity
+cp /tmp/diver-identity/{person,clip_reid}.onnx ~/.diveanalyzer/diver-identity/
+```
+
+The next idle poll picks them up; remove either file to stop. Logs show
+`Clip identity <id> published`.
+
 ## Cutover
 
 1. Verify backend health and zero active/duplicate jobs.

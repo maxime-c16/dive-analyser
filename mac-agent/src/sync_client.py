@@ -1213,24 +1213,6 @@ class SyncClient:
             raise SyncHTTPError(f"clip preview jobs failed: {status} {error}", status_code=status)
         return list(data.get("jobs") or [])
 
-    async def publish_personal_clip_suggestions(
-        self, agent_id: str, owner_user_id: int, diver_id: int, items: list[dict[str, Any]],
-    ) -> None:
-        url = f"{self.server_config.url}/api/v1/media/clip-previews/personal"
-        payload = {
-            "agent_id": agent_id,
-            "owner_user_id": owner_user_id,
-            "diver_id": diver_id,
-            "items": items,
-        }
-        status, _ = await asyncio.to_thread(
-            _curl_post, url, payload,
-            self.server_config.api_key or "", self.server_config.timeout_seconds or 30,
-            self.server_config.ca_cert_path,
-        )
-        if status != 200:
-            raise SyncHTTPError(f"Personal clip suggestions rejected (HTTP {status})", status_code=status)
-
     async def upload_clip_preview(
         self,
         *,
@@ -1281,6 +1263,35 @@ class SyncClient:
         ok, _, error = _parse_response(status, body)
         if not ok:
             raise SyncHTTPError(f"clip preview upload failed: {status} {error}", status_code=status)
+
+    async def next_clip_identity_jobs(
+        self, agent_id: str, limit: int = 1, model: str = "", assets: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Lease candidates that still need a diver appearance vector for ``model``."""
+        url = f"{self.server_config.url}/api/v1/media/clip-identity/jobs"
+        payload = {"agent_id": agent_id, "limit": limit, "model": model, "assets": assets}
+        status, body = await asyncio.to_thread(
+            _curl_post, url, payload, self.server_config.api_key or "",
+            self.server_config.timeout_seconds or 30.0, self.server_config.ca_cert_path,
+        )
+        if status == 404:
+            return []  # older server: idle cleanly
+        ok, data, error = _parse_response(status, body)
+        if not ok:
+            raise SyncHTTPError(f"clip identity jobs failed: {status} {error}", status_code=status)
+        return list(data.get("jobs") or [])
+
+    async def publish_clip_identity(self, candidate_id: int, payload: Dict[str, Any]) -> None:
+        """Report one candidate's vector (or its absence). 409: lease or source no longer current."""
+        url = f"{self.server_config.url}/api/v1/media/clip-identity/{int(candidate_id)}"
+        status, body = await asyncio.to_thread(
+            _curl_post, url, payload, self.server_config.api_key or "",
+            self.server_config.timeout_seconds or 30.0, self.server_config.ca_cert_path,
+        )
+        if 200 <= status < 300:
+            return
+        _, _, error = _parse_response(status, body)
+        raise SyncHTTPError(f"clip identity result rejected: {status} {error}", status_code=status)
 
     def get_stats(self) -> Dict[str, Any]:
         """Get sync statistics."""

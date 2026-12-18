@@ -174,3 +174,50 @@ def test_survey_fallback_does_not_calibrate_opening_setup(preset, monkeypatch):
     assert setup[0] == 0 and setup[2] is None
     assert setup[1] == pool[0] and setup_end <= pool[0] <= setup_end + 1
     assert pool[1] == duration and pool[2] == ("pool", None)
+
+
+def test_float_matcher_preserves_byte_alignment(preset, monkeypatch):
+    references, geometry, image = preset
+    scene = cm.describe(shifted(image, -31, 4))
+    actual = cm.align(scene, references["pool"], geometry["pool"])
+    original = cv2.BFMatcher
+
+    class ByteMatcher:
+        def __init__(self, norm):
+            self.matcher = original(norm)
+
+        def knnMatch(self, query, train, k):
+            return self.matcher.knnMatch(query.astype(np.uint8), train.astype(np.uint8), k=k)
+
+    monkeypatch.setattr(cv2, "BFMatcher", ByteMatcher)
+    expected = cm.align(scene, references["pool"], geometry["pool"])
+    assert actual is not None and expected is not None
+    assert actual[0] == expected[0]
+    np.testing.assert_array_equal(actual[1], expected[1])
+
+
+def test_h264_through_1080p_uses_cpu_before_videotoolbox_only_in_fast_mode():
+    from src.dive_detector.__main__ import decoder_profiles
+
+    small = dict(codec_name="h264", pix_fmt="yuv420p", width=480, height=480)
+    standard = decoder_profiles(small, mac=True, use_fast=False)
+    assert standard[0][0] == ["-hwaccel", "videotoolbox"]
+    fast = [(["-threads", "4"], standard[0][1]), *standard]
+    assert decoder_profiles(small, mac=True) == fast
+    assert decoder_profiles({**small, "width": 1080, "height": 1920}, mac=True) == fast
+    assert decoder_profiles({**small, "pix_fmt": "yuv420p10le"}, mac=True) == fast
+    assert decoder_profiles(small, mac=False) == [standard[-1]]
+    for change in (dict(width=3840), dict(height=2160), dict(codec_name="hevc"), dict(pix_fmt="yuv444p")):
+        assert decoder_profiles({**small, **change}, mac=True) == standard
+
+
+def test_landscape_main10_drops_frames_before_transfer_only_without_display_transform():
+    from src.dive_detector.__main__ import decoder_profiles
+
+    stream = dict(codec_name="hevc", pix_fmt="yuv420p10le")
+    standard = decoder_profiles(stream, mac=True, use_fast=False)
+    fast = decoder_profiles(stream, mac=True)
+    assert fast[1:] == standard
+    assert fast[0][1] == "fps=15,hwdownload,format=p010le,scale=320:320"
+    for transform in ({"rotation": 0}, {"displaymatrix": "mirrored"}, {"rotation": -90}):
+        assert decoder_profiles({**stream, "side_data_list": [transform]}, mac=True) == standard
