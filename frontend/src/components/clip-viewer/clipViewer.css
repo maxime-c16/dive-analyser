@@ -4154,7 +4154,7 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 @media (prefers-reduced-motion: reduce) {
   .clip-feed-pill.is-loading::before { animation: none; }
 }
-.clip-viewer.is-reels .clip-header-end:has(> .clip-feed-title) {
+.clip-viewer.is-reels .clip-header-end:has(> .clip-feed-title, > .clip-feed-tabs) {
   display: flex;
 }
 .clip-viewer:not(.is-studio) .clip-header-end .clip-counter.clip-feed-title {
@@ -4199,3 +4199,4 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 .clip-feed-tabs { display: flex; gap: 4px; }
 .clip-feed-tabs button { padding: 6px 10px; border: 0; background: none; color: inherit; font-size: 15px; font-weight: 600; opacity: .6; }
 .clip-feed-tabs button[aria-current="page"] { opacity: 1; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.clip-viewer.is-reels .clip-feed-tabs button { color: #fff; font-size: 17px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }

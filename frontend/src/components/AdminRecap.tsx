@@ -69,11 +69,11 @@ export default function AdminRecap({ month, onMonth }: { month: string | null; o
   const socialLabel = { reactions: 'Reactions', likes: 'Likes', comments: 'Comments', messages: 'Messages' }
 
   return <div className="space-y-8">
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <button type="button" aria-label="Previous month" onClick={() => onMonth(shiftMonth(shown, -1))} className="touch-target inline-flex items-center justify-center border border-app px-3 text-app-text"><ChevronLeft className="h-4 w-4" /></button>
       <h2 className="min-w-[12rem] text-center text-xl font-semibold capitalize text-app-text">{monthName(shown)}</h2>
       <button type="button" aria-label="Next month" disabled={shiftMonth(shown, 1) >= thisMonth} onClick={() => onMonth(shiftMonth(shown, 1))} className="touch-target inline-flex items-center justify-center border border-app px-3 text-app-text disabled:opacity-40"><ChevronRight className="h-4 w-4" /></button>
-      <span className="ml-2 text-sm text-app-muted">compared with {monthName(before.month.slice(0, 7))}</span>
+      <span className="basis-full text-sm text-app-muted sm:ml-2 sm:basis-auto">compared with {monthName(before.month.slice(0, 7))}</span>
     </div>
 
     <Section title="Members">
