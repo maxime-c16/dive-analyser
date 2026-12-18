@@ -266,7 +266,8 @@ def _waiting(db: Session, since: datetime) -> list[AppUser]:
             SentEmail.kind == KIND, SentEmail.sent_at >= since)).all()
     done = {user_id for user_id, ok in rows if ok}
     failed = Counter(user_id for user_id, ok in rows if not ok)
-    return [a for a in admins if a.id not in done and failed[a.id] < TRIES]
+    return [a for a in admins if a.id not in done and failed[a.id] < TRIES
+            and not (a.email or "").lower().endswith(TEST_EMAIL_SUFFIXES)]
 
 
 def due_month(db: Session, now_utc: datetime) -> Optional[date]:

@@ -100,6 +100,17 @@ def test_a_failed_digest_keeps_the_copies_for_the_next_pass(factory):
     assert db.query(SentEmail).one().raw is not None
 
 
+def test_the_e2e_test_admin_never_gets_the_digest(factory):
+    db = factory()
+    db.add(AppUser(email="e2e-regression@local", display_name="e2e", role="owner", is_admin=True))
+    db.commit()
+    _record(factory)
+    sent_to = []
+    assert email_mirror.send_digest(factory(), NOW, "https://app.test",
+                                    lambda m, to: sent_to.append(to) or (True, "")) == 1
+    assert sent_to == ["admin@example.test"]
+
+
 def test_recording_never_breaks_a_send(factory, monkeypatch):
     def broken():
         raise RuntimeError("database down")

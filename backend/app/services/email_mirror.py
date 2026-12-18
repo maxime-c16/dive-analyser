@@ -86,8 +86,11 @@ def record(kind: str, user_id: Optional[int], to_name: str, message: EmailMessag
 
 
 def _admins(db: Session) -> list[AppUser]:
-    return list(db.execute(select(AppUser).where(
-        AppUser.is_admin.is_(True), AppUser.is_active.is_(True), AppUser.email.isnot(None))).scalars())
+    from app.services.club_followups import is_test_account
+
+    return [admin for admin in db.execute(select(AppUser).where(
+        AppUser.is_admin.is_(True), AppUser.is_active.is_(True), AppUser.email.isnot(None))).scalars()
+        if not is_test_account(admin)]
 
 
 def due(db: Session, now: datetime) -> list[SentEmail]:
@@ -128,7 +131,12 @@ def render(rows: list[SentEmail], app_url: str) -> EmailMessage:
 
 
 def send_digest(db: Session, now: datetime, app_url: str, send) -> int:
-    """Send the due digest to every administrator; returns the rows it carried."""
+    """Send the due digest to every administrator; returns the rows it carried.
+
+    The digest is the club's log of member emails, not a per-reader inbox: it
+    is done once one administrator has it. Holding rows until every address
+    succeeds would resend a growing digest hourly to the others while one
+    address is dead; when none succeeds, the rows wait for the next pass."""
     rows = due(db, now)
     admins = _admins(db)
     if not rows or not admins:

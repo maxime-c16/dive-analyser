@@ -116,3 +116,14 @@ def test_a_failed_recap_is_retried_for_that_administrator_only(db):
     # After TRIES failures the month gives up on that address.
     admin_recap.send(db, datetime(2026, 12, 1, 9, 5), "https://club.example", flaky)
     assert admin_recap.due_month(db, datetime(2026, 12, 1, 10, 5)) is None
+
+
+def test_the_e2e_test_admin_never_gets_the_recap(db):
+    admin = _club(db)
+    db.add(AppUser(email="e2e-admin@local", display_name="e2e", role="friend", is_admin=True))
+    db.commit()
+    deliveries = []
+    admin_recap.send(db, datetime(2026, 12, 1, 7, 5), "https://club.example",
+                     lambda message, to: deliveries.append(to) or (True, ""))
+    assert deliveries == [admin.email]
+    assert admin_recap.due_month(db, datetime(2026, 12, 1, 8, 5)) is None
