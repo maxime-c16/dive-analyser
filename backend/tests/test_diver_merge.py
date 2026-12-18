@@ -154,6 +154,14 @@ def test_the_same_track_on_both_profiles_is_refused(db, louis):
         diver_merge.merge(db, keep_id=signup_id, drop_id=old_id)
 
 
+def test_a_name_already_aliased_to_another_diver_is_refused(db, louis):
+    _, primary_id, old_id, signup_id = louis
+    db.add(DiverAlias(diver_id=primary_id, alias="Louis", canonical_alias="louis"))
+    db.commit()
+    with pytest.raises(diver_merge.MergeRefused, match="already an alias of diver"):
+        diver_merge.merge(db, keep_id=signup_id, drop_id=old_id)
+
+
 def test_accounts_with_several_divers_are_listed(db, louis):
     user_id, _, old_id, signup_id = louis
     assert diver_merge.accounts_with_several_divers(db) == {user_id: sorted([old_id, signup_id])}

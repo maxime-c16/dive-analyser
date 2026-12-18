@@ -124,6 +124,14 @@ def merge(db: Session, keep_id: int, drop_id: int) -> MergeReport:
                 t.c.diver_id == drop_id, t.c[column].in_(kept))).scalar()
             if clash:
                 problems.append(f"{clash} {name} row(s) have the same {column} on both profiles")
+    # The dropped name must end up resolving to the kept profile: refuse when
+    # it is already another diver's alias, which would win once it is gone.
+    names = {alias for alias in (drop.canonical_name, canonicalize_name(drop.display_name))
+             if alias and not alias.startswith("member-") and alias != keep.canonical_name}
+    taken = db.execute(select(DiverAlias.canonical_alias, DiverAlias.diver_id).where(
+        DiverAlias.canonical_alias.in_(names), DiverAlias.diver_id.not_in((keep_id, drop_id)))).all() if names else []
+    for alias, owner in taken:
+        problems.append(f"the name {alias!r} is already an alias of diver {owner}")
     if problems:
         raise MergeRefused("; ".join(problems))
 
