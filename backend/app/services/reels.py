@@ -322,19 +322,24 @@ def _open_visit(db, user_id, cursor, now):
 
 
 def page(db, user, cursor, limit, now: datetime):
+    from app.services import reels_ranking
     _lock_viewer(db, user.id)
     visit, number = _open_visit(db, user.id, cursor, now)
-    # Every candidate is listed(): a public, attributed dive, which every
-    # member may read. The member read criteria (dive_access) can only add
-    # nested scope subqueries to each probe here, never remove a clip, so
-    # the feed reads without them: 7–16 s a page on prod with them, 0.7 s
-    # without (2026-12-18). The page's attempts are serialized under the
-    # member scope as usual (api/v1/reels.py).
+    fresh = number == visit.pages
+    # What the ranker knows about the viewer (affinity, shared sessions,
+    # feedback) is read under the member scope, so a private dive never
+    # steers the order.
+    context = reels_ranking.load_context(db, user, now) if fresh else None
+    history = _history(db, visit, now) if fresh else []
+    # The candidates are all listed(): public, attributed dives every member
+    # may read. On them the member criteria only add nested scope subqueries
+    # to each probe, never remove a clip: 7–16 s a page on prod with them,
+    # 0.7 s without (2026-12-18).
     with unscoped_reads(db):
-        return _page(db, user, visit, number, limit, now)
+        return _page(db, user, visit, number, limit, now, context, history)
 
 
-def _page(db, user, visit, number, limit, now: datetime):
+def _page(db, user, visit, number, limit, now: datetime, context, history):
     from app.services.reels_ranking import WINDOW, Walk, rank
     candidates = eligible(db, user.id)
     if number == visit.pages:
@@ -348,8 +353,8 @@ def _page(db, user, visit, number, limit, now: datetime):
                 ReelImpression.visit_id == visit.id, ReelImpression.page < number,
             ).order_by(ReelImpression.page.desc(), ReelImpression.position.desc()).limit(WINDOW).all()
         walk = Walk(after=(visit.walk_at, visit.walk_id) if visit.walk_at else None, listed=listed(), served=served)
-        picks = rank(db=db, user=user, query=unseen, history=_history(db, visit, now), now=now, limit=limit + 1,
-                     seed=visit.id, delivered_tail=tail, walk=walk)
+        picks = rank(db=db, user=user, query=unseen, history=history, now=now, limit=limit + 1,
+                     seed=visit.id, delivered_tail=tail, walk=walk, context=context)
         for position, pick in enumerate(picks[:limit]):
             db.add(ReelImpression(id=token_hex(16), visit_id=visit.id, page=number, position=position,
                                   dive_id=pick.dive.id, features=pick.features))

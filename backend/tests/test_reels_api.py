@@ -460,25 +460,32 @@ def test_bounded_reads_still_reach_every_eligible_dive_before_the_visit_ends(wor
     assert db.query(ReelVisit).one().exhausted
 
 
-def test_the_feed_reads_without_the_member_scope_and_serves_the_same_clips(workspace):
-    """listed() is already public and attributed: the member read criteria
-    would only nest scope subqueries into every probe (7–16 s a page on prod)."""
-    from sqlalchemy import event
-
-    from app.services import reels
+def test_the_feed_probes_candidates_unscoped_but_reads_the_viewer_under_the_scope(workspace, monkeypatch):
+    """listed() is already public and attributed: on the candidates the member
+    read criteria only nest scope subqueries into every probe (7–16 s a page on
+    prod). What the ranker knows about the viewer stays scoped, so a private
+    dive never steers the order."""
+    from app.services import reels, reels_ranking
     from app.services.dive_access import CONTEXT_KEY, owned_diver_ids
 
     db, _login, dives, users, _ = workspace
     viewer = users["viewer"]
     db.info[CONTEXT_KEY] = {"user_id": viewer.id, "diver_ids": owned_diver_ids(db, viewer.id), "is_admin": False}
-    statements = []
-    listener = lambda conn, cursor, sql, *rest: statements.append(sql)
-    event.listen(db.get_bind(), "before_cursor_execute", listener)
-    try:
-        rows, _cursor = reels.page(db, viewer, None, 10, datetime.utcnow())
-    finally:
-        event.remove(db.get_bind(), "before_cursor_execute", listener)
+    scoped = {}
+
+    def spy(name, module):
+        real = getattr(module, name)
+
+        def wrapper(db, *args, **kwargs):
+            scoped[name] = CONTEXT_KEY in db.info
+            return real(db, *args, **kwargs)
+        monkeypatch.setattr(module, name, wrapper)
+
+    spy("load_context", reels_ranking)
+    spy("_history", reels)
+    spy("_retrieve", reels_ranking)
+    spy("_features", reels_ranking)
+    rows, _cursor = reels.page(db, viewer, None, 10, datetime.utcnow())
     assert {dive.id for dive, _ in rows} == {dives["alice-public"], dives["bob-public"]}
-    # The member scope's own clause (a depositor's pending dives) never reaches a feed query.
-    assert statements and not [sql for sql in statements if "deposited_by_user_id = ?" in sql]
+    assert scoped == {"load_context": True, "_history": True, "_retrieve": False, "_features": False}
     assert db.info[CONTEXT_KEY]["user_id"] == viewer.id  # restored for the serializer

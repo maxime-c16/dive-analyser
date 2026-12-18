@@ -569,12 +569,13 @@ def _repeat_cost(m: _Meta, window: list[_Meta], picked_divers: dict, learned: _L
 
 
 def rank(db: Session, user: AppUser, query, history: list[Feedback], now: datetime, limit: int,
-         seed: str, *, delivered_tail: Iterable[Dive] = (), walk: Optional[Walk] = None) -> list[Pick]:
+         seed: str, *, delivered_tail: Iterable[Dive] = (), walk: Optional[Walk] = None,
+         context: Optional[ViewerContext] = None) -> list[Pick]:
     limit = max(0, min(int(limit), MAX_LIMIT))
     if limit == 0:
         return []
     feedback = _clean(history, now)
-    ctx = load_context(db, user, now)
+    ctx = context if context is not None else load_context(db, user, now)
     learned = _learn(db, feedback, now)
     dives = _retrieve(db, query, ctx, learned, str(seed), now, walk if walk is not None else Walk())
     if not dives:
