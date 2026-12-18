@@ -274,6 +274,7 @@ def test_old_schema_library_status_ready_without_derivatives(pg_schema, tmp_path
             LoginAttempt.__table__,
             MediaPlaybackGrant.__table__,
             MigrationLog.__table__,
+            _all["dive_sync_pairs"],  # library reads include synchro partners
         ]
         Base.metadata.create_all(schema_engine, tables=_need)
         settings = get_settings()
