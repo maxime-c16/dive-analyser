@@ -648,6 +648,8 @@ def signup(share_id: int, payload: SessionSignup, request: Request, response: Re
     token, _ = sessions.create_session(db, user_id=user.id, ttl_seconds=get_settings().auth_session_ttl_seconds)
     auth._set_session_cookie(response, token)
     secure_headers(response)
+    # The Telegram line above already covers this path (with review context).
+    auth._member_joined(db, user, via='session', club=club, request=request, background_tasks=background, telegram=False)
     share = db.get(SessionVideoShare, share_id)
     return dict(path=f'/sessions/shared/{share.session_id or video.session_id}', profile_pending=bool(candidate))
 

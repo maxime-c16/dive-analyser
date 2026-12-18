@@ -253,7 +253,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     contentTypeAggregated: "S'applique aux vues Extraits, Paquets et Liste",
   },
   series: { mySeries: "Mes séries" },
-  messages: {"official": "Officiel", "sendingAsTeam": "Au nom de l’équipe Dive Analyser", "writeAsTeam": "Écrire au nom de l’équipe", "teamInbox": "Boîte de l’équipe", "personalInbox": "Mes messages", "useWelcomeTemplate": "Insérer un mot de bienvenue", "welcomeTemplate": "Bonjour, bienvenue sur Dive Analyser !\n\nDans Bibliothèque, ouvrez Partagés pour voir les plongeons partagés. Vous retrouverez vos vidéos dans Mes plongeons.\n\nSi vous avez une question ou une idée pour l’app, répondez-nous ici.", "title": "Messages", "message": "Message", "new": "Nouveau message", "recipient": "Choisir un membre", "inbox": "Boîte de réception", "empty": "Aucune conversation.", "choose": "Choisissez une conversation ou commencez-en une.", "conversation": "Conversation", "emptyMessage": "Message vide", "begin": "Commencez la conversation.", "older": "Messages précédents", "more": "Autres conversations", "compose": "Votre message", "placeholder": "Écrivez un message… Utilisez @ pour mentionner un membre.", "send": "Envoyer", "sent": "Envoyé", "delivered": "Distribué", "readAt": "Lu le {{time}}", "react": "Réagir avec un cœur", "reactionHint": "Touchez deux fois un message pour réagir. Au clavier, utilisez le bouton cœur.", "yourMessage": "Votre message", "receivedMessage": "Message reçu", "watch": "Voir le plongeon", "diveCard": "Plongeon", "diveUnavailable": "Ce plongeon n’est plus disponible pour vous.", "sendDive": "Envoyer le plongeon en message", "diveSent": "Plongeon envoyé.", "open": "Ouvrir la conversation", "sendDiveError": "Envoi impossible. Le plongeon doit être accessible aux deux membres. Réessayez.", "error": "Messages indisponibles. Réessayez.", "newShort": "Nouveau", "placeholderShort": "Message…", "you": "Vous :", "today": "Aujourd’hui", "yesterday": "Hier", "readShort": "Lu à {{time}}", "unread_one": "{{count}} message non lu", "unread_other": "{{count}} messages non lus", "newGroup": "Nouveau groupe", "createGroup": "Créer le groupe · {{count}} personnes", "pickTwo": "Choisissez au moins 2 personnes", "groupFull": "Les groupes sont limités à {{count}} personnes", "removeMember": "Retirer {{name}}", "members_one": "{{count}} membre", "members_other": "{{count}} membres", "groupOptions": "Options du groupe", "leave": "Quitter le groupe", "leaveConfirm": "Quitter ce groupe ? Vous ne recevrez plus ses messages.", "readBy_one": "Lu par {{count}}", "readBy_other": "Lu par {{count}}", "formerMember": "Ancien membre", "create": "Créer", "groupName": "Nom du groupe", "groupNamePlaceholder": "Nom du groupe (facultatif)", "saveName": "Enregistrer le nom", "notificationDesc": "Alertes de messages privés"},
+  messages: {"official": "Officiel", "sendingAsTeam": "Au nom de l’équipe Dive Analyser", "writeAsTeam": "Écrire au nom de l’équipe", "teamInbox": "Boîte de l’équipe", "personalInbox": "Mes messages", "useWelcomeTemplate": "Insérer un mot de bienvenue", "welcomeTemplate": "Bonjour, bienvenue sur Dive Analyser !\n\nDès maintenant, vous pouvez regarder les plongeons partagés dans Bibliothèque (ou faire défiler la sélection dans Pour vous), réagir et commenter.\n\nVos propres plongeons se retrouvent dans Bibliothèque → Mes plongeons (via Filtres sur mobile) : ils arrivent dès que les vidéos de séance du club sont découpées et attribuées à votre profil, ou quand vous utilisez Ajouter des vidéos.\n\nPour commencer, passez dans Compte pour ajouter une photo et activer les notifications.\n\nUne question ou une idée ? Répondez simplement à ce message, toute l’équipe vous lit ici.", "title": "Messages", "message": "Message", "new": "Nouveau message", "recipient": "Choisir un membre", "inbox": "Boîte de réception", "empty": "Aucune conversation.", "choose": "Choisissez une conversation ou commencez-en une.", "conversation": "Conversation", "emptyMessage": "Message vide", "begin": "Commencez la conversation.", "older": "Messages précédents", "more": "Autres conversations", "compose": "Votre message", "placeholder": "Écrivez un message… Utilisez @ pour mentionner un membre.", "send": "Envoyer", "sent": "Envoyé", "delivered": "Distribué", "readAt": "Lu le {{time}}", "react": "Réagir avec un cœur", "reactionHint": "Touchez deux fois un message pour réagir. Au clavier, utilisez le bouton cœur.", "yourMessage": "Votre message", "receivedMessage": "Message reçu", "watch": "Voir le plongeon", "diveCard": "Plongeon", "diveUnavailable": "Ce plongeon n’est plus disponible pour vous.", "sendDive": "Envoyer le plongeon en message", "diveSent": "Plongeon envoyé.", "open": "Ouvrir la conversation", "sendDiveError": "Envoi impossible. Le plongeon doit être accessible aux deux membres. Réessayez.", "error": "Messages indisponibles. Réessayez.", "newShort": "Nouveau", "placeholderShort": "Message…", "you": "Vous :", "today": "Aujourd’hui", "yesterday": "Hier", "readShort": "Lu à {{time}}", "unread_one": "{{count}} message non lu", "unread_other": "{{count}} messages non lus", "newGroup": "Nouveau groupe", "createGroup": "Créer le groupe · {{count}} personnes", "pickTwo": "Choisissez au moins 2 personnes", "groupFull": "Les groupes sont limités à {{count}} personnes", "removeMember": "Retirer {{name}}", "members_one": "{{count}} membre", "members_other": "{{count}} membres", "groupOptions": "Options du groupe", "leave": "Quitter le groupe", "leaveConfirm": "Quitter ce groupe ? Vous ne recevrez plus ses messages.", "readBy_one": "Lu par {{count}}", "readBy_other": "Lu par {{count}}", "formerMember": "Ancien membre", "create": "Créer", "groupName": "Nom du groupe", "groupNamePlaceholder": "Nom du groupe (facultatif)", "saveName": "Enregistrer le nom", "notificationDesc": "Alertes de messages privés"},
     mentions: { choose: 'Mentionner un membre', loading: 'Recherche de membres…', empty: 'Aucun membre trouvé', error: 'Impossible de rechercher les membres.' },
   common: {
     loading: 'Chargement…',
@@ -864,6 +864,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
       calendar_follow: 'Agenda suivi',
       session_video: 'Séance vidéo',
       session_detection: 'Détection de plongeons',
+      new_member: 'Nouveau membre',
     },
     calendar: {
       invitation: 'Vous êtes invité·e',
@@ -1613,7 +1614,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     clubNone: 'Aucun club (plongeur indépendant)',
     clubHelp: 'Choisir un club associe immédiatement votre profil. Les groupes d’entraînement et le rôle d’entraîneur sont attribués par un entraîneur.',
     errorClub: 'Ce club n’est plus disponible. Choisissez une autre option.',
-    subtitle: 'Consultez les plongeons partagés et suivez vos séances.',
+    subtitle: 'Regardez les plongeons du club et retrouvez vos clips après les séances filmées.',
     closed:
       'Les inscriptions sont actuellement fermées. Demandez un code d’invitation valide à un administrateur.',
     displayName: 'Nom affiché',
@@ -2640,6 +2641,14 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
       saveError: 'Enregistrement impossible. Réessayez.',
       loadError: 'Impossible de charger vos réglages Pour vous.',
     },
+  },
+  newMemberWelcome: {
+    title: 'Bienvenue sur Dive Analyser',
+    stepWatch: 'Ouvrez Pour vous ou un plongeon ci-dessous pour réagir et commenter.',
+    stepOwn: 'Retrouvez vos vidéos dans Mes plongeons après tri des séances.',
+    stepProfile: 'Ajoutez votre photo et activez vos alertes dans Compte.',
+    done: 'Compris',
+    dismiss: 'Fermer l’accueil',
   },
 } as const
 

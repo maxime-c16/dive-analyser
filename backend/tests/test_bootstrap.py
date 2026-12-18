@@ -1,5 +1,6 @@
 """GET /bootstrap returns exactly what the individual shell routes return."""
 import json
+from datetime import date
 
 from fastapi.testclient import TestClient
 
@@ -7,6 +8,8 @@ from app.api.v1 import messages
 from app.main import app
 from app.services import notification_service
 from tests.test_member_dive_visibility import workspace  # fixture reuse
+
+TODAY = date.today().isoformat()  # notes never predate the test account
 
 SECTIONS = {
     "me": "/api/v1/auth/me",
@@ -19,8 +22,8 @@ SECTIONS = {
 
 def _release_notes(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIA_CACHE_ROOT", str(tmp_path))
-    notes = [dict(id="public", date="2026-11-24", title="Public", body="Public note", audience="all"),
-             dict(id="operator", date="2026-11-24", title="Operator", body="Private note", audience="admin")]
+    notes = [dict(id="public", date=TODAY, title="Public", body="Public note", audience="all"),
+             dict(id="operator", date=TODAY, title="Operator", body="Private note", audience="admin")]
     (tmp_path / "release-notes.json").write_text(
         json.dumps(dict(schema=1, version="v9", frontend_sha="b" * 40, notes=notes)))
 

@@ -22,6 +22,7 @@ export type NotificationType =
   | 'calendar_follow'
   | 'session_video'
   | 'session_detection'
+  | 'new_member'
 
 /** Calendar alert view, resolved by the server for the reader at read time.
  * `redacted` rows carry no title, details or link (access was lost). */

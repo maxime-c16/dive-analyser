@@ -253,7 +253,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     contentTypeAggregated: 'Applies to the Clips, Deck and List views',
   },
   series: { mySeries: "My series" },
-  messages: {"official": "Official", "sendingAsTeam": "As the Dive Analyser team", "writeAsTeam": "Write as the team", "teamInbox": "Team inbox", "personalInbox": "My messages", "useWelcomeTemplate": "Insert a welcome message", "welcomeTemplate": "Hi, welcome to Dive Analyser!\n\nIn the Library, open Community to see shared dives. You’ll find your own videos in My dives.\n\nIf you have a question or an idea for the app, reply here.", "title": "Messages", "message": "Message", "new": "New message", "recipient": "Choose a member", "inbox": "Inbox", "empty": "No conversations yet.", "choose": "Choose a conversation or start a new one.", "conversation": "Conversation", "emptyMessage": "Empty message", "begin": "Start the conversation.", "older": "Older messages", "more": "More conversations", "compose": "Your message", "placeholder": "Write a message… Use @ to mention a member.", "send": "Send", "sent": "Sent", "delivered": "Delivered", "readAt": "Read at {{time}}", "react": "React with a heart", "reactionHint": "Double tap a message to react. Use the heart button with a keyboard.", "yourMessage": "Your message", "receivedMessage": "Received message", "watch": "Watch dive", "diveCard": "Dive", "diveUnavailable": "This dive is no longer available to you.", "sendDive": "Send dive in a message", "diveSent": "Dive sent.", "open": "Open conversation", "sendDiveError": "Could not send. The dive must be available to both members. Try again.", "error": "Messages unavailable. Try again.", "newShort": "New", "placeholderShort": "Message…", "you": "You:", "today": "Today", "yesterday": "Yesterday", "readShort": "Read {{time}}", "unread_one": "{{count}} unread message", "unread_other": "{{count}} unread messages", "newGroup": "New group", "createGroup": "Create group · {{count}} people", "pickTwo": "Pick at least 2 people", "groupFull": "Groups hold up to {{count}} people", "removeMember": "Remove {{name}}", "members_one": "{{count}} member", "members_other": "{{count}} members", "groupOptions": "Group options", "leave": "Leave group", "leaveConfirm": "Leave this group? You will no longer receive its messages.", "readBy_one": "Read by {{count}}", "readBy_other": "Read by {{count}}", "formerMember": "Former member", "create": "Create", "groupName": "Group name", "groupNamePlaceholder": "Group name (optional)", "saveName": "Save name", "notificationDesc": "Private message alerts"},
+  messages: {"official": "Official", "sendingAsTeam": "As the Dive Analyser team", "writeAsTeam": "Write as the team", "teamInbox": "Team inbox", "personalInbox": "My messages", "useWelcomeTemplate": "Insert a welcome message", "welcomeTemplate": "Hi, welcome to Dive Analyser!\n\nRight now, you can watch shared dives in Library (or scroll through For You), react, and comment.\n\nYour own dives appear in Library → My dives (under Filters on mobile): they arrive once club session videos are cut into clips and assigned to you, or whenever you use Add videos.\n\nTo get started, open Account to add a profile photo and turn on notifications.\n\nHave a question or an idea? Just reply to this message and the team will get back to you here.", "title": "Messages", "message": "Message", "new": "New message", "recipient": "Choose a member", "inbox": "Inbox", "empty": "No conversations yet.", "choose": "Choose a conversation or start a new one.", "conversation": "Conversation", "emptyMessage": "Empty message", "begin": "Start the conversation.", "older": "Older messages", "more": "More conversations", "compose": "Your message", "placeholder": "Write a message… Use @ to mention a member.", "send": "Send", "sent": "Sent", "delivered": "Delivered", "readAt": "Read at {{time}}", "react": "React with a heart", "reactionHint": "Double tap a message to react. Use the heart button with a keyboard.", "yourMessage": "Your message", "receivedMessage": "Received message", "watch": "Watch dive", "diveCard": "Dive", "diveUnavailable": "This dive is no longer available to you.", "sendDive": "Send dive in a message", "diveSent": "Dive sent.", "open": "Open conversation", "sendDiveError": "Could not send. The dive must be available to both members. Try again.", "error": "Messages unavailable. Try again.", "newShort": "New", "placeholderShort": "Message…", "you": "You:", "today": "Today", "yesterday": "Yesterday", "readShort": "Read {{time}}", "unread_one": "{{count}} unread message", "unread_other": "{{count}} unread messages", "newGroup": "New group", "createGroup": "Create group · {{count}} people", "pickTwo": "Pick at least 2 people", "groupFull": "Groups hold up to {{count}} people", "removeMember": "Remove {{name}}", "members_one": "{{count}} member", "members_other": "{{count}} members", "groupOptions": "Group options", "leave": "Leave group", "leaveConfirm": "Leave this group? You will no longer receive its messages.", "readBy_one": "Read by {{count}}", "readBy_other": "Read by {{count}}", "formerMember": "Former member", "create": "Create", "groupName": "Group name", "groupNamePlaceholder": "Group name (optional)", "saveName": "Save name", "notificationDesc": "Private message alerts"},
     mentions: { choose: 'Mention a member', loading: 'Finding members…', empty: 'No members found', error: 'Could not find members.' },
   common: {
     loading: 'Loading…',
@@ -864,6 +864,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
       calendar_follow: 'Followed calendar',
       session_video: 'Session video',
       session_detection: 'Dive detection',
+      new_member: 'New member',
     },
     calendar: {
       invitation: 'You are invited',
@@ -1611,7 +1612,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     clubNone: 'No club (independent diver)',
     clubHelp: 'Choosing a club links your profile immediately. Training groups and coach roles are assigned by a coach.',
     errorClub: 'This club is no longer available. Choose another option.',
-    subtitle: 'View shared dives and track your sessions.',
+    subtitle: 'Watch club dives and find your own clips after filmed training sessions.',
     closed:
       'Registration is currently closed. Ask an administrator for a current invite code.',
     displayName: 'Display name',
@@ -2638,6 +2639,14 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
       saveError: 'Couldn’t save. Try again.',
       loadError: 'Couldn’t load your For You settings.',
     },
+  },
+  newMemberWelcome: {
+    title: 'Welcome to Dive Analyser',
+    stepWatch: 'Open For You or any dive below to watch, react, and comment.',
+    stepOwn: 'Find your videos in My dives once session clips are assigned.',
+    stepProfile: 'Add a profile photo and turn on alerts in Account.',
+    done: 'Got it',
+    dismiss: 'Close welcome',
   },
 } as const
 
