@@ -458,3 +458,27 @@ def test_bounded_reads_still_reach_every_eligible_dive_before_the_visit_ends(wor
     # Each page either serves clips or moves the walk past a full budget.
     assert pages <= len(expected) + 66 // reels_ranking.SCAN_BUDGET + 1
     assert db.query(ReelVisit).one().exhausted
+
+
+def test_the_feed_reads_without_the_member_scope_and_serves_the_same_clips(workspace):
+    """listed() is already public and attributed: the member read criteria
+    would only nest scope subqueries into every probe (7–16 s a page on prod)."""
+    from sqlalchemy import event
+
+    from app.services import reels
+    from app.services.dive_access import CONTEXT_KEY, owned_diver_ids
+
+    db, _login, dives, users, _ = workspace
+    viewer = users["viewer"]
+    db.info[CONTEXT_KEY] = {"user_id": viewer.id, "diver_ids": owned_diver_ids(db, viewer.id), "is_admin": False}
+    statements = []
+    listener = lambda conn, cursor, sql, *rest: statements.append(sql)
+    event.listen(db.get_bind(), "before_cursor_execute", listener)
+    try:
+        rows, _cursor = reels.page(db, viewer, None, 10, datetime.utcnow())
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", listener)
+    assert {dive.id for dive, _ in rows} == {dives["alice-public"], dives["bob-public"]}
+    # The member scope's own clause (a depositor's pending dives) never reaches a feed query.
+    assert statements and not [sql for sql in statements if "deposited_by_user_id = ?" in sql]
+    assert db.info[CONTEXT_KEY]["user_id"] == viewer.id  # restored for the serializer

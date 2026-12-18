@@ -20,6 +20,7 @@ from app.models.reels import (RESTORED_BIT, VIEW_BIT, ReelHide, ReelImpression, 
 from app.models.user_auth import UserDiverAccess
 from app.services.matchmaking import verified_original_clause
 from app.services.media_backbone import derived_semantics_exclusion_clause
+from app.services.dive_access import unscoped_reads
 from app.services.user_access import club_visible_clause
 
 logger = logging.getLogger(__name__)
@@ -321,9 +322,20 @@ def _open_visit(db, user_id, cursor, now):
 
 
 def page(db, user, cursor, limit, now: datetime):
-    from app.services.reels_ranking import WINDOW, Walk, rank
     _lock_viewer(db, user.id)
     visit, number = _open_visit(db, user.id, cursor, now)
+    # Every candidate is listed(): a public, attributed dive, which every
+    # member may read. The member read criteria (dive_access) can only add
+    # nested scope subqueries to each probe here, never remove a clip, so
+    # the feed reads without them: 7–16 s a page on prod with them, 0.7 s
+    # without (2026-12-18). The page's attempts are serialized under the
+    # member scope as usual (api/v1/reels.py).
+    with unscoped_reads(db):
+        return _page(db, user, visit, number, limit, now)
+
+
+def _page(db, user, visit, number, limit, now: datetime):
+    from app.services.reels_ranking import WINDOW, Walk, rank
     candidates = eligible(db, user.id)
     if number == visit.pages:
         served = select(ReelImpression.dive_id).where(ReelImpression.visit_id == visit.id)
