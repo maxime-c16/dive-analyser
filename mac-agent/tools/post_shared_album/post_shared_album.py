@@ -206,7 +206,14 @@ def publish(page, frame, album_name, video, comment):
 
     field = comment_field(frame)
     matching = matching_comment(frame, comment)
-    if not matching.is_visible() and not (receipt.get("comment_submitted") or receipt.get("verified")):
+    try:
+        # Comments load after the viewer; give an earlier submission time to show up.
+        matching.wait_for(timeout=10000 if receipt.get("comment_submitted") else 3000)
+        present = True
+    except BrowserError:
+        present = False
+    if not present:
+        # Absent after a reload: an earlier attempt never reached iCloud, so send it now.
         field.fill(comment)
         expect(field).to_have_value(comment)
         send = frame.get_by_role("button", name="Send", exact=True)
