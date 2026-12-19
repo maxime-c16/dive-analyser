@@ -184,17 +184,20 @@ def publish(page, frame, album_name, video, comment):
             print("Téléversement confirmé dans la fenêtre iCloud de l’album.", flush=True)
             deadline = time.monotonic() + 300
             heading = frame.get_by_role("heading", name=ITEM_COUNT, level=2)
+            seen = []
             while time.monotonic() < deadline:
+                # After an upload iCloud shows a second "N Items" heading next to the
+                # album's own count: read them all and wait for a count above `before`.
                 try:
-                    # While the upload sheet is open it shows its own item count, so two
-                    # headings match: wait until the album's own count is the only one.
-                    if heading.count() == 1 and heading.is_visible() and count_items(frame) > before:
-                        break
+                    seen = heading.all_inner_texts()
                 except BrowserError:
-                    pass
+                    seen = []
+                counts = [m[1] for m in (ITEM_COUNT.match(t.strip()) for t in seen) if m]
+                if any(int(c.replace(",", "")) > before for c in counts if c):
+                    break
                 page.wait_for_timeout(1000)
             else:
-                raise PublishError("iCloud n’a pas confirmé le téléversement dans le délai imparti.")
+                raise PublishError(f"iCloud n’a pas confirmé le téléversement dans le délai imparti ({seen}).")
 
     if "asset" in receipt:
         url = f"https://www.icloud.com/photos/#{receipt['asset']}"
