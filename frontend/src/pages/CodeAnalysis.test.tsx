@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import i18n from '../i18n'
 import CodeAnalysis from './CodeAnalysis'
@@ -290,4 +290,27 @@ it('shows the hero trend for the same window when it is not capped', async () =>
   renderPage('/dives/analysis/5122D')
   await screen.findByRole('heading', { name: '5122D' })
   expect(screen.getByTitle('Median of the last 6 weeks compared with the 20 weeks before.')).toBeInTheDocument()
+})
+
+it('Back returns to the page that opened the analysis, and a deep link falls back to the Library', async () => {
+  window.history.replaceState({ usr: null, key: 'profile', idx: 0 }, '', '/users/7')
+  window.history.pushState({ usr: { returnTo: '/dives?view=codes' }, key: 'analysis', idx: 1 }, '', '/dives/analysis/5122D')
+  const view = render(<BrowserRouter><Routes>
+    <Route path="/dives/analysis/:diveCode" element={<CodeAnalysis />} />
+    <Route path="/users/:id" element={<div>Profile</div>} />
+  </Routes></BrowserRouter>)
+  await screen.findByRole('heading', { name: '5122D' })
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(await screen.findByText('Profile')).toBeInTheDocument()
+  view.unmount()
+
+  window.history.replaceState({ usr: null, key: 'deep', idx: 0 }, '', '/dives/analysis/5122D')
+  render(<BrowserRouter><Routes>
+    <Route path="/dives/analysis/:diveCode" element={<CodeAnalysis />} />
+    <Route path="/dives" element={<div>Library</div>} />
+  </Routes></BrowserRouter>)
+  await screen.findByRole('heading', { name: '5122D' })
+  await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
+  expect(await screen.findByText('Library')).toBeInTheDocument()
+  window.history.replaceState(null, '', '/')
 })
