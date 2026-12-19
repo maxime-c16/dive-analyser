@@ -344,7 +344,10 @@ backend keeps working on the migrated table).
 ### Save my dives to Photos
 
 Apply `backend/migrations/add_photos_autosave.sql` **before** deploying the
-backend (additive, idempotent). Without it the setting reads as unavailable,
+backend (additive, idempotent). The setting is on by default: the migration
+gives every existing account a row starting at migration time, so older clips
+are never queued; new accounts start at their creation. Without it the setting
+reads as unavailable,
 the Account → Photos section stays hidden and Shortcut links answer 404. No
 flag, worker, Mac service or nginx change. The iPhone Shortcut is the signed
 file `frontend/public/shortcuts/Dive Analyser Photos.shortcut`; to change it,
