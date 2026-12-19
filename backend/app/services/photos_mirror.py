@@ -1,11 +1,18 @@
-"""Copy the primary diver's app-only session clips back into Apple Photos.
+"""Copy app-only session clips back into Apple Photos.
 
 The media Mac leases one dive at a time, re-cuts it from the original session
 recording (HEVC/HDR, stream copy), imports it with PhotoKit and reports the new
 Photos UUID. That UUID is stored so `/videos/sync` ignores the copy instead of
-creating a second dive. Only published session clips of the primary diver
+creating a second dive. Only published session clips of the target's diver
 (as diver or synchro partner) whose session recording is still in B2 qualify;
 dives that ever came from a Mac Photos library never do.
+
+Targets:
+- `library`: the primary diver's clips, imported into the Mac's own library.
+  Corrections in the app and caption edits on the iPhone flow both ways.
+- `shared:<diver_id>`: another diver's public clips, posted once to an iCloud
+  shared album (through a Shortcut on the Mac: no API can write there). A
+  shared album item cannot be edited afterwards, so there are no update jobs.
 """
 
 from __future__ import annotations
@@ -42,6 +49,8 @@ UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PARIS = ZoneInfo("Europe/Paris")
 FILENAME_PREFIX = "diveanalyser-mirror-"
+LIBRARY = "library"
+TARGET_RE = re.compile(r"^(library|shared:[1-9][0-9]{0,8})$")
 logger = logging.getLogger(__name__)
 
 
@@ -52,9 +61,22 @@ def primary_diver_id(db: Session) -> int:
     return ids[0]
 
 
-def _eligible(db: Session, keeper: int):
+def target_keeper(db: Session, target: str) -> int:
+    """The diver whose clips this target receives."""
+    if not TARGET_RE.fullmatch(target or ""):
+        raise HTTPException(422, "invalid_target")
+    if target == LIBRARY:
+        return primary_diver_id(db)
+    diver_id = int(target.split(":", 1)[1])
+    diver = db.get(Diver, diver_id)
+    if diver is None or not diver.active:
+        raise HTTPException(409, "target_diver_unknown")
+    return diver_id
+
+
+def _eligible(db: Session, keeper: int, target: str = LIBRARY):
     in_photos_library = exists().where(PhotosAssetAgentIdentity.photos_asset_id == Dive.photos_asset_id)
-    return (
+    query = (
         select(Dive, SessionClipCandidate, SessionVideo)
         .join(SessionClipCandidate, SessionClipCandidate.dive_id == Dive.id)
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
@@ -68,6 +90,14 @@ def _eligible(db: Session, keeper: int):
             SessionVideo.etag != "",
         )
     )
+    if target != LIBRARY:
+        # A shared album is seen by other people: never a dive its diver made private.
+        query = query.where(Dive.visibility == "public")
+    return query
+
+
+def _done(target: str):
+    return exists().where(PhotosMirrorImport.dive_id == Dive.id, PhotosMirrorImport.target == target)
 
 
 def creation_date_for(dive: Dive, video: SessionVideo) -> str:
@@ -83,10 +113,11 @@ def _metadata(db: Session, dive: Dive, cand: SessionClipCandidate, keeper: int,
                                  first_success=first_success)
 
 
-def preview(db: Session, *, offset: int = 0) -> dict[str, Any]:
-    keeper = primary_diver_id(db)
-    done = exists().where(PhotosMirrorImport.dive_id == Dive.id, PhotosMirrorImport.status == "imported")
-    pending = _eligible(db, keeper).where(~done)
+def preview(db: Session, *, offset: int = 0, target: str = LIBRARY) -> dict[str, Any]:
+    keeper = target_keeper(db, target)
+    done = exists().where(PhotosMirrorImport.dive_id == Dive.id, PhotosMirrorImport.target == target,
+                          PhotosMirrorImport.status == "imported")
+    pending = _eligible(db, keeper, target).where(~done)
     total = db.execute(select(func.count()).select_from(pending.subquery())).scalar_one()
     rows = db.execute(
         pending.order_by(Dive.dive_datetime.asc(), Dive.id.asc()).offset(offset).limit(PREVIEW_LIMIT)
@@ -105,17 +136,17 @@ def preview(db: Session, *, offset: int = 0) -> dict[str, Any]:
             "duration_s": round(cand.effective_end_s - cand.effective_start_s, 2),
         })
     next_offset = offset + len(items) if offset + len(items) < total else None
-    return {"keeper_diver_id": keeper, "total": total, "offset": offset, "count": len(items),
+    return {"target": target, "keeper_diver_id": keeper, "total": total, "offset": offset, "count": len(items),
             "truncated": next_offset is not None, "next_offset": next_offset, "items": items}
 
 
-def _materialize(db: Session, keeper: int) -> None:
-    missing = ~exists().where(PhotosMirrorImport.dive_id == Dive.id)
+def _materialize(db: Session, keeper: int, target: str = LIBRARY) -> None:
     rows = db.execute(
-        _eligible(db, keeper).where(missing).order_by(Dive.dive_datetime.asc(), Dive.id.asc()).limit(MATERIALIZE_BATCH)
+        _eligible(db, keeper, target).where(~_done(target))
+        .order_by(Dive.dive_datetime.asc(), Dive.id.asc()).limit(MATERIALIZE_BATCH)
     ).all()
     for dive, cand, _video in rows:
-        db.add(PhotosMirrorImport(dive_id=dive.id, candidate_id=cand.id, status="queued"))
+        db.add(PhotosMirrorImport(dive_id=dive.id, candidate_id=cand.id, target=target, status="queued"))
     if rows:
         db.flush()
 
@@ -125,23 +156,26 @@ def _lock(query, db: Session):
 
 
 def lease(db: Session, *, agent_id: str, updates_only: bool = False,
-          dive_ids: Optional[list[int]] = None) -> Optional[dict[str, Any]]:
+          dive_ids: Optional[list[int]] = None, target: str = LIBRARY) -> Optional[dict[str, Any]]:
     """Next import job, else next metadata update of an imported copy, else None.
 
     `dive_ids` restricts imports to those dives (the worker finishing
-    interrupted imports after reaching its lot cap).
+    interrupted imports after reaching its lot cap). A shared album target
+    has imports only: its posts cannot be edited.
     """
-    keeper = primary_diver_id(db)
+    keeper = target_keeper(db, target)
     if not updates_only:
-        job = _lease_import(db, keeper, agent_id, dive_ids)
+        job = _lease_import(db, keeper, agent_id, dive_ids, target)
         if job is not None:
             return job
+    if target != LIBRARY:
+        return None
     return _lease_update(db, keeper, agent_id)
 
 
 def _lease_import(db: Session, keeper: int, agent_id: str,
-                  dive_ids: Optional[list[int]] = None) -> Optional[dict[str, Any]]:
-    _materialize(db, keeper)
+                  dive_ids: Optional[list[int]] = None, target: str = LIBRARY) -> Optional[dict[str, Any]]:
+    _materialize(db, keeper, target)
     now = datetime.utcnow()
     only = PhotosMirrorImport.dive_id.in_(dive_ids) if dive_ids is not None else True
     while True:
@@ -149,6 +183,7 @@ def _lease_import(db: Session, keeper: int, agent_id: str,
             select(PhotosMirrorImport)
             .where(
                 only,
+                PhotosMirrorImport.target == target,
                 PhotosMirrorImport.attempts < MAX_ATTEMPTS,
                 or_(
                     PhotosMirrorImport.status == "queued",
@@ -162,7 +197,7 @@ def _lease_import(db: Session, keeper: int, agent_id: str,
             return None
         # Recheck at lease time: the dive may have been synced from Photos,
         # unpublished or its recording deleted since the row was queued.
-        found = db.execute(_eligible(db, keeper).where(Dive.id == row.dive_id)).first()
+        found = db.execute(_eligible(db, keeper, target).where(Dive.id == row.dive_id)).first()
         if found is not None:
             break
         row.status = "failed"
@@ -181,6 +216,7 @@ def _lease_import(db: Session, keeper: int, agent_id: str,
     row.candidate_id = cand.id
     job = {
         "kind": "import",
+        "target": target,
         "job_id": row.id,
         "dive_id": dive.id,
         "lease_token": token,
@@ -211,6 +247,7 @@ def _lease_update(db: Session, keeper: int, agent_id: str) -> Optional[dict[str,
         .join(Dive, Dive.id == PhotosMirrorImport.dive_id)
         .join(SessionClipCandidate, SessionClipCandidate.dive_id == Dive.id)
         .where(
+            PhotosMirrorImport.target == LIBRARY,
             PhotosMirrorImport.status == "imported",
             PhotosMirrorImport.local_uuid.is_not(None),
             or_(PhotosMirrorImport.metadata_retry_at.is_(None), PhotosMirrorImport.metadata_retry_at < now),
@@ -282,26 +319,31 @@ def _checked_at(db: Session, row: PhotosMirrorImport, applied_sha256: Optional[s
     if found is None:
         return now
     try:
-        keeper = primary_diver_id(db)
+        keeper = target_keeper(db, row.target or LIBRARY)
     except HTTPException:
         return now
     current = _metadata(db, found[0], found[1], keeper)["sha256"]
     return now if current == applied_sha256 else None
 
 
-def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid: str,
+def complete(db: Session, *, job_id: int, agent_id: str, token: str, local_uuid: Optional[str],
              sha256: str, size_bytes: int, metadata_sha256: Optional[str]) -> dict[str, Any]:
-    if (not UUID_RE.fullmatch(local_uuid) or not SHA256_RE.fullmatch(sha256) or size_bytes <= 0
-            or (metadata_sha256 is not None and not SHA256_RE.fullmatch(metadata_sha256))):
+    if ((local_uuid is not None and not UUID_RE.fullmatch(local_uuid)) or not SHA256_RE.fullmatch(sha256)
+            or size_bytes <= 0 or (metadata_sha256 is not None and not SHA256_RE.fullmatch(metadata_sha256))):
         raise HTTPException(422, "invalid_import_receipt")
     # The asset already exists in Photos, so a matching token is enough even
     # after the lease time passed: recording it is what prevents a duplicate.
     row = _leased_row(db, job_id, agent_id, token)
-    clash = db.execute(
-        select(PhotosMirrorImport.id).where(PhotosMirrorImport.local_uuid == local_uuid, PhotosMirrorImport.id != row.id)
-    ).first()
-    if clash is not None:
-        raise HTTPException(409, "local_uuid_already_mapped")
+    if local_uuid is None and row.target == LIBRARY:
+        # A shared album post may not be found in the Mac's library yet; a library import always is.
+        raise HTTPException(422, "invalid_import_receipt")
+    if local_uuid is not None:
+        clash = db.execute(
+            select(PhotosMirrorImport.id)
+            .where(PhotosMirrorImport.local_uuid == local_uuid, PhotosMirrorImport.id != row.id)
+        ).first()
+        if clash is not None:
+            raise HTTPException(409, "local_uuid_already_mapped")
     now = datetime.utcnow()
     row.status = "imported"
     row.local_uuid = local_uuid

@@ -309,6 +309,9 @@ Apply `backend/migrations/add_photos_mirror_imports.sql` **before**
 it is what stops sync from turning a Photos copy into a second dive). Then
 `ci/ship.sh mac`. The Mac feature stays `off` until `photos_mirror.mode` is
 set in its `config.yaml`; follow [the runbook](PHOTOS_MIRROR.md).
+Shared album targets also need `backend/migrations/add_photos_mirror_targets.sql`
+**before** the server that ships them (additive, idempotent; the previous
+backend keeps working on the migrated table).
 
 ### Clip triage telemetry
 

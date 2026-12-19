@@ -137,6 +137,54 @@ photos_mirror:
 - `import` handles one clip per pass and stops at `max_total`. Raise it
   deliberately after checking a lot on the iPhone.
 
+## Shared albums (another diver's clips)
+
+A diver's clips can also go to an **iCloud shared album**, for example the
+album « King Louis » for Louis (diver 41). Apple offers no API that adds to a
+shared album: PhotoKit refuses it and Photos' AppleScript does not see shared
+albums. Photos does give Shortcuts a **Post to Shared Album** action, so the
+Mac runs a Shortcut for each clip.
+
+What changes compared with the library copy:
+
+- target `shared:<diver_id>`: that diver's published app-only clips, as diver
+  or synchro partner, **public dives only** (a shared album is seen by other
+  people). A synchro with the primary diver goes to both places.
+- the clip is cut the same way, but the file carries only its date and
+  location. The text goes into the post's comment: the French title, then
+  the usual caption.
+- a post is made once and never updated: no correction or iPhone edit flows
+  for shared album posts, and nothing is ever removed from the album.
+- its own ledger and cap: `~/.diveanalyzer/photos-mirror/shared-<diver_id>/`.
+
+One-time setup on the media Mac (Screen Sharing):
+
+1. Photos → Settings → iCloud: **Shared Albums** on. Wait for the album to
+   show under Shared Albums.
+2. Shortcuts → new Shortcut named exactly as in the config, for example
+   `DiveAnalyser King Louis`:
+   1. *Get Item from List* — **First Item** of *Shortcut Input* (the clip);
+   2. *Get Item from List* — **Last Item** of *Shortcut Input*, then
+      *Get Text from Input* (the comment file);
+   3. *Post to Shared Album* — album « King Louis », files: the first item,
+      comment: the text.
+   In its details, allow it to receive files as input.
+3. Run it once by hand (Terminal, `shortcuts run "DiveAnalyser King Louis"
+   -i clip.mp4 -i comment.txt`) and choose **Always Allow** on each prompt.
+
+```yaml
+photos_mirror:
+  mode: import
+  shared_albums:
+    - diver_id: 41
+      shortcut: DiveAnalyser King Louis
+      max_total: 5      # raise after checking the first posts
+```
+
+Apply `backend/migrations/add_photos_mirror_targets.sql` before the server
+that ships this. If the server ignores the target (an older backend), the
+Mac refuses the job rather than post someone else's clip.
+
 ## Rollout
 
 1. Apply `backend/migrations/add_photos_mirror_imports.sql`, then

@@ -30,6 +30,13 @@ Duplicate protection, strongest first:
 
 Adding to Photos needs no confirmation dialog; removing does. Mode `import`
 is therefore capped by `max_total` (ledger count), one clip per pass.
+
+Shared albums (`shared_albums` in the config): another diver's clips are
+posted to an iCloud shared album. Neither PhotoKit nor Photos' AppleScript can
+add to a shared album, but Photos gives Shortcuts a "Post to Shared Album"
+action, so `SharedAlbumPoster` runs a Shortcut with the clip and a comment
+file. Those posts are made once and never edited; the file carries no title
+or caption, so even if a scan ever saw it, it would not read as a dive.
 """
 
 from __future__ import annotations
@@ -62,6 +69,8 @@ MIN_FREE_BYTES = 2 * 1024**3
 CUT_TIMEOUT_SECONDS = 300
 HELPER_TIMEOUT_SECONDS = 120
 SCRIPT_TIMEOUT_SECONDS = 90
+SHORTCUT_TIMEOUT_SECONDS = 600
+POST_SETTLE_SECONDS = 900
 MAX_CLIP_SECONDS = 120
 MAX_TEXT = 1000
 MAX_KEYWORDS = 12
@@ -216,7 +225,7 @@ def _if_match_header(etag: Optional[str]) -> list[str]:
 def build_cut_command(*, ffmpeg_path: str, source_url: str, source_etag: Optional[str], start_s: float,
                       end_s: float, margin_s: float, out_path: Path, metadata: dict, creation_date: str,
                       video_codec: Optional[str], audio_map: Optional[str] = "0:a:0?",
-                      location: Optional[dict] = None) -> list[str]:
+                      location: Optional[dict] = None, text_tags: bool = True) -> list[str]:
     """Stream-copy cut: the iPhone HEVC/HDR bitstream is kept as is.
 
     MP4, not MOV: only the MP4 muxer writes the Dolby Vision configuration
@@ -239,13 +248,13 @@ def build_cut_command(*, ffmpeg_path: str, source_url: str, source_etag: Optiona
         raise MirrorError("invalid_creation_date")
     utc = moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
     tag = ["-tag:v", "hvc1"] if (video_codec or "").lower() in ("hevc", "h265") else []
-    tags = {
-        "creation_time": utc,
-        "com.apple.quicktime.creationdate": moment.isoformat(),
-        "com.apple.quicktime.title": metadata["title"],
-        "com.apple.quicktime.description": metadata["caption"],
-        "com.apple.quicktime.keywords": ",".join(metadata["keywords"]),
-    }
+    tags = {"creation_time": utc, "com.apple.quicktime.creationdate": moment.isoformat()}
+    if text_tags:
+        tags.update({
+            "com.apple.quicktime.title": metadata["title"],
+            "com.apple.quicktime.description": metadata["caption"],
+            "com.apple.quicktime.keywords": ",".join(metadata["keywords"]),
+        })
     if location:
         tags[LOCATION_KEY] = location["iso6709"]
     return [
@@ -549,27 +558,9 @@ class PhotosMirror:
             ledger.put(dive_id, reported=True)
             return
 
-        media = self.config.media
-        work = Path(media.temp_dir).expanduser() / "photos-mirror"
-        work.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(work).free < MIN_FREE_BYTES:
-            raise MirrorError("low_disk", defer=True)
-        out = work / filename
+        out = work_file(self.config, filename)
         try:
-            audio_map, location = probe_source(media.ffprobe_path, job["source_url"], job.get("source_etag"))
-            cmd = build_cut_command(
-                ffmpeg_path=media.ffmpeg_path, source_url=job["source_url"], source_etag=job.get("source_etag"),
-                start_s=float(job["start_s"]), end_s=float(job["end_s"]), margin_s=float(self.options.margin_seconds),
-                out_path=out, metadata=meta, creation_date=str(job["creation_date"]),
-                video_codec=job.get("video_codec"), audio_map=audio_map, location=location)
-            try:
-                cut = subprocess.run(cmd, capture_output=True, timeout=CUT_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                raise MirrorError("cut_timeout", defer=True) from None
-            if cut.returncode:
-                stderr = cut.stderr.decode("utf-8", "replace")
-                raise MirrorError("source_changed" if "412" in stderr else "cut_failed")
-            info = probe_output(media.ffprobe_path, out, location)
+            info, location = cut_clip(self.config, job, meta, out)
             sha, size = sha256_file(out), out.stat().st_size
             ledger.put(dive_id, status="importing", job_id=int(job["job_id"]), sha256=sha, size_bytes=size,
                        started_at=time.time())
@@ -589,6 +580,173 @@ class PhotosMirror:
             logger.warning("Photos mirror dive %s imported, server report deferred", dive_id)
         logger.info("Photos mirror dive %s imported (%s, %s, text %s, located %s)", dive_id, info["codec"],
                     info["transfer"], "ok" if text_ok else "pending", location is not None)
+
+
+def work_file(config, filename: str) -> Path:
+    work = Path(config.media.temp_dir).expanduser() / "photos-mirror"
+    work.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(work).free < MIN_FREE_BYTES:
+        raise MirrorError("low_disk", defer=True)
+    return work / filename
+
+
+def cut_clip(config, job: dict, meta: dict, out: Path, *, text_tags: bool = True) -> tuple[dict, Optional[dict]]:
+    """Re-cut the leased window from the session recording into `out`; returns (probe info, location)."""
+    media = config.media
+    audio_map, location = probe_source(media.ffprobe_path, job["source_url"], job.get("source_etag"))
+    cmd = build_cut_command(
+        ffmpeg_path=media.ffmpeg_path, source_url=job["source_url"], source_etag=job.get("source_etag"),
+        start_s=float(job["start_s"]), end_s=float(job["end_s"]),
+        margin_s=float(config.photos_mirror.margin_seconds), out_path=out, metadata=meta,
+        creation_date=str(job["creation_date"]), video_codec=job.get("video_codec"), audio_map=audio_map,
+        location=location, text_tags=text_tags)
+    try:
+        cut = subprocess.run(cmd, capture_output=True, timeout=CUT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise MirrorError("cut_timeout", defer=True) from None
+    if cut.returncode:
+        stderr = cut.stderr.decode("utf-8", "replace")
+        raise MirrorError("source_changed" if "412" in stderr else "cut_failed")
+    return probe_output(media.ffprobe_path, out, location), location
+
+
+def shared_comment(meta: dict) -> str:
+    """What the shared album shows under the clip: the French title, then the usual caption."""
+    return f"{meta['title']}\n{meta['caption']}" if meta["title"] else meta["caption"]
+
+
+def run_shortcut(name: str, video: Path, comment: Path) -> None:
+    """The Shortcut receives [clip, comment file], in that order, and posts the clip."""
+    try:
+        result = subprocess.run(["shortcuts", "run", name, "--input-path", str(video), "--input-path", str(comment)],
+                                capture_output=True, text=True, timeout=SHORTCUT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise MirrorError("shortcut_timeout", defer=True) from None
+    if result.returncode:
+        detail = " ".join((result.stderr or "").split())[:160]
+        logger.warning("Shortcut %r failed: %s", name, detail)
+        raise MirrorError("shortcut_failed")
+
+
+class SharedAlbumPoster:
+    """Posts one diver's clips to an iCloud shared album, one clip per pass."""
+
+    def __init__(self, config, target, *, post=None, runner=None, finder=None, root: Optional[Path] = None,
+                 clock=time.time):
+        self.config = config
+        self.options = config.photos_mirror
+        self.target = target
+        self.name = f"shared:{int(target.diver_id)}"
+        self.root = (root or state_root()) / f"shared-{int(target.diver_id)}"
+        library = PhotosMirror(config)
+        self.post = post or library.post
+        self.runner = runner or run_shortcut
+        self.finder = finder or library.finder
+        self.clock = clock
+
+    def run_once(self) -> str:
+        mode = self.options.mode
+        if mode == "off":
+            return "off"
+        if mode == "dry_run":
+            report = self.post("/preview", {"target": self.name})
+            report["generated_at"] = datetime.now(timezone.utc).isoformat()
+            atomic_json(self.root / "dry_run_report.json", report)
+            logger.info("Shared album %s dry run: %s clips would be posted", self.name, report.get("total"))
+            return "dry_run"
+        ledger = Ledger(self.root)
+        lot_complete = ledger.imported_count() >= self.target.max_total
+        recover = ledger.unreported()[:50] if lot_complete else []
+        if lot_complete and not recover:
+            return "lot_complete"
+        request = {"target": self.name, "updates_only": False, **({"dive_ids": recover} if recover else {})}
+        job = self.post("/lease", request).get("job")
+        if not job:
+            return "idle"
+        try:
+            if job.get("target") != self.name or job.get("kind") != "import":
+                # A server without shared albums ignores the target: never post someone else's clip.
+                raise MirrorError("server_ignores_target", defer=True)
+            if lot_complete and int(job.get("dive_id", 0)) not in recover:
+                raise MirrorError("lot_complete", defer=True)
+            self._process(job, ledger)
+            return "imported"
+        except MirrorError as exc:
+            logger.warning("Shared album %s dive %s: %s", self.name, job.get("dive_id"), exc.reason)
+            reason, defer = exc.reason, exc.defer
+        except Exception as exc:
+            logger.exception("Shared album %s dive %s: unexpected error", self.name, job.get("dive_id"))
+            reason, defer = f"unexpected_{type(exc).__name__}"[:240], False
+        try:
+            self.post(f"/{int(job['job_id'])}/fail", {"lease_token": job["lease_token"], "error": reason, "defer": defer})
+        except MirrorError:
+            pass
+        return "failed"
+
+    def _find(self, filename: str) -> Optional[str]:
+        try:
+            found = self.finder(filename)
+        except Exception:  # the post itself is what matters; the UUID is an extra guard
+            logger.warning("Shared album %s: could not look up %s in Photos", self.name, filename)
+            return None
+        return found[0] if len(found) == 1 and UUID_RE.fullmatch(str(found[0])) else None
+
+    def _complete(self, job: dict, entry: dict) -> None:
+        self.post(f"/{int(job['job_id'])}/complete", {
+            "lease_token": job["lease_token"], "local_uuid": entry.get("local_uuid"), "sha256": entry["sha256"],
+            "size_bytes": entry["size_bytes"], "metadata_sha256": entry.get("metadata_sha256")})
+
+    def _process(self, job: dict, ledger: Ledger) -> None:
+        dive_id = int(job["dive_id"])
+        stem = str(job["filename_stem"])
+        if not STEM_RE.fullmatch(stem) or stem != f"{FILENAME_PREFIX}{dive_id}":
+            raise MirrorError("invalid_filename_stem")
+        meta = validate_metadata(job.get("metadata"))
+        filename = f"{stem}.mp4"
+        entry = ledger.get(dive_id)
+        if entry and entry.get("status") == "importing":
+            # Interrupted while the Shortcut ran: the post may be in the album already.
+            local_uuid = self._find(filename)
+            if local_uuid is None and self.clock() - float(entry.get("started_at") or 0) < POST_SETTLE_SECONDS:
+                raise MirrorError("post_unconfirmed", defer=True)
+            if local_uuid is not None:
+                ledger.put(dive_id, status="imported", local_uuid=local_uuid)
+                entry = ledger.get(dive_id)
+            else:
+                logger.warning("Shared album %s dive %s: earlier post not found, posting again", self.name, dive_id)
+                entry = None
+        if entry and entry.get("status") == "imported":
+            self._complete(job, entry)
+            ledger.put(dive_id, reported=True)
+            return
+
+        out = work_file(self.config, filename)
+        comment = out.with_suffix(".txt")
+        try:
+            cut_clip(self.config, job, meta, out, text_tags=False)
+            comment.write_text(shared_comment(meta), encoding="utf-8")
+            sha, size = sha256_file(out), out.stat().st_size
+            ledger.put(dive_id, status="importing", job_id=int(job["job_id"]), sha256=sha, size_bytes=size,
+                       started_at=self.clock())
+            try:
+                self.runner(self.target.shortcut, out, comment)
+            except MirrorError as exc:
+                if exc.reason != "shortcut_timeout":
+                    # The Shortcut reported a failure: nothing was posted.
+                    ledger.items.pop(str(dive_id), None)
+                    atomic_json(ledger.path, ledger.items)
+                raise
+            ledger.put(dive_id, status="imported", local_uuid=self._find(filename), metadata_sha256=meta["sha256"],
+                       imported_at=self.clock())
+        finally:
+            out.unlink(missing_ok=True)
+            comment.unlink(missing_ok=True)
+        try:
+            self._complete(job, ledger.get(dive_id))
+            ledger.put(dive_id, reported=True)
+        except MirrorError:
+            logger.warning("Shared album %s dive %s posted, server report deferred", self.name, dive_id)
+        logger.info("Shared album %s: dive %s posted", self.name, dive_id)
 
 
 def read_caption(local_uuid: str) -> str:
@@ -633,15 +791,16 @@ async def run_photos_mirror_loop(config, stop_event: asyncio.Event) -> None:
     options = getattr(config, "photos_mirror", None)
     if options is None or options.mode == "off":
         return
-    worker = PhotosMirror(config)
+    workers = [PhotosMirror(config)] + [SharedAlbumPoster(config, target) for target in options.shared_albums]
     while not stop_event.is_set():
-        outcome = "error"
-        try:
-            outcome = await asyncio.to_thread(worker.run_once)
-        except Exception:
-            logger.exception("Photos mirror pass failed")
+        outcomes = []
+        for worker in workers:
+            try:
+                outcomes.append(await asyncio.to_thread(worker.run_once))
+            except Exception:
+                logger.exception("Photos mirror pass failed")
         # Work through a lot quickly; otherwise wait the configured interval.
-        delay = 5 if outcome in ("imported", "updated") else options.interval_seconds
+        delay = 5 if any(o in ("imported", "updated") for o in outcomes) else options.interval_seconds
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=delay)
         except asyncio.TimeoutError:

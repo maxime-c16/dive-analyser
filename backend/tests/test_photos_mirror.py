@@ -315,3 +315,55 @@ def test_preview_pages_with_a_full_count(mirror_env, monkeypatch):
     second = client.post("/api/v1/media/photos-mirror/preview", json={**AGENT, "offset": 1}).json()
     assert [i["dive_id"] for i in first["items"] + second["items"]] == [ids["solo"], ids["partner"]]
     assert (second["truncated"], second["next_offset"]) == (False, None)
+
+
+def _bob(db):
+    return db.query(Diver).filter_by(canonical_name="bob").one()
+
+
+def test_shared_target_gets_that_divers_public_clips_and_no_updates(mirror_env):
+    db, client, ids, _video, _ = mirror_env
+    bob_id = _bob(db).id
+    target = {**AGENT, "target": f"shared:{bob_id}"}
+    db.query(Dive).filter_by(id=ids["bob"]).update({Dive.visibility: "private"})
+    db.commit()
+    preview = client.post("/api/v1/media/photos-mirror/preview", json=target).json()
+    # bob's own solo is private: a shared album never shows it.
+    assert preview["target"] == f"shared:{bob_id}" and preview["keeper_diver_id"] == bob_id
+    assert [i["dive_id"] for i in preview["items"]] == [ids["partner"]]
+    # Seen from bob, the synchro names alice and his first success is a favorite.
+    assert preview["items"][0]["caption"] == "101B G/M 3m SYNC\nEnvol G · Entrée M · Synchro avec alice"
+
+    job = client.post("/api/v1/media/photos-mirror/lease", json=target).json()["job"]
+    assert job["target"] == f"shared:{bob_id}" and job["dive_id"] == ids["partner"]
+    receipt = {**AGENT, "lease_token": job["lease_token"], "local_uuid": None, "sha256": "b" * 64,
+               "size_bytes": 1234, "metadata_sha256": job["metadata"]["sha256"]}
+    done = client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete", json=receipt)
+    assert done.status_code == 200, done.text
+    assert client.post("/api/v1/media/photos-mirror/lease", json=target).json()["job"] is None
+
+    # The same synchro is still copied into the primary diver's library, as its own row.
+    library = client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]
+    assert library["target"] == "library" and library["dive_id"] == ids["solo"]
+    rows = db.query(PhotosMirrorImport).filter_by(dive_id=ids["partner"]).all()
+    assert sorted(r.target for r in rows) == ["library", f"shared:{bob_id}"]
+
+    # A correction never becomes an update job for a shared album post.
+    db.query(Dive).filter_by(id=ids["partner"]).update({Dive.updated_at: datetime.utcnow() + timedelta(hours=1)})
+    db.commit()
+    assert client.post("/api/v1/media/photos-mirror/lease",
+                       json={**target, "updates_only": True}).json()["job"] is None
+
+
+def test_library_import_still_requires_its_photos_uuid(mirror_env):
+    _db, client, _ids, _video, _ = mirror_env
+    job = client.post("/api/v1/media/photos-mirror/lease", json=AGENT).json()["job"]
+    refused = client.post(f"/api/v1/media/photos-mirror/{job['job_id']}/complete", json={
+        **AGENT, "lease_token": job["lease_token"], "sha256": "b" * 64, "size_bytes": 1})
+    assert refused.status_code == 422
+
+
+@pytest.mark.parametrize("target,status", [("shared:999999", 409), ("shared:0", 422), ("album", 422)])
+def test_unknown_or_malformed_targets_are_refused(mirror_env, target, status):
+    _db, client, _ids, _video, _ = mirror_env
+    assert client.post("/api/v1/media/photos-mirror/lease", json={**AGENT, "target": target}).status_code == status

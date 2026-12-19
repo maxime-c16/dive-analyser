@@ -262,6 +262,28 @@ class MigrationConfig:
 
 
 @dataclass
+class SharedAlbumTarget:
+    """One diver's clips posted to an iCloud shared album through a Shortcut.
+
+    No API can add to a shared album, so the Mac runs a Shortcut (made once
+    in Shortcuts.app) that takes the clip and a comment file and calls
+    Photos' "Post to Shared Album" action. `max_total` caps the posts in all.
+    """
+
+    diver_id: int
+    shortcut: str
+    max_total: int = 5
+
+    def __post_init__(self):
+        if type(self.diver_id) is not int or self.diver_id <= 0:
+            raise ValueError("photos_mirror.shared_albums.diver_id must be a positive integer")
+        if not isinstance(self.shortcut, str) or not self.shortcut.strip():
+            raise ValueError("photos_mirror.shared_albums.shortcut is required")
+        if type(self.max_total) is not int or self.max_total < 0:
+            raise ValueError("photos_mirror.shared_albums.max_total must be a non-negative integer")
+
+
+@dataclass
 class PhotosMirrorConfig:
     """Copy app-only clips of the primary diver back into Apple Photos. OFF by default.
 
@@ -275,6 +297,7 @@ class PhotosMirrorConfig:
     interval_seconds: int = 300
     margin_seconds: float = 1.0
     album: str = "DiveAnalyser"
+    shared_albums: list = field(default_factory=list)
 
     def __post_init__(self):
         if self.mode not in ("off", "dry_run", "import"):
@@ -287,6 +310,10 @@ class PhotosMirrorConfig:
             raise ValueError("photos_mirror.interval_seconds must be between 60 and 86400")
         if not self.album.strip():
             raise ValueError("photos_mirror.album is required")
+        self.shared_albums = [t if isinstance(t, SharedAlbumTarget) else SharedAlbumTarget(**t)
+                              for t in (self.shared_albums or [])]
+        if len({t.diver_id for t in self.shared_albums}) != len(self.shared_albums):
+            raise ValueError("photos_mirror.shared_albums lists a diver twice")
 
 
 @dataclass
@@ -524,6 +551,11 @@ class Config:
                 interval_seconds=int(mirror_data.get('interval_seconds', 300)),
                 margin_seconds=float(mirror_data.get('margin_seconds', 1.0)),
                 album=str(mirror_data.get('album', 'DiveAnalyser')),
+                shared_albums=[
+                    {'diver_id': item.get('diver_id'), 'shortcut': item.get('shortcut'),
+                     'max_total': item.get('max_total', 5)}
+                    for item in (mirror_data.get('shared_albums') or [])
+                ],
             )
 
             return cls(
