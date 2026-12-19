@@ -111,6 +111,13 @@ def test_both_deployment_configurations_parse(tmp_path):
         for upstream, port in [('backend',8000),('frontend',8001),('adminer',8080)]:
             server_text = server_text.replace(f'http://{upstream}', f'http://127.0.0.1:{port}')
         server_text = server_text.replace('/etc/nginx/ssl/', str(tmp_path)+'/')
+        # Upstream server lines come from files nginx/upstreams-entrypoint.sh
+        # writes at container start.
+        upstreams = conf_dir / 'upstreams'
+        upstreams.mkdir()
+        (upstreams/'backend.conf').write_text('server 127.0.0.1:8000;\n')
+        (upstreams/'frontend.conf').write_text('server 127.0.0.1:8001;\n')
+        server_text = server_text.replace('/etc/nginx/upstreams/', str(upstreams)+'/')
         server_text = server_text.replace('/var/log/nginx/', str(tmp_path)+'/')
         (conf_dir/'default.conf').write_text(server_text)
         template = (repo/'nginx/media-signing.conf.template').read_text().replace('${MEDIA_SIGNING_SECRET}', 'a'*64)

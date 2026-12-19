@@ -165,6 +165,8 @@ for c in dive-analyser-backend-1 dive-analyser-frontend-1; do
     state="$(docker inspect "$c" --format "{{.State.Status}}" 2>/dev/null || echo missing)"
     echo "  $c  image sha: ${label:-unlabeled (built before ci/deploy.sh)}  state: $state"
 done
+bridges="$(docker ps -a --filter label=dive.analyser.rollout --format "{{.Names}} ({{.Status}})" 2>/dev/null)"
+[ -n "$bridges" ] && echo "  rollout bridges left (removed by the next deploy): $bridges"
 log="$HOME/.cache/dive-ci/deploys.log"
 [ -f "$log" ] && { echo "  last deploys:"; tail -n 3 "$log" | sed "s/^/    /"; }
 exit 0
@@ -388,12 +390,18 @@ if [ "$rc" -ne 0 ]; then
         echo "✗ deploy failed before the swap — nothing restarted; live checkout back at ${prev:0:7}"
     else
         # ci/deploy.sh restored the previous images; the backend also
-        # bind-mounts ./backend from this checkout, so recreate it on the
-        # restored source and point both proxies at the new container.
-        docker-compose up -d --no-deps --force-recreate backend >/dev/null 2>&1
-        for c in dive-analyser-nginx-1 dive-funnel-funnel-proxy-1; do
-            docker exec "$c" nginx -s reload >/dev/null 2>&1
-        done
+        # bind-mounts ./backend from this checkout, so replace it again on
+        # the restored source (without a gap when that commit has
+        # ci/rollout.sh) and point both proxies at the new container.
+        if [ -f ci/rollout.sh ]; then
+            DIVE_DEPLOY_ROOT="$LIVE" bash ci/rollout.sh backend >/dev/null 2>&1 \
+                || DIVE_DEPLOY_ROOT="$LIVE" bash ci/rollout.sh --default-routes >/dev/null 2>&1
+        else
+            docker-compose up -d --no-deps --force-recreate backend >/dev/null 2>&1
+            for c in dive-analyser-nginx-1 dive-funnel-funnel-proxy-1; do
+                docker exec "$c" nginx -s reload >/dev/null 2>&1
+            done
+        fi
         echo "✗ deploy failed — live checkout and backend restored to ${prev:0:7}"
     fi
     result="FAILED"

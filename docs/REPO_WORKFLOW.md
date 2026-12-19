@@ -107,19 +107,46 @@ into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
    `docker-compose.yml` are unchanged since the running frontend's commit,
    otherwise both (`--full` forces both).
 4. Runs that commit's `ci/deploy.sh`: gate (fast + frontend tiers; fast only
-   for a backend-only deploy), build images tagged `sha-<sha>`, recreate the
-   backend and/or frontend containers, reload both nginx front doors (LAN `dive-analyser-nginx-1` and Funnel
-   `dive-funnel-funnel-proxy-1`; they cache container IPs), and health-check
-   over HTTPS. The server gate is skipped when GitHub's required `gate`
+   for a backend-only deploy), build images tagged `sha-<sha>`, replace the
+   backend and/or frontend containers **without downtime** (below), and
+   health-check over HTTPS. The server gate is skipped when GitHub's required `gate`
    check already passed on a commit with the *identical tree* (normally the
    merged PR's head; see `ci/gate-proof.py`). If the tree differs, the check
    is missing or red, or GitHub can't be reached, the server runs the gate as
    before. `--server-gate` forces it.
 5. If anything fails, it restores the previous checkout. If the failure came
    after the containers were swapped, it also restores the previous images
-   and recreates the backend: the backend bind-mounts `./backend`, so source
-   and image have to roll back together. A gate or build failure restarts
-   nothing.
+   and replaces the backend again: the backend bind-mounts `./backend`, so
+   source and image have to roll back together. A gate or build failure
+   restarts nothing.
+
+**Zero-downtime replacement** (`ci/rollout.sh`, called by `ci/deploy.sh`).
+For each service (backend, then frontend):
+
+1. Start a temporary twin `dive-analyser-<service>-bridge-<time>` from the new
+   image (same config, no published port, no `backend`/`frontend` alias).
+2. Once it answers from inside, point both nginx front doors at it and
+   reload them. A reload is graceful, so requests already in flight finish.
+3. Recreate the real container (`stop_grace_period` lets the old one finish
+   its requests). The twin serves meanwhile.
+4. Once the new container answers, point the front doors back at the
+   service name and stop the twin gracefully.
+
+The front doors read their server lines from `/etc/nginx/upstreams/*.conf`.
+`nginx/upstreams-entrypoint.sh` resets those files to the service names at
+every proxy start, so a restarted proxy never points at a twin. A twin that
+never answers is removed, and the old container never stops. With less than
+~900 MB free memory, the script falls back to the old in-place recreate
+(`DIVE_ROLLOUT_MIN_AVAIL_KB`). A deploy takes ~30 s longer, because the
+backend boots twice. Twins left behind by a killed deploy show up in
+`ci/ship.sh status`, and the next deploy removes them.
+
+What a deploy still can't hide: SQL migrations must keep working with the
+previous code, since old and new versions overlap for a few seconds. Open
+WebSockets and single uploads longer than 20 s on the old backend get cut
+when it stops. Old tabs keep loading their lazy chunks, because each
+frontend container copies its hashed `assets/` into the `frontend_assets`
+volume (`frontend/keep-assets.sh`, 30-day retention).
 6. Appends a line to `~/.cache/dive-ci/deploys.log`.
 
 **Mac deploy** (`ci/ship.sh mac`):
@@ -141,8 +168,8 @@ into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
 | Changed path | Action needed after a server deploy |
 |---|---|
 | `backend/migrations/*.sql` | Apply by hand against Postgres. There's no migration runner. |
-| `docker-compose.yml`, `nginx/` | `docker-compose up -d nginx` (or `docker-compose exec nginx nginx -s reload`) |
-| `ops/tailscale/` | Server deploy recreates the public proxy with protected signing configuration. For a separate recreation: `ci/ship.sh proxy --dry-run`, then `ci/ship.sh proxy`. |
+| `docker-compose.yml`, `nginx/` | LAN front door: `docker-compose up -d nginx` (or `docker-compose exec nginx nginx -s reload`). The public proxy follows automatically (next row). |
+| `ops/tailscale/`, `nginx/njs`, signing or upstream entrypoints | Nothing to do. The server deploy recreates the public proxy only when one of its mounted files or its signing key changed (a short cut on the public URL); otherwise it keeps running. For a separate recreation: `ci/ship.sh proxy --dry-run`, then `ci/ship.sh proxy`. |
 | `mac-agent/` | `ci/ship.sh mac` |
 | `ops/*.sh` | Nothing to do. Cron runs them from `~/dive-analyser`, so the server deploy updates them. |
 

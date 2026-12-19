@@ -5,6 +5,10 @@ services:
       MEDIA_SIGNING_SECRET: ${MEDIA_SIGNING_SECRET:?Use ci/ship.sh proxy to load protected signing configuration}
       NGINX_ENVSUBST_FILTER: ^MEDIA_SIGNING_SECRET$
     restart: unless-stopped
+    labels:
+      # Digest of the mounted config and signing key (ci/recreate-public-proxy.sh):
+      # a deploy recreates this proxy only when the digest changes.
+      dive.analyser/config-digest: ${DIVE_PROXY_CONFIG_DIGEST:-manual}
     ports:
       - "127.0.0.1:6091:80"
     volumes:
@@ -12,6 +16,7 @@ services:
       - ../../nginx/njs:/etc/nginx/njs:ro
       - ../../nginx/media-signing.conf.template:/etc/nginx/templates/media-signing.conf.template:ro
       - ../../nginx/signing-entrypoint.sh:/docker-entrypoint.d/19-media-signing.sh:ro
+      - ../../nginx/upstreams-entrypoint.sh:/docker-entrypoint.d/18-upstreams.sh:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       # Byte-serving of media-cache files via backend X-Accel-Redirect
       # (location /internal-media-cache/ in nginx.conf). Relative to this
