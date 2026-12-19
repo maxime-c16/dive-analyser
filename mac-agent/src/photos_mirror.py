@@ -730,7 +730,11 @@ class SharedAlbumPoster:
                 raise
             ledger.put(dive_id, status="importing", job_id=int(job["job_id"]), sha256=sha256_file(out),
                        size_bytes=out.stat().st_size, started_at=self.clock())
-        comment.write_text(shared_comment(meta), encoding="utf-8")
+            comment.unlink(missing_ok=True)
+        if not comment.is_file():
+            # Kept with the clip: the poster ties a post to its first comment, so a retry
+            # resends that text even if the dive was corrected in between.
+            comment.write_text(shared_comment(meta), encoding="utf-8")
         self.runner(self.target, out, comment)
         ledger.put(dive_id, status="imported", local_uuid=None, metadata_sha256=meta["sha256"],
                    imported_at=self.clock())

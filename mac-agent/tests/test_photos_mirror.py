@@ -548,16 +548,19 @@ def test_failed_post_is_retried_with_the_same_bytes(tmp_path, monkeypatch):
     attempts = []
 
     def runner(target, video, comment):
-        attempts.append(video.read_bytes())
+        attempts.append((video.read_bytes(), comment.read_text()))
         if len(attempts) == 1:
             raise pm.MirrorError("shortcut_failed")
-    server = FakeServer([SHARED, SHARED])
+    corrected = {**META, "title": "103B · Avant 1½ salto carpé · 3 m", "sha256": "e" * 64}
+    server = FakeServer([SHARED, {**SHARED, "metadata": corrected}])
     poster, _ = _poster(tmp_path, server, runner=runner)
     assert poster.run_once() == "failed"
     assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "shortcut_failed", "defer": False})
     assert poster.run_once() == "imported"
     # Cut once; the retry handed the poster the very same file, so it can tell it was already sent.
-    assert len(cuts) == 1 and attempts == [b"clip-1", b"clip-1"]
+    first = (b"clip-1", f"{META['title']}\n{META['caption']}")
+    # Even after a correction in the app, the retry hands the first text with the first bytes.
+    assert len(cuts) == 1 and attempts == [first, first]
     assert server.calls[-1][1]["sha256"] == pm.hashlib.sha256(b"clip-1").hexdigest()
 
 
