@@ -48,7 +48,7 @@ def test_assets_need_both_model_files(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs.importlib.util, "find_spec", lambda name: object())
     assert jobs.identity_assets(root) == root
     monkeypatch.setattr(jobs.importlib.util, "find_spec", lambda name: None)
-    assert jobs.identity_assets(root) is None  # no onnxruntime (Intel Mac): stay idle
+    assert jobs.identity_assets(root) is None  # no onnxruntime: stay idle
 
 
 @pytest.mark.asyncio

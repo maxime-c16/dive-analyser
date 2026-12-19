@@ -12,5 +12,6 @@ python-dateutil==2.8.2
 numpy==2.5.5
 scipy==1.18.1
 opencv-python-headless==4.14.0.94
-# Diver identity vectors (opt-in by model files; no Intel macOS wheel)
+# Diver identity vectors (opt-in by model files). 1.23.2 is the last release with an Intel macOS wheel.
 onnxruntime==1.32.0; platform_machine == "arm64"
+onnxruntime==1.23.2; platform_machine == "x86_64"
