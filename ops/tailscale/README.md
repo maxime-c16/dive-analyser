@@ -27,8 +27,10 @@ sudo tailscale funnel --bg --yes http://127.0.0.1:6091
 The wrapper loads the backend's existing signing key from
 `~/.config/diveanalyzer/browser-upload.env`, takes the server deployment lock,
 and refuses a missing or malformed key. Direct Compose recreation without this
-configuration is rejected. Normal server deployments recreate this proxy and
-verify signed media bytes through the public URL.
+configuration is rejected. Normal server deployments recreate this proxy only
+when its mounted config or signing key changed (digest label), and always
+verify signed media bytes through the public URL. Its upstreams follow
+`ci/rollout.sh` during deploys (docs/REPO_WORKFLOW.md).
 
 `tailscaled` is enabled at boot, Funnel's `--bg` configuration persists,
 and the proxy has Docker's `unless-stopped` restart policy. Tailscale

@@ -14,6 +14,9 @@
 #      back and re-verify before reporting failure.
 #   4. Wait for real HTTP 200s from the backend and from nginx, not merely for
 #      the container to exist.
+#   5. Never stop a serving container before its replacement answers:
+#      ci/rollout.sh moves the proxies to a ready twin first, so users see
+#      no gap. Rollbacks go through the same path.
 #
 # Note the live stack serves through nginx on 6443 with a 301 from :80, so the
 # existing ./health-check.sh reports a false failure against port 6090. This
@@ -144,6 +147,13 @@ reload_proxies() {
     return "$rc"
 }
 
+# Zero-downtime container replacement (ci/rollout.sh): each service gets a
+# temporary twin that takes the traffic while its real container is rebuilt.
+rollout() {
+    DIVE_DEPLOY_ROOT="$COMPOSE_DIR" DIVE_COMPOSE_CMD="$COMPOSE" DIVE_COMPOSE_PROJECT="$PROJECT" \
+        DIVE_PROXIES="dive-analyser-nginx-1 $FUNNEL_PROXY" bash "$ROOT/ci/rollout.sh" "$@"
+}
+
 funnel_running() {
     [ "$(docker inspect -f '{{.State.Running}}' "$FUNNEL_PROXY" 2>/dev/null)" = "true" ]
 }
@@ -168,16 +178,30 @@ wait_funnel_api() {
 rollback() {
     local why="$1"
     ci_err "deploy verification FAILED ($why) — rolling back"
-    if [ -n "$prev_frontend_id" ] && [ "$ONLY" != "backend" ]; then
-        docker tag "$prev_frontend_id" "$FRONTEND_IMAGE:latest" 2>/dev/null
-        compose up -d --no-deps --force-recreate frontend >/dev/null 2>&1
-        ci_log "rolled frontend back to ${prev_frontend_id:7:12}"
-    fi
+    local back=""
+    # A service whose container still runs the previous image was never
+    # replaced (its twin failed first): leave it alone.
+    running_image() { docker inspect -f '{{.Image}}' "dive-analyser-$1-1" 2>/dev/null; }
     if [ -n "$prev_backend_id" ] && [ "$ONLY" != "frontend" ]; then
         docker tag "$prev_backend_id" "$BACKEND_IMAGE:latest" 2>/dev/null
-        compose up -d --no-deps --force-recreate backend >/dev/null 2>&1
-        ci_log "rolled backend back to ${prev_backend_id:7:12}"
+        [ "$(running_image backend)" = "$prev_backend_id" ] || back="$back backend"
     fi
+    if [ -n "$prev_frontend_id" ] && [ "$ONLY" != "backend" ]; then
+        docker tag "$prev_frontend_id" "$FRONTEND_IMAGE:latest" 2>/dev/null
+        [ "$(running_image frontend)" = "$prev_frontend_id" ] || back="$back frontend"
+    fi
+    if [ -n "$back" ]; then
+        # shellcheck disable=SC2086
+        if ! rollout $back; then
+            ci_warn "zero-downtime rollback failed — recreating in place"
+            # shellcheck disable=SC2086
+            compose up -d --no-deps --force-recreate $back >/dev/null 2>&1
+            rollout --default-routes >/dev/null 2>&1
+        fi
+        ci_log "rolled back:$back"
+    fi
+    # Twins of a failed replacement may still hold traffic.
+    rollout --default-routes >/dev/null 2>&1
     local recovered=1
     reload_proxies || recovered=0
     # Confirm recovery on whatever this deploy actually touched, rather than
@@ -285,15 +309,15 @@ if funnel_running; then
         || rollback "public proxy configuration/recreation failed"
 fi
 
-ci_step "deploy: recreate containers"
+# Backend first: the new frontend may call API routes only it serves.
+ci_step "deploy: replace containers"
 svc_list=""
-[ "$ONLY" != "backend" ]  && svc_list="$svc_list frontend"
 [ "$ONLY" != "frontend" ] && svc_list="$svc_list backend"
+[ "$ONLY" != "backend" ]  && svc_list="$svc_list frontend"
 
-compose up -d --no-deps --force-recreate $svc_list \
-    || rollback "compose up failed"
-ci_ok "containers recreated: $svc_list"
-reload_proxies || rollback "nginx proxy reload failed"
+# shellcheck disable=SC2086
+rollout $svc_list || rollback "container replacement failed"
+ci_ok "containers replaced:$svc_list"
 
 # ------------------------------------------------------ 6. verify + rollback
 

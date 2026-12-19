@@ -50,6 +50,12 @@ class ProxyConfigurationTests(unittest.TestCase):
         self.assertIn('--force-recreate funnel-proxy', calls)
         self.assertNotIn('a' * 64, result.stdout + result.stderr)
 
+    def test_deploy_keeps_an_unchanged_proxy_running(self):
+        result, calls = self.run_proxy('MEDIA_SIGNING_SECRET=' + 'a' * 64 + '\n', '--locked')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('up -d --no-deps funnel-proxy', calls)
+        self.assertNotIn('--force-recreate', calls)
+
     def test_dry_run_validates_without_recreating(self):
         result, calls = self.run_proxy('MEDIA_SIGNING_SECRET=' + 'a' * 64 + '\n', '--dry-run')
         self.assertEqual(result.returncode, 0, result.stderr)
