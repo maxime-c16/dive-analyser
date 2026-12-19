@@ -1,0 +1,8 @@
+{
+  "id": "player-tabs-smooth-switch",
+  "date": "2026-12-19",
+  "title": "For You and My dives switch in one smooth move",
+  "body": "The player tabs are centred and slide from one feed to the other without passing through the Library, and For You picks up the dive you left. Every dive date now shows its year, and a video that is slow to load offers Try again.",
+  "audience": "all",
+  "components": ["frontend"]
+}

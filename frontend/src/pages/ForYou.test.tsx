@@ -395,4 +395,66 @@ describe('the "My dives" tab', () => {
     expect(requests.length).toBe(before)  // same visit, nothing fetched again
     get.mockRestore()
   })
+
+  it('a slow library swaps the video for the player shell, and "For You" again cancels the switch', async () => {
+    localStorage.removeItem('player-tab-mine-clip')
+    pages = [{ items: [1, 2], next: null }]
+    const { api } = await import('../services/api')
+    let answer: (value: unknown) => void = () => {}
+    const get = vi.spyOn(api, 'get').mockReturnValue(new Promise(resolve => { answer = resolve }) as never)
+    let where = ''
+    function Where() {
+      where = useLocation().pathname
+      return <p>Library</p>
+    }
+    render(
+      <MemoryRouter initialEntries={['/dives/for-you']}>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/dives" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('clip 1')
+    act(() => { viewer!.feedTabs!.onSelect('mine') })
+    const tabs = await screen.findByRole('navigation')
+    expect(screen.queryByText('clip 1')).not.toBeInTheDocument()
+    expect(tabs.querySelector('[aria-current="page"]')).toHaveAttribute('data-tab', 'mine')
+    fireEvent.click(tabs.querySelector('[data-tab="forYou"]')!)
+    expect(await screen.findByText('clip 1')).toBeInTheDocument()
+    await act(async () => { answer({ data: { items: [{ id: 42 }] } }) })
+    expect(where).toBe('')
+    expect(localStorage.getItem('player-tab')).toBe('forYou')
+    get.mockRestore()
+  })
+
+  it('closing the player during a pending switch cancels it', async () => {
+    localStorage.removeItem('player-tab-mine-clip')
+    pages = [{ items: [1, 2], next: null }]
+    const { api } = await import('../services/api')
+    let answer: (value: unknown) => void = () => {}
+    const get = vi.spyOn(api, 'get').mockReturnValue(new Promise(resolve => { answer = resolve }) as never)
+    const visits: string[] = []
+    function Where() {
+      const location = useLocation()
+      visits.push(location.pathname + location.search)
+      return <p>Library</p>
+    }
+    render(
+      <MemoryRouter initialEntries={['/dives/for-you']}>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/dives" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('clip 1')
+    act(() => { viewer!.feedTabs!.onSelect('mine') })
+    act(() => { viewer!.onClose() })
+    await screen.findByText('Library')
+    await act(async () => { answer({ data: { items: [{ id: 42 }] } }) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    expect(visits.every(path => !path.includes('clip='))).toBe(true)
+    get.mockRestore()
+  })
 })

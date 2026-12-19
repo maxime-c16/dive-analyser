@@ -2117,11 +2117,35 @@
 .clip-loading p {
   margin: 0;
 }
+/* A soft dark halo keeps the ring and label readable over a bright poster. */
+.clip-loading::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.45), transparent) center / 300px 220px no-repeat;
+}
+.clip-loading p {
+  max-width: 260px;
+  text-align: center;
+}
+.clip-loading-retry {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  text-shadow: none;
+  pointer-events: auto;
+}
 .clip-loading-ring {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.2);
+  border: 3px solid rgba(255, 255, 255, 0.32);
   border-top-color: var(--app-accent);
   animation: clip-loading-spin 0.9s linear infinite;
 }
@@ -2894,8 +2918,10 @@
   --reels-heart: #ff3040;
   background: #000;
 }
+/* Deep enough at the top for the white tabs over a bright ceiling, and at the
+   bottom for the caption over sunlit water. */
 .clip-viewer.is-reels .clip-stage-shade {
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0, transparent 13%, transparent 55%, rgba(0, 0, 0, 0.5) 100%);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.48) 0, rgba(0, 0, 0, 0.2) 9%, transparent 18%, transparent 48%, rgba(0, 0, 0, 0.35) 68%, rgba(0, 0, 0, 0.72) 100%);
 }
 /* Top: only the back arrow, bare. */
 .clip-viewer.is-reels .clip-header {
@@ -3086,6 +3112,9 @@
   text-overflow: ellipsis;
 }
 .reels-text[aria-expanded="true"] > span:first-child { white-space: normal; }
+/* The caption line starts under the name and dive line, not under the picture. */
+.clip-viewer.is-reels .reels-caption > .reels-text { padding-left: 50px; }
+.clip-viewer.is-reels .reels-caption:has(.reels-author-avatars.is-collab) > .reels-text { padding-left: 60px; }
 .clip-viewer.is-reels .clip-caption .clip-private { margin-left: -4px; }
 
 /* Progress: a hairline at the bottom that thickens while scrubbing. */
@@ -3148,7 +3177,8 @@
 .clip-viewer.is-reels .clip-progress { display: none; }
 .reels-mute {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 18px);
+  /* Centred on the header row (back arrow and tabs), never below it. */
+  top: calc(max(16px, env(safe-area-inset-top)) + 4px);
   right: 14px;
   z-index: 4;
   display: grid;
@@ -4102,17 +4132,18 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 /* For You: the feed's name where the position would be, a status pill over
    the video (loading more, end, offline, confirmations) and the explicit
    feedback row in the studio panel. */
+/* Full width between the gutters, pills centred inside: a box pinned at
+   left: 50% could only shrink to half the screen and wrapped every message. */
 .clip-feed-status {
   position: absolute;
   top: calc(max(16px, env(safe-area-inset-top)) + 56px);
-  left: 50%;
+  left: 16px;
+  right: 16px;
   z-index: 8;
   display: flex;
-  max-width: calc(100% - 32px);
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  transform: translateX(-50%);
   pointer-events: none;
 }
 .clip-viewer.is-studio .clip-feed-status { top: 88px; }
@@ -4123,8 +4154,9 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   gap: 10px;
   min-height: 36px;
   padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 999px;
-  background: rgba(10, 16, 18, 0.82);
+  background: rgba(30, 38, 42, 0.94);
   color: #fff;
   font-size: 13px;
   font-weight: 500;
@@ -4156,6 +4188,15 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
 }
 .clip-viewer.is-reels .clip-header-end:has(> .clip-feed-title, > .clip-feed-tabs) {
   display: flex;
+}
+/* The feed's name or tabs sit centred, like Reels; the back arrow keeps the left. */
+.clip-viewer.is-reels .clip-header:has(> .clip-header-end > :is(.clip-feed-title, .clip-feed-tabs)) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+.clip-viewer.is-reels .clip-header:has(> .clip-header-end > :is(.clip-feed-title, .clip-feed-tabs)) > .clip-header-end {
+  grid-column: 2;
 }
 .clip-viewer:not(.is-studio) .clip-header-end .clip-counter.clip-feed-title {
   display: inline;
@@ -4195,8 +4236,23 @@ body:has(.reels-download-sheet) .reels-more-backdrop:not(:has(.reels-download-sh
   color: var(--app-accent);
 }
 
-/* "Pour toi / Mes plongeons": the two feeds of the player, Instagram style. */
-.clip-feed-tabs { display: flex; gap: 4px; }
-.clip-feed-tabs button { padding: 6px 10px; border: 0; background: none; color: inherit; font-size: 15px; font-weight: 600; opacity: .6; }
-.clip-feed-tabs button[aria-current="page"] { opacity: 1; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
-.clip-viewer.is-reels .clip-feed-tabs button { color: #fff; font-size: 17px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+/* "Pour vous / Mes plongeons": the two feeds of the player, Instagram style.
+   One bar slides under the active label. */
+.clip-feed-tabs { position: relative; display: flex; gap: 4px; }
+.clip-feed-tabs button { padding: 6px 10px; border: 0; background: none; color: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; opacity: .62; transition: opacity .2s ease; }
+.clip-feed-tabs button[aria-current="page"] { opacity: 1; }
+.clip-feed-tabs-bar { position: absolute; left: 0; bottom: 0; height: 2px; border-radius: 2px; background: currentColor; pointer-events: none; }
+.clip-feed-tabs-bar.is-placed { transition: transform .2s cubic-bezier(.2, .8, .2, 1), width .2s cubic-bezier(.2, .8, .2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .clip-feed-tabs button, .clip-feed-tabs-bar.is-placed { transition: none; }
+}
+.clip-viewer.is-reels .clip-feed-tabs { color: #fff; gap: 2px; }
+.clip-viewer.is-reels .clip-feed-tabs button {
+  padding: 8px clamp(6px, 2.4vw, 10px);
+  color: #fff;
+  font-size: clamp(15px, 4.4vw, 17px);
+  opacity: .72;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65), 0 0 12px rgba(0, 0, 0, 0.45);
+}
+.clip-viewer.is-reels .clip-feed-tabs button[aria-current="page"] { opacity: 1; }
+.clip-viewer.is-reels .clip-feed-tabs-bar { bottom: 3px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }

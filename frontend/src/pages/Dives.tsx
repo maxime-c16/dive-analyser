@@ -1,5 +1,6 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
-import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab } from "../utils/playerTabs";
+import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab, tabSlide, type PlayerTab } from "../utils/playerTabs";
+import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { loadChunk } from "../utils/chunkLoad";
@@ -921,17 +922,25 @@ function DiveLibrary() {
   // Reached from the player's "Mes plongeons" tab: the tabs stay, and "Pour
   // vous" resumes the For You feed where it was.
   const playerTabs = Boolean((location.state as { playerTabs?: boolean } | null)?.playerTabs);
-  const showForYou = () => {
+  // "Pour vous" opens after the tab slide; tapping "Mes plongeons" again meanwhile stays here.
+  const tabSwitchRef = useRef(0);
+  const selectTab = (tab: PlayerTab) => {
+    const attempt = ++tabSwitchRef.current;
+    if (tab === "mine") { rememberPlayerTab("mine"); return; }
     if (selected) keepMineClip(selected.id);
     rememberPlayerTab("forYou");
-    navigate("/dives/for-you", { state: { tab: "forYou", from: (location.state as { from?: string } | null)?.from } });
+    const state = { tab: "forYou", from: (location.state as { from?: string } | null)?.from };
+    void tabSlide().then(() => { if (attempt === tabSwitchRef.current) navigate("/dives/for-you", { state }); });
   };
   const [lastTab] = useState(lastPlayerTab);
   const [mineEntry, setMineEntry] = useState<number | null>(null);
   useEffect(() => {
     if (lastTab === "mine" && user) void mineClip().then(setMineEntry);
   }, [lastTab, user]);
+  // Leaving the player (or this page) cancels a pending tab switch.
+  useEffect(() => () => { tabSwitchRef.current++; }, []);
   const closeViewer = () => {
+    tabSwitchRef.current++;
     const clean = new URLSearchParams(searchParams);
     clean.delete('clip');
     const libraryUrl = location.pathname + (clean.size ? `?${clean}` : '');
@@ -1428,8 +1437,13 @@ function DiveLibrary() {
           {t(contentType === "sessions" ? "libraryUX.endSessions" : contentType === "dives" ? "libraryUX.endDives" : "libraryUX.endAll")}
         </p>
       )}
+      {/* "Mes plongeons" from the player: keep the player's frame up while the
+          clip resolves, instead of flashing the library behind it. */}
+      {playerTabs && !selected && clipParam && !error && resolvedClip !== clipParam && (
+        <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} />
+      )}
       {selected && (
-        <Suspense fallback={<PageLoading message={t("dives.openingVideo")} />}>
+        <Suspense fallback={playerTabs ? <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} /> : <PageLoading message={t("dives.openingVideo")} />}>
           <ClipViewer
           attempt={selected}
           attempts={filtered}
@@ -1439,7 +1453,7 @@ function DiveLibrary() {
           onPlaybackRateChange={setPlaybackRate}
           onUpdate={updated => { clearLibraryCache(); setDives(current => current.map(dive => dive.id === updated.id ? updated as Dive : dive)); }}
           onDelete={() => { clearLibraryCache(); setDives(current => current.filter(dive => dive.id !== selected.id)); closeViewer(); }}
-          feedTabs={playerTabs ? { active: "mine", onSelect: showForYou } : undefined}
+          feedTabs={playerTabs ? { active: "mine", onSelect: selectTab } : undefined}
           />
         </Suspense>
       )}

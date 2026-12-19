@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, WifiOff } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import PageLoading from '../components/PageLoading'
 import { loadChunk } from '../utils/chunkLoad'
 import { clearLibraryCache } from '../services/libraryCache'
 import { FeedError, getFeedPage, saveFeedChoice, type FeedEventKind, type FeedItem } from '../services/reelsFeedApi'
@@ -11,7 +10,8 @@ import { createFeedEvents, type FeedEvents } from '../services/reelsFeedEvents'
 import { createWatchTracker, type WatchTracker } from '../utils/reelsWatch'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
-import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab } from '../utils/playerTabs'
+import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab, tabSlide, type PlayerTab } from '../utils/playerTabs'
+import { PlayerShell } from '../components/clip-viewer/PlayerFeedTabs'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
 
@@ -63,10 +63,10 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   const location = useLocation()
   const [resume] = useState(() => {
     const back = (location.state as { tab?: string } | null)?.tab === 'forYou'
-    const found = back && kept && kept.account === account && Date.now() - kept.at < KEPT_MS ? kept : null
-    kept = null
-    return found
+    return back && kept && kept.account === account && Date.now() - kept.at < KEPT_MS ? kept : null
   })
+  // Spent once this feed is up; cleared after mount so a repeated render still finds it.
+  useEffect(() => { kept = null }, [])
   const [items, setItems] = useState<FeedItem[]>(() => resume?.items ?? [])
   const [selectedId, setSelectedId] = useState<number | null>(() => resume?.selectedId ?? null)
   const [cursor, setCursor] = useState<string | null>(() => resume?.cursor ?? null)
@@ -156,19 +156,16 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     }
   }, [])
 
-  const resumedRef = useRef(Boolean(resume))
   useEffect(() => {
-    if (resumedRef.current) {
-      resumedRef.current = false
-      return
-    }
+    // A resumed feed is already here; only a retry starts a new visit.
+    if (resume && reloadKey === 0) return
     setLoad('loading')
     void fetchPage(null, true)
     return () => {
       abortRef.current?.abort()
       abortRef.current = null
     }
-  }, [fetchPage, reloadKey])
+  }, [fetchPage, reloadKey, resume])
 
   // Offline: playback of clips already here continues; requests resume on reconnect.
   useEffect(() => {
@@ -329,15 +326,35 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     if (current && !more.has(current.impression_id)) void choose({ item: current, position: index, kind: 'more' })
   }
 
+  // After the tab slide, the For You player gives way to the shell while the
+  // "Mes plongeons" clip resolves (a library request when none is remembered).
+  const [leaving, setLeaving] = useState(false)
+  const switchRef = useRef(0)
   const showMine = useCallback(async () => {
     const active = selection.current
     kept = { account, items: active.items, selectedId: active.current?.attempt.id ?? null, cursor, at: Date.now() }
     rememberPlayerTab('mine')
-    const id = await mineClip()
+    const attempt = ++switchRef.current
+    const pending = mineClip()
+    await tabSlide()
+    if (attempt !== switchRef.current) return
+    setLeaving(true)
+    const id = await pending
+    if (attempt !== switchRef.current) return
     navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, from: (location.state as { from?: string } | null)?.from } })
   }, [account, cursor, location.state, navigate])
+  // "Pour vous" tapped again before "Mes plongeons" opened: stay here.
+  const stayForYou = useCallback(() => {
+    switchRef.current++
+    kept = null
+    rememberPlayerTab('forYou')
+    setLeaving(false)
+  }, [])
 
+  // Leaving the player (or this page) cancels a pending tab switch.
+  useEffect(() => () => { switchRef.current++ }, [])
   const close = useCallback(() => {
+    switchRef.current++
     const from = (location.state as { from?: string } | null)?.from
     if (from) navigate(from, { replace: true })
     else navigate('/dives', { replace: true })
@@ -405,7 +422,10 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
 
   // Everything loaded was hidden, and more is on its way.
   const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && !scanPaused && online
-  if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return <PageLoading center message={t('forYou.loading')} />
+  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} />
+  const selectTab = (tab: PlayerTab) => (tab === 'mine' ? void showMine() : stayForYou())
+  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} />
+  if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return shell
   if (load !== 'ready' || !current || !feed) {
     const failed = load === 'error' || moreFailed
     const empty = load === 'ready' && !cursor && !seenAnyRef.current
@@ -421,7 +441,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     )
   }
   return (
-    <Suspense fallback={<PageLoading center message={t('dives.openingVideo')} />}>
+    <Suspense fallback={shell}>
       <ClipViewer
         attempt={current.attempt}
         attempts={attempts}
@@ -441,7 +461,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
           setItems(list => list.filter(item => item.impression_id !== current.impression_id))
         }}
         feed={feed}
-        feedTabs={{ active: 'forYou', onSelect: () => void showMine() }}
+        feedTabs={{ active: 'forYou', onSelect: selectTab }}
       />
     </Suspense>
   )

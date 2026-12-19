@@ -127,9 +127,10 @@ export function attemptDate(attempt: Attempt, pattern = "d MMM yyyy") {
  * A short day ("21 nov."), with the year when it is not this one: the library
  * spans several seasons. `time` is appended after a dot ("21 nov. 2025 · 11:33").
  */
-export function attemptDay(attempt: Attempt, day = "d MMM", time = "") {
+/** The dive's day; the year shows when it is not this year, or always with `alwaysYear`. */
+export function attemptDay(attempt: Attempt, day = "d MMM", time = "", alwaysYear = false) {
   const at = parseISO(attempt.dive_datetime);
-  const pattern = `${isThisYear(at) ? day : `${day} yyyy`}${time ? ` · ${time}` : ""}`;
+  const pattern = `${isThisYear(at) && !alwaysYear ? day : `${day} yyyy`}${time ? ` · ${time}` : ""}`;
   return format(at, pattern, { locale: appLocale() });
 }
 
