@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import get_settings
 from app.models.session_clip_triage import SessionClipCandidate, SessionClipIdentity
@@ -329,6 +330,85 @@ def holds_review(db: Session, video_ids, now: datetime) -> bool:
         raise
 
 
+# Seconds per clip until the worker's own pace can be read from recent results.
+DEFAULT_CLIP_S = 45.0
+PACE_WINDOW = timedelta(minutes=15)
+
+
+def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+    """Over these recordings (ids, or a select of ids): clips done, clips in all, seconds until the last one.
+
+    None when nothing is left or no worker is polling. The worker takes the newest recording
+    first, so clips of newer recordings count as ahead. A clip out of attempts is not done: it
+    is counted as ``later`` and left out of the wait until it is due again, a day on.
+    """
+    if not enabled() or not _worker_polling():
+        return None
+    now = now or datetime.utcnow()
+    current = and_(SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
+                   SessionClipIdentity.source_etag == SessionVideo.etag)
+    settled = and_(current, SessionClipIdentity.done.is_(True))
+    # Out of attempts and no longer leased: the last attempt may still be running.
+    deferred = and_(current, SessionClipIdentity.done.is_(False), SessionClipIdentity.attempts >= MAX_ATTEMPTS,
+                    SessionClipIdentity.updated_at >= now - RETRY_AFTER,
+                    or_(SessionClipIdentity.claimed_until.is_(None), SessionClipIdentity.claimed_until < now))
+
+    def clips(*columns):
+        return (
+            db.query(*columns).select_from(SessionVideo)
+            .join(SessionClipCandidate, SessionClipCandidate.session_video_id == SessionVideo.id)
+            .outerjoin(SessionClipIdentity, SessionClipIdentity.candidate_id == SessionClipCandidate.id)
+            .filter(
+                SessionClipCandidate.assignment_parent_id.is_(None),
+                or_(
+                    SessionClipCandidate.triage_status == "kept",
+                    and_(SessionClipCandidate.triage_status == "pending", SessionClipCandidate.skipped_at.is_(None)),
+                ),
+                SessionVideo.status == "ready", SessionVideo.deleted_at.is_(None), SessionVideo.etag.is_not(None),
+            )
+        )
+
+    done = func.sum(case((settled, 1), else_=0))
+    later = func.sum(case((deferred, 1), else_=0))
+    due = func.count(SessionClipCandidate.id) - done - later
+    # One statement: these recordings and every other one with work due, in the worker's order,
+    # each with the clips due up to and including its own.
+    queue = (
+        clips(SessionVideo.id.label("video_id"), SessionVideo.recorded_at.label("recorded_at"),
+              func.count(SessionClipCandidate.id).label("total"), done.label("done"), later.label("later"),
+              due.label("due"))
+        .group_by(SessionVideo.id, SessionVideo.recorded_at)
+        .having(or_(due > 0, SessionVideo.id.in_(videos)))
+        .subquery()
+    )
+    through = func.sum(queue.c.due).over(
+        order_by=(queue.c.recorded_at.is_(None), queue.c.recorded_at.desc(), queue.c.video_id.desc()))
+    ranked = select(queue.c.video_id, queue.c.total, queue.c.done, queue.c.later, queue.c.due,
+                    through.label("through")).subquery()
+    try:
+        with db.begin_nested():
+            total, found, waiting, ahead = db.query(
+                func.sum(ranked.c.total), func.sum(ranked.c.done), func.sum(ranked.c.later),
+                func.max(case((ranked.c.due > 0, ranked.c.through))),
+            ).filter(ranked.c.video_id.in_(videos)).one()
+            if ahead is None and not waiting:
+                return None
+            # Results the worker reported; a clip with nothing to look at was settled without it.
+            stamps = [stamp for (stamp,) in db.query(SessionClipIdentity.updated_at).filter(
+                SessionClipIdentity.done.is_(True), SessionClipIdentity.attempts > 0,
+                SessionClipIdentity.updated_at >= now - PACE_WINDOW,
+            ).order_by(SessionClipIdentity.updated_at.desc()).limit(20)]
+    except (OperationalError, ProgrammingError) as exc:
+        if _missing_table(exc):
+            return None
+        raise
+    pace = DEFAULT_CLIP_S
+    if len(stamps) >= 3:
+        pace = min(300.0, max(5.0, (stamps[0] - stamps[-1]).total_seconds() / (len(stamps) - 1)))
+    return {"done": int(found), "total": int(total), "later": int(waiting),
+            "eta_seconds": None if ahead is None else int(round(int(ahead) * pace))}
+
+
 def review_counts(db: Session, video_ids) -> tuple[Optional[int], int]:
     """Clips still to assign, and clips assigned automatically and not yet looked at.
 
@@ -437,6 +517,8 @@ def record_auto(db: Session, cand: SessionClipCandidate, now: datetime) -> None:
     row = db.get(SessionClipIdentity, cand.id)
     if row is None:
         return
+    # `updated_at` is the worker's last result: the retry delay and the pace are read from it.
+    flag_modified(row, "updated_at")
     if triage.candidate_auto_assigned(cand):
         row.auto_diver_id, row.auto_at = cand.diver_id, now
         row.auto_outcome, row.auto_resolved_at = None, None

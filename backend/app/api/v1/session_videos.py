@@ -448,8 +448,11 @@ def session_detail(session_id: int, response: Response, after: int = 0, user: Ap
     secure_headers(response)
     result = session_payload(db, session_id, user=user, after=after)
     if after == 0 and result["can_manage"] and get_settings().session_detection_enabled:
-        from app.services.session_detection import training_progress
+        from app.services.session_detection import has_scanned_clips, identity_progress, training_progress
         result["detection_progress"] = training_progress(db, session_id, user)
+        result["identity_progress"] = identity_progress(db, session_id, user)
+        # Over the whole session, not only the recordings on this page.
+        result["identity_scanned"] = has_scanned_clips(db, session_id, user)
     return result
 
 
@@ -458,6 +461,13 @@ def session_detection_progress(session_id: int, response: Response, user: AppUse
     from app.services.session_detection import training_progress
     secure_headers(response)
     return training_progress(db, session_id, user) if get_settings().session_detection_enabled else None
+
+
+@router.get('/shared-sessions/{session_id}/identity-progress', dependencies=[Depends(require_enabled)])
+def session_identity_progress(session_id: int, response: Response, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.session_detection import identity_progress
+    secure_headers(response)
+    return identity_progress(db, session_id, user) if get_settings().session_detection_enabled else None
 
 
 class VideoSettings(BaseModel):

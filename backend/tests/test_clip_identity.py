@@ -215,6 +215,8 @@ def test_what_reviewers_make_of_automatic_assignments_is_counted(clip_env):
         done = _write(alice, row, body)
         assert done.status_code == 200, done.text
 
+    db = clip_env["db"]
+    stored = {row.candidate_id: row.updated_at for row in db.query(SessionClipIdentity)}
     for row in rows:
         patch(row, {"triage_status": "kept", "diver_id": mine, "confirm_publish": False, "auto_assigned": True})
     stats = "/api/v1/clip-triage/identity/stats"
@@ -232,6 +234,9 @@ def test_what_reviewers_make_of_automatic_assignments_is_counted(clip_env):
     # The first verdict stands; a later edit does not rewrite it.
     patch(rows[1], {"diver_id": mine})
     assert alice.get(stats).json()["changed"] == 1
+    # Reviewing leaves the worker's own timestamps alone: its pace is read from them.
+    db.expire_all()
+    assert {row.candidate_id: row.updated_at for row in db.query(SessionClipIdentity)} == stored
     assert clip_env["as_user"]("bob").get(stats).status_code == 404
 
 
@@ -480,11 +485,16 @@ def test_a_clip_out_of_attempts_is_tried_again_a_day_later(clip_env):
     db = clip_env["db"]
     for _ in range(clip_identity.MAX_ATTEMPTS):
         assert len(worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"]) == 1
+        # Leased, the last attempt included: still being worked on.
+        assert clip_identity.progress(db, [clip_env["video_id"]])["later"] == 0
         db.query(SessionClipIdentity).update({SessionClipIdentity.claimed_until: datetime.utcnow() - timedelta(minutes=1)})
         db.commit()
     assert worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"] == []
+    # Nothing is due now: the clip is not done, it waits for tomorrow.
+    assert clip_identity.progress(db, [clip_env["video_id"]]) == {"done": 0, "total": 1, "later": 1, "eta_seconds": None}
     db.query(SessionClipIdentity).update({SessionClipIdentity.updated_at: datetime.utcnow() - timedelta(days=2)})
     db.commit()
+    assert clip_identity.progress(db, [clip_env["video_id"]])["later"] == 0  # due again
     (job,) = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"]
     assert job["candidate_id"] == clip
     db.expire_all()
@@ -539,3 +549,56 @@ def test_a_refused_assignment_names_the_diver_that_no_longer_exists(clip_env):
     refused = _write(clip_env["as_user"]("alice"), clip, {"triage_status": "kept", "diver_id": 999999})
     assert (refused.status_code, refused.json()["detail"]) == (404, "Diver not found")
     assert refused.headers["x-missing-divers"] == "999999"
+
+
+def test_the_session_card_reads_how_far_the_worker_is(clip_env):
+    from datetime import datetime
+
+
+def test_the_session_card_reads_how_far_the_worker_is(clip_env, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    # Results stored within milliseconds say nothing about the worker's pace: keep the default.
+    monkeypatch.setattr(clip_identity, "PACE_WINDOW", timedelta(seconds=-1))
+    db, worker = clip_env["db"], TestClient(app)
+    _clips(clip_env, 4)
+    video = db.get(clip_identity.SessionVideo, clip_env["video_id"])
+    owner_id, session_id, now = video.owner_user_id, video.session_id, datetime.utcnow()
+    # An earlier recording of the same session: the worker reaches it last.
+    earlier = clip_identity.SessionVideo(
+        session_id=session_id, owner_user_id=owner_id, bucket=video.bucket, object_key="inbox/earlier.MOV", etag="etag-e",
+        status="ready", recorded_at=video.recorded_at - timedelta(hours=1), recorded_date=video.recorded_date,
+        duration_seconds=600.0, size_bytes=1)
+    db.add(earlier)
+    db.flush()
+    db.add_all([SessionClipCandidate(session_video_id=earlier.id, start_s=20.0 * i, end_s=20.0 * i + 6,
+                                     detector_meta={"t_s": 20.0 * i + 4}) for i in (1, 2)])
+    db.add_all([SessionDetectionJob(session_video_id=row.id, source_etag=row.etag, status="complete",
+                                    proposal_count=2, queued_at=now, finished_at=now) for row in (video, earlier)])
+    db.commit()
+
+    def card():
+        db.expire_all()
+        return session_detection.identity_progress(db, session_id, db.get(clip_identity.AppUser, owner_id))
+
+    def settle(vector):
+        job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]
+        assert worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER,
+                           json=_result(job, vector)).status_code == 204
+
+    assert card() is None  # no worker: nothing to wait for
+    assert session_detection.has_scanned_clips(db, session_id, db.get(clip_identity.AppUser, owner_id))  # keep asking
+    worker.post(JOBS, headers=WORKER, json={**POLL, "model": "other"})
+    assert card() is None
+    settle([1, 0, 0])
+    assert card() == {"done": 1, "total": 6, "later": 0, "eta_seconds": 225}
+    for _ in range(3):
+        settle(None)
+    # The newer recording is finished: it stays in the count, the wait is the earlier one's.
+    assert card() == {"done": 4, "total": 6, "later": 0, "eta_seconds": 90}
+    settle(None)
+    settle(None)
+    assert card() is None

@@ -644,6 +644,11 @@ Apply `backend/migrations/add_session_clip_identities.sql` before or after the
 backend deploy. The table is additive. Until it exists, the worker gets no
 identity jobs and nothing is sorted.
 
+The session's DiverID bar reads the worker's latest results. Apply
+`backend/migrations/add_session_clip_identity_pace_index.sql` with
+`psql -v ON_ERROR_STOP=1 -f` (it cannot run inside a transaction), before or
+after the backend deploy; the bar is correct without it, only slower to read.
+
 Deploy backend and frontend, then the Mac worker. The worker computes nothing
 until both model files exist in `~/.diveanalyzer/diver-identity/`. See
 [the worker's install steps](../mac-agent/docs/mac-media-node-operations.md).

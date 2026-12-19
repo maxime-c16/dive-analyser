@@ -1,0 +1,11 @@
+{
+  "id": "diverid-session-progress",
+  "date": "2026-12-19",
+  "title": "See how far DiverID is on a recording",
+  "body": "After detection, a session you manage shows a DiverID bar: clips looked at out of the total, the time left and the time it should end.",
+  "audience": "all",
+  "components": [
+    "frontend",
+    "backend"
+  ]
+}

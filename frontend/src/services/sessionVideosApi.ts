@@ -10,6 +10,15 @@ export type SessionDetectionStatus = {
   eta_seconds?: number | null
 }
 
+/** After the scans, while DiverID still looks at the session's clips. */
+/** `later`: clips the worker gave up on for now and tries again a day on. */
+export type SessionIdentityProgress = { done: number; total: number; eta_seconds: number | null; later?: number }
+
+export async function getSessionIdentityProgress(sessionId: number, signal: AbortSignal): Promise<SessionIdentityProgress | null> {
+  const { data } = await api.get<SessionIdentityProgress | null>(`/api/v1/shared-sessions/${sessionId}/identity-progress`, { signal })
+  return data
+}
+
 export type TrainingDetectionProgress = {
   done: number
   total: number
@@ -194,6 +203,9 @@ import type { ClipTriageSessionCounts } from './clipTriageApi'
 
 export type SharedTrainingSession = {
   detection_progress?: TrainingDetectionProgress | null
+  identity_progress?: SessionIdentityProgress | null
+  /** Some recording of the session, loaded or not, has scanned clips DiverID may look at. */
+  identity_scanned?: boolean
   title?: string | null; can_manage?: boolean; session_id: number; date: string; videos: SessionVideoInfo[]; video_count: number;
   total_duration: number; total_bytes: number; has_more: boolean; next_video_id?: number | null;
   clip_triage?: ClipTriageSessionCounts | null

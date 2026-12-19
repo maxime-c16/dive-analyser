@@ -15,13 +15,15 @@ type Props = {
   /** Monotonic expiry for estimates that depend on live progress reports. */
   etaValidUntil?: number | null
   staleStatus?: string
+  /** Also say at what time of day it ends. */
+  showEnd?: boolean
   status?: string
   className?: string
 }
 
 /** One progress bar for every long task (downloads, detection): value, label, time left. */
 export default function ProgressMeter({
-  value, label, announcementLabel = label, etaSeconds, etaKind = 'remaining', etaValidUntil, staleStatus, status, className = '',
+  value, label, announcementLabel = label, etaSeconds, etaKind = 'remaining', etaValidUntil, staleStatus, showEnd = false, status, className = '',
 }: Props) {
   const { t, i18n } = useTranslation()
   const [expiredAt, setExpiredAt] = useState<number | null>(null)
@@ -33,7 +35,13 @@ export default function ProgressMeter({
   const pct = value == null ? null : Math.round(Math.min(1, Math.max(0, value)) * 100)
   const stale = etaValidUntil != null && etaValidUntil === expiredAt
   const remaining = formatRemaining(stale ? null : etaSeconds, i18n.language)
-  const timing = remaining ? t(`progress.${etaKind}`, { time: remaining }) : stale ? staleStatus ?? t('progress.waitingForBytes') : status
+  const [end, setEnd] = useState<string | null>(null)
+  useEffect(() => {
+    setEnd(showEnd && etaSeconds ? new Intl.DateTimeFormat(i18n.language, { hour: 'numeric', minute: '2-digit' })
+      .format(Date.now() + etaSeconds * 1000) : null)
+  }, [etaSeconds, i18n.language, showEnd])
+  const left = remaining && t(`progress.${etaKind}`, { time: remaining })
+  const timing = left ? (end ? `${left} · ${t('progress.endsAt', { time: end })}` : left) : stale ? staleStatus ?? t('progress.waitingForBytes') : status
   const percent = pct == null ? null : new Intl.NumberFormat(i18n.language, { style: 'percent' }).format(pct / 100)
   // Screen readers hear the label and 10 % steps, not every chunk.
   const step = pct == null ? null : new Intl.NumberFormat(i18n.language, { style: 'percent' }).format(Math.floor(pct / 10) / 10)
