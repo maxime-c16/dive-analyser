@@ -937,7 +937,10 @@ function DiveLibrary() {
   useEffect(() => {
     if (lastTab === "mine" && user) void mineClip().then(setMineEntry);
   }, [lastTab, user]);
+  // Leaving the player (or this page) cancels a pending tab switch.
+  useEffect(() => () => { tabSwitchRef.current++; }, []);
   const closeViewer = () => {
+    tabSwitchRef.current++;
     const clean = new URLSearchParams(searchParams);
     clean.delete('clip');
     const libraryUrl = location.pathname + (clean.size ? `?${clean}` : '');

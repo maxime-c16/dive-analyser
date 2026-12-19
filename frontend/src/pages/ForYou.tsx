@@ -351,7 +351,10 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     setLeaving(false)
   }, [])
 
+  // Leaving the player (or this page) cancels a pending tab switch.
+  useEffect(() => () => { switchRef.current++ }, [])
   const close = useCallback(() => {
+    switchRef.current++
     const from = (location.state as { from?: string } | null)?.from
     if (from) navigate(from, { replace: true })
     else navigate('/dives', { replace: true })
