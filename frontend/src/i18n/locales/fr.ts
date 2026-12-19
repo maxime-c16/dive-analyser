@@ -2473,6 +2473,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     saveErrorShort: 'Erreur',
     loadError: 'Impossible de charger la file de tri.',
     saveError: 'Enregistrement impossible. Réessayez.',
+    diverGone: 'Ce profil de plongeur n’existe plus. Choisissez un autre nom.',
     noAccess: 'Le tri des clips est réservé au propriétaire des séances et aux admins.',
     pause: 'Pause',
     play: 'Lire',

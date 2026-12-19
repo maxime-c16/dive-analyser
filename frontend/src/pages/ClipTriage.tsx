@@ -1865,7 +1865,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (!optimistic) rememberDetails()
       if (opGen !== generation.current) return
       if (editingRecent) closeRecentEdit()
-    } catch {
+    } catch (error) {
+      // A remembered diver whose profile no longer exists: stop offering it.
+      const refused = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response
+      const diverGone = refused?.status === 404 && refused.data?.detail === 'Diver not found'
+      if (diverGone) {
+        const chosen = new Set([diverId, ...draft.other_diver_ids])
+        const listed = new Set(divers.map((diver) => diver.id))
+        setRecents((previous) => ({
+          ...previous, divers: previous.divers.filter((diver) => !chosen.has(diver.id) || listed.has(diver.id)),
+        }))
+      }
       if (optimistic && pending) {
         // Whatever is on screen by now: the refused answer is no reference, and what rested on it comes back.
         likenessLocal.current.set(snapshot.id, 'open')
@@ -1897,13 +1907,13 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setSaveState('error')
-      setError(t('clipTriage.saveError'))
+      setError(t(diverGone ? 'clipTriage.diverGone' : 'clipTriage.saveError'))
     } finally {
       setQueueActionPending(snapshot.id, false)
       // Saved or refused, what was sorted on screen can now be sent or must come back.
       flushSorted()
     }
-  }, [flushSorted, active, draft, ownDraft, tab, grouped, likeness, rotation, rosterIds, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
+  }, [flushSorted, active, draft, ownDraft, tab, grouped, likeness, rotation, rosterIds, divers, editingDetails, editingRecent, closeRecentEdit, canAssign, isCompleteDraft, selectedDiverObj, codeValid, codeClean, t,
     clearCandidateTimer, enqueueCandidateOp, queuePatch, refreshSummary, triggerFlash, setUndo, clearUndo, setQueueActionPending, forgetRotation, logDecision])
 
   // A new clip starts on its first missing step.

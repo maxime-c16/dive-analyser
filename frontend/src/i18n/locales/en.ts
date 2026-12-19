@@ -2471,6 +2471,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     saveErrorShort: 'Error',
     loadError: 'Unable to load the triage queue.',
     saveError: 'Unable to save. Please try again.',
+    diverGone: 'This diver’s profile no longer exists. Choose another name.',
     noAccess: 'Clip triage is limited to session owners and admins.',
     pause: 'Pause',
     play: 'Play',
