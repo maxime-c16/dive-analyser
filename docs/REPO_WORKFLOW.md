@@ -341,6 +341,19 @@ Shared album targets also need `backend/migrations/add_photos_mirror_targets.sql
 **before** the server that ships them (additive, idempotent; the previous
 backend keeps working on the migrated table).
 
+### Save my dives to Photos
+
+Apply `backend/migrations/add_photos_autosave.sql` **before** deploying the
+backend (additive, idempotent). Without it the setting reads as unavailable,
+the Account → Photos section stays hidden and Shortcut links answer 404. No
+flag, worker, Mac service or nginx change. The iPhone Shortcut is the signed
+file `frontend/public/shortcuts/Dive Analyser Photos.shortcut`; to change it,
+edit `frontend/scripts/build-photos-shortcut.py`, then rebuild and sign it on
+a Mac (commands in the script). Personal links carry their secret in the URL
+path (`/api/v1/photos-autosave/shortcut/dph_…`), so they show up in access
+logs; each link only reads its owner's pending clips. Keep the tables on
+rollback.
+
 ### Clip triage telemetry
 
 Apply `backend/migrations/add_clip_triage_events.sql` **before** deploying the

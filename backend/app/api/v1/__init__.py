@@ -115,3 +115,6 @@ v1_router.include_router(bootstrap.router, tags=['bootstrap'])
 
 from app.api.v1 import reels
 v1_router.include_router(reels.router, tags=["reels"])
+
+from app.api.v1 import photos_autosave
+v1_router.include_router(photos_autosave.router, tags=['photos-autosave'])

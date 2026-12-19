@@ -26,6 +26,7 @@ from app.services import sessions
 from app.services.user_access import club_visible_clause, user_has_diver_access
 
 CONTEXT_KEY = "member_access"
+PHOTOS_SHORTCUT_PREFIX = "/api/v1/photos-autosave/shortcut/"
 
 
 @contextmanager
@@ -274,6 +275,17 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
             raise HTTPException(401, "Authentication required")
         token_row, user = resolved_token
         request.state.calendar_token = token_row
+    elif path.startswith(PHOTOS_SHORTCUT_PREFIX):
+        # The iPhone Shortcut has no session: its personal link is the
+        # credential, and its routes only read that member's own clips.
+        from app.services import photos_autosave
+
+        raw = path[len(PHOTOS_SHORTCUT_PREFIX):].split("/", 1)[0]
+        resolved_link = photos_autosave.resolve_link_token(db, raw)
+        if resolved_link is None:
+            raise HTTPException(404, "Not found")
+        request.state.photos_autosave = resolved_link[0]
+        user = resolved_link[1]
     else:
         resolved = sessions.resolve_session(db, request.cookies.get(get_settings().auth_cookie_name))
         if resolved is None:

@@ -1,0 +1,169 @@
+"""Which of a member's own clips still have to reach their Photos app.
+
+Contract:
+- Only the member's own dives (stored under a diver they own, or a reviewed
+  synchro dive with one) that reached the app after the setting was turned
+  on, have a video, and are not deposits still awaiting acceptance.
+- A clip is offered until the app or the Shortcut reports it saved.
+- The Shortcut link carries a ``dph_`` secret (256 bits). Only its SHA-256 is
+  stored; it reads this member's own pending clips and nothing else, and
+  stops working when the link is replaced or removed or the account is
+  deactivated.
+- Missing tables (migration not applied yet) fail closed: the setting reads
+  as unavailable and links never resolve.
+"""
+import hashlib
+import secrets
+import weakref
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import func, inspect, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models.dive import Dive
+from app.models.photos_autosave import PhotosAutosaveSaved, PhotosAutosaveSettings
+from app.models.user_auth import AppUser
+from app.services.dive_access import involving, owned_diver_ids
+
+TOKEN_PREFIX = "dph_"
+TOKEN_BYTES = 32
+MAX_RAW_TOKEN_LEN = 128
+LAST_USED_WRITE_SECONDS = 60
+VIA = ("app", "shortcut")
+
+_READY_ENGINES: weakref.WeakSet = weakref.WeakSet()
+
+
+def schema_ready(db: Session) -> bool:
+    """True once the migration ran; never caches False."""
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    try:
+        if engine in _READY_ENGINES:
+            return True
+    except TypeError:
+        engine = None
+    inspector = inspect(db.connection())
+    ready = inspector.has_table("photos_autosave_settings") and inspector.has_table("photos_autosave_saved")
+    if ready and engine is not None:
+        _READY_ENGINES.add(engine)
+    return ready
+
+
+def hash_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def settings_for(db: Session, user_id: int) -> Optional[PhotosAutosaveSettings]:
+    return db.get(PhotosAutosaveSettings, user_id)
+
+
+def set_enabled(db: Session, user_id: int, enabled: bool) -> PhotosAutosaveSettings:
+    row = settings_for(db, user_id)
+    now = datetime.utcnow()
+    if row is None:
+        row = PhotosAutosaveSettings(user_id=user_id, enabled=False, since=now)
+        db.add(row)
+    if enabled and not row.enabled:
+        # Turning it on offers the clips that arrive from now on, not the
+        # whole library (nor what arrived while it was off).
+        row.since = now
+    row.enabled = enabled
+    row.updated_at = now
+    db.flush()
+    return row
+
+
+def _pending_query(db: Session, user_id: int, since: datetime):
+    ids = owned_diver_ids(db, user_id)
+    saved = select(PhotosAutosaveSaved.dive_id).where(PhotosAutosaveSaved.user_id == user_id)
+    arrived = func.coalesce(Dive.accepted_at, Dive.created_at)
+    return (
+        db.query(Dive)
+        .filter(
+            involving(ids),
+            Dive.video_uuid.is_not(None),
+            arrived >= since,
+            # Deposits awaiting acceptance are not the member's clips yet.
+            or_(Dive.accepted_at.is_not(None), Dive.batch_id.is_(None)),
+            Dive.id.not_in(saved),
+        )
+        .order_by(arrived, Dive.id)
+    )
+
+
+def pending(db: Session, user_id: int, *, limit: int) -> tuple[list[Dive], int]:
+    """Oldest first, so Photos receives them in the order they were filmed."""
+    row = settings_for(db, user_id)
+    if row is None or not row.enabled:
+        return [], 0
+    query = _pending_query(db, user_id, row.since)
+    return query.limit(limit).all(), query.order_by(None).count()
+
+
+def is_pending(db: Session, user_id: int, dive_id: int) -> bool:
+    row = settings_for(db, user_id)
+    if row is None or not row.enabled:
+        return False
+    return _pending_query(db, user_id, row.since).filter(Dive.id == dive_id).first() is not None
+
+
+def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
+    """Record the clips the device saved; ids that are not pending are ignored."""
+    if via not in VIA:
+        raise ValueError(f"Unknown source: {via!r}")
+    row = settings_for(db, user_id)
+    if row is None or not row.enabled or not dive_ids:
+        return 0
+    wanted = set(dive_ids)
+    found = [d.id for d in _pending_query(db, user_id, row.since).filter(Dive.id.in_(wanted)).all()]
+    now = datetime.utcnow()
+    for dive_id in found:
+        db.add(PhotosAutosaveSaved(user_id=user_id, dive_id=dive_id, via=via, saved_at=now))
+    try:
+        db.flush()
+    except IntegrityError:
+        # Two devices reported the same clip at once: it is saved either way.
+        db.rollback()
+        return 0
+    return len(found)
+
+
+def create_link_token(db: Session, user_id: int) -> str:
+    """Replace the account's Shortcut secret; the previous link stops working."""
+    row = settings_for(db, user_id) or set_enabled(db, user_id, False)
+    raw = TOKEN_PREFIX + secrets.token_urlsafe(TOKEN_BYTES)
+    row.token_hash = hash_token(raw)
+    row.token_created_at = datetime.utcnow()
+    row.token_last_used_at = None
+    db.flush()
+    return raw
+
+
+def revoke_link_token(db: Session, user_id: int) -> None:
+    row = settings_for(db, user_id)
+    if row is not None:
+        row.token_hash = None
+        row.token_created_at = None
+        row.token_last_used_at = None
+        db.flush()
+
+
+def resolve_link_token(db: Session, raw: Optional[str]) -> Optional[tuple[PhotosAutosaveSettings, AppUser]]:
+    if not raw or len(raw) > MAX_RAW_TOKEN_LEN or not raw.startswith(TOKEN_PREFIX):
+        return None
+    if not schema_ready(db):
+        return None
+    row = db.query(PhotosAutosaveSettings).filter(PhotosAutosaveSettings.token_hash == hash_token(raw)).first()
+    if row is None:
+        return None
+    user = db.get(AppUser, row.user_id)
+    if user is None or not user.is_active:
+        return None
+    now = datetime.utcnow()
+    if row.token_last_used_at is None or (now - row.token_last_used_at).total_seconds() >= LAST_USED_WRITE_SECONDS:
+        row.token_last_used_at = now
+        db.commit()
+    return row, user

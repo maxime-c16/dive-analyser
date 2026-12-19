@@ -1,0 +1,8 @@
+{
+  "id": "save-to-photos",
+  "date": "2026-12-19",
+  "title": "Your new dives, straight to Photos",
+  "body": "Turn on Account → Photos and your new clips are set aside for your phone's Photos app: a banner in the Library saves them in two taps. On iPhone, an Apple Shortcut can save them on its own every evening, without opening the app.",
+  "audience": "all",
+  "components": ["backend", "frontend"]
+}

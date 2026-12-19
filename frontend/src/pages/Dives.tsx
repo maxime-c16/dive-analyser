@@ -1,4 +1,5 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
+import PhotosAutosaveBanner from "../components/photos-autosave/PhotosAutosaveBanner";
 import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, playerExitSteps, rememberPlayerTab, switchedFeedState, tabSlide, type PlayerTab } from "../utils/playerTabs";
 import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
 import { canGoBackInApp } from "../utils/historyBack";
@@ -1130,6 +1131,7 @@ function DiveLibrary() {
         <AddVideos onAdded={() => { clearLibraryCache(); setReloadKey(key => key + 1); }} />
       </header>
       <PendingBanner />
+      <PhotosAutosaveBanner />
       <GettingStarted />
       {sessionId && <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-app bg-app-panel px-3 text-sm">
         {validDate(day) && user?.features?.calendar
