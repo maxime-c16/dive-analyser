@@ -213,7 +213,10 @@ def test_then_now_needs_a_better_plongeon_months_later(workspace, pictures):
     assert (due.kind, due.message['Subject']) == ('then_now', '[Dive Analyser] Regarde ton 101B, 3 mois après')
     assert f'{APP}/compare?a={before.id}&amp;b=' in _html(due)
     club_followups.log(db, bob.id, due.kind, due.ref, now)
-    assert club_followups.due_for(db, bob, now + timedelta(days=2), APP) is None
+    # Two days on, the same comparison is not sent again. Another kind can be
+    # due by then (the Monday weekly email when the test runs on a Saturday).
+    again = club_followups.due_for(db, bob, now + timedelta(days=2), APP)
+    assert again is None or again.kind != 'then_now'
 
 
 def test_answer_link_needs_a_valid_token_and_a_visible_session(workspace):
