@@ -246,6 +246,12 @@ select {
     color: var(--app-accent);
   }
 
+  /* Text on an accent fill; :hover beats the global link colour. */
+  .text-app-accent-ink,
+  .text-app-accent-ink:hover {
+    color: var(--app-accent-ink);
+  }
+
   .border-app-accent {
     border-color: var(--app-accent);
   }

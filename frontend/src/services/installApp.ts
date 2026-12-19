@@ -51,11 +51,17 @@ export function isStandalone(): boolean {
 
 const IN_APP = /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|WhatsApp|Snapchat|TikTok|musical_ly|LinkedInApp|Line\//i
 
+/** iPhone/iPad (iPadOS reports as a Mac with touch): downloads there open Safari's download page. */
+export function isAppleTouchDevice(ua = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+  touchPoints = typeof navigator === 'undefined' ? 0 : navigator.maxTouchPoints || 0): boolean {
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPoints > 1)
+}
+
 export function installRoute(ua = typeof navigator === 'undefined' ? '' : navigator.userAgent,
   touchPoints = typeof navigator === 'undefined' ? 0 : navigator.maxTouchPoints || 0): InstallRoute {
   if (installedNow || isStandalone()) return 'installed'
   if (IN_APP.test(ua)) return 'inAppBrowser'
-  const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPoints > 1)
+  const ios = isAppleTouchDevice(ua, touchPoints)
   if (ios) return /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//i.test(ua) ? 'iosOtherBrowser' : 'iosSafari'
   if (deferred) return 'prompt'
   return /Android/i.test(ua) ? 'androidManual' : 'desktop'

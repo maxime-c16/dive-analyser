@@ -129,7 +129,7 @@ function Dashboard() {
           <p className="text-2xl text-red-400 mb-4">{t(error ?? "dashboard.errorLoad")}</p>
           <button
             onClick={() => window.location.reload()}
-            className="border border-app-accent bg-app-accent px-6 py-2 font-medium text-app-bg transition-colors hover:brightness-110"
+            className="border border-app-accent bg-app-accent px-6 py-2 font-medium text-app-accent-ink transition-colors hover:brightness-110"
           >
             {t("common.retry")}
           </button>

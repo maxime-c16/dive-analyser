@@ -8,8 +8,12 @@ vi.mock('../../services/clipDownloads', async original => ({ ...await original<t
 vi.mock('../../services/mediaApi', async original => ({ ...await original<typeof import('../../services/mediaApi')>(), getMediaStatus: vi.fn() }))
 const withLight = { derivatives: { light: { state: 'ready', playback_url: '/play/light' } } } as unknown as MediaStatus
 const setPointer = (coarse: boolean) => vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: coarse && query === '(pointer: coarse)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+const iPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+const setUserAgent = (ua: string) => Object.defineProperty(navigator, 'userAgent', { configurable: true, value: ua })
+const defaultUserAgent = navigator.userAgent
 beforeEach(() => {
   vi.clearAllMocks()
+  setUserAgent(defaultUserAgent)
   setPointer(true)
   vi.mocked(getMediaStatus).mockResolvedValue({} as MediaStatus)
   vi.stubGlobal('fetch', vi.fn())
@@ -49,7 +53,7 @@ it('prepares a same-origin file on mobile without double-downloading and shares 
   expect(startClipDownload).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Prepare video for Photos / sharing' }))
   await screen.findByRole('button', { name: 'Save to Photos / share' })
-  expect(fetch).toHaveBeenCalledWith('/api/v1/dives/9/download?for_share=true', { credentials: 'same-origin' })
+  expect(fetch).toHaveBeenCalledWith('/api/v1/dives/9/download?for_share=true', { credentials: 'same-origin', signal: expect.any(AbortSignal) })
   expect(startClipDownload).not.toHaveBeenCalled()
   expect(navigator.share).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Save to Photos / share' }))
@@ -76,4 +80,24 @@ it('keeps direct file downloading available when file sharing fails on mobile', 
   expect(direct).toBeEnabled()
   fireEvent.click(direct)
   expect(startClipDownload).toHaveBeenCalledWith({ id: 9, name: 'dive-9.mp4', url: '/api/v1/dives/9/download' })
+})
+
+it('on iPhone prepares the video as the sheet opens and never sends it to the download page', async () => {
+  setUserAgent(iPhone)
+  vi.mocked(fetch).mockResolvedValue({ ok: true, headers: new Headers(), blob: async () => new Blob(['video'], { type: 'video/mp4' }) } as Response)
+  render(<DownloadDiveButton id={9} reels />)
+  fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dives/9/download?for_share=true', expect.anything()))
+  fireEvent.click(await screen.findByRole('button', { name: 'Save to Photos / share' }))
+  await waitFor(() => expect(navigator.share).toHaveBeenCalledTimes(1))
+  expect(screen.queryByRole('button', { name: 'Download original file' })).not.toBeInTheDocument()
+  expect(startClipDownload).not.toHaveBeenCalled()
+})
+it('on iPhone falls back to the file download only when the video cannot be shared', async () => {
+  setUserAgent(iPhone)
+  vi.mocked(fetch).mockResolvedValue({ ok: false } as Response)
+  render(<DownloadDiveButton id={9} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Download video' }))
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Download original file' })).toBeEnabled()
 })
