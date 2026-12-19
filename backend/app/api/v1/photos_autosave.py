@@ -34,8 +34,11 @@ PENDING_PAGE = 50
 # One Shortcut run: enough for a training session, short enough to finish
 # while a personal automation runs.
 SHORTCUT_PAGE = 25
-# Clips looked through to fill a page: a run of clips that are not ready yet
-# must not hide the newer ones behind them.
+# Clips looked through to fill a page, so clips still being prepared do not
+# hide the newer ones behind them. Bounded on purpose: each one costs a
+# download-plan lookup, and a page usually fills within the first few.
+# Hundreds of clips that never become ready would mean lost files, not a
+# backlog; they are left for an operator.
 SCAN = 200
 
 
