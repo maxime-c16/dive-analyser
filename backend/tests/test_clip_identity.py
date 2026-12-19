@@ -553,14 +553,14 @@ def test_the_session_card_reads_how_far_the_worker_is(clip_env):
     _clips(clip_env, 4)
     video_id = clip_env["video_id"]
     video = db.get(clip_identity.SessionVideo, video_id)
-    owner_id, now = video.owner_user_id, datetime.utcnow()
+    owner_id, session_id, now = video.owner_user_id, video.session_id, datetime.utcnow()
     db.add(SessionDetectionJob(session_video_id=video_id, source_etag=video.etag, status="complete",
                                proposal_count=4, queued_at=now, finished_at=now))
     db.commit()
 
     def card():
         db.expire_all()
-        return session_detection.video_status(db, video_id, db.get(clip_identity.AppUser, owner_id)).get("identity")
+        return session_detection.identity_progress(db, session_id, db.get(clip_identity.AppUser, owner_id))
 
     assert card() is None  # no worker: nothing to wait for
     job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]

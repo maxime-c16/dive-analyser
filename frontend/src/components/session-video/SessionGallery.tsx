@@ -8,7 +8,7 @@ import SessionViewer from './SessionViewer'
 import SessionDownloadAccess from './SessionDownloadAccess'
 import ShareDiveButton from '../clip-viewer/ShareDiveButton'
 import { api } from '../../services/api'
-import { aggregateDetection, formatBytes, formatDuration, formatRecordingDuration, getTrainingDetectionProgress, type SessionDetectionStatus, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
+import { aggregateDetection, formatBytes, formatDuration, formatRecordingDuration, getSessionIdentityProgress, getTrainingDetectionProgress, type SessionDetectionStatus, type SharedTrainingSession, type SessionVideoInfo } from '../../services/sessionVideosApi'
 import ProgressMeter from '../ProgressMeter'
 import { downloadVideoGroundTruth } from '../../services/clipTriageApi'
 import SessionDetectionControl from './SessionDetectionControl'
@@ -74,7 +74,14 @@ function GalleryWorkspace({
   const { download, failed, requestedCount, reset, result, start, stop } = useSessionDownloads(pageUrl, videos, next, videoCount, totals.total_bytes)
   const [detections, setDetections] = useState<Record<number, SessionDetectionStatus>>({})
   const [wholeTrainingProgress, setWholeTrainingProgress] = useState(session.detection_progress)
+  const [identityProgress, setIdentityProgress] = useState(session.identity_progress ?? null)
+  // Counts scans seen finishing here: DiverID starts on their clips right after.
+  const [scansFinished, setScansFinished] = useState(0)
+  const scanStates = useRef<Record<number, SessionDetectionStatus['status']>>({})
   const trackDetection = useCallback((videoId: number, status: SessionDetectionStatus) => {
+    const before = scanStates.current[videoId]
+    scanStates.current[videoId] = status.status
+    if (before && before !== 'complete' && status.status === 'complete') setScansFinished(count => count + 1)
     setDetections(current => current[videoId] === status ? current : { ...current, [videoId]: status })
   }, [])
   const batch = download?.kind === 'batch' ? download : null
@@ -103,6 +110,7 @@ function GalleryWorkspace({
     setVideos(session.videos); setNext(session.next_video_id); setTotals(session); setLoadedPages(1)
     setDetections({})
     setWholeTrainingProgress(session.detection_progress)
+    setIdentityProgress(session.identity_progress ?? null)
   }, [session, reset])
   const localProgress = useMemo(() => multipleVideos ? aggregateDetection(
     videos.map(item => detections[item.id] ?? item.detection ?? { status: 'idle', count: null }),
@@ -128,6 +136,27 @@ function GalleryWorkspace({
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [pollDetection, session])
+  const identityValidUntil = useMemo(() => identityProgress ? performance.now() + 60_000 : null, [identityProgress])
+  const pollIdentity = !guest && !suspended && (Boolean(identityProgress) || scansFinished > 0)
+  useEffect(() => {
+    if (!pollIdentity) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async () => {
+      let found: typeof identityProgress | undefined
+      try {
+        found = await getSessionIdentityProgress(session.session_id, controller.signal)
+        if (!controller.signal.aborted) setIdentityProgress(found)
+      } catch {
+        // A dropped request leaves the previous progress visible until the next refresh.
+      }
+      // One request for the whole session; it stops once nothing is left.
+      if (!controller.signal.aborted && found !== null) timer = setTimeout(refresh, 15000)
+    }
+    timer = setTimeout(refresh, scansFinished > 0 && !identityProgress ? 0 : 15000)
+    return () => { controller.abort(); clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the poll re-arms itself; progress values must not restart it
+  }, [pollIdentity, scansFinished, session])
   useLayoutEffect(() => {
     const footer = dock.current
     const section = gallery.current
@@ -353,6 +382,13 @@ function GalleryWorkspace({
         {multipleVideos && <div className="session-recordings-heading">
           <h2>{t('sessionVideo.recordings', { count: videoCount })}</h2>
           {totals.total_duration > 0 && <span>{formatDuration(totals.total_duration)}</span>}
+        </div>}
+        {identityProgress && <div className="session-detection-summary">
+          <ProgressMeter value={identityProgress.total ? identityProgress.done / identityProgress.total : null}
+            etaSeconds={identityProgress.eta_seconds} etaValidUntil={identityValidUntil} showEnd
+            staleStatus={t('sessionVideo.detectionAwaitingUpdate')}
+            announcementLabel={t('sessionVideo.identityLabel')}
+            label={t('sessionVideo.identityProgress', { done: identityProgress.done, total: identityProgress.total })} />
         </div>}
         {detectionSummary && <div className="session-detection-summary">
           <ProgressMeter value={detectionSummary.progress} etaSeconds={detectionSummary.etaSeconds}

@@ -328,17 +328,7 @@ def video_status(db: Session, video_id: int, user) -> dict:
     if job is None or job.source_etag != video.etag:
         return public_status(None)
     rate = seconds_per_footage_second(db) if job.status == "running" else None
-    return with_identity(db, {video.id: public_status(job, video, rate=rate)})[video.id]
-
-
-def with_identity(db: Session, statuses: dict[int, dict]) -> dict[int, dict]:
-    """Adds DiverID progress to finished scans whose clips are still being looked at."""
-    from app.services import clip_identity
-
-    finished = [video_id for video_id, status in statuses.items() if status["status"] == "complete" and status["count"]]
-    for video_id, found in (clip_identity.progress(db, finished) if finished else {}).items():
-        statuses[video_id]["identity"] = found
-    return statuses
+    return public_status(job, video, rate=rate)
 
 
 # An upload stuck in probing longer than this no longer holds back alerts.
@@ -655,6 +645,19 @@ def _active_job_states(now: datetime):
         job.status == "running", job.claim_until <= now, job.attempts < MAX_ATTEMPTS,
     ))
     return running, queued
+
+
+def identity_progress(db: Session, session_id: int, user: AppUser) -> dict | None:
+    """DiverID over the session's scanned recordings: clips looked at, clips in all, seconds left."""
+    from app.services import clip_identity
+
+    video_ids = [video_id for (video_id,) in _session_jobs(db, session_id, user, SessionDetectionJob.session_video_id).filter(
+        SessionDetectionJob.status == "complete", SessionDetectionJob.proposal_count > 0)]
+    found = clip_identity.progress(db, video_ids).values() if video_ids else ()
+    if not found:
+        return None
+    return {"done": sum(item["done"] for item in found), "total": sum(item["total"] for item in found),
+            "eta_seconds": max(item["eta_seconds"] for item in found)}
 
 
 def training_progress(db: Session, session_id: int, user: AppUser) -> dict | None:

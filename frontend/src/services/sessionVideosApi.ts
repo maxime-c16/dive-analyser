@@ -8,8 +8,14 @@ export type SessionDetectionStatus = {
   progress?: number | null
   /** Estimated seconds left once the worker has started. */
   eta_seconds?: number | null
-  /** After the scan, while DiverID still looks at this recording's clips. */
-  identity?: { done: number; total: number; eta_seconds: number }
+}
+
+/** After the scans, while DiverID still looks at the session's clips. */
+export type SessionIdentityProgress = { done: number; total: number; eta_seconds: number }
+
+export async function getSessionIdentityProgress(sessionId: number, signal: AbortSignal): Promise<SessionIdentityProgress | null> {
+  const { data } = await api.get<SessionIdentityProgress | null>(`/api/v1/shared-sessions/${sessionId}/identity-progress`, { signal })
+  return data
 }
 
 export type TrainingDetectionProgress = {
@@ -196,6 +202,7 @@ import type { ClipTriageSessionCounts } from './clipTriageApi'
 
 export type SharedTrainingSession = {
   detection_progress?: TrainingDetectionProgress | null
+  identity_progress?: SessionIdentityProgress | null
   title?: string | null; can_manage?: boolean; session_id: number; date: string; videos: SessionVideoInfo[]; video_count: number;
   total_duration: number; total_bytes: number; has_more: boolean; next_video_id?: number | null;
   clip_triage?: ClipTriageSessionCounts | null

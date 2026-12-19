@@ -233,3 +233,10 @@ it('restores the original calendar search and source when returning from media',
   render(<MemoryRouter initialEntries={[entry]}><Routes><Route path="/sessions/shared/:sessionId" element={<SessionVideoPage />} /></Routes></MemoryRouter>)
   expect(await screen.findByRole('link', {name: 'Back to calendar'})).toHaveAttribute('href', '/calendar?view=month&date=2026-10-17&media=1&source=group&q=A+%26+B')
 })
+
+it('shows how far DiverID is on the session, with the time left and the time it ends', () => {
+  render(<MemoryRouter><SessionGallery reload={vi.fn()}
+    session={{ ...session, identity_progress: { done: 10, total: 40, eta_seconds: 1200 } } as SharedTrainingSession} /></MemoryRouter>)
+  expect(screen.getByRole('progressbar', { name: 'DiverID · 10 of 40 clips' })).toHaveAttribute('aria-valuenow', '25')
+  expect(screen.getByText(/20 min left · done around \d/)).toBeInTheDocument()
+})

@@ -406,18 +406,12 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     detection_rate = (session_detection.seconds_per_footage_second(db)
                       if any(job.status == 'running' for job in detection_jobs.values()) else None)
     grouped = {id: [] for id in ids}
-    detections = {}
-    if detection_enabled:
-        for v in rows:
-            if can_manage(user, v) and session_detection.eligible(v):
-                job = detection_jobs.get(v.id)
-                current = job if job and job.source_etag == v.etag else None
-                detections[v.id] = session_detection.public_status(current, v, rate=detection_rate)
-        session_detection.with_identity(db, detections)
     for v in rows:
         item = serialize(v, can_share=can_manage(user, v))
-        if v.id in detections:
-            item["detection"] = detections[v.id]
+        if detection_enabled and item["can_share"] and session_detection.eligible(v):
+            job = detection_jobs.get(v.id)
+            current = job if job and job.source_etag == v.etag else None
+            item["detection"] = session_detection.public_status(current, v, rate=detection_rate)
         if guest_base:
             item.update(video_url=f'{guest_base}/videos/{v.id}/play', download_url='',
                         poster_url=f'{guest_base}/videos/{v.id}/images/poster',
@@ -454,8 +448,9 @@ def session_detail(session_id: int, response: Response, after: int = 0, user: Ap
     secure_headers(response)
     result = session_payload(db, session_id, user=user, after=after)
     if after == 0 and result["can_manage"] and get_settings().session_detection_enabled:
-        from app.services.session_detection import training_progress
+        from app.services.session_detection import identity_progress, training_progress
         result["detection_progress"] = training_progress(db, session_id, user)
+        result["identity_progress"] = identity_progress(db, session_id, user)
     return result
 
 
@@ -464,6 +459,13 @@ def session_detection_progress(session_id: int, response: Response, user: AppUse
     from app.services.session_detection import training_progress
     secure_headers(response)
     return training_progress(db, session_id, user) if get_settings().session_detection_enabled else None
+
+
+@router.get('/shared-sessions/{session_id}/identity-progress', dependencies=[Depends(require_enabled)])
+def session_identity_progress(session_id: int, response: Response, user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.session_detection import identity_progress
+    secure_headers(response)
+    return identity_progress(db, session_id, user) if get_settings().session_detection_enabled else None
 
 
 class VideoSettings(BaseModel):
