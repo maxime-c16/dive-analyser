@@ -363,3 +363,12 @@ def test_extract_skips_unexpected_frame_size(monkeypatch):
     monkeypatch.setattr(di, "display_size", lambda path, ffprobe="ffprobe": (1920, 1080))
     found = di.extract(Path("w.mp4"), detector=None)
     assert found["n"] == 0 and found["why"] == "unsupported_size" and found["crops"] == []
+
+
+def test_an_empty_reply_keeps_its_status(monkeypatch):
+    from types import SimpleNamespace
+
+    from src import sync_client
+
+    monkeypatch.setattr(sync_client.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="\n204", stderr="", returncode=0))
+    assert sync_client._curl_post("https://example.invalid/x", {}, "key", 5) == (204, "")
