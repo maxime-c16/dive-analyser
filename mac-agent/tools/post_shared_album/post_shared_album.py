@@ -184,12 +184,20 @@ def publish(page, frame, album_name, video, comment):
             print("Téléversement confirmé dans la fenêtre iCloud de l’album.", flush=True)
             deadline = time.monotonic() + 300
             heading = frame.get_by_role("heading", name=ITEM_COUNT, level=2)
+            seen = []
             while time.monotonic() < deadline:
-                if heading.is_visible() and count_items(frame) > before:
+                # After an upload iCloud shows a second "N Items" heading next to the
+                # album's own count: read them all and wait for a count above `before`.
+                try:
+                    seen = heading.all_inner_texts()
+                except BrowserError:
+                    seen = []
+                counts = [m[1] for m in (ITEM_COUNT.match(t.strip()) for t in seen) if m]
+                if any(int(c.replace(",", "")) > before for c in counts if c):
                     break
                 page.wait_for_timeout(1000)
             else:
-                raise PublishError("iCloud n’a pas confirmé le téléversement dans le délai imparti.")
+                raise PublishError(f"iCloud n’a pas confirmé le téléversement dans le délai imparti ({seen}).")
 
     if "asset" in receipt:
         url = f"https://www.icloud.com/photos/#{receipt['asset']}"
@@ -200,7 +208,19 @@ def publish(page, frame, album_name, video, comment):
         if route != receipt["asset"] or not verify_filename(frame, upload_stem):
             raise PublishError("La vidéo du reçu n’a pas pu être confirmée.")
     else:
-        route, uuid = find_uploaded_asset(page, frame, album_route, upload_stem)
+        for attempt in range(3):
+            try:
+                route, uuid = find_uploaded_asset(page, frame, album_route, upload_stem)
+                break
+            except (BrowserError, PublishError):
+                # Right after an upload the album grid re-renders and iCloud may still be
+                # processing the video: reload the album and look again before giving up.
+                if attempt == 2:
+                    raise
+                page.wait_for_timeout(5000)
+                page.goto(PHOTOS_URL, wait_until="domcontentloaded", timeout=45000)
+                frame = wait_for_app(page, 45)
+                open_album(frame, album_name)
         receipt["asset"] = route
         write_json(receipt_path, receipt)
 
