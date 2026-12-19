@@ -26,9 +26,11 @@ CREATE TABLE IF NOT EXISTS photos_autosave_saved (
 
 -- On by default (opt-out): existing accounts start with the clips that
 -- arrive from now on, never their whole library. Newer accounts without a
--- row start from their creation (handled in the app).
+-- row start from their creation (handled in the app). Only the first run
+-- backfills: a re-run must not move a newer account's start to "now".
 INSERT INTO photos_autosave_settings (user_id, enabled, since)
 SELECT id, true, (now() AT TIME ZONE 'utc') FROM app_users
+WHERE NOT EXISTS (SELECT 1 FROM photos_autosave_settings)
 ON CONFLICT (user_id) DO NOTHING;
 
 COMMIT;

@@ -16,7 +16,37 @@ export const PREPARE_CONCURRENCY = 3
 /** A Shortcut that ran recently saves the clips itself: the app stops asking. */
 export const SHORTCUT_ACTIVE_MS = 48 * 60 * 60 * 1000
 
+/** Clips already in Photos whose confirmation did not reach the server yet. */
+const UNSENT_KEY = 'dive-analyser:photos-autosave:unsent'
+
+function readUnsent(): number[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(UNSENT_KEY) || '[]')
+    return Array.isArray(ids) ? ids.filter((id): id is number => Number.isInteger(id)) : []
+  } catch {
+    return []
+  }
+}
+
+function writeUnsent(ids: number[]) {
+  try {
+    if (ids.length) localStorage.setItem(UNSENT_KEY, JSON.stringify(ids.slice(-SHARE_MAX_FILES * 4)))
+    else localStorage.removeItem(UNSENT_KEY)
+  } catch {
+    // Private mode: the clips may be offered once more.
+  }
+}
+
 export async function getAutosave(): Promise<AutosaveState> {
+  const unsent = readUnsent()
+  if (unsent.length) {
+    try {
+      await postSaved(unsent.slice(0, SHARE_MAX_FILES))
+      writeUnsent(unsent.slice(SHARE_MAX_FILES))
+    } catch {
+      // Still offline: try again next time.
+    }
+  }
   return (await api.get('/api/v1/photos-autosave')).data
 }
 
@@ -28,8 +58,18 @@ export async function listPending(limit = SHARE_MAX_FILES): Promise<{ pending: n
   return (await api.get('/api/v1/photos-autosave/pending', { params: { limit } })).data
 }
 
-export async function reportSaved(diveIds: number[]): Promise<AutosaveState & { saved: number }> {
+async function postSaved(diveIds: number[]): Promise<AutosaveState & { saved: number }> {
   return (await api.post('/api/v1/photos-autosave/saved', { dive_ids: diveIds })).data
+}
+
+/** If the confirmation fails, it is kept and sent again on the next visit. */
+export async function reportSaved(diveIds: number[]): Promise<AutosaveState & { saved: number }> {
+  try {
+    return await postSaved(diveIds)
+  } catch (error) {
+    writeUnsent([...new Set([...readUnsent(), ...diveIds])])
+    throw error
+  }
 }
 
 export async function createShortcutLink(): Promise<AutosaveState & { url: string }> {
@@ -67,18 +107,34 @@ export async function prepareBatch(
   let bytes = 0
   let skipped = 0
   let done = 0
+  // Bytes kept or still downloading: a clip announced over the budget is
+  // dropped before its body is read, so the phone never holds much more.
+  let reserved = 0
   const wanted = clips.slice(0, SHARE_MAX_FILES)
-  const load = async (clip: PendingClip): Promise<File | null> => {
+  const load = async (clip: PendingClip): Promise<File | null | 'full'> => {
+    let claim = 0
     try {
       const response = await fetcher(`${clip.url}?for_share=true`, { credentials: 'same-origin', signal })
       if (!response.ok) return null
+      const announced = Number(response.headers.get('content-length')) || 0
+      if (announced && reserved > 0 && reserved + announced > SHARE_MAX_BYTES) {
+        void response.body?.cancel().catch(() => {})
+        return 'full'
+      }
+      claim = announced
+      reserved += claim
       const blob = await response.blob()
-      if (!blob.type.startsWith('video/')) return null
+      if (!blob.type.startsWith('video/')) {
+        reserved -= claim
+        return null
+      }
+      if (!claim) reserved += blob.size
       const suffix = blob.type.includes('quicktime') ? 'mov' : blob.type.includes('webm') ? 'webm' : 'mp4'
       const name = /filename="(dive-[\w.-]+)"/.exec(response.headers.get('content-disposition') || '')?.[1]
         || clip.name.replace(/\.\w+$/, `.${suffix}`)
       return new File([blob], name, { type: blob.type })
     } catch {
+      reserved -= claim
       return null
     } finally {
       done += 1
@@ -93,6 +149,7 @@ export async function prepareBatch(
     signal?.throwIfAborted()
     for (let i = 0; i < chunk.length; i += 1) {
       const file = loaded[i]
+      if (file === 'full') break outer
       if (!file) { skipped += 1; continue }
       if (files.length > 0 && bytes + file.size > SHARE_MAX_BYTES) break outer
       files.push(file)

@@ -70,16 +70,14 @@ export default function PhotosAutosaveSettings({ Toggle }: { Toggle: React.Compo
   }
 
   const card = 'rounded-2xl border border-app bg-app-panel p-5 sm:p-6'
-  if (!state) {
+  if (!state || !state.available) {
     return (
       <section aria-label={t('photosAutosave.title')} className={card}>
         <h2 className="text-base font-semibold text-app-text">{t('photosAutosave.title')}</h2>
-        <p role={failed ? 'alert' : 'status'} className="mt-2 text-sm text-app-muted">{t(failed ? 'photosAutosave.loadError' : 'common.loading')}</p>
+        <p role={failed ? 'alert' : 'status'} className="mt-2 text-sm text-app-muted">{t(failed || state ? 'photosAutosave.loadError' : 'common.loading')}</p>
       </section>
     )
   }
-  if (!state.available) return null
-
   const lastUsed = state.shortcut.last_used_at
     ? new Date(state.shortcut.last_used_at).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
     : null

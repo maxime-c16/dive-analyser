@@ -34,6 +34,9 @@ PENDING_PAGE = 50
 # One Shortcut run: enough for a training session, short enough to finish
 # while a personal automation runs.
 SHORTCUT_PAGE = 25
+# Clips the Shortcut feed looks through to fill a page: a run of clips that
+# are not ready yet must not hide the newer ones behind them.
+SHORTCUT_SCAN = 200
 
 
 def _ready(db: Session) -> None:
@@ -152,7 +155,7 @@ def _downloadable(db: Session, user: AppUser, dive_id: int) -> bool:
 @router.get('/photos-autosave/shortcut/{token}')
 def shortcut_feed(token: str, request: Request, db: Session = Depends(get_db)):
     user = _link_user(request, token, db)
-    dives, _ = photos_autosave.pending(db, user.id, limit=PENDING_PAGE)
+    dives, _ = photos_autosave.pending(db, user.id, limit=SHORTCUT_SCAN)
     ids = [d.id for d in dives]
     base = f'{_base_url(request)}{PHOTOS_SHORTCUT_PREFIX}{token}/clips'
     clips = []

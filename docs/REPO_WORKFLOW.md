@@ -344,18 +344,26 @@ backend keeps working on the migrated table).
 ### Save my dives to Photos
 
 Apply `backend/migrations/add_photos_autosave.sql` **before** deploying the
-backend (additive, idempotent). The setting is on by default: the migration
+backend (additive, idempotent). The setting is on by default: the first run
 gives every existing account a row starting at migration time, so older clips
-are never queued; new accounts start at their creation. Without it the setting
-reads as unavailable,
-the Account → Photos section stays hidden and Shortcut links answer 404. No
-flag, worker, Mac service or nginx change. The iPhone Shortcut is the signed
-file `frontend/public/shortcuts/Dive Analyser Photos.shortcut`; to change it,
-edit `frontend/scripts/build-photos-shortcut.py`, then rebuild and sign it on
-a Mac (commands in the script). Personal links carry their secret in the URL
-path (`/api/v1/photos-autosave/shortcut/dph_…`), so they show up in access
-logs; each link only reads its owner's pending clips. Keep the tables on
-rollback.
+are never queued; new accounts start at their creation; a re-run backfills
+nothing. Without the migration the setting reads as unavailable and Shortcut
+links answer 404.
+
+The iPhone Shortcut has no session, so the public Funnel proxy needs the
+`/api/v1/photos-autosave/shortcut/` and `/shortcuts/` exceptions in
+`ops/tailscale/nginx.conf`; the server deploy recreates that proxy. After
+it, run `python3 ops/tailscale/check_guest_routes.py https://dive-analyser.tail32dd14.ts.net`
+(404 for an unknown link, 200 for the Shortcut file). No flag, worker or Mac
+service.
+
+Personal links carry their secret in the URL path (`…/shortcut/dph_…`):
+both nginx configs turn the access log off for that prefix and the backend
+redacts it from uvicorn's access log. Each link only reads and acknowledges
+its owner's pending clips. The signed file is
+`frontend/public/shortcuts/Dive Analyser Photos.shortcut`; to change it, edit
+`frontend/scripts/build-photos-shortcut.py`, then rebuild and sign it on a Mac
+(commands in the script). Keep the tables on rollback.
 
 ### Clip triage telemetry
 

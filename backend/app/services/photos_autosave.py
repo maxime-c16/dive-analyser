@@ -13,13 +13,16 @@ Contract:
   as unavailable and links never resolve.
 """
 import hashlib
+import logging
+import re
 import secrets
 import weakref
 from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import func, inspect, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models.dive import Dive
@@ -30,10 +33,25 @@ from app.services.dive_access import involving, owned_diver_ids
 TOKEN_PREFIX = "dph_"
 TOKEN_BYTES = 32
 MAX_RAW_TOKEN_LEN = 128
-LAST_USED_WRITE_SECONDS = 60
 VIA = ("app", "shortcut")
 
 _READY_ENGINES: weakref.WeakSet = weakref.WeakSet()
+_LINK_IN_PATH = re.compile(r"(/photos-autosave/shortcut/)dph_[^/?\s\"]+")
+
+
+def redact_link(text: str) -> str:
+    return _LINK_IN_PATH.sub(r"\1dph_[redacted]", text)
+
+
+class RedactShortcutLinks(logging.Filter):
+    """Keep the Shortcut secret out of the access log (it sits in the URL path)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(redact_link(a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = redact_link(record.msg)
+        return True
 
 
 def schema_ready(db: Session) -> bool:
@@ -141,15 +159,23 @@ def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
         return 0
     wanted = set(dive_ids)
     found = [d.id for d in _pending_query(db, user_id, since).filter(Dive.id.in_(wanted)).all()]
-    now = datetime.utcnow()
-    for dive_id in found:
-        db.add(PhotosAutosaveSaved(user_id=user_id, dive_id=dive_id, via=via, saved_at=now))
-    try:
-        db.flush()
-    except IntegrityError:
-        # Two devices reported the same clip at once: it is saved either way.
-        db.rollback()
+    if not found:
         return 0
+    now = datetime.utcnow()
+    # Another device may report the same clip at the same moment: skip that
+    # row, keep the rest of the batch.
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    db.execute(
+        insert(PhotosAutosaveSaved)
+        .values([{"user_id": user_id, "dive_id": d, "via": via, "saved_at": now} for d in found])
+        .on_conflict_do_nothing(index_elements=["user_id", "dive_id"])
+    )
+    if via == "shortcut":
+        # "Last used" means the Shortcut actually saved something; the app
+        # stops asking only then.
+        row = ensure_row(db, user_id)
+        row.token_last_used_at = now
+    db.flush()
     return len(found)
 
 
@@ -184,8 +210,4 @@ def resolve_link_token(db: Session, raw: Optional[str]) -> Optional[tuple[Photos
     user = db.get(AppUser, row.user_id)
     if user is None or not user.is_active:
         return None
-    now = datetime.utcnow()
-    if row.token_last_used_at is None or (now - row.token_last_used_at).total_seconds() >= LAST_USED_WRITE_SECONDS:
-        row.token_last_used_at = now
-        db.commit()
     return row, user

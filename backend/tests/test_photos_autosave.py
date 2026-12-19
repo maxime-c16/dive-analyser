@@ -90,6 +90,9 @@ def test_shortcut_link_reads_and_acknowledges_own_pending_clips(workspace, monke
     assert feed.status_code == 200 and feed.headers['cache-control'] == 'private, no-store'
     clips = feed.json()['clips']
     assert {clip['id'] for clip in clips} == {dives['alice-public'], dives['alice-private']}
+    # Reading the feed is not a save: the app keeps offering the clips.
+    db.expire_all()
+    assert db.get(PhotosAutosaveSettings, users['alice'].id).token_last_used_at is None
     first = clips[0]
     assert first['url'].startswith('https://dives.example.test/')
     video = client.get(urlparse(first['url']).path)
@@ -105,6 +108,7 @@ def test_shortcut_link_reads_and_acknowledges_own_pending_clips(workspace, monke
     assert [c['id'] for c in client.get(feed_path).json()['clips']] == [clips[1]['id']]
     # A saved clip is no longer served through the link.
     assert client.get(urlparse(first['url']).path).status_code == 404
+    db.expire_all()
     assert db.get(PhotosAutosaveSettings, users['alice'].id).token_last_used_at is not None
 
 
@@ -131,12 +135,23 @@ def test_shortcut_link_stops_when_replaced_removed_or_turned_off(workspace):
 
 def test_shortcut_feed_skips_clips_without_a_ready_video(workspace, monkeypatch):
     db, login, dives, users, _ = workspace
-    from app.api.v1 import photos_autosave as api
+    monkeypatch.setattr(get_settings(), 'media_xaccel_enabled', False)
     client = _enable_with_backlog(db, login, 'alice', users)
     path = urlparse(client.post('/api/v1/photos-autosave/shortcut-link').json()['url']).path
-    ready = {dives['alice-public']}
-    monkeypatch.setattr(api, '_downloadable', lambda _db, _user, dive_id: dive_id in ready)
+    db.get(Dive, dives['alice-private']).video_uuid = 'f' * 32  # no file anywhere yet
+    db.commit()
     assert [c['id'] for c in client.get(path).json()['clips']] == [dives['alice-public']]
+
+
+def test_shortcut_links_stay_out_of_the_access_log():
+    import logging
+    from app.services.photos_autosave import RedactShortcutLinks
+    record = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, '%s - "%s %s HTTP/%s" %d', (
+        '10.0.0.1', 'GET', '/api/v1/photos-autosave/shortcut/dph_s3cret-Token_x/clips/7?quality=original', '1.1', 302,
+    ), None)
+    assert RedactShortcutLinks().filter(record) is True
+    assert 's3cret' not in record.getMessage()
+    assert '/shortcut/dph_[redacted]/clips/7?quality=original' in record.getMessage()
 
 
 def test_unmigrated_database_reads_as_unavailable(workspace, monkeypatch):

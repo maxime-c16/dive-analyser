@@ -26,6 +26,10 @@ def main():
         # 404 while the feature is off).
         ('/share/session/0', 200),
         ('/api/v1/shared-dives/sessions/0/video', 404),
+        # Photos Shortcut: public prefix, the backend rejects an unknown link.
+        ('/api/v1/photos-autosave/shortcut/dph_not-a-link', 404),
+        ('/api/v1/photos-autosave/pending', 401),
+        ('/shortcuts/Dive%20Analyser%20Photos.shortcut', 200),
         ('/', 302),
         ('/share-not-public/0', 302),
         ('/api/v1/dives', 401),

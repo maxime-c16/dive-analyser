@@ -21,10 +21,13 @@ vi.mock('../../services/photosAutosave', async original => {
 const state = (over: Partial<AutosaveState> = {}): AutosaveState => ({
   available: true, enabled: true, pending: 2, shortcut: { linked: false }, ...over,
 })
-const video = (bytes = 4) => ({
+const video = (announced?: number) => ({
   ok: true,
-  blob: async () => new Blob([new Uint8Array(bytes)], { type: 'video/mp4' }),
-  headers: new Headers({ 'content-disposition': 'attachment; filename="dive-2026-12-19-7.mp4"' }),
+  blob: async () => new Blob([new Uint8Array(4)], { type: 'video/mp4' }),
+  headers: new Headers({
+    'content-disposition': 'attachment; filename="dive-2026-12-19-7.mp4"',
+    ...(announced ? { 'content-length': String(announced) } : {}),
+  }),
 }) as unknown as Response
 const Toggle = ({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) =>
   <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} />
@@ -130,7 +133,7 @@ it('can be turned off and back on, and shows a new Shortcut link once', async ()
   expect(screen.getByRole('link', { name: 'Install the Shortcut' })).toHaveAttribute('href', '/shortcuts/Dive%20Analyser%20Photos.shortcut')
 })
 
-it('prepares every waiting clip for one share sheet, within the size budget, skipping clips not ready', async () => {
+it('prepares every waiting clip for one share sheet, skipping clips not ready', async () => {
   const clips = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, name: `dive-${i + 1}.mp4`, url: `/c/${i + 1}` }))
   const fetcher = vi.fn(async (url: string) => (url.startsWith('/c/2?') ? { ok: false } as Response : video()))
   const progress = vi.fn()
@@ -140,7 +143,16 @@ it('prepares every waiting clip for one share sheet, within the size budget, ski
   expect(batch.skipped).toBe(1)
   expect(fetcher).toHaveBeenCalledTimes(50)
   expect(progress).toHaveBeenLastCalledWith(50, 50)
+})
+
+it('stops at the size budget before downloading the clip that would exceed it', async () => {
+  const clips = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, name: `dive-${i + 1}.mp4`, url: `/c/${i + 1}` }))
   const big = vi.fn(async () => video(200 * 1024 * 1024))
-  expect((await prepareBatch(clips.slice(0, 6), big as unknown as typeof fetch)).ids).toEqual([1, 2])
+  expect((await prepareBatch(clips, big as unknown as typeof fetch)).ids).toEqual([1, 2])
+  expect(big).toHaveBeenCalledTimes(3)
+})
+
+it('stops asking once the Shortcut saved something recently', () => {
+  expect(shortcutActive(state({ shortcut: { linked: true, last_used_at: '2026-01-04T00:00:00Z' } }), Date.parse('2026-01-05T00:00:00Z'))).toBe(true)
   expect(shortcutActive(state({ shortcut: { linked: true, last_used_at: '2026-01-01T00:00:00Z' } }), Date.parse('2026-01-04T00:00:00Z'))).toBe(false)
 })

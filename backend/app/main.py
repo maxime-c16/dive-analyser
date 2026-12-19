@@ -17,6 +17,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import init_db
 from app.api.v1 import v1_router
+from app.services.photos_autosave import RedactShortcutLinks
 
 # Configure logging
 logging.basicConfig(
@@ -24,6 +25,7 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+logging.getLogger("uvicorn.access").addFilter(RedactShortcutLinks())
 
 settings = get_settings()
 

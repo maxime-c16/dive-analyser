@@ -29,7 +29,7 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   const [phase, setPhase] = useState<Phase>('idle')
   const [batch, setBatch] = useState<PreparedBatch | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
-  const [error, setError] = useState<'notReady' | 'share' | null>(null)
+  const [error, setError] = useState<'notReady' | 'share' | 'network' | null>(null)
   const aborter = useRef<AbortController | null>(null)
 
   // Leaving the page stops any download still running.
@@ -53,9 +53,9 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
       }
       setBatch(prepared)
       setPhase('ready')
-    } catch {
+    } catch (reason) {
       if (controller.signal.aborted) return
-      setError('share')
+      setError(reason instanceof Error && reason.message === 'unsupported' ? 'share' : 'network')
       setPhase('idle')
     } finally {
       if (aborter.current === controller) aborter.current = null
@@ -90,7 +90,8 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
     try {
       onState(await reportSaved(batch.ids))
     } catch {
-      // The clips are in Photos; they may be offered again later.
+      // The clips are in Photos; the confirmation is kept and sent next time.
+      onState({ ...state, pending: Math.max(0, state.pending - batch.ids.length) })
     }
   }
 
@@ -121,6 +122,7 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
       </div>
       {error === 'notReady' && <p role="status" className="mt-2 text-xs text-app-muted">{t('photosAutosave.notReady')}</p>}
       {error === 'share' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.shareError')}</p>}
+      {error === 'network' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.prepareError')}</p>}
     </div>
   )
 }
