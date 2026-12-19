@@ -338,36 +338,54 @@ def progress(db: Session, video_ids, now: Optional[datetime] = None) -> dict[int
     """Per recording still being worked on: clips settled, clips in all, seconds until its last one.
 
     The worker takes the newest recording first, so clips of newer recordings count as ahead.
+    A clip out of attempts is settled until it is due again, a day later.
     """
     video_ids = set(video_ids)
     if not video_ids or not enabled() or not _worker_polling():
         return {}
     now = now or datetime.utcnow()
-    settled = case((and_(
+    settled = and_(
         SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
         SessionClipIdentity.source_etag == SessionVideo.etag,
-        or_(SessionClipIdentity.done.is_(True), SessionClipIdentity.attempts >= MAX_ATTEMPTS),
-    ), 1), else_=0)
+        or_(SessionClipIdentity.done.is_(True),
+            and_(SessionClipIdentity.attempts >= MAX_ATTEMPTS, SessionClipIdentity.updated_at >= now - RETRY_AFTER)),
+    )
+
+    def clips(*columns):
+        return (
+            db.query(*columns).select_from(SessionVideo)
+            .join(SessionClipCandidate, SessionClipCandidate.session_video_id == SessionVideo.id)
+            .outerjoin(SessionClipIdentity, SessionClipIdentity.candidate_id == SessionClipCandidate.id)
+            .filter(
+                SessionClipCandidate.assignment_parent_id.is_(None),
+                or_(
+                    SessionClipCandidate.triage_status == "kept",
+                    and_(SessionClipCandidate.triage_status == "pending", SessionClipCandidate.skipped_at.is_(None)),
+                ),
+                SessionVideo.status == "ready", SessionVideo.deleted_at.is_(None), SessionVideo.etag.is_not(None),
+            )
+        )
+
+    done = func.sum(case((settled, 1), else_=0))
     try:
         with db.begin_nested():
             rows = (
-                db.query(SessionVideo.id, SessionVideo.recorded_at, func.count(SessionClipCandidate.id), func.sum(settled))
-                .join(SessionClipCandidate, SessionClipCandidate.session_video_id == SessionVideo.id)
-                .outerjoin(SessionClipIdentity, SessionClipIdentity.candidate_id == SessionClipCandidate.id)
-                .filter(
-                    SessionClipCandidate.assignment_parent_id.is_(None),
-                    or_(
-                        SessionClipCandidate.triage_status == "kept",
-                        and_(SessionClipCandidate.triage_status == "pending", SessionClipCandidate.skipped_at.is_(None)),
-                    ),
-                    SessionVideo.status == "ready", SessionVideo.deleted_at.is_(None), SessionVideo.etag.is_not(None),
-                )
+                clips(SessionVideo.id, SessionVideo.recorded_at, func.count(SessionClipCandidate.id), done)
+                .filter(SessionVideo.id.in_(video_ids))
                 .group_by(SessionVideo.id, SessionVideo.recorded_at)
-                .having(func.count(SessionClipCandidate.id) > func.sum(settled))
+                .having(func.count(SessionClipCandidate.id) > done)
                 .all()
             )
-            if not any(video_id in video_ids for video_id, _, _, _ in rows):
+            if not rows:
                 return {}
+            ahead = {}
+            for video_id, recorded_at, _, _ in rows:
+                newer = SessionVideo.id > video_id
+                if recorded_at is None:
+                    first = or_(SessionVideo.recorded_at.is_not(None), newer)
+                else:
+                    first = or_(SessionVideo.recorded_at > recorded_at, and_(SessionVideo.recorded_at == recorded_at, newer))
+                ahead[video_id] = clips(func.count(SessionClipCandidate.id)).filter(first, ~settled).scalar() or 0
             stamps = [stamp for (stamp,) in db.query(SessionClipIdentity.updated_at).filter(
                 SessionClipIdentity.done.is_(True), SessionClipIdentity.updated_at >= now - PACE_WINDOW,
             ).order_by(SessionClipIdentity.updated_at.desc()).limit(20)]
@@ -378,13 +396,11 @@ def progress(db: Session, video_ids, now: Optional[datetime] = None) -> dict[int
     pace = DEFAULT_CLIP_S
     if len(stamps) >= 3:
         pace = min(300.0, max(5.0, (stamps[0] - stamps[-1]).total_seconds() / (len(stamps) - 1)))
-    rows.sort(key=lambda row: (row[1] is None, -(row[1].timestamp() if row[1] else 0), -row[0]))
-    out, ahead = {}, 0
-    for video_id, _, total, done in rows:
-        ahead += int(total) - int(done)
-        if video_id in video_ids:
-            out[video_id] = {"done": int(done), "total": int(total), "eta_seconds": int(round(ahead * pace))}
-    return out
+    return {
+        video_id: {"done": int(found), "total": int(total),
+                   "eta_seconds": int(round((ahead[video_id] + int(total) - int(found)) * pace))}
+        for video_id, _, total, found in rows
+    }
 
 
 def review_counts(db: Session, video_ids) -> tuple[Optional[int], int]:
