@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import i18n from '../i18n'
+import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { getMonthlyRecap, type MonthlyRecap } from '../services/adminRecapApi'
-import PageLoading from './PageLoading'
+import SkeletonRows from './workspace/SkeletonRows'
 
-const FIRSTS: Record<string, string> = {
-  first_perfect: 'First perfect', first_height: 'New height', first_success: 'First landed', first_dive: 'First recorded',
-}
-const EMAILS: Record<string, string> = {
-  club: 'Club follow-ups', session: 'Session online', batch: 'Dives deposited', invite: 'Invites', calendar: 'Calendar',
-}
+const FIRSTS = ['first_perfect', 'first_height', 'first_success', 'first_dive']
+const EMAILS = ['club', 'session', 'batch', 'invite', 'calendar']
 
 export function shiftMonth(month: string, by: number): string {
   const [year, number] = month.split('-').map(Number)
@@ -18,71 +16,85 @@ export function shiftMonth(month: string, by: number): string {
 
 function monthName(month: string) {
   const [year, number] = month.split('-').map(Number)
-  return new Date(Date.UTC(year, number - 1, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  return new Date(Date.UTC(year, number - 1, 1)).toLocaleDateString(i18n.language, { month: 'long', year: 'numeric', timeZone: 'UTC' })
 }
 
 function Change({ now, before }: { now: number; before: number }) {
   const delta = now - before
-  if (!delta) return <span className="text-app-muted">=</span>
-  return <span className={delta > 0 ? 'text-emerald-400' : 'text-amber-400'}>{delta > 0 ? '+' : ''}{delta}</span>
+  if (!delta) return null
+  return <span className={delta > 0 ? 'is-ok' : 'is-warn'}>{delta > 0 ? '+' : ''}{delta}</span>
 }
 
 function Figure({ label, now, before, note }: { label: string; now: number; before?: number; note?: string }) {
-  return <div className="border border-app bg-app-panel p-4">
-    <p className="text-xs uppercase tracking-wide text-app-muted">{label}</p>
-    <p className="mt-1 text-2xl font-semibold text-app-text">
-      {now}{before !== undefined && <span className="ml-2 text-sm font-medium"><Change now={now} before={before} /></span>}
-    </p>
-    {note && <p className="mt-1 text-xs text-app-muted">{note}</p>}
+  return <div className="admin-figure">
+    <b>{now.toLocaleString(i18n.language)}{before !== undefined && <i><Change now={now} before={before} /></i>}</b>
+    <span>{label}</span>
+    {note && <small>{note}</small>}
   </div>
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section className="space-y-3">
-    <h3 className="text-lg font-semibold text-app-text">{title}</h3>
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{children}</div>
+  return <section className="admin-block">
+    <h3>{title}</h3>
+    <div className="admin-stats">{children}</div>
   </section>
 }
 
 /** Administration > Recap: the monthly recap email's figures, month by month. */
 export default function AdminRecap({ month, onMonth }: { month: string | null; onMonth: (month: string) => void }) {
+  const { t } = useTranslation()
+  const r = (key: string, options?: Record<string, unknown>) => t(`admin.recap.${key}`, options)
   const [data, setData] = useState<MonthlyRecap | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
     let live = true
-    setData(null)
+    // The month switcher and the last figures stay in place while the next month loads.
+    setLoading(true)
     setError(null)
     getMonthlyRecap(month ?? undefined)
       .then(recap => { if (live) setData(recap) })
-      .catch(() => { if (live) setError('The recap could not be loaded.') })
+      .catch(() => { if (live) setError(t('admin.recap.loadError')) })
+      .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-  }, [month])
+  }, [month, attempt, t])
 
-  if (error) return <div role="alert" className="flex gap-3 border border-amber-700/60 bg-amber-950/20 p-4 text-sm text-amber-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>
-  if (!data) return <PageLoading message="Loading…" />
-  const { current: now, previous: before } = data
-  const shown = now.month.slice(0, 7)
   const thisMonth = new Date().toISOString().slice(0, 7)  // not over yet: the recap stops at last month
+  const dataMonth = data?.current.month.slice(0, 7)
+  const asked = month ?? dataMonth ?? shiftMonth(thisMonth, -1)
+  // While another month loads, the title keeps naming the month whose figures are on screen.
+  const stale = (loading || !!error) && !!dataMonth && dataMonth !== asked
+  const shown = stale ? dataMonth : asked
+  const switcher = <div className="admin-month">
+    <button type="button" className="ws-btn is-icon" aria-label={r('previousMonth')} onClick={() => onMonth(shiftMonth(asked, -1))}><ChevronLeft size={18} aria-hidden /></button>
+    <h2>{monthName(shown)}</h2>
+    <button type="button" className="ws-btn is-icon" aria-label={r('nextMonth')} disabled={shiftMonth(asked, 1) >= thisMonth} onClick={() => onMonth(shiftMonth(asked, 1))}><ChevronRight size={18} aria-hidden /></button>
+    {stale && error ? null : stale ? <span role="status"><Loader2 size={15} className="animate-spin" aria-hidden /> {r('loadingMonth', { month: monthName(asked) })}</span>
+      : data && !loading && <span>{r('compared', { month: monthName(data.previous.month.slice(0, 7)) })}</span>}
+  </div>
+  // A month that fails to load is named in the error; the figures already on screen stay under their own month.
+  const failure = error && <p role="alert" className="ws-notice is-error">{dataMonth && dataMonth !== asked ? r('loadErrorMonth', { month: monthName(asked) }) : error} <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('common.retry')}</button></p>
+  if (!data) return <div className="admin-recap">
+    {switcher}
+    {failure || <SkeletonRows count={4} height={72} avatar={0} />}
+  </div>
+  const { current: now, previous: before } = data
   const weekly = now.members.weekly_active
   const top = Math.max(1, ...weekly)
   const social = (['reactions', 'likes', 'comments', 'messages'] as const)
-  const socialLabel = { reactions: 'Reactions', likes: 'Likes', comments: 'Comments', messages: 'Messages' }
 
-  return <div className="space-y-8">
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" aria-label="Previous month" onClick={() => onMonth(shiftMonth(shown, -1))} className="touch-target inline-flex items-center justify-center border border-app px-3 text-app-text"><ChevronLeft className="h-4 w-4" /></button>
-      <h2 className="min-w-[12rem] text-center text-xl font-semibold capitalize text-app-text">{monthName(shown)}</h2>
-      <button type="button" aria-label="Next month" disabled={shiftMonth(shown, 1) >= thisMonth} onClick={() => onMonth(shiftMonth(shown, 1))} className="touch-target inline-flex items-center justify-center border border-app px-3 text-app-text disabled:opacity-40"><ChevronRight className="h-4 w-4" /></button>
-      <span className="basis-full text-sm text-app-muted sm:ml-2 sm:basis-auto">compared with {monthName(before.month.slice(0, 7))}</span>
-    </div>
+  return <div className="admin-recap" aria-busy={loading}>
+    {switcher}
+    {failure}
 
-    <Section title="Members">
-      <Figure label="Accounts" now={now.members.accounts} before={before.members.accounts} />
-      <Figure label="New accounts" now={now.members.new} before={before.members.new} />
-      <Figure label="Came at least once" now={now.members.active} before={before.members.active} />
-      <div className="border border-app bg-app-panel p-4">
-        <p className="text-xs uppercase tracking-wide text-app-muted">Active per week</p>
-        <div className="mt-2 flex h-16 items-end gap-2" aria-label={`Active members per week: ${weekly.join(', ')}`}>
+    <Section title={r('members')}>
+      <Figure label={r('accounts')} now={now.members.accounts} before={before.members.accounts} />
+      <Figure label={r('newAccounts')} now={now.members.new} before={before.members.new} />
+      <Figure label={r('active')} now={now.members.active} before={before.members.active} />
+      <div className="admin-figure">
+        <span>{r('activePerWeek')}</span>
+        <div className="mt-2 flex h-16 items-end gap-2" role="img" aria-label={r('activePerWeekAria', { values: weekly.join(', ') })}>
           {weekly.map((value, index) => <div key={index} className="flex flex-1 flex-col items-center gap-1">
             <span className="text-xs text-app-text">{value}</span>
             <div className="w-full rounded-sm bg-[var(--app-accent)]" style={{ height: `${Math.max(4, (value / top) * 40)}px` }} />
@@ -90,38 +102,38 @@ export default function AdminRecap({ month, onMonth }: { month: string | null; o
         </div>
       </div>
     </Section>
-    {now.members.dormant.length > 0 && <p className="text-sm text-app-muted">Not seen for 30 days ({now.members.dormant.length}): {now.members.dormant.join(', ')}</p>}
+    {now.members.dormant.length > 0 && <p className="ws-lede">{r('dormant', { count: now.members.dormant.length, names: now.members.dormant.join(', ') })}</p>}
 
-    <Section title="Dives">
-      <Figure label="Clips added" now={now.content.clips} before={before.content.clips} />
-      <Figure label="Clips triaged" now={now.content.triaged} before={before.content.triaged} />
-      <Figure label="Synchro reviewed" now={now.content.synchro_reviewed} before={before.content.synchro_reviewed} />
-      <Figure label="Firsts" now={now.content.moments} before={before.content.moments}
-        note={Object.entries(now.content.moment_kinds).sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${FIRSTS[kind] ?? kind} ${count}`).join(' · ')} />
+    <Section title={r('dives')}>
+      <Figure label={r('clips')} now={now.content.clips} before={before.content.clips} />
+      <Figure label={r('triaged')} now={now.content.triaged} before={before.content.triaged} />
+      <Figure label={r('synchro')} now={now.content.synchro_reviewed} before={before.content.synchro_reviewed} />
+      <Figure label={r('firsts')} now={now.content.moments} before={before.content.moments}
+        note={Object.entries(now.content.moment_kinds).sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${FIRSTS.includes(kind) ? r(`first.${kind}`) : kind} ${count}`).join(' · ')} />
     </Section>
 
-    <Section title="Club life">
-      {social.map(key => <Figure key={key} label={socialLabel[key]} now={now.social[key].count} before={before.social[key].count}
-        note={now.social[key].count ? `${now.social[key].people} ${now.social[key].people === 1 ? 'person' : 'people'} · most active ${Math.round(now.social[key].top_share * 100)} %` : undefined} />)}
+    <Section title={r('clubLife')}>
+      {social.map(key => <Figure key={key} label={r(`social.${key}`)} now={now.social[key].count} before={before.social[key].count}
+        note={now.social[key].count ? r('socialNote', { count: now.social[key].people, share: Math.round(now.social[key].top_share * 100) }) : undefined} />)}
     </Section>
 
-    <Section title="For You">
-      <Figure label="Visits" now={now.for_you.visits} before={before.for_you.visits} />
-      <Figure label="Clips watched per visit" now={now.for_you.watched_per_visit} note="median" />
-      <Figure label="Clips hidden" now={now.for_you.hides} before={before.for_you.hides} />
+    <Section title={t('forYou.title')}>
+      <Figure label={r('visits')} now={now.for_you.visits} before={before.for_you.visits} />
+      <Figure label={r('watched')} now={now.for_you.watched_per_visit} note={r('median')} />
+      <Figure label={r('hidden')} now={now.for_you.hides} before={before.for_you.hides} />
     </Section>
 
-    <section className="space-y-3">
-      <h3 className="text-lg font-semibold text-app-text">Emails to members</h3>
+    <section className="admin-block">
+      <h3>{r('emails')}</h3>
       {Object.keys(now.emails.by_kind).length === 0
-        ? <p className="text-sm text-app-muted">No email sent this month.</p>
-        : <ul className="divide-y divide-[var(--app-border)] border border-app bg-app-panel">
-          {Object.entries(now.emails.by_kind).sort().map(([kind, counts]) => <li key={kind} className="flex justify-between p-3 text-sm text-app-text">
-            <span>{EMAILS[kind] ?? kind}</span>
-            <span>{counts.sent} sent{counts.failed ? <span className="text-amber-400"> · {counts.failed} failed</span> : null}</span>
-          </li>)}
-        </ul>}
-      {now.emails.returned_48h !== null && <p className="text-sm text-app-muted">Came back within 48 h: {Math.round(now.emails.returned_48h * 100)} %</p>}
+        ? <p className="ws-empty">{r('noEmails')}</p>
+        : <dl className="admin-facts">
+          {Object.entries(now.emails.by_kind).sort().map(([kind, counts]) => <div key={kind}>
+            <dt>{EMAILS.includes(kind) ? r(`email.${kind}`) : kind}</dt>
+            <dd>{r('sent', { count: counts.sent })}{counts.failed ? <span className="is-warn"> · {r('failed', { count: counts.failed })}</span> : null}</dd>
+          </div>)}
+        </dl>}
+      {now.emails.returned_48h !== null && <p className="ws-lede">{r('returned', { share: Math.round(now.emails.returned_48h * 100) })}</p>}
     </section>
   </div>
 }

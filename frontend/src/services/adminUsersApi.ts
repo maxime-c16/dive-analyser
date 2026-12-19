@@ -48,6 +48,15 @@ export function roleTitle(user: Pick<AdminUser, 'is_admin'>): string {
   return user.is_admin ? 'Administrator' : 'Diver'
 }
 
+/** What to tell an admin when a request fails: the server's own sentence when it sent one, otherwise ours. */
+export function adminError(reason: unknown, t: (key: string) => string): string {
+  const message = reason instanceof Error ? reason.message : ''
+  const status = Number(/^Request failed: (\d+)$/.exec(message)?.[1])
+  if (status) return t(status === 403 ? 'admin.errors.forbidden' : status === 404 ? 'admin.errors.notFound' : status >= 500 ? 'admin.errors.server' : 'admin.actionFailed')
+  if (reason instanceof TypeError) return t('admin.errors.network')
+  return message || t('admin.actionFailed')
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     credentials: 'same-origin',

@@ -89,8 +89,16 @@ afterEach(() => {
 })
 
 function rowOf(name: string) {
-  // Scope to the unclaimed-diver list: names also appear in the table below.
-  return within(screen.getByRole('list')).getByText(name).closest('li') as HTMLElement
+  // The first list holds divers with no account; the second, links not used yet.
+  return within(screen.getAllByRole('list')[0]).getByText(name).closest('li') as HTMLElement
+}
+
+async function createLinkFor(name: string, email?: string) {
+  await screen.findByText(name)
+  fireEvent.click(within(rowOf(name)).getByRole('button'))
+  const sheet = screen.getByRole('dialog')
+  if (email) fireEvent.change(within(sheet).getByLabelText(/email/i), { target: { value: email } })
+  fireEvent.click(within(sheet).getByRole('button', { name: email ? 'Send invite' : 'Create link' }))
 }
 
 describe('AdminDiverInvites', () => {
@@ -100,17 +108,20 @@ describe('AdminDiverInvites', () => {
     await screen.findByText('Beth')
     // Aqua already has an account: no invite action, and it is not listed.
     expect(screen.queryByText('Aqua')).not.toBeInTheDocument()
-    expect(within(rowOf('Beth')).getByRole('button', { name: /create link/i })).toBeInTheDocument()
-    expect(within(rowOf('Cleo')).getByRole('button', { name: /create link/i })).toBeInTheDocument()
+    expect(within(rowOf('Beth')).getByRole('button', { name: 'Invite' })).toBeInTheDocument()
+    // Cleo already has a link: the action says a new one replaces it.
+    expect(within(rowOf('Cleo')).getByRole('button', { name: 'New link' })).toBeInTheDocument()
   })
 
   it('shows the minted link once, with a copy action', async () => {
-    mockFetch()
+    const fetch = mockFetch()
     render(<AdminDiverInvites />)
     await screen.findByText('Beth')
-    fireEvent.click(within(rowOf('Beth')).getByRole('button', { name: /create link/i }))
-    const panel = await screen.findByText(/link ready for beth/i)
-    expect(panel).toBeInTheDocument()
+    fireEvent.click(within(rowOf('Beth')).getByRole('button', { name: 'Invite' }))
+    // Opening the sheet creates nothing yet.
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create link' }))
+    expect(await screen.findByText(/link ready for beth/i)).toBeInTheDocument()
     expect(screen.getByText(/https:\/\/dive\.test\/invite#t=secret-token/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /copy link/i }))
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith('https://dive.test/invite#t=secret-token'))
@@ -119,20 +130,20 @@ describe('AdminDiverInvites', () => {
   it('warns that the link is shown once and keeps the mailer error visible', async () => {
     mockFetch({ created: { email_sent: false, email_error: 'email not configured' } })
     render(<AdminDiverInvites />)
-    fireEvent.change(screen.getByLabelText(/email the link to/i), { target: { value: 'lea@example.test' } })
-    await screen.findByText('Beth')
-    fireEvent.click(within(rowOf('Beth')).getByRole('button', { name: /create link/i }))
-    expect(await screen.findByText(/only time the link is shown/i)).toBeInTheDocument()
+    await createLinkFor('Beth', 'lea@example.test')
+    expect(await screen.findByText(/shown only once/i)).toBeInTheDocument()
     expect(screen.getByText(/email not configured/i)).toBeInTheDocument()
   })
 
-  it('lists outstanding invitations and revokes them', async () => {
+  it('lists outstanding invitations and revokes them after confirmation', async () => {
     const fetch = mockFetch()
     render(<AdminDiverInvites />)
-    const table = await screen.findByRole('table')
-    const cleoRow = within(table).getByText('Cleo').closest('tr') as HTMLElement
-    expect(within(cleoRow).getByText('live')).toBeInTheDocument()
-    fireEvent.click(within(cleoRow).getByRole('button', { name: /revoke/i }))
+    await screen.findByText('Extra 0')
+    const cleoRow = within(screen.getAllByRole('list')[1]).getByText('Cleo').closest('li') as HTMLElement
+    expect(within(cleoRow).getByText('Valid')).toBeInTheDocument()
+    fireEvent.click(within(cleoRow).getByRole('button', { name: 'Revoke' }))
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' }))
     await waitFor(() =>
       expect(fetch.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true),
     )
@@ -147,9 +158,7 @@ describe('AdminDiverInvites', () => {
   it('pages through outstanding invitations instead of truncating at one page', async () => {
     const fetch = mockFetch()
     render(<AdminDiverInvites />)
-    await screen.findByRole('table')
-    // The pager sits beside the table, not inside it.
-    expect(screen.getByText('1–50 of 60')).toBeInTheDocument()
+    expect(await screen.findByText('1–50 of 60')).toBeInTheDocument()
     expect(screen.queryByText('Extra 58')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /next/i }))

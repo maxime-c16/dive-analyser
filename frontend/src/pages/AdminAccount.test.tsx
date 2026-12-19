@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AccountWorkspace } from './AdminAccount'
 const account = { user_id: 2, display_name: 'Dana', email: 'dana@example.test', is_admin: false, is_active: true, role: 'friend', created_at: '2026-01-01T00:00:00', live_sessions: 2, diver_ids: [10], diver_binding_total: 1 }
 function mockFetch(fail = false) {
@@ -13,76 +12,55 @@ function mockFetch(fail = false) {
     return Response.json(account)
   })
 }
-beforeEach(() => { vi.restoreAllMocks(); sessionStorage.clear() })
-afterEach(() => { vi.unstubAllGlobals() })
+beforeEach(() => { vi.restoreAllMocks() })
 describe('AccountWorkspace', () => {
-  it('keeps unsaved edits after an API error and can discard them', async () => {
+  it('keeps typed identity edits in the sheet after an API error', async () => {
     mockFetch(true)
     render(<AccountWorkspace accountId={2} currentUserId={1} section="profile" onSection={vi.fn()} onBack={vi.fn()} />)
-    const name = await screen.findByLabelText('Display name')
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const sheet = screen.getByRole('dialog', { name: 'Name and email' })
+    const name = within(sheet).getByLabelText('Display name')
     fireEvent.change(name, { target: { value: 'Changed' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Email already in use')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save changes' }))
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Email already in use')
     expect(name).toHaveValue('Changed')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Discard' })[0])
-    expect(name).toHaveValue('Dana')
-    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument()
+    // The account on screen is still the saved one.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Dana')
   })
-  it('requires confirmation for changes that revoke sessions', async () => {
+  it('asks before a tap outside throws away typed identity edits', async () => {
+    mockFetch()
+    render(<AccountWorkspace accountId={2} currentUserId={1} section="profile" onSection={vi.fn()} onBack={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const sheet = screen.getByRole('dialog', { name: 'Name and email' })
+    fireEvent.change(within(sheet).getByLabelText('Display name'), { target: { value: 'Half typed' } })
+    fireEvent.mouseDown(sheet.parentElement!)
+    expect(within(sheet).getByText('Discard what you typed?')).toBeInTheDocument()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Keep editing' }))
+    expect(within(sheet).getByLabelText('Display name')).toHaveValue('Half typed')
+    fireEvent.mouseDown(sheet.parentElement!)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+  it('suspends an account only after confirmation', async () => {
     const fetch = mockFetch()
     render(<AccountWorkspace accountId={2} currentUserId={1} section="profile" onSection={vi.fn()} onBack={vi.fn()} />)
-    fireEvent.change(await screen.findByLabelText('Account status'), { target: { value: 'disabled' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(screen.getByRole('dialog')).toHaveTextContent('signs out its sessions')
+    fireEvent.click(await screen.findByRole('button', { name: 'Suspend account' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('2 open sessions are signed out')
     expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Suspend account' }))
     await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true))
+    expect(await screen.findByRole('button', { name: 'Restore account' })).toBeInTheDocument()
   })
 })
 
-it('recovers unsaved profile edits after leaving and reopening the account', async () => {
-  mockFetch()
-  const props = { accountId: 2, currentUserId: 1, section: 'profile', onSection: vi.fn(), onBack: vi.fn() }
-  const first = render(<AccountWorkspace {...props} />)
-  fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Recovered name' } })
-  first.unmount()
-  render(<AccountWorkspace {...props} />)
-  expect(await screen.findByLabelText('Display name')).toHaveValue('Recovered name')
-  expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
-})
-
-it('blocks browser Back with a dirty draft and allows confirmed navigation', async () => {
-  mockFetch()
-  // Node's Request rejects jsdom's AbortSignal. These routes have no loaders.
-  const NativeRequest = globalThis.Request
-  vi.stubGlobal('Request', class extends NativeRequest { constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, { ...init, signal: undefined }) } })
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-  function Page() {
-    const navigate = useNavigate()
-    const location = useLocation()
-    return <AccountWorkspace accountId={2} section={new URLSearchParams(location.search).get('section') ?? 'profile'} onSection={section => navigate(`?section=${section}`)} onBack={() => navigate('/admin')} />
-  }
-  const router = createMemoryRouter([{ path: '/admin', element: <p>Account directory</p> }, { path: '/admin/users/2', element: <Page/> }], { initialEntries: ['/admin', '/admin/users/2?section=profile'], initialIndex: 1 })
-  render(<RouterProvider router={router}/>)
-  fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Keep my draft' } })
-  await act(async () => { await router.navigate(-1) })
-  expect(confirm).toHaveBeenCalledTimes(1)
-  expect(screen.getByLabelText('Display name')).toHaveValue('Keep my draft')
-  expect(router.state.location.pathname).toBe('/admin/users/2')
-  await act(async () => { await router.navigate('?section=overview') })
-  expect(confirm).toHaveBeenCalledTimes(1)
-  await act(async () => { await router.navigate(-1) })
-  expect(confirm).toHaveBeenCalledTimes(1)
-  expect(screen.getByLabelText('Display name')).toHaveValue('Keep my draft')
-  confirm.mockReturnValue(true)
-  await act(async () => { await router.navigate(-1) })
-  expect(await screen.findByText('Account directory')).toBeInTheDocument()
-})
-it('Review & save submits the visible Identity form and preserves the access confirmation',async()=>{
-  const fetch=mockFetch()
+it('confirms a role change before saving', async () => {
+  const fetch = mockFetch()
   render(<AccountWorkspace accountId={2} currentUserId={1} section="profile" onSection={vi.fn()} onBack={vi.fn()} />)
-  fireEvent.change(await screen.findByLabelText('Workspace role'),{target:{value:'administrator'}})
-  fireEvent.click(screen.getByRole('button',{name:'Review & save'}))
-  expect(await screen.findByRole('dialog')).toHaveTextContent('signs out its sessions')
-  expect(fetch.mock.calls.some(([,init])=>init?.method==='PATCH')).toBe(false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Make administrator' }))
+  const sheet = await screen.findByRole('dialog')
+  expect(sheet).toHaveTextContent('signs out its sessions')
+  // Nothing is saved until the sheet is confirmed, and then only the role is sent.
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Make administrator' }))
+  await waitFor(() => expect(fetch.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1]?.body).toBe(JSON.stringify({ role: 'administrator' })))
 })

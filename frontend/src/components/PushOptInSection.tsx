@@ -116,9 +116,8 @@ export default function PushOptInSection() {
   }
 
   return (
-    <div className="mt-4 border-t border-app pt-4">
-      <h3 className="text-sm font-semibold text-app-text">{t('account.pushTitle')}</h3>
-      <p className="mt-1 text-xs text-app-muted">{t('account.pushDesc')}</p>
+    <div className="pref-push">
+      <p className="pref-subnote">{t('account.pushDesc')}</p>
       {status === 'checking' && (
         <p role="status" className="mt-2 text-xs text-app-muted">
           {t('common.loading')}
@@ -132,8 +131,8 @@ export default function PushOptInSection() {
         </p>
       )}
       {(status === 'on' || status === 'off') && (
-        <div className="mt-2 flex items-center justify-between gap-4 py-2">
-          <p role="status" className="text-sm text-app-text">
+        <div className="pref-row">
+          <p role="status">
             {busy
               ? t('account.pushWorking')
               : status === 'on'
@@ -145,7 +144,7 @@ export default function PushOptInSection() {
               type="button"
               onClick={() => void disable()}
               disabled={busy}
-              className="touch-target border border-app bg-app-panel-elevated px-4 py-2.5 text-sm font-medium text-app-text disabled:opacity-60"
+              className="ws-btn"
             >
               {t('account.pushDisable')}
             </button>
@@ -154,7 +153,7 @@ export default function PushOptInSection() {
               type="button"
               onClick={() => void enable()}
               disabled={busy}
-              className="touch-target border border-app-accent bg-app-accent/10 px-4 py-2.5 text-sm font-semibold text-app-accent disabled:opacity-60"
+              className="ws-btn is-primary"
             >
               {t('account.pushEnable')}
             </button>
@@ -167,7 +166,7 @@ export default function PushOptInSection() {
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-2 text-sm text-red-400">
+        <p role="alert" className="ws-notice is-error">
           {error}
         </p>
       )}

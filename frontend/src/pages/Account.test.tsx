@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { I18nProvider } from "../i18n/I18nProvider";
 import Account, { initials } from "./Account";
@@ -74,16 +74,15 @@ describe("Account (final V2)", () => {
   it("shows identity and switches sections via the sidebar", () => {    renderAccount();
     expect(screen.getByText("Alex Moreau")).toBeInTheDocument();
     expect(screen.getByText("alex.moreau@example.com")).toBeInTheDocument();
-    expect(screen.getByText("Diver")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Security" }));
     expect(screen.getByLabelText(/current password/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    expect(screen.getByRole("switch", { name: "New video alerts" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "New videos" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
-    expect(screen.getByText(/update your display name, handle, and bio on your profile/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View profile" })).toBeInTheDocument();
   });
 
   /**
@@ -201,7 +200,7 @@ describe("Account (final V2)", () => {
     });
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const guest = await screen.findByRole("switch", { name: "Guest activity alerts" });
+    const guest = await screen.findByRole("switch", { name: "Guest activity" });
     expect(guest).toHaveAttribute("aria-checked", "false");
     fireEvent.click(guest);
     await waitFor(() => expect(guest).toHaveAttribute("aria-checked", "true"));
@@ -225,7 +224,7 @@ describe("Account (final V2)", () => {
     });
     const first = renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    await screen.findByRole("switch", { name: "Guest activity alerts" });
+    await screen.findByRole("switch", { name: "Guest activity" });
     expect(screen.queryByRole("switch", { name: "Reminder for every group session" })).toBeNull();
     first.unmount();
     mockAuthUser.current = { ...mockAuthUser.current, features: { calendar: true } };
@@ -254,15 +253,17 @@ describe("Account (final V2)", () => {
         const body = JSON.parse(init.body as string);
         return new Response(JSON.stringify({ type: body.type, enabled: body.enabled }), { status: 200 });
       }
-      return getPromise;
+      // Each endpoint returns its own body. A Response can only be read once.
+      if (url === "/api/v1/notification-prefs") return getPromise;
+      return Response.json({ enabled: true });
     });
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
     // Server toggles render from the fallback cache but stay disabled
     // while the initial GET is in flight — an early PUT could otherwise
     // be overwritten by the stale GET response.
-    const guest = await screen.findByRole("switch", { name: "Guest activity alerts" });
-    const newVideo = screen.getByRole("switch", { name: "New video alerts" });
+    const guest = await screen.findByRole("switch", { name: "Guest activity" });
+    const newVideo = screen.getByRole("switch", { name: "New videos" });
     expect(guest).toBeDisabled();
     expect(newVideo).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
@@ -292,9 +293,10 @@ describe("Account (final V2)", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("down"));
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const milestones = await screen.findByRole("switch", { name: "Milestone alerts" });
+    const milestones = await screen.findByRole("switch", { name: "Milestones" });
     expect(milestones).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("alert")).toHaveTextContent(/last known values/i);
+    expect(milestones).toBeDisabled();
   });
 
   it("pushes legacy milestoneAlerts=false to the server once on first sync", async () => {
@@ -324,7 +326,7 @@ describe("Account (final V2)", () => {
     });
     const first = renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const milestones = await screen.findByRole("switch", { name: "Milestone alerts" });
+    const milestones = await screen.findByRole("switch", { name: "Milestones" });
     await waitFor(() => expect(milestones).toHaveAttribute("aria-checked", "false"));
     const puts = calls.filter(call => call.url === "/api/v1/notification-prefs" && call.init?.method === "PUT");
     expect(puts).toHaveLength(1);
@@ -336,7 +338,7 @@ describe("Account (final V2)", () => {
     calls.length = 0;
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    await screen.findByRole("switch", { name: "Milestone alerts" });
+    await screen.findByRole("switch", { name: "Milestones" });
     // Let the GET settle, then a tick for any spurious migration PUT.
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -373,7 +375,7 @@ describe("Account (final V2)", () => {
     });
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const milestones = await screen.findByRole("switch", { name: "Milestone alerts" });
+    const milestones = await screen.findByRole("switch", { name: "Milestones" });
     // Server explicit false wins over legacy true: no PUT, server value shown.
     await waitFor(() => expect(milestones).toHaveAttribute("aria-checked", "false"));
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
@@ -414,7 +416,7 @@ describe("Account (final V2)", () => {
     });
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    const milestones = await screen.findByRole("switch", { name: "Milestone alerts" });
+    const milestones = await screen.findByRole("switch", { name: "Milestones" });
     await waitFor(() => expect(milestones).toHaveAttribute("aria-checked", "false"));
     const puts = calls.filter(call => call.url === "/api/v1/notification-prefs" && call.init?.method === "PUT");
     expect(puts).toHaveLength(1);
@@ -439,7 +441,7 @@ describe("Account (final V2)", () => {
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
     // Server default for new_video is true; user A's cached false must not leak.
-    const newVideo = await screen.findByRole("switch", { name: "New video alerts" });
+    const newVideo = await screen.findByRole("switch", { name: "New videos" });
     expect(newVideo).toHaveAttribute("aria-checked", "true");
   });
 
@@ -450,11 +452,11 @@ describe("Account (final V2)", () => {
     renderAccount();
     fireEvent.click(screen.getByRole("button", { name: "Fediverse" }));
     expect(
-      await screen.findByText(/turning this on does not publish anything yet/i),
+      await screen.findByText(/nothing is published/i),
     ).toBeInTheDocument();
-    expect(screen.getByText(/poster \+ caption only/i)).toBeInTheDocument();
+    expect(screen.getByText(/only the poster and a caption/i)).toBeInTheDocument();
     expect(screen.getAllByText(/never paste a share link/i).length).toBeGreaterThan(0);
-    const toggle = screen.getByRole("switch", { name: "Fediverse sharing" });
+    const toggle = screen.getByRole("switch", { name: "Allow cross-posting my public dives" });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify({ enabled: true }), { status: 200 }),
@@ -481,8 +483,7 @@ describe("Account (final V2)", () => {
       return new Response("{}", { status: 200 });
     });
     renderAccount();
-    expect(await screen.findByText("Diver score")).toBeInTheDocument();
-    expect(screen.getByText("Provisional")).toBeInTheDocument();
+    expect(await screen.findByText("Provisional")).toBeInTheDocument();
     expect(screen.getByText(/Performance 7\.5\/10 · 2 votes/)).toBeInTheDocument();
     expect(screen.getByText(/1 dives evaluated/)).toBeInTheDocument();
     expect(screen.getByText(/1 community interactions/)).toBeInTheDocument();
@@ -491,8 +492,52 @@ describe("Account (final V2)", () => {
   it("signs out and returns to login", async () => {
     signOut.mockResolvedValue(undefined);
     renderAccount();
-    fireEvent.click(screen.getAllByRole("button", { name: /sign out/i })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
+    expect(signOut).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /sign out/i }));
     await waitFor(() => expect(signOut).toHaveBeenCalled());
     expect(await screen.findByText("Login page")).toBeInTheDocument();
   });
 });
+
+it('opens language directly and clears credentials when leaving Security', () => {
+  renderAccount('/account?section=language')
+  expect(screen.getByRole('radio', { name: 'Français' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Security' }))
+  expect(screen.queryByRole('radio')).toBeNull()
+  fireEvent.change(screen.getByLabelText(/current password/i), { target: { value: 'sample-password' } })
+  fireEvent.click(screen.getByRole('button', { name: /Language/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Security' }))
+  expect(screen.getByLabelText(/current password/i)).toHaveValue('')
+})
+
+it('keeps unavailable email settings read-only, then shows the saved value after retry', async () => {
+  let offline = true
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).endsWith('/email-pref')) {
+      if (offline) throw new Error('offline')
+      return Response.json({ enabled: false })
+    }
+    return Response.json({ prefs: {} })
+  })
+  renderAccount('/account?section=notifications')
+  expect(await screen.findByText('Setting unavailable.')).toBeVisible()
+  expect(screen.queryByRole('switch', { name: 'Batch emails' })).toBeNull()
+  offline = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  const toggle = await screen.findByRole('switch', { name: 'Batch emails' })
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(toggle).toHaveAttribute('aria-checked', 'false')
+})
+
+it('prevents a sharing change until the server confirms the current preference', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('offline'))
+  renderAccount('/account?section=fediverse')
+  await screen.findByRole('alert')
+  const toggle = screen.getByRole('switch', { name: 'Allow cross-posting my public dives' })
+  expect(toggle).toBeDisabled()
+  fetcher.mockResolvedValueOnce(Response.json({ enabled: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(toggle).toHaveAttribute('aria-checked', 'true')
+})

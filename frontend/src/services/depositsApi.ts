@@ -164,17 +164,12 @@ export async function redeemClaim(token: string): Promise<RedeemedClaim> {
 }
 
 export async function getBatchEmailPref(): Promise<boolean> {
-  try {
-    const data = (await readJson(
-      await fetch('/api/v1/deposits/email-pref', {
-        credentials: 'same-origin',
-        cache: 'no-store',
-      }),
-    )) as { enabled?: unknown }
-    return data.enabled !== false
-  } catch {
-    return true
-  }
+  const data = await readJson(await fetch('/api/v1/deposits/email-pref', {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  })) as { enabled?: unknown }
+  if (typeof data.enabled !== 'boolean') throw new Error('Missing email preference')
+  return data.enabled
 }
 
 export async function setBatchEmailPref(enabled: boolean): Promise<boolean> {
@@ -186,7 +181,8 @@ export async function setBatchEmailPref(enabled: boolean): Promise<boolean> {
       body: JSON.stringify({ enabled }),
     }),
   )) as { enabled?: unknown }
-  return data.enabled !== false
+  if (typeof data.enabled !== 'boolean') throw new Error('Missing email preference')
+  return data.enabled
 }
 
 /** Every held session of one diver for one recipient: they go out as one email. */

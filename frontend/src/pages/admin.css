@@ -1,0 +1,153 @@
+@import './workspace.css';
+@import './AdminAccount.css';
+@import './preferences.css';
+
+.admin-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: var(--ws-width); margin-inline: auto; padding-bottom: 32px; overflow-wrap: break-word; }
+.admin-page > header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.admin-page .is-ok { color: var(--app-accent); }
+.admin-page .is-off { color: var(--ws-danger); }
+.admin-page .is-warn { color: #ffce83; }
+.admin-page :is(button, input, select):disabled { cursor: default; }
+.admin-back { display: none; }
+
+/* A tab's heading with its one refresh or create action. */
+.admin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.admin-head > div { display: grid; gap: 4px; min-width: 0; }
+.admin-head > .admin-actions { display: flex; flex: none; flex-wrap: nowrap; }
+.admin-page :is(.admin-head, .admin-block) h2, .admin-month h2 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.02em; }
+.admin-block h2 span { color: var(--ws-label); font-size: 14px; font-weight: 500; letter-spacing: 0; }
+.admin-page .admin-block h2 { font-size: var(--ws-h-block); }
+.admin-page .admin-head h2 { font-size: var(--ws-h-pane); }
+.admin-block h3 { margin: 0; font-size: var(--ws-h-block); font-weight: 650; }
+.admin-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.admin-invites, .admin-recap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+.admin-recap[aria-busy=true] > :not(.admin-month) { opacity: .45; }
+.admin-list { margin: 0; padding: 0; list-style: none; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-item { padding: 14px 0; border-bottom: 1px solid var(--app-border); }
+.admin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+.admin-tags { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; color: var(--ws-label); font-size: 13px; }
+.admin-tags b { color: var(--app-text); }
+.admin-facts { margin: 0; }
+.admin-facts > div { display: flex; justify-content: space-between; gap: 16px; padding-block: 12px; border-bottom: 1px solid var(--app-border); font-size: 14px; }
+.admin-facts dt { color: var(--ws-label); }
+.admin-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.admin-month { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.admin-month h2 { min-width: 150px; justify-content: center; text-transform: capitalize; }
+.admin-month > span { color: var(--ws-label); font-size: 14px; }
+/* Figures sit flat on the page, like the profile's counts. */
+.admin-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 24px; border-block: 1px solid var(--app-border); }
+.admin-figure { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 16px 0; }
+.admin-figure > b { color: var(--app-text); font-size: 24px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.admin-figure > b.is-text { font-size: 16px; font-weight: 500; }
+.admin-figure > b i { margin-left: 8px; font-size: 14px; font-style: normal; font-weight: 500; }
+.admin-figure > span { color: var(--ws-label); font-size: 14px; font-weight: 500; }
+.admin-figure > small { color: var(--ws-label); font-size: 12px; line-height: 20px; }
+.admin-menu { margin-top: -8px; }
+.admin-badge { min-width: 24px; padding: 2px 8px; border-radius: 999px; background: var(--app-accent); color: var(--app-accent-ink) !important; font-size: 13px !important; font-weight: 700; text-align: center; }
+
+/* Directory */
+.directory { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.directory-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.directory-filters { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.directory-filters .ws-chips { padding-block: 4px; }
+.directory-count { margin-left: auto; color: var(--ws-label); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.directory-pages { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ws-label); font-size: 14px; font-variant-numeric: tabular-nums; }
+.directory-pages span { margin-right: auto; }
+.directory-table { width: 100%; text-align: left; font-size: 14px; font-variant-numeric: tabular-nums; }
+.directory-table, .directory-table tbody { display: block; }
+.directory-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.directory-table tbody tr { position: relative; display: flex; flex-wrap: wrap; overflow: hidden; align-items: center; gap: 2px 12px; min-height: 73px; padding: 12px 36px 12px 60px; border-bottom: 1px solid var(--app-border); }
+.directory-table td { padding: 0; color: var(--ws-label); font-size: 13px; white-space: nowrap; }
+.directory-table td:first-child { width: 100%; min-width: 0; }
+.directory-table td:nth-child(2) { color: var(--app-text); }
+/* The last of them gives way first, so the three never wrap. */
+.directory-table td:nth-child(4) { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Stacked rows keep role, status and divers on one line; sessions show in the table and on the account. */
+.directory-table td:nth-child(5) { display: none; }
+.directory-table td:last-child { position: absolute; top: 50%; right: -8px; transform: translateY(-50%); }
+.directory-person { min-width: 0; }
+.directory-person .member-avatar { position: absolute; top: 13px; left: 0; }
+.directory-person .member-avatar-hud { display: none; }
+.directory-person .member-avatar .member-avatar-face { inset: 2%; border-radius: 50%; }
+.directory-person strong, .directory-person div > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.directory-person strong { color: var(--app-text); font-size: 15px; font-weight: 600; }
+.directory-person div > span { color: var(--ws-label); font-size: 13px; }
+.directory-manage { display: grid; place-items: center; width: 44px; height: 44px; color: var(--ws-label); }
+.directory-table[aria-busy=false] tbody tr { cursor: pointer; }
+.directory-table tr:focus-within { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+.directory-table[aria-busy=true] tbody { opacity: .55; }
+@media (hover: hover) {
+  .directory-table[aria-busy=false] tbody tr:hover { background: var(--app-hover); }
+}
+@media (min-width: 1024px) {
+  /* Columns only once every label fits on one line. */
+  .directory-table { display: table; table-layout: fixed; }
+  .directory-table tbody { display: table-row-group; }
+  .directory-table thead { position: static; clip-path: none; width: auto; height: auto; }
+  .directory-table th { padding: 10px 8px; color: var(--ws-label); font-size: 13px; font-weight: 500; }
+  .directory-table th:first-child { width: 40%; padding-left: 0; }
+  .directory-table th:nth-child(2) { width: 17%; }
+  .directory-table th:last-child { width: 44px; }
+  .directory-table tr { border-bottom: 1px solid var(--app-border); }
+  .directory-table tbody tr { display: table-row; padding: 0; }
+  .directory-table td { padding: 12px 8px; font-size: 14px; }
+  .directory-table td:nth-child(5) { display: table-cell; }
+  .directory-table td:first-child { width: auto; padding-left: 0; }
+  .directory-table td:last-child { position: static; padding: 0; transform: none; }
+  .directory-person { display: flex; align-items: center; gap: 12px; }
+  .directory-person > div { min-width: 0; }
+  .directory-person .member-avatar { position: relative; top: auto; left: auto; flex: none; }
+}
+
+
+@media (max-width: 1023px) {
+  .admin-back { display: grid; }
+}
+/* Tablet rows: identity, then role, status and divers in their own columns. */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .directory-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) 130px 100px 110px; align-items: center; gap: 12px; }
+  .directory-table td:first-child { width: auto; }
+  .directory-table td { font-size: 14px; }
+}
+@media (max-width: 767px) {
+  .directory-refresh { display: none; }
+  .admin-page :is(input:not([type=checkbox], [type=radio]), select) { font-size: 16px; }
+  .directory-create { width: 44px; padding: 0; }
+  .directory-create span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-stats { gap: 0 16px; }
+  .directory-filters { flex-wrap: wrap; gap: 8px 12px; }
+  .directory-filters .ws-chips { flex: 1 0 100%; margin-inline: 0; padding-inline: 0; }
+  .directory-count { margin-left: 0; margin-right: auto; font-size: 13px; }
+  .admin-figure > b { font-size: 20px; }
+  .admin-grid { grid-template-columns: minmax(0, 1fr); }
+  .admin-month h2 { flex: 1; }
+  .admin-month > span { flex-basis: 100%; }
+  .admin-actions .ws-btn { flex: 1; }
+  .admin-head .admin-actions { flex-wrap: nowrap; }
+  .admin-head .admin-actions .ws-btn { flex: none; }
+  /* The screen title already names the section. */
+  .admin-head.is-repeat h2 { display: none; }
+}
+.admin-page[data-detail] .admin-back { display: grid; }
+/* Every tab's heading and refresh span the page; a list of actions stays near its names. */
+.admin-page[data-tab=emails] :is(.admin-list, .admin-actions, .ws-notice, .ws-btn.is-wide) { max-width: 760px; }
+/* Invites: one list at a time below 1024px, both side by side above. */
+.admin-invites { gap: 16px; }
+.admin-invites[data-list=invite] .admin-invites-sent, .admin-invites[data-list=sent] .admin-invites-todo { display: none; }
+.admin-invites .admin-block > h2 { display: none; }
+@media (min-width: 1024px) {
+  .admin-invites { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 48px; align-items: start; }
+  .admin-invites > :not(.admin-block) { grid-column: 1 / -1; }
+  .admin-invites .admin-invites-switch { display: none; }
+  .admin-invites .admin-block { display: grid !important; }
+  .admin-invites .admin-block > h2 { display: flex; }
+}
+/* A detail screen's title may take two lines before it is cut. */
+.admin-page[data-detail] .workspace-title h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+.clubs-readiness, .clubs-import, .clubs-block { max-width: 680px; }
+/* An idle block says so on one quiet line under its heading, not in a centred void. */
+.admin-block > .ws-empty, .clubs-import > .ws-empty, .clubs-block .ws-empty { padding: 0 0 8px; text-align: left; }
+/* On the narrowest phones the default role is left unsaid, so status and divers always fit. */
+@media (max-width: 359px) { .directory-table td.is-default { display: none; } }

@@ -105,7 +105,7 @@ describe("Account activity section", () => {
     renderAt("/account");
     await user.click(screen.getByRole("button", { name: "Activity" }));
     await waitFor(() => expect(screen.getByText(/No activity/)).toBeInTheDocument());
-    await user.click(screen.getByRole("radio", { name: "Sent" }));
+    await user.click(screen.getByRole("button", { name: "Sent" }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("direction=sent"), { credentials: "same-origin" }),
     );

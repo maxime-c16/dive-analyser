@@ -171,7 +171,7 @@ const secondaryNav = [
 const operationsNav = [
   { to: "/triage", label: "nav.clipTriage", icon: Film },
   { to: "/media/recall", label: "nav.mediaRecall", icon: HardDriveDownload },
-  { to: "/admin", label: "nav.system", icon: ShieldCheck },
+  { to: "/admin", label: "nav.administration", icon: ShieldCheck },
 ];
 
 type NavItem = {
@@ -300,11 +300,11 @@ export function breadcrumbTrail(
     case "/media/p5-canary":
       return [{ labelKey: "nav.playerCanary" }];
     case "/admin":
-      return [{ labelKey: "nav.system" }];
+      return [{ labelKey: "nav.administration" }];
     case "/account":
       return [{ labelKey: "nav.account" }];
     default: {
-      if (/^\/admin\/users\/\d+\/?$/.test(pathname)) return [{ labelKey: "nav.system", href: "/admin" }, { label: "Manage account" }];
+      if (/^\/admin\/users\/\d+\/?$/.test(pathname)) return [{ labelKey: "nav.administration" }];  // the page has its own "All users" back row
       const usersMatch = pathname.match(/^\/users\/(\d+)\/?$/);
       if (usersMatch) return [{ labelKey: "nav.community", href: "/community" }, { labelKey: "profile.breadcrumb" }];
       const last = pathname.split("/").filter(Boolean).pop();

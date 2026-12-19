@@ -23,7 +23,7 @@ it('shows the month next to the one before and moves month by month', async () =
   vi.stubGlobal('fetch', fetchMock)
   const onMonth = vi.fn()
   render(<AdminRecap month={null} onMonth={onMonth} />)
-  expect(await screen.findByText('Clips added')).toBeInTheDocument()
+  expect(await screen.findByText('Dives added')).toBeInTheDocument()
   expect(screen.getByText('+30')).toBeInTheDocument()  // 110 clips, 80 the month before
   expect(screen.getByText('First recorded 7 · First perfect 2')).toBeInTheDocument()
   expect(screen.getByText(/1 failed/)).toBeInTheDocument()

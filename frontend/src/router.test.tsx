@@ -160,7 +160,7 @@ describe('minimal IA routing', () => {
     expect(screen.queryByRole('link', { name: 'Media recall' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Operations' }))
     expect(screen.getByRole('link', { name: 'Media recall' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'System' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Administration' })).toBeInTheDocument()
   })
 
   it('secondary routes remain reachable', async () => {

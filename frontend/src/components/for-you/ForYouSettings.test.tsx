@@ -37,13 +37,13 @@ it('puts the switch back when saving fails', async () => {
 })
 
 it('resets the feed history after confirmation only', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   render(<ForYouSettings Toggle={Toggle} />)
   const reset = screen.getByRole('button', { name: 'Reset feed history' })
   fireEvent.click(reset)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(api.delete).not.toHaveBeenCalled()
   fireEvent.click(reset)
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
   expect(await screen.findByRole('status')).toHaveTextContent('Feed history reset.')
   expect(api.delete).toHaveBeenCalledWith('/api/v1/reels/history')
-  expect(confirm).toHaveBeenCalledTimes(2)
 })

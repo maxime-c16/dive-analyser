@@ -1,353 +1,86 @@
-.admin-clubs {
-  color: var(--app-text);
+/* Clubs: built on the workspace primitives (buttons, tabs, forms, sheets). */
+.admin-clubs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; color: var(--app-text); }
+.admin-clubs .clubs-back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; margin: -8px 0 -12px -4px; color: var(--app-text); }
+.clubs-fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.clubs-fieldset[aria-busy=true] { opacity: .6; }
+.clubs-tabs-row { display: flex; align-items: center; gap: 8px; margin-top: -8px; }
+.clubs-tabs-row .clubs-tabs { flex: 1; min-width: 0; }
+
+/* Rows: club list, groups, roster. */
+.clubs-list { display: grid; }
+.clubs-list button { border-radius: 0; display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 4px; border-bottom: 1px solid var(--app-border); text-align: left; }
+.clubs-list button > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.clubs-list strong, .clubs-roster-open strong { display: block; font-size: 15px; font-weight: 600; }
+.clubs-list small, .clubs-roster-open small, .clubs-account-results small { display: block; overflow: hidden; color: var(--ws-label); font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.clubs-list button > svg:last-child, .clubs-roster-open > svg { flex: none; color: var(--ws-label); }
+.clubs-groups li { display: flex; align-items: center; gap: 14px; min-height: 52px; border-bottom: 1px solid var(--app-border); font-size: 15px; font-weight: 500; }
+.clubs-groups svg { color: var(--ws-label); }
+.clubs-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 44px; font-size: 14px; }
+.clubs-selection > span { flex: 1; color: var(--ws-label); }
+.clubs-roster-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--app-border); }
+.clubs-roster-row:first-of-type { border-top: 1px solid var(--app-border); }
+.clubs-roster-row > .clubs-check { flex: none; width: 44px; margin: 0; }
+.clubs-roster-open { border-radius: 0; }
+.clubs-roster-open { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; min-height: 73px; padding: 10px 4px; text-align: left; }
+.clubs-roster-open > span:not(.member-avatar) { flex: 1; min-width: 0; }
+.clubs-roster-open > .member-avatar { flex: none; }
+.clubs-roster-open b { color: var(--app-text); font-weight: 500; }
+.clubs-roster-open:focus-visible, .clubs-list button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+
+/* Tick boxes: a 22px box in a 44px row. */
+.admin-clubs .clubs-check { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; font-weight: 500; line-height: 1.4; cursor: pointer; }
+.admin-clubs .clubs-check input { flex: none; appearance: none; display: grid; place-content: center; width: 22px; min-height: 22px; height: 22px; margin: 0; padding: 0; border: 2px solid var(--ws-label); border-radius: 6px; background: transparent; cursor: pointer; }
+.admin-clubs .clubs-check input:checked { border-color: var(--app-accent); background: var(--app-accent); }
+.admin-clubs .clubs-check input:checked::after { content: ""; width: 11px; height: 6px; margin-top: -2px; border: solid var(--app-accent-ink); border-width: 0 0 2.5px 2.5px; transform: rotate(-45deg); }
+.admin-clubs .clubs-check input:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.admin-clubs .clubs-check input:disabled { opacity: .4; }
+.admin-clubs .clubs-check > span { min-width: 0; }
+.clubs-account-results { max-height: 264px; overflow: auto; border-block: 1px solid var(--app-border); }
+
+/* Forms outside a sheet sit flat under a rule. */
+.clubs-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 8px; padding-top: 20px; border-top: 1px solid var(--app-border); }
+.clubs-block > .ws-btn, .clubs-import > .ws-btn { justify-self: start; }
+.admin-clubs h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--ws-h-block); font-weight: 650; }
+.admin-clubs h4 { margin: 8px 0 0; color: var(--ws-label); font-size: 13px; font-weight: 600; }
+.clubs-block p, .clubs-import p { margin: 0; max-width: 62ch; color: var(--ws-label); font-size: 14px; line-height: 1.5; }
+.clubs-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.clubs-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.clubs-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.clubs-member { display: grid; gap: 4px; }
+.clubs-member .ws-form + .ws-form { padding-top: 16px; border-top: 1px solid var(--app-border); }
+.clubs-member > .ws-btn { margin-top: 16px; }
+/* Bulk actions: a bar above the navigation while members are ticked. */
+.clubs-bulk-bar { position: sticky; z-index: 10; bottom: calc(12px + env(safe-area-inset-bottom) + var(--mobile-nav-offset, 0px)); display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--ig-btn); box-shadow: 0 8px 32px #0009; }
+.clubs-bulk-bar strong { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
+.clubs-bulk-bar .ws-btn { background: #3a464c; }
+.clubs-readiness { margin: 0; padding: 0; list-style: none; }
+.clubs-readiness li { display: flex; align-items: baseline; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--app-border); font-size: 14px; }
+.clubs-readiness li span:nth-child(2) { flex: 1; }
+.clubs-readiness strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.clubs-counts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.clubs-counts dt { color: var(--ws-label); font-size: 13px; }
+.clubs-counts dd { margin: 0; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.clubs-table-wrap { max-height: 420px; overflow: auto; }
+.clubs-table-wrap table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+.clubs-table-wrap :is(th, td) { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--app-border); white-space: nowrap; }
+.clubs-table-wrap th { color: var(--ws-label); font-size: 13px; font-weight: 500; }
+@media (max-width: 767px) {
+  /* The screen's own back arrow returns to the club list. */
+  .admin-clubs .clubs-back { display: none; }
+  .clubs-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .clubs-bulk-bar { flex-wrap: wrap; padding: 12px; }
+  .clubs-bulk-bar strong { flex-basis: 100%; }
+  .clubs-bulk-bar .ws-btn { flex: 1; padding-inline: 8px; }
+  .clubs-refresh { display: none; }
 }
-.admin-clubs h2 {
-  font-size: 1.35rem;
-  font-weight: 600;
-}
-.admin-clubs h3 {
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.admin-clubs h4 {
-  font-weight: 600;
-  margin-top: 1.5rem;
-}
-.admin-clubs p {
-  color: var(--app-muted);
-  font-size: 0.875rem;
-  line-height: 1.6;
-  max-width: 78ch;
-  margin: 0.6rem 0 1rem;
-}
-.admin-clubs button {
-  min-height: 44px;
-  border: 1px solid var(--app-border);
-  padding: 0.6rem 1rem;
-  display: inline-flex;
-  gap: 0.5rem;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.875rem;
-  background: var(--app-panel);
-}
-.admin-clubs button:hover {
-  border-color: var(--app-accent);
-}
-.admin-clubs button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.admin-clubs :focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 3px;
-}
-.clubs-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-.admin-clubs .clubs-back {
-  padding-left: 0;
-  border: 0;
-  background: transparent;
-  color: var(--app-accent);
-}
-.clubs-fieldset {
-  border: 0;
-  padding: 0;
-  min-width: 0;
-  margin: 0;
-}
-.clubs-panel {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  padding: 1.25rem;
-  margin: 1rem 0;
-}
-.clubs-add-member summary {
-  cursor: pointer;
-  font-weight: 600;
-  min-height: 28px;
-}
-.clubs-form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin: 1rem 0;
-}
-.admin-clubs label {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  font-size: 0.875rem;
-  min-width: 0;
-}
-.admin-clubs input:not([type="checkbox"]),
-.admin-clubs select {
-  min-width: 0;
-  width: 100%;
-  min-height: 44px;
-  padding: 0.5rem 0.7rem;
-  background: var(--app-bg);
-  border: 1px solid var(--app-border);
-  color: var(--app-text);
-}
-.admin-clubs .clubs-check {
-  display: flex;
-  flex-direction: row;
-  gap: 0.7rem;
-  align-items: flex-start;
-  line-height: 1.6;
-  margin: 0.7rem 0;
-}
-.clubs-check input {
-  margin-top: 0.3rem;
-  accent-color: var(--app-accent);
-  flex-shrink: 0;
-}
-.clubs-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  margin-top: 1rem;
-}
-.clubs-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin: 1.5rem 0;
-}
-.clubs-list button {
-  justify-content: flex-start;
-  text-align: left;
-  padding: 1.25rem;
-}
-.clubs-list span:nth-child(2) {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.clubs-list small {
-  display: block;
-  color: var(--app-muted);
-  margin-top: 0.3rem;
-}
-.clubs-sections {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 1.2rem 0;
-}
-.clubs-sections button[aria-current="page"] {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
-}
-.clubs-member {
-  border-top: 1px solid var(--app-border);
-  padding: 1.25rem 0;
-}
-.clubs-member form {
-  display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 1rem;
-  margin-bottom: 1rem;
-}
-.clubs-member form label:not(.clubs-check) {
-  flex: 1;
-  min-width: 160px;
-  max-width: 300px;
-}
-.clubs-member p {
-  overflow-wrap: anywhere;
-}
-.admin-clubs .clubs-danger {
-  color: #f1aaa7;
-}
-.admin-clubs .clubs-primary {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
-}
-.admin-clubs .clubs-error {
-  border-left: 3px solid #e99b84;
-  padding: 0.8rem 1rem;
-  color: #f2b8a6;
-}
-.admin-clubs .clubs-notice {
-  border-left: 3px solid var(--app-accent);
-  padding: 0.8rem 1rem;
-}
-.clubs-empty {
-  border: 1px solid var(--app-border);
-  padding: 1.5rem;
-}
-.clubs-readiness {
-  margin: 1rem 0;
-  max-width: 800px;
-}
-.clubs-readiness li {
-  display: flex;
-  align-items: baseline;
-  gap: 0.7rem;
-  border-bottom: 1px solid var(--app-border);
-  padding: 0.8rem 0;
-  font-size: 0.875rem;
-}
-.clubs-readiness li span:nth-child(2) {
-  flex: 1;
-}
-.clubs-readiness strong {
-  font-weight: 500;
-}
-.clubs-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.5rem;
-  margin: 1rem 0;
-}
-.clubs-counts dt {
-  font-size: 0.8rem;
-  color: var(--app-muted);
-}
-.clubs-counts dd {
-  font-size: 1.4rem;
-  font-weight: 600;
-}
-.clubs-table-wrap {
-  overflow: auto;
-  max-height: 420px;
-  margin: 1rem 0;
-}
-.clubs-table-wrap table {
-  border-collapse: collapse;
-  width: 100%;
-  text-align: left;
-  font-size: 0.875rem;
-}
-.clubs-table-wrap th,
-.clubs-table-wrap td {
-  border-bottom: 1px solid var(--app-border);
-  padding: 0.7rem;
-  white-space: nowrap;
-}
-@media (max-width: 600px) {
-  .clubs-form-grid,
-  .clubs-list {
-    grid-template-columns: 1fr;
-  }
-  .clubs-panel {
-    padding: 1rem;
-  }
-  .clubs-member form {
-    align-items: stretch;
-  }
-  .clubs-member form label:not(.clubs-check) {
-    max-width: none;
-    flex-basis: 100%;
-  }
-}
-.clubs-selection {
-  display: flex;
-  gap: 1rem;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 0.75rem 0;
-  font-size: 0.875rem;
-}
-.clubs-selection > span {
-  color: var(--app-muted);
-}
-.clubs-bulk-bar {
-  display: flex;
-  gap: 1rem;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  padding: 1rem;
-  margin-bottom: 0.5rem;
-  background: var(--app-panel-elevated);
-  border: 1px solid var(--app-accent);
-}
-.clubs-bulk-bar label:not(.clubs-check) {
-  flex: 1;
-  min-width: 140px;
-}
-.clubs-roster-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(80px, 0.5fr) minmax(
-      90px,
-      0.6fr
-    ) auto;
-  align-items: center;
-  gap: 1rem;
-  padding: 0.8rem 0;
-  border-top: 1px solid var(--app-border);
-  font-size: 0.875rem;
-}
-.admin-clubs .clubs-roster-row > .clubs-check {
-  align-items: center;
-  margin: 0;
-  min-width: 0;
-}
-.clubs-roster-row small,
-.clubs-account-results small {
-  display: block;
-  color: var(--app-muted);
-  font-size: 0.75rem;
-  font-weight: 400;
-  overflow-wrap: anywhere;
-}
-.clubs-roster-row strong {
-  font-weight: 600;
-}
-.clubs-roster-row details summary {
-  cursor: pointer;
-  padding: 0.7rem;
-  border: 1px solid var(--app-border);
-  min-height: 44px;
-}
-.clubs-roster-row details[open] {
-  grid-column: 1/-1;
-}
-.clubs-roster-row details[open] summary {
-  width: fit-content;
-}
-.clubs-role-badge {
-  color: var(--app-accent);
-}
-.clubs-roster-group {
-  color: var(--app-muted);
-}
-.clubs-account-results {
-  max-height: 280px;
-  overflow: auto;
-  border-top: 1px solid var(--app-border);
-  border-bottom: 1px solid var(--app-border);
-  padding: 0.5rem;
-}
-@media (max-width: 600px) {
-  .clubs-bulk-bar {
-    position: static;
-  }
-  .clubs-bulk-bar label:not(.clubs-check) {
-    flex-basis: 100%;
-  }
-  .clubs-roster-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.5rem;
-  }
-  .clubs-roster-row .clubs-role-badge {
-    grid-column: 2;
-    grid-row: 1;
-  }
-  .clubs-roster-row .clubs-roster-group {
-    grid-column: 1;
-  }
-}
+.clubs-tabs-row + .clubs-block, .clubs-tabs-row + .clubs-import > .clubs-block:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+
+.clubs-member .clubs-remove { justify-self: center; margin-top: 8px; color: var(--ws-danger); }
+.clubs-import p.ws-empty, .clubs-block p.ws-empty { max-width: none; }
+.clubs-readiness svg { flex: none; align-self: center; color: var(--ws-label); }
+.clubs-readiness svg.is-ok { color: var(--app-accent); }
+/* With the club named in the page title, its own heading is only for the outline. */
+.admin-head.is-titled h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.admin-page[data-detail] .clubs-tabs-row { margin-top: -16px; }
+.clubs-roster-open .member-avatar-hud { display: none; }
+.ws-dialog .clubs-check { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 44px; }
