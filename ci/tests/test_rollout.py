@@ -15,6 +15,7 @@ case "$1" in
   exec)
     case "$3" in
       python|wget) case "$2" in *"$PROBE_FAIL"*) [ -n "$PROBE_FAIL" ] && exit 1 ;; esac ;;
+      nginx) [ "$4" = -s ] && [ -n "$RELOAD_FAIL" ] && exit 1 ;;
     esac ;;
 esac
 exit 0
@@ -27,7 +28,7 @@ exit 0
 
 
 class RolloutTests(unittest.TestCase):
-    def run_rollout(self, *args, probe_fail=""):
+    def run_rollout(self, *args, probe_fail="", reload_fail=""):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
@@ -40,6 +41,7 @@ class RolloutTests(unittest.TestCase):
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "CALLS": str(calls),
                 "PROBE_FAIL": probe_fail,
+                "RELOAD_FAIL": reload_fail,
                 "DIVE_DEPLOY_ROOT": tmp,
                 "DIVE_COMPOSE_CMD": "fake-compose",
                 "DIVE_PROXIES": "proxy-1",
@@ -84,6 +86,14 @@ class RolloutTests(unittest.TestCase):
         self.assertNotIn("--force-recreate", joined)
         self.assertNotIn("docker exec proxy-1 sh -c", joined)
         self.first(log, "docker rm -f dive-analyser-backend-bridge-")
+
+    def test_a_failed_reload_restores_routes_before_the_twin_goes(self):
+        result, log = self.run_rollout("backend", reload_fail="1")
+        self.assertNotEqual(result.returncode, 0)
+        restored = self.first(log, "docker exec proxy-1 sh -c", "mv", "backend.conf")
+        removed = self.first(log, "docker rm -f dive-analyser-backend-bridge-")
+        self.assertLess(restored, removed)
+        self.assertNotIn("--force-recreate", "\n".join(log))
 
     def test_frontend_probe_and_port(self):
         result, log = self.run_rollout("frontend")

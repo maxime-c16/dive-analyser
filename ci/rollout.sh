@@ -119,15 +119,19 @@ reload_proxies() {
 }
 
 # route <service> <host:port>: send new requests for the service there.
-# Every proxy validates the change before any reloads; if one refuses, all
-# get their previous routes back. Sets ROUTED to the proxies that follow
-# routes (the others are only reloaded).
+# Every proxy validates the change before any reloads. If one refuses it, or
+# a reload fails, all get their previous routes back and are reloaded again,
+# so no proxy is left pointing at a container the caller is about to remove.
+# Sets ROUTED to the proxies that follow routes (the others are only reloaded).
 ROUTED=""
 route() {
     local service="$1" target="$2" file="/etc/nginx/upstreams/$1.conf" c ok=1
     ROUTED=""
     for c in $PROXIES; do
         proxy_running "$c" && routable "$c" "$service" && ROUTED="$ROUTED $c"
+    done
+    for c in $ROUTED; do
+        docker exec "$c" rm -f "$file.prev" >/dev/null 2>&1
     done
     for c in $ROUTED; do
         if ! docker exec "$c" sh -c 'cp "$1" "$1.prev" && printf "server %s;\n" "$2" >"$1"' _ "$file" "$target" \
@@ -137,14 +141,13 @@ route() {
             break
         fi
     done
-    if [ "$ok" = 0 ]; then
-        for c in $ROUTED; do
-            docker exec "$c" sh -c '[ ! -f "$1.prev" ] || mv "$1.prev" "$1"' _ "$file" >/dev/null 2>&1
-        done
-        reload_proxies
-        return 1
-    fi
+    [ "$ok" = 1 ] && reload_proxies && return 0
+    [ "$ok" = 1 ] && ci_err "a proxy did not reload 'server $target;' — restoring the previous routes"
+    for c in $ROUTED; do
+        docker exec "$c" sh -c '[ ! -f "$1.prev" ] || mv "$1.prev" "$1"' _ "$file" >/dev/null 2>&1
+    done
     reload_proxies
+    return 1
 }
 
 route_default() { route "$1" "$1:$(service_port "$1")"; }
