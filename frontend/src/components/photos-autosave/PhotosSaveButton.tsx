@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ImageDown, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useAuth } from '../../contexts/AuthContext'
 import {
   SHARE_MAX_FILES,
   listPending,
@@ -26,10 +27,11 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   className?: string
 }) {
   const { t } = useTranslation()
+  const account = useAuth().user?.user_id
   const [phase, setPhase] = useState<Phase>('idle')
   const [batch, setBatch] = useState<PreparedBatch | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
-  const [error, setError] = useState<'notReady' | 'share' | 'network' | null>(null)
+  const [error, setError] = useState<'notReady' | 'share' | 'shareFailed' | 'network' | null>(null)
   const aborter = useRef<AbortController | null>(null)
 
   // Leaving the page stops any download still running.
@@ -41,7 +43,7 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
     setError(null)
     setPhase('preparing')
     try {
-      const { clips } = await listPending(SHARE_MAX_FILES)
+      const { clips } = await listPending(SHARE_MAX_FILES, account)
       const prepared = await prepareBatch(clips, fetch, (done, total) => {
         if (!controller.signal.aborted) setProgress({ done, total })
       }, controller.signal)
@@ -81,14 +83,14 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
     } catch (reason) {
       // Closing the sheet keeps the files ready for another try.
       if (reason instanceof DOMException && reason.name === 'AbortError') { setPhase('ready'); return }
-      setError('share')
+      setError('shareFailed')
       setPhase('ready')
       return
     }
     setBatch(null)
     setPhase('idle')
     try {
-      onState(await reportSaved(batch.ids))
+      onState(await reportSaved(batch.ids, account))
     } catch {
       // The clips are in Photos; the confirmation is kept and sent next time.
       onState({ ...state, pending: Math.max(0, state.pending - batch.ids.length) })
@@ -122,6 +124,7 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
       </div>
       {error === 'notReady' && <p role="status" className="mt-2 text-xs text-app-muted">{t('photosAutosave.notReady')}</p>}
       {error === 'share' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.shareError')}</p>}
+      {error === 'shareFailed' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.shareFailed')}</p>}
       {error === 'network' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.prepareError')}</p>}
     </div>
   )

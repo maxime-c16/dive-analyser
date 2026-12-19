@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Check, Copy, Download } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useAuth } from '../../contexts/AuthContext'
 import PhotosSaveButton from './PhotosSaveButton'
 import {
   canShareFiles,
@@ -32,6 +33,7 @@ function Step({ number, children }: { number: number; children: ReactNode }) {
 
 export default function PhotosAutosaveSettings({ Toggle }: { Toggle: React.ComponentType<ToggleProps> }) {
   const { t, i18n } = useTranslation()
+  const account = useAuth().user?.user_id
   const [state, setState] = useState<AutosaveState | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -41,9 +43,9 @@ export default function PhotosAutosaveSettings({ Toggle }: { Toggle: React.Compo
 
   useEffect(() => {
     let live = true
-    getAutosave().then(next => { if (live) setState(next) }).catch(() => { if (live) setFailed(true) })
+    getAutosave(account).then(next => { if (live) setState(next) }).catch(() => { if (live) setFailed(true) })
     return () => { live = false }
-  }, [])
+  }, [account])
 
   const run = async (action: () => Promise<AutosaveState & { url?: string }>) => {
     setBusy(true)
@@ -136,7 +138,7 @@ export default function PhotosAutosaveSettings({ Toggle }: { Toggle: React.Compo
                   {t(state.shortcut.linked ? 'photosAutosave.newLink' : 'photosAutosave.createLink')}
                 </button>
                 {state.shortcut.linked && (
-                  <button type="button" disabled={busy} onClick={() => void run(deleteShortcutLink)} className={quiet}>
+                  <button type="button" disabled={busy} onClick={() => { if (window.confirm(t('photosAutosave.deleteConfirm'))) void run(deleteShortcutLink) }} className={quiet}>
                     {t('photosAutosave.deleteLink')}
                   </button>
                 )}

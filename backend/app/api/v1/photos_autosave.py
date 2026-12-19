@@ -34,9 +34,9 @@ PENDING_PAGE = 50
 # One Shortcut run: enough for a training session, short enough to finish
 # while a personal automation runs.
 SHORTCUT_PAGE = 25
-# Clips the Shortcut feed looks through to fill a page: a run of clips that
-# are not ready yet must not hide the newer ones behind them.
-SHORTCUT_SCAN = 200
+# Clips looked through to fill a page: a run of clips that are not ready yet
+# must not hide the newer ones behind them.
+SCAN = 200
 
 
 def _ready(db: Session) -> None:
@@ -93,10 +93,11 @@ def list_pending(
     user: AppUser = Depends(get_current_user),
 ):
     _ready(db)
-    dives, count = photos_autosave.pending(db, user.id, limit=limit)
+    dives, count = photos_autosave.pending(db, user.id, limit=SCAN)
+    ready = _ready_dives(db, user, dives, limit)
     return {
         'pending': count,
-        'clips': [{'id': d.id, 'name': download_filename(d), 'url': f'/api/v1/dives/{d.id}/download'} for d in dives],
+        'clips': [{'id': d.id, 'name': download_filename(d), 'url': f'/api/v1/dives/{d.id}/download'} for d in ready],
     }
 
 
@@ -152,18 +153,25 @@ def _downloadable(db: Session, user: AppUser, dive_id: int) -> bool:
         return False
 
 
+def _ready_dives(db: Session, user: AppUser, dives: list, limit: int) -> list:
+    ready = []
+    for dive in dives:
+        if len(ready) >= limit:
+            break
+        if _downloadable(db, user, dive.id):
+            ready.append(dive)
+    return ready
+
+
 @router.get('/photos-autosave/shortcut/{token}')
 def shortcut_feed(token: str, request: Request, db: Session = Depends(get_db)):
     user = _link_user(request, token, db)
-    dives, _ = photos_autosave.pending(db, user.id, limit=SHORTCUT_SCAN)
-    ids = [d.id for d in dives]
+    dives, _ = photos_autosave.pending(db, user.id, limit=SCAN)
     base = f'{_base_url(request)}{PHOTOS_SHORTCUT_PREFIX}{token}/clips'
-    clips = []
-    for dive_id in ids:
-        if len(clips) >= SHORTCUT_PAGE:
-            break
-        if _downloadable(db, user, dive_id):
-            clips.append({'id': dive_id, 'url': f'{base}/{dive_id}', 'done_url': f'{base}/{dive_id}/saved'})
+    clips = [
+        {'id': d.id, 'url': f'{base}/{d.id}', 'done_url': f'{base}/{d.id}/saved'}
+        for d in _ready_dives(db, user, dives, SHORTCUT_PAGE)
+    ]
     response = JSONResponse({'clips': clips})
     secure_headers(response)
     return response

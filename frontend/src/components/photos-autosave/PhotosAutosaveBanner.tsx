@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ImageDown, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useAuth } from '../../contexts/AuthContext'
 import PhotosSaveButton from './PhotosSaveButton'
 import { canShareFiles, getAutosave, shortcutActive, type AutosaveState } from '../../services/photosAutosave'
 
@@ -13,15 +14,16 @@ function hiddenForSession() {
 /** Library card while "save my dives to Photos" has clips waiting. */
 export default function PhotosAutosaveBanner() {
   const { t } = useTranslation()
+  const account = useAuth().user?.user_id
   const [state, setState] = useState<AutosaveState | null>(null)
   const [hidden, setHidden] = useState(hiddenForSession)
 
   useEffect(() => {
     if (hidden || !canShareFiles()) return
     let live = true
-    getAutosave().then(next => { if (live) setState(next) }).catch(() => {})
+    getAutosave(account).then(next => { if (live) setState(next) }).catch(() => {})
     return () => { live = false }
-  }, [hidden])
+  }, [hidden, account])
 
   if (hidden || !state?.enabled || !state.pending || shortcutActive(state)) return null
   const hide = () => {

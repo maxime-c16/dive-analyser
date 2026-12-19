@@ -37,10 +37,10 @@ def test_on_by_default_and_turning_it_back_on_starts_from_then(workspace):
     assert clips[0]['url'] == f"/api/v1/dives/{dives['alice-public']}/download"
 
 
-def test_accounts_from_before_launch_start_from_the_migration(workspace):
+def test_accounts_without_a_row_never_start_before_the_launch(workspace):
     db, login, _, users, _ = workspace
-    # What add_photos_autosave.sql inserts for every existing account.
-    db.add(PhotosAutosaveSettings(user_id=users['bob'].id, enabled=True, since=datetime.utcnow() + timedelta(seconds=5)))
+    # The migration's backfill (since = launch) missed bob: he still starts at the launch, not at his creation.
+    db.add(PhotosAutosaveSettings(user_id=users['alice'].id, enabled=True, since=datetime.utcnow() + timedelta(seconds=5)))
     db.commit()
     state = login('bob').get('/api/v1/photos-autosave').json()
     assert state['enabled'] is True and state['pending'] == 0
@@ -133,7 +133,7 @@ def test_shortcut_link_stops_when_replaced_removed_or_turned_off(workspace):
     assert client.get(last).status_code == 404
 
 
-def test_shortcut_feed_skips_clips_without_a_ready_video(workspace, monkeypatch):
+def test_clips_without_a_ready_video_do_not_block_the_others(workspace, monkeypatch):
     db, login, dives, users, _ = workspace
     monkeypatch.setattr(get_settings(), 'media_xaccel_enabled', False)
     client = _enable_with_backlog(db, login, 'alice', users)
@@ -141,6 +141,8 @@ def test_shortcut_feed_skips_clips_without_a_ready_video(workspace, monkeypatch)
     db.get(Dive, dives['alice-private']).video_uuid = 'f' * 32  # no file anywhere yet
     db.commit()
     assert [c['id'] for c in client.get(path).json()['clips']] == [dives['alice-public']]
+    listed = client.get('/api/v1/photos-autosave/pending', params={'limit': 1}).json()
+    assert listed['pending'] == 2 and [c['id'] for c in listed['clips']] == [dives['alice-public']]
 
 
 def test_shortcut_links_stay_out_of_the_access_log():
@@ -152,6 +154,16 @@ def test_shortcut_links_stay_out_of_the_access_log():
     assert RedactShortcutLinks().filter(record) is True
     assert 's3cret' not in record.getMessage()
     assert '/shortcut/dph_[redacted]/clips/7?quality=original' in record.getMessage()
+
+
+def test_slow_requests_log_the_link_redacted(workspace, monkeypatch, caplog):
+    db, login, _, users, _ = workspace
+    monkeypatch.setattr(get_settings(), 'slow_request_log_ms', 0)
+    path = urlparse(_enable_with_backlog(db, login, 'alice', users).post('/api/v1/photos-autosave/shortcut-link').json()['url']).path
+    with caplog.at_level('WARNING', logger='app.main'):
+        login('bob').get(path)
+    logged = [r.getMessage() for r in caplog.records if r.name == 'app.main' and '/shortcut/' in r.getMessage()]
+    assert logged and all('/shortcut/dph_[redacted]' in m and path not in m for m in logged)
 
 
 def test_unmigrated_database_reads_as_unavailable(workspace, monkeypatch):

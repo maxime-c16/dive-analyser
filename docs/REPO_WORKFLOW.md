@@ -358,8 +358,9 @@ it, run `python3 ops/tailscale/check_guest_routes.py https://dive-analyser.tail3
 service.
 
 Personal links carry their secret in the URL path (`…/shortcut/dph_…`):
-both nginx configs turn the access log off for that prefix and the backend
-redacts it from uvicorn's access log. Each link only reads and acknowledges
+both nginx configs keep that prefix out of the access log (by original URI,
+so X-Accel-served clips too) and the error log, and the backend redacts it
+from uvicorn's access log and the slow-request log. Each link only reads and acknowledges
 its owner's pending clips. The signed file is
 `frontend/public/shortcuts/Dive Analyser Photos.shortcut`; to change it, edit
 `frontend/scripts/build-photos-shortcut.py`, then rebuild and sign it on a Mac

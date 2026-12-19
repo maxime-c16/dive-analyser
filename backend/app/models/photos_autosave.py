@@ -33,7 +33,11 @@ class PhotosAutosaveSettings(Base):
 
 class PhotosAutosaveSaved(Base):
     __tablename__ = "photos_autosave_saved"
-    __table_args__ = {"info": {"sql_migration_only": True}}
+    __table_args__ = (
+        # Deleting a dive cascades here.
+        Index("ix_photos_autosave_saved_dive", "dive_id"),
+        {"info": {"sql_migration_only": True}},
+    )
 
     user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
     dive_id = Column(Integer, ForeignKey("dives.id", ondelete="CASCADE"), primary_key=True)

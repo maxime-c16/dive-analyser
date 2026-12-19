@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS photos_autosave_saved (
     saved_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
     PRIMARY KEY (user_id, dive_id)
 );
+CREATE INDEX IF NOT EXISTS ix_photos_autosave_saved_dive ON photos_autosave_saved (dive_id);
 
 -- On by default (opt-out): existing accounts start with the clips that
 -- arrive from now on, never their whole library. Newer accounts without a

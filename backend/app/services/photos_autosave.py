@@ -70,6 +70,10 @@ def schema_ready(db: Session) -> bool:
     return ready
 
 
+def _insert(db: Session):
+    return pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+
+
 def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -82,7 +86,8 @@ def effective(db: Session, user_id: int) -> tuple[bool, Optional[datetime]]:
     """On unless the member turned it off (opt-out).
 
     Accounts that existed at launch got a row from the migration (clips from
-    then on); a newer account without a row gets clips from its creation.
+    then on); a newer account without a row gets clips from its creation,
+    never from before the launch even if the backfill missed it.
     """
     row = settings_for(db, user_id)
     if row is not None:
@@ -90,16 +95,23 @@ def effective(db: Session, user_id: int) -> tuple[bool, Optional[datetime]]:
     user = db.get(AppUser, user_id)
     if user is None:
         return False, None
-    return True, user.created_at or datetime.utcnow()
+    start = user.created_at or datetime.utcnow()
+    launch = db.query(func.min(PhotosAutosaveSettings.since)).scalar()
+    return True, max(start, launch) if launch else start
 
 
 def ensure_row(db: Session, user_id: int) -> PhotosAutosaveSettings:
     row = settings_for(db, user_id)
     if row is None:
         enabled, since = effective(db, user_id)
-        row = PhotosAutosaveSettings(user_id=user_id, enabled=enabled, since=since or datetime.utcnow())
-        db.add(row)
+        # Two first writes at once (two tabs): the second one keeps the first row.
+        db.execute(
+            _insert(db)(PhotosAutosaveSettings)
+            .values(user_id=user_id, enabled=enabled, since=since or datetime.utcnow())
+            .on_conflict_do_nothing(index_elements=["user_id"])
+        )
         db.flush()
+        row = settings_for(db, user_id)
     return row
 
 
@@ -140,7 +152,7 @@ def pending(db: Session, user_id: int, *, limit: int) -> tuple[list[Dive], int]:
     if not enabled:
         return [], 0
     query = _pending_query(db, user_id, since)
-    return query.limit(limit).all(), query.order_by(None).count()
+    return (query.limit(limit).all() if limit else []), query.order_by(None).count()
 
 
 def is_pending(db: Session, user_id: int, dive_id: int) -> bool:
@@ -164,9 +176,8 @@ def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
     now = datetime.utcnow()
     # Another device may report the same clip at the same moment: skip that
     # row, keep the rest of the batch.
-    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-    db.execute(
-        insert(PhotosAutosaveSaved)
+    result = db.execute(
+        _insert(db)(PhotosAutosaveSaved)
         .values([{"user_id": user_id, "dive_id": d, "via": via, "saved_at": now} for d in found])
         .on_conflict_do_nothing(index_elements=["user_id", "dive_id"])
     )
@@ -176,7 +187,7 @@ def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
         row = ensure_row(db, user_id)
         row.token_last_used_at = now
     db.flush()
-    return len(found)
+    return result.rowcount
 
 
 def create_link_token(db: Session, user_id: int) -> str:

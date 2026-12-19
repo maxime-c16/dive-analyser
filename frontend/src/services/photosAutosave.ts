@@ -16,37 +16,50 @@ export const PREPARE_CONCURRENCY = 3
 /** A Shortcut that ran recently saves the clips itself: the app stops asking. */
 export const SHORTCUT_ACTIVE_MS = 48 * 60 * 60 * 1000
 
-/** Clips already in Photos whose confirmation did not reach the server yet. */
+/**
+ * Clips already in Photos whose confirmation did not reach the server yet,
+ * kept per account so another account on the phone never sends them.
+ */
 const UNSENT_KEY = 'dive-analyser:photos-autosave:unsent'
 
-function readUnsent(): number[] {
+function readUnsent(account?: number): number[] {
+  if (!account) return []
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(UNSENT_KEY) || '[]')
+    const ids: unknown = JSON.parse(localStorage.getItem(`${UNSENT_KEY}:${account}`) || '[]')
     return Array.isArray(ids) ? ids.filter((id): id is number => Number.isInteger(id)) : []
   } catch {
     return []
   }
 }
 
-function writeUnsent(ids: number[]) {
+function writeUnsent(account: number | undefined, ids: number[]) {
+  if (!account) return
   try {
-    if (ids.length) localStorage.setItem(UNSENT_KEY, JSON.stringify(ids.slice(-SHARE_MAX_FILES * 4)))
-    else localStorage.removeItem(UNSENT_KEY)
+    const key = `${UNSENT_KEY}:${account}`
+    if (ids.length) localStorage.setItem(key, JSON.stringify(ids.slice(-SHARE_MAX_FILES * 4)))
+    else localStorage.removeItem(key)
   } catch {
     // Private mode: the clips may be offered once more.
   }
 }
 
-export async function getAutosave(): Promise<AutosaveState> {
-  const unsent = readUnsent()
-  if (unsent.length) {
-    try {
-      await postSaved(unsent.slice(0, SHARE_MAX_FILES))
-      writeUnsent(unsent.slice(SHARE_MAX_FILES))
-    } catch {
-      // Still offline: try again next time.
-    }
+/** Sends kept confirmations; returns the ids still unsent. */
+async function flushUnsent(account?: number): Promise<number[]> {
+  const unsent = readUnsent(account)
+  if (!unsent.length) return []
+  const sent = unsent.slice(0, SHARE_MAX_FILES)
+  try {
+    await postSaved(sent)
+  } catch {
+    return unsent // Still offline: try again next time.
   }
+  const left = readUnsent(account).filter(id => !sent.includes(id))
+  writeUnsent(account, left)
+  return left
+}
+
+export async function getAutosave(account?: number): Promise<AutosaveState> {
+  await flushUnsent(account)
   return (await api.get('/api/v1/photos-autosave')).data
 }
 
@@ -54,8 +67,11 @@ export async function setAutosave(enabled: boolean): Promise<AutosaveState> {
   return (await api.put('/api/v1/photos-autosave', { enabled })).data
 }
 
-export async function listPending(limit = SHARE_MAX_FILES): Promise<{ pending: number; clips: PendingClip[] }> {
-  return (await api.get('/api/v1/photos-autosave/pending', { params: { limit } })).data
+/** Clips still waiting; ones already in Photos but not confirmed yet are left out. */
+export async function listPending(limit = SHARE_MAX_FILES, account?: number): Promise<{ pending: number; clips: PendingClip[] }> {
+  const unsent = await flushUnsent(account)
+  const data: { pending: number; clips: PendingClip[] } = (await api.get('/api/v1/photos-autosave/pending', { params: { limit } })).data
+  return unsent.length ? { ...data, clips: data.clips.filter(clip => !unsent.includes(clip.id)) } : data
 }
 
 async function postSaved(diveIds: number[]): Promise<AutosaveState & { saved: number }> {
@@ -63,11 +79,11 @@ async function postSaved(diveIds: number[]): Promise<AutosaveState & { saved: nu
 }
 
 /** If the confirmation fails, it is kept and sent again on the next visit. */
-export async function reportSaved(diveIds: number[]): Promise<AutosaveState & { saved: number }> {
+export async function reportSaved(diveIds: number[], account?: number): Promise<AutosaveState & { saved: number }> {
   try {
     return await postSaved(diveIds)
   } catch (error) {
-    writeUnsent([...new Set([...readUnsent(), ...diveIds])])
+    writeUnsent(account, [...new Set([...readUnsent(account), ...diveIds])])
     throw error
   }
 }
@@ -147,15 +163,18 @@ export async function prepareBatch(
     const chunk = wanted.slice(start, start + PREPARE_CONCURRENCY)
     const loaded = await Promise.all(chunk.map(load))
     signal?.throwIfAborted()
+    let full = false
     for (let i = 0; i < chunk.length; i += 1) {
       const file = loaded[i]
-      if (file === 'full') break outer
+      // Over the budget: keep what this round already downloaded, then stop.
+      if (file === 'full') { full = true; continue }
       if (!file) { skipped += 1; continue }
       if (files.length > 0 && bytes + file.size > SHARE_MAX_BYTES) break outer
       files.push(file)
       ids.push(chunk[i].id)
       bytes += file.size
     }
+    if (full) break
   }
   if (files.length && !navigator.canShare({ files })) throw new Error('unsupported')
   return { files, ids, skipped }

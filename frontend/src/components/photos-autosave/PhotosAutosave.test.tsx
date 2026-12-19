@@ -49,15 +49,15 @@ it('prepares the waiting clips, opens one share sheet, then reports them saved',
   vi.mocked(service.reportSaved).mockResolvedValue({ ...state({ pending: 0 }), saved: 2 })
   render(<PhotosAutosaveBanner />)
   expect(await screen.findByRole('heading', { name: '2 new dives' })).toBeInTheDocument()
-  expect(screen.getByText('To save to Photos')).toBeInTheDocument()
+  expect(screen.getByText('Ready to save to Photos')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Prepare 2 videos' }))
   const save = await screen.findByRole('button', { name: 'Save 2 videos to Photos' })
   expect(fetch).toHaveBeenCalledWith('/api/v1/dives/7/download?for_share=true', expect.objectContaining({ credentials: 'same-origin' }))
   await act(async () => { fireEvent.click(save) })
   const files = vi.mocked(navigator.share).mock.calls[0][0]!.files!
   expect(files).toHaveLength(2)
-  expect(service.reportSaved).toHaveBeenCalledWith([7, 8])
-  await waitFor(() => expect(screen.queryByText('To save to Photos')).not.toBeInTheDocument())
+  expect(service.reportSaved).toHaveBeenCalledWith([7, 8], undefined)
+  await waitFor(() => expect(screen.queryByText('Ready to save to Photos')).not.toBeInTheDocument())
 })
 
 it('keeps the clips pending when the share sheet is closed', async () => {
@@ -100,12 +100,12 @@ it('stays out of the way when off, when the Shortcut runs, or without file shari
   vi.mocked(service.getAutosave).mockResolvedValue(state({ enabled: false }))
   const { unmount } = render(<PhotosAutosaveBanner />)
   await waitFor(() => expect(service.getAutosave).toHaveBeenCalled())
-  expect(screen.queryByText('To save to Photos')).not.toBeInTheDocument()
+  expect(screen.queryByText('Ready to save to Photos')).not.toBeInTheDocument()
   unmount()
   vi.mocked(service.getAutosave).mockResolvedValue(state({ shortcut: { linked: true, last_used_at: new Date().toISOString() } }))
   const second = render(<PhotosAutosaveBanner />)
   await waitFor(() => expect(service.getAutosave).toHaveBeenCalledTimes(2))
-  expect(screen.queryByText('To save to Photos')).not.toBeInTheDocument()
+  expect(screen.queryByText('Ready to save to Photos')).not.toBeInTheDocument()
   second.unmount()
   Object.defineProperty(navigator, 'canShare', { configurable: true, value: undefined })
   render(<PhotosAutosaveBanner />)
@@ -145,11 +145,20 @@ it('prepares every waiting clip for one share sheet, skipping clips not ready', 
   expect(progress).toHaveBeenLastCalledWith(50, 50)
 })
 
-it('stops at the size budget before downloading the clip that would exceed it', async () => {
+it('stops at the size budget without reading the clip that would exceed it', async () => {
   const clips = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, name: `dive-${i + 1}.mp4`, url: `/c/${i + 1}` }))
-  const big = vi.fn(async () => video(200 * 1024 * 1024))
+  const responses: Response[] = []
+  const big = vi.fn(async () => {
+    const response = video(200 * 1024 * 1024)
+    vi.spyOn(response, 'blob')
+    Object.defineProperty(response, 'body', { value: { cancel: vi.fn().mockResolvedValue(undefined) } })
+    responses.push(response)
+    return response
+  })
   expect((await prepareBatch(clips, big as unknown as typeof fetch)).ids).toEqual([1, 2])
   expect(big).toHaveBeenCalledTimes(3)
+  expect(responses[2].blob).not.toHaveBeenCalled()
+  expect(responses[2].body!.cancel).toHaveBeenCalled()
 })
 
 it('stops asking once the Shortcut saved something recently', () => {
