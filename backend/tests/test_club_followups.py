@@ -197,8 +197,10 @@ def test_vote_candidates_are_one_per_plongeur_however_many_plongeons(workspace):
     assert [(d.performance, name) for d, name in found] == [('P', 'alice'), ('B', 'carol')]
 
 
-def test_then_now_needs_a_better_plongeon_months_later(workspace, pictures):
+def test_then_now_needs_a_better_plongeon_months_later(workspace, pictures, monkeypatch):
     db, _login, dives, users, session_id = workspace
+    # About "then and now" only: the Monday week email must not depend on today's date.
+    monkeypatch.setattr(club_followups, 'week_bounds', lambda now: None)
     bob, now = users['bob'], datetime.utcnow()
     _delivered(db, [bob], session_id, timedelta(days=4))
     assert club_followups.due_for(db, bob, now, APP) is None  # nothing to compare with

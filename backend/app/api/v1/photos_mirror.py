@@ -26,18 +26,24 @@ class LeaseBound(AgentInput):
     lease_token: str = Field(..., min_length=1, max_length=36)
 
 
+TARGET = Field(photos_mirror.LIBRARY, pattern=photos_mirror.TARGET_RE.pattern)
+
+
 class PreviewInput(AgentInput):
     offset: int = Field(0, ge=0)
+    target: str = TARGET
 
 
 class LeaseInput(AgentInput):
+    target: str = TARGET
     updates_only: bool = False
     # Only these dives' imports: the worker recovering interrupted imports at its lot cap.
     dive_ids: Optional[list[int]] = Field(None, max_length=50)
 
 
 class CompleteInput(LeaseBound):
-    local_uuid: str = Field(..., min_length=36, max_length=36)
+    # None only for a shared album post not yet found in the Mac's library.
+    local_uuid: Optional[str] = Field(None, min_length=36, max_length=36)
     sha256: str = Field(..., min_length=64, max_length=64)
     size_bytes: int = Field(..., gt=0)
     metadata_sha256: Optional[str] = Field(None, min_length=64, max_length=64)
@@ -76,7 +82,7 @@ def _agent(db: Session, agent_id: str, api_key: dict, *, leasing: bool):
 @router.post("/preview")
 def preview(payload: PreviewInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     _agent(db, payload.agent_id, api_key, leasing=False)
-    return photos_mirror.preview(db, offset=payload.offset)
+    return photos_mirror.preview(db, offset=payload.offset, target=payload.target)
 
 
 @router.post("/caption-edits")
@@ -90,7 +96,7 @@ def caption_edits(payload: CaptionEditsInput, api_key: dict = Depends(verify_med
 def lease(payload: LeaseInput, api_key: dict = Depends(verify_media_worker_key), db: Session = Depends(get_db)):
     agent = _agent(db, payload.agent_id, api_key, leasing=True)
     return {"job": photos_mirror.lease(db, agent_id=agent.id, updates_only=payload.updates_only,
-                                       dive_ids=payload.dive_ids)}
+                                       dive_ids=payload.dive_ids, target=payload.target)}
 
 
 @router.post("/{job_id}/complete")

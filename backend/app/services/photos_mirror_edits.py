@@ -126,7 +126,8 @@ def _apply_one(db: Session, keeper: int, edit: dict[str, Any]) -> str:
         .join(Dive, Dive.id == PhotosMirrorImport.dive_id)
         .join(SessionClipCandidate, SessionClipCandidate.dive_id == Dive.id)
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
-        .where(PhotosMirrorImport.local_uuid == edit["local_uuid"], PhotosMirrorImport.status == "imported")
+        .where(PhotosMirrorImport.local_uuid == edit["local_uuid"], PhotosMirrorImport.status == "imported",
+               PhotosMirrorImport.target == photos_mirror.LIBRARY)
     ).first()
     if found is None:
         return "unknown"

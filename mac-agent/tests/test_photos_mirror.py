@@ -462,3 +462,134 @@ def test_update_defers_an_edit_arriving_between_the_check_and_the_write(tmp_path
     assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "edited_in_photos", "defer": True})
     assert worker._last_caption_scan == float("-inf")
     assert pm.Ledger(tmp_path / "state").get(42)["caption_seen"] == "101B G 3m"
+
+
+# -- shared albums ---------------------------------------------------------
+
+SHARED = {**JOB, "target": "shared:41"}
+
+
+def _poster(tmp_path, server, *, runner=None, max_total=5, mode="import", clock=lambda: 1000.0):
+    from src.config import SharedAlbumTarget
+    target = SharedAlbumTarget(diver_id=41, shortcut="DiveAnalyser King Louis", max_total=max_total)
+    config = NS(photos_mirror=PhotosMirrorConfig(mode=mode, shared_albums=[target]),
+                media=NS(temp_dir=str(tmp_path / "tmp"), ffmpeg_path="ffmpeg", ffprobe_path="ffprobe"),
+                photos=NS(library_path="/nowhere"), agent=NS(id="mac-media-01"))
+    posted = []
+
+    def default_runner(target, video, comment):
+        posted.append((target.shortcut, video.name, video.read_bytes(), comment.read_text()))
+
+    poster = pm.SharedAlbumPoster(config, target, post=server, runner=runner or default_runner,
+                                  root=tmp_path / "state", clock=clock)
+    return poster, posted
+
+
+def test_config_reads_shared_albums():
+    assert PhotosMirrorConfig(shared_albums=[{"diver_id": 41, "shortcut": "S"}]).shared_albums[0].max_total == 5
+    with pytest.raises(ValueError, match="twice"):
+        PhotosMirrorConfig(shared_albums=[{"diver_id": 41, "shortcut": "S"}, {"diver_id": 41, "shortcut": "T"}])
+    with pytest.raises(ValueError, match="shortcut"):
+        PhotosMirrorConfig(shared_albums=[{"diver_id": 41, "shortcut": " "}])
+
+
+def test_shared_post_runs_the_shortcut_with_clip_and_comment(tmp_path, fake_media):
+    server = FakeServer([SHARED, {**SHARED, "job_id": 8, "dive_id": 43, "filename_stem": "diveanalyser-mirror-43"}])
+    poster, posted = _poster(tmp_path, server, max_total=1)
+    assert poster.run_once() == "imported"
+    assert server.calls[0] == ("/lease", {"target": "shared:41", "updates_only": False})
+    assert posted == [("DiveAnalyser King Louis", "diveanalyser-mirror-42.mp4", b"clip",
+                       f"{META['title']}\n{META['caption']}")]
+    assert server.calls[-1] == ("/7/complete", {
+        "lease_token": "tok", "local_uuid": None, "sha256": pm.hashlib.sha256(b"clip").hexdigest(),
+        "size_bytes": 4, "metadata_sha256": "d" * 64})
+    assert not list((tmp_path / "state" / "shared-41" / "pending").iterdir())
+    # Its own ledger and cap, apart from the library copies.
+    assert (tmp_path / "state" / "shared-41" / "ledger.json").exists()
+    assert not (tmp_path / "state" / "ledger.json").exists()
+    calls = len(server.calls)
+    assert poster.run_once() == "lot_complete" and len(server.calls) == calls
+
+
+def test_shared_post_file_has_no_caption(tmp_path, monkeypatch):
+    cmds = []
+
+    def run(cmd, **kwargs):
+        cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"x")
+        return NS(returncode=0, stderr=b"")
+    monkeypatch.setattr(pm.subprocess, "run", run)
+    monkeypatch.setattr(pm, "probe_source", lambda ffprobe, url, etag: ("0:1", POOL))
+    monkeypatch.setattr(pm, "probe_output", lambda ffprobe, path, location=None: {"codec": "hevc"})
+    poster, _posted = _poster(tmp_path, FakeServer([SHARED]))
+    assert poster.run_once() == "imported"
+    tags = " ".join(cmds[0])
+    assert "description" not in tags and "title" not in tags and "creationdate" in tags and "ISO6709" in tags
+
+
+def test_server_without_targets_never_gets_a_library_clip_posted(tmp_path, fake_media):
+    server = FakeServer([JOB])  # an old server ignores `target` and leases the primary diver's dive
+    poster, posted = _poster(tmp_path, server)
+    assert poster.run_once() == "failed"
+    assert posted == []
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "server_ignores_target", "defer": True})
+
+
+def test_failed_post_is_retried_with_the_same_bytes(tmp_path, monkeypatch):
+    cuts = []
+
+    def run(cmd, **kwargs):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip-%d" % len(cuts))
+        return NS(returncode=0, stderr=b"")
+    monkeypatch.setattr(pm.subprocess, "run", run)
+    monkeypatch.setattr(pm, "probe_source", lambda ffprobe, url, etag: ("0:1", POOL))
+    monkeypatch.setattr(pm, "probe_output", lambda ffprobe, path, location=None: {"codec": "hevc"})
+    attempts = []
+
+    def runner(target, video, comment):
+        attempts.append((video.read_bytes(), comment.read_text()))
+        if len(attempts) == 1:
+            raise pm.MirrorError("shortcut_failed")
+    corrected = {**META, "title": "103B · Avant 1½ salto carpé · 3 m", "sha256": "e" * 64}
+    server = FakeServer([SHARED, {**SHARED, "metadata": corrected}])
+    poster, _ = _poster(tmp_path, server, runner=runner)
+    assert poster.run_once() == "failed"
+    assert server.calls[-1] == ("/7/fail", {"lease_token": "tok", "error": "shortcut_failed", "defer": False})
+    assert poster.run_once() == "imported"
+    # Cut once; the retry handed the poster the very same file, so it can tell it was already sent.
+    first = (b"clip-1", f"{META['title']}\n{META['caption']}")
+    # Even after a correction in the app, the retry hands the first text with the first bytes.
+    assert len(cuts) == 1 and attempts == [first, first]
+    assert server.calls[-1][1]["sha256"] == pm.hashlib.sha256(b"clip-1").hexdigest()
+
+
+def test_expired_icloud_session_defers_without_using_an_attempt(tmp_path, fake_media, monkeypatch):
+    from src.config import SharedAlbumTarget
+    target = SharedAlbumTarget(diver_id=41, album="King Louis", command=["/bin/post", "{video}", "{comment}", "{album}"])
+    monkeypatch.setattr(pm.subprocess, "run", lambda cmd, **kw: NS(
+        returncode=1, stdout="", stderr="Connexion iCloud absente ou expirée. Relancer avec --login.\n"))
+    with pytest.raises(pm.MirrorError) as caught:
+        pm.run_poster(target, Path("/v.mp4"), Path("/c.txt"))
+    assert caught.value.reason == "icloud_login_required" and caught.value.defer
+
+
+def test_shared_dry_run_writes_its_own_report(tmp_path):
+    server = FakeServer([SHARED])
+    poster, posted = _poster(tmp_path, server, mode="dry_run")
+    assert poster.run_once() == "dry_run"
+    assert server.calls == [("/preview", {"target": "shared:41"})]
+    assert (tmp_path / "state" / "shared-41" / "dry_run_report.json").exists()
+
+
+def test_post_command_runs_the_shortcut_or_the_configured_command():
+    from src.config import SharedAlbumTarget
+    shortcut = SharedAlbumTarget(diver_id=41, shortcut="S")
+    assert pm.post_command(shortcut, Path("/v.mp4"), Path("/c.txt")) == [
+        "shortcuts", "run", "S", "--input-path", "/v.mp4", "--input-path", "/c.txt"]
+    command = SharedAlbumTarget(diver_id=41, album="King Louis", command=["/bin/post", "{video}", "{comment}", "{album}"])
+    assert pm.post_command(command, Path("/v.mp4"), Path("/c.txt")) == ["/bin/post", "/v.mp4", "/c.txt", "King Louis"]
+    with pytest.raises(ValueError, match="one of them"):
+        SharedAlbumTarget(diver_id=41)
+    with pytest.raises(ValueError, match="video"):
+        SharedAlbumTarget(diver_id=41, command=["/bin/post"])

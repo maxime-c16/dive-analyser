@@ -262,6 +262,37 @@ class MigrationConfig:
 
 
 @dataclass
+class SharedAlbumTarget:
+    """One diver's clips posted to an iCloud shared album.
+
+    No public API can add to a shared album. The Mac runs either a Shortcut
+    (`shortcut`, given the clip and a comment file) or a local `command`
+    whose arguments may use {video}, {comment} and {album}; it must exit
+    non-zero when nothing was posted. `max_total` caps the posts in all.
+    """
+
+    diver_id: int
+    shortcut: str = ""
+    max_total: int = 5
+    album: str = ""
+    command: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if type(self.diver_id) is not int or self.diver_id <= 0:
+            raise ValueError("photos_mirror.shared_albums.diver_id must be a positive integer")
+        if not isinstance(self.shortcut, str) or not isinstance(self.album, str):
+            raise ValueError("photos_mirror.shared_albums.shortcut and album must be text")
+        if not isinstance(self.command, list) or not all(isinstance(a, str) and a for a in self.command):
+            raise ValueError("photos_mirror.shared_albums.command must be a list of arguments")
+        if bool(self.shortcut.strip()) == bool(self.command):
+            raise ValueError("photos_mirror.shared_albums needs a shortcut or a command (one of them)")
+        if self.command and "{video}" not in " ".join(self.command):
+            raise ValueError("photos_mirror.shared_albums.command must pass {video}")
+        if type(self.max_total) is not int or self.max_total < 0:
+            raise ValueError("photos_mirror.shared_albums.max_total must be a non-negative integer")
+
+
+@dataclass
 class PhotosMirrorConfig:
     """Copy app-only clips of the primary diver back into Apple Photos. OFF by default.
 
@@ -275,6 +306,7 @@ class PhotosMirrorConfig:
     interval_seconds: int = 300
     margin_seconds: float = 1.0
     album: str = "DiveAnalyser"
+    shared_albums: list = field(default_factory=list)
 
     def __post_init__(self):
         if self.mode not in ("off", "dry_run", "import"):
@@ -287,6 +319,10 @@ class PhotosMirrorConfig:
             raise ValueError("photos_mirror.interval_seconds must be between 60 and 86400")
         if not self.album.strip():
             raise ValueError("photos_mirror.album is required")
+        self.shared_albums = [t if isinstance(t, SharedAlbumTarget) else SharedAlbumTarget(**t)
+                              for t in (self.shared_albums or [])]
+        if len({t.diver_id for t in self.shared_albums}) != len(self.shared_albums):
+            raise ValueError("photos_mirror.shared_albums lists a diver twice")
 
 
 @dataclass
@@ -524,6 +560,12 @@ class Config:
                 interval_seconds=int(mirror_data.get('interval_seconds', 300)),
                 margin_seconds=float(mirror_data.get('margin_seconds', 1.0)),
                 album=str(mirror_data.get('album', 'DiveAnalyser')),
+                shared_albums=[
+                    {'diver_id': item.get('diver_id'), 'shortcut': item.get('shortcut') or '',
+                     'max_total': item.get('max_total', 5), 'album': item.get('album') or '',
+                     'command': [str(a) for a in (item.get('command') or [])]}
+                    for item in (mirror_data.get('shared_albums') or [])
+                ],
             )
 
             return cls(

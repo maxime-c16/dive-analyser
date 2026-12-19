@@ -46,7 +46,7 @@ MIGRATIONS = [Path(__file__).parents[1] / "migrations" / name
                            "add_clip_triage_events.sql",
                            "add_personal_clip_suggestions.sql",
                            "add_session_clip_identities.sql",
-                           "add_photos_mirror_imports.sql", "add_reels.sql")]
+                           "add_photos_mirror_imports.sql", "add_photos_mirror_targets.sql", "add_reels.sql")]
 INVITE = "calendar-test-invite"
 PASSWORD = "correct horse battery staple"
 TODAY = datetime.utcnow().date()

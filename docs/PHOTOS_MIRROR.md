@@ -137,6 +137,55 @@ photos_mirror:
 - `import` handles one clip per pass and stops at `max_total`. Raise it
   deliberately after checking a lot on the iPhone.
 
+## Shared albums (another diver's clips)
+
+A diver's clips can also go to an **iCloud shared album**, for example the
+album « King Louis » for Louis (diver 41). Apple offers no API that adds to a
+shared album: PhotoKit refuses it, Photos' AppleScript does not see shared
+albums, and Shortcuts' "Post to Shared Album" is hidden on macOS (iPhone only
+as a share sheet). The media Mac's Photos on macOS 15 does not even show
+albums created recently on iOS. So the Mac posts through **iCloud.com**: a
+headless Chromium (Playwright) with a saved iCloud session uploads the clip to
+the album, adds the comment, then reloads the page to check both
+(`mac-agent/tools/post_shared_album/`).
+
+What changes compared with the library copy:
+
+- target `shared:<diver_id>`: that diver's published app-only clips, as diver
+  or synchro partner, **public dives only** (a shared album is seen by other
+  people). A synchro with the primary diver goes to both places.
+- the clip is cut the same way, but the file carries only its date and
+  location. The text goes into the post's comment: the French title, then
+  the usual caption.
+- a post is made once and never updated: no correction or iPhone edit flows
+  for shared album posts, and nothing is ever removed from the album.
+- its own ledger and cap: `~/.diveanalyzer/photos-mirror/shared-<diver_id>/`.
+  Until the album has a clip, its exact bytes wait in `pending/` and a retry
+  hands the same file again; the poster keeps a receipt per album and file,
+  so a post that reached iCloud is resumed (comment, check), never re-sent.
+- an expired iCloud session defers the job (`icloud_login_required`) without
+  using an attempt. Renew it once, screen unlocked:
+  `ssh diveanalyzer-mac '/Users/Shared/services/data/diveanalyzer/scratch/post_shared_album/post_shared_album --login'`
+  and sign in to Apple in the Chrome window on the Mac.
+
+```yaml
+photos_mirror:
+  mode: import
+  shared_albums:
+    - diver_id: 41
+      album: King Louis
+      command: [/Users/Shared/services/data/diveanalyzer/scratch/post_shared_album/post_shared_album,
+                "{video}", "{comment}", "{album}"]
+      max_total: 5      # raise after checking the first posts
+```
+
+A Shortcut (`shortcut: <name>`, given the clip then the comment file) is
+still accepted instead of `command` for a Mac where that action exists.
+
+Apply `backend/migrations/add_photos_mirror_targets.sql` before the server
+that ships this. If the server ignores the target (an older backend), the
+Mac refuses the job rather than post someone else's clip.
+
 ## Rollout
 
 1. Apply `backend/migrations/add_photos_mirror_imports.sql`, then
