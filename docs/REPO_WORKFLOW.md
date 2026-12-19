@@ -352,8 +352,9 @@ links answer 404.
 
 The iPhone Shortcut has no session, so the public Funnel proxy needs the
 `/api/v1/photos-autosave/shortcut/` and `/shortcuts/` exceptions in
-`ops/tailscale/nginx.conf`; the server deploy recreates that proxy. After
-it, run `python3 ops/tailscale/check_guest_routes.py https://dive-analyser.tail32dd14.ts.net`
+`ops/tailscale/nginx.conf`; the server deploy recreates that proxy. This
+change also edits `nginx/`, so recreate the LAN front door once after the
+deploy (see the table above). Then run `python3 ops/tailscale/check_guest_routes.py https://dive-analyser.tail32dd14.ts.net`
 (404 for an unknown link, 200 for the Shortcut file). No flag, worker or Mac
 service.
 
