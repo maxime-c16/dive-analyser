@@ -10,7 +10,7 @@ import { createFeedEvents, type FeedEvents } from '../services/reelsFeedEvents'
 import { createWatchTracker, type WatchTracker } from '../utils/reelsWatch'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
-import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab, tabSlide } from '../utils/playerTabs'
+import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab, tabSlide, type PlayerTab } from '../utils/playerTabs'
 import { PlayerShell } from '../components/clip-viewer/PlayerFeedTabs'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
@@ -326,13 +326,30 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     if (current && !more.has(current.impression_id)) void choose({ item: current, position: index, kind: 'more' })
   }
 
+  // After the tab slide, the For You player gives way to the shell while the
+  // "Mes plongeons" clip resolves (a library request when none is remembered).
+  const [leaving, setLeaving] = useState(false)
+  const switchRef = useRef(0)
   const showMine = useCallback(async () => {
     const active = selection.current
     kept = { account, items: active.items, selectedId: active.current?.attempt.id ?? null, cursor, at: Date.now() }
     rememberPlayerTab('mine')
-    const [id] = await Promise.all([mineClip(), tabSlide()])
+    const attempt = ++switchRef.current
+    const pending = mineClip()
+    await tabSlide()
+    if (attempt !== switchRef.current) return
+    setLeaving(true)
+    const id = await pending
+    if (attempt !== switchRef.current) return
     navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, from: (location.state as { from?: string } | null)?.from } })
   }, [account, cursor, location.state, navigate])
+  // "Pour vous" tapped again before "Mes plongeons" opened: stay here.
+  const stayForYou = useCallback(() => {
+    switchRef.current++
+    kept = null
+    rememberPlayerTab('forYou')
+    setLeaving(false)
+  }, [])
 
   const close = useCallback(() => {
     const from = (location.state as { from?: string } | null)?.from
@@ -402,7 +419,9 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
 
   // Everything loaded was hidden, and more is on its way.
   const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && !scanPaused && online
-  const shell = <PlayerShell active="forYou" onSelect={() => void showMine()} onClose={close} message={t('forYou.loading')} />
+  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} />
+  const selectTab = (tab: PlayerTab) => (tab === 'mine' ? void showMine() : stayForYou())
+  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} />
   if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return shell
   if (load !== 'ready' || !current || !feed) {
     const failed = load === 'error' || moreFailed
@@ -439,7 +458,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
           setItems(list => list.filter(item => item.impression_id !== current.impression_id))
         }}
         feed={feed}
-        feedTabs={{ active: 'forYou', onSelect: () => void showMine() }}
+        feedTabs={{ active: 'forYou', onSelect: selectTab }}
       />
     </Suspense>
   )
