@@ -387,7 +387,7 @@ def test_bind_unbind_diver_idempotent(admin_client, db):
 
     first = admin_client.post(f"/api/v1/admin/users/{target.id}/divers",
                               json={"diver_id": diver_id})
-    assert first.json() == {"ok": True, "bound": True, "noop": False}
+    assert first.json() == {"ok": True, "bound": True, "noop": False, "invites_revoked": 0, "clips_waiting": 0}
     again = admin_client.post(f"/api/v1/admin/users/{target.id}/divers",
                               json={"diver_id": diver_id})
     assert again.json()["noop"] is True

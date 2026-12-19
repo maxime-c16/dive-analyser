@@ -151,3 +151,20 @@
 .admin-block > .ws-empty, .clubs-import > .ws-empty, .clubs-block .ws-empty { padding: 0 0 8px; text-align: left; }
 /* On the narrowest phones the default role is left unsaid, so status and divers always fit. */
 @media (max-width: 359px) { .directory-table td.is-default { display: none; } }
+/* Emails: one primary send, compact rows (name, counts, address; Send and a quiet skip), destructive bulk last. */
+.held-emails { gap: 14px; }
+.held-list { border-top: 1px solid var(--app-border); }
+.held-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 8px; min-height: 64px; padding: 10px 0; border-bottom: 1px solid var(--app-border); }
+.held-row:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
+.held-row > div { display: grid; gap: 2px; min-width: 0; }
+.held-row strong { font-size: 15px; font-weight: 600; }
+.held-row small { overflow: hidden; color: var(--ws-label); font-size: 13px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.held-row small:not(.held-to) { white-space: normal; }
+.held-row .held-to { color: color-mix(in srgb, var(--ws-label) 80%, transparent); }
+.held-skip-all { justify-self: start; padding: 0; border: 0; background: none; color: var(--ws-danger); }
+.held-skip-all:disabled { color: var(--ws-label); opacity: .6; }
+.held-section { display: grid; gap: 8px; margin-top: 12px; }
+.held-section h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: var(--ws-h-block); font-weight: 650; }
+.held-section h3 span { color: var(--ws-label); font-size: 14px; font-weight: 500; }
+.held-when { margin-top: 14px; }
+.admin-page[data-tab=emails] :is(.held-list, .held-section, .held-send-all) { max-width: 760px; }

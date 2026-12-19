@@ -20,6 +20,13 @@ def main():
         ('/api/v1/deposits/claim/peek', 405),
         ('/api/v1/deposits/claim/redeem', 405),
         ('/api/v1/deposits/pending', 401),
+        # Invitation links and email reaction pills: public page + token-in-body calls.
+        ('/invite', 200),
+        ('/react', 200),
+        ('/api/v1/auth/invite/peek', 405),
+        ('/api/v1/auth/register-invite', 405),
+        ('/api/v1/email-actions/reaction', 405),
+        ('/api/v1/email-actions/interest', 405),
         ('/api/v1/shared-dives/0/social', 404),
         # Shared sessions: guest page/API reuse the /share/ and shared-dives
         # rules; the B2 hook is public but signature-checked (GET = 405, or
@@ -46,7 +53,7 @@ def main():
             assert response.code == expected, (path, response.code, expected)
             if expected == 302:
                 assert response.headers.get('Location') == '/login', path
-            if path == '/share/0':
+            if path in ('/share/0', '/invite', '/react'):
                 assert b'<html' in response.read().lower(), 'Guest page must load the SPA'
         print(f'{path}: {expected}')
 

@@ -1,0 +1,8 @@
+{
+  "id": "invite-links-and-email-schedule",
+  "date": "2026-12-20",
+  "title": "Invitation links open the right signup, and emails can wait for the morning",
+  "body": "An invitation link now opens its own signup page on the public address, so your friend's account comes with the dives already labelled for them. Linking an account to a diver before the session email goes out adds them to the Emails list. Emails can go out now or at 8:00, and the page names who has no account yet.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

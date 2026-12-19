@@ -14,7 +14,7 @@ surface. With USER_AUTH_ENABLED=false every route reads as 404.
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -384,8 +384,6 @@ def list_held_emails(
     it is on, and "Send all" on every held row.
     """
     _require_admin(user)
-    from app.models.user_auth import AppUser
-
     held = BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD
     grouped = (
         db.query(
@@ -411,10 +409,28 @@ def list_held_emails(
     )
     groups = page[:HELD_GROUP_PAGE]
     next_offset = offset + HELD_GROUP_PAGE if len(page) > HELD_GROUP_PAGE else None
+    # Only the first page carries them: short lists above and below the cards.
+    no_account = _divers_without_account(db) if offset == 0 else []
+    scheduled = _scheduled_groups(db) if offset == 0 else []
+    return {
+        "groups": _describe_groups(db, held, [
+            (diver_id, user_id, sessions, first_queued) for diver_id, user_id, sessions, first_queued in groups
+        ]),
+        "total": total_groups,
+        "next_offset": next_offset,
+        "no_account": no_account,
+        "scheduled": scheduled,
+    }
+
+
+def _describe_groups(db: Session, rows_filter, groups: list[tuple]) -> list[dict]:
+    """Cards for (diver, recipient, sessions, when) groups of the rows matching ``rows_filter``."""
+    from app.models.user_auth import AppUser
+
     if not groups:
-        return {"groups": [], "total": total_groups, "next_offset": None}
+        return []
     pairs = [(diver_id, user_id) for diver_id, user_id, _, _ in groups]
-    diver_ids = {diver_id for diver_id, _, _, _ in groups}
+    diver_ids = {diver_id for diver_id, _ in pairs}
     with _unscoped(db):
         clip_counts = {
             (diver_id, user_id): int(count)
@@ -428,7 +444,7 @@ def list_held_emails(
                 & Dive.accepted_at.is_(None),
             )
             .filter(
-                held,
+                rows_filter,
                 or_(*[
                     and_(BatchEmailOutbox.diver_id == diver_id, BatchEmailOutbox.user_id == user_id)
                     for diver_id, user_id in pairs
@@ -437,28 +453,88 @@ def list_held_emails(
             .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
             .all()
         }
-    diver_names = dict(db.query(Diver.id, Diver.display_name).filter(Diver.id.in_(diver_ids)).all())
+        diver_names = dict(db.query(Diver.id, Diver.display_name).filter(Diver.id.in_(diver_ids)).all())
     recipients = {
         row.id: row
-        for row in db.query(AppUser).filter(AppUser.id.in_({user_id for _, user_id, _, _ in groups})).all()
+        for row in db.query(AppUser).filter(AppUser.id.in_({user_id for _, user_id in pairs})).all()
     }
-    return {
-        "groups": [
-            {
-                "diver_id": diver_id,
-                "diver_name": diver_names.get(diver_id),
-                "user_id": user_id,
-                "recipient_name": recipients[user_id].display_name if user_id in recipients else None,
-                "recipient_email": recipients[user_id].email if user_id in recipients else None,
-                "sessions": int(sessions),
-                "clips": clip_counts.get((diver_id, user_id), 0),
-                "queued_at": first_queued.isoformat() if first_queued else None,
-            }
-            for diver_id, user_id, sessions, first_queued in groups
-        ],
-        "total": total_groups,
-        "next_offset": next_offset,
-    }
+    return [
+        {
+            "diver_id": diver_id,
+            "diver_name": diver_names.get(diver_id),
+            "user_id": user_id,
+            "recipient_name": recipients[user_id].display_name if user_id in recipients else None,
+            "recipient_email": recipients[user_id].email if user_id in recipients else None,
+            "sessions": int(sessions),
+            "clips": clip_counts.get((diver_id, user_id), 0),
+            "queued_at": when.isoformat() if when else None,
+        }
+        for diver_id, user_id, sessions, when in groups
+    ]
+
+
+SCHEDULED_GROUP_LIMIT = 50
+
+
+def _scheduled_filter(now: datetime):
+    return and_(
+        BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING,
+        BatchEmailOutbox.scheduled_for > now,
+    )
+
+
+def _scheduled_groups(db: Session) -> list[dict]:
+    """Confirmed emails that wait for a later time; ``send_at`` is when the sender picks them up."""
+    scheduled = _scheduled_filter(datetime.utcnow())
+    rows = (
+        db.query(
+            BatchEmailOutbox.diver_id,
+            BatchEmailOutbox.user_id,
+            func.count(BatchEmailOutbox.id),
+            func.min(BatchEmailOutbox.scheduled_for),
+        )
+        .filter(scheduled)
+        .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
+        .order_by(func.min(BatchEmailOutbox.scheduled_for), BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
+        .limit(SCHEDULED_GROUP_LIMIT)
+        .all()
+    )
+    cards = _describe_groups(db, scheduled, rows)
+    for card in cards:
+        card["send_at"] = card.pop("queued_at")
+    return cards
+
+
+def _divers_without_account(db: Session, limit: int = 50) -> list[dict]:
+    """Divers filmed in a session whose email has not gone out, who have no account.
+
+    No email can reach them. Binding an account (or an invitation link they
+    redeem) before the session's email goes out puts them in the list with
+    everyone else (deposit_batches.queue_open_batches_for_new_owner).
+    """
+    from app.models.user_auth import UserDiverAccess
+    from app.services import diver_invites
+    from app.services.deposit_batches import open_email_batch_ids
+
+    open_batches = open_email_batch_ids(db)
+    if not open_batches:
+        return []
+    owned = db.query(UserDiverAccess.diver_id).filter(UserDiverAccess.access_kind == "OWNER")
+    with _unscoped(db):
+        rows = (
+            db.query(Dive.diver_id, Diver.display_name, func.count(Dive.id))
+            .join(Diver, Diver.id == Dive.diver_id)
+            .filter(Dive.batch_id.in_(open_batches), Dive.diver_id.notin_(owned))
+            .group_by(Dive.diver_id, Diver.display_name)
+            .order_by(Diver.display_name)
+            .limit(limit)
+            .all()
+        )
+    invited = diver_invites.live_invite_diver_ids(db, [diver_id for diver_id, _, _ in rows])
+    return [
+        {"diver_id": diver_id, "diver_name": name, "clips": int(clips), "invited": diver_id in invited}
+        for diver_id, name, clips in rows
+    ]
 
 
 class HeldEmailGroup(BaseModel):
@@ -471,11 +547,31 @@ class HeldEmailAction(BaseModel):
     # (diver, recipient) pair, however many; ids target single outbox rows.
     groups: Optional[list[HeldEmailGroup]] = Field(default=None, max_length=MAX_HELD_ACTION_ITEMS)
     ids: Optional[list[int]] = Field(default=None, max_length=MAX_HELD_ACTION_ITEMS)
+    # Release only: when the sender may pick them up (default now). At most a
+    # week ahead; a time already past means now.
+    send_at: Optional[datetime] = None
 
 
-def _held_query(db: Session, payload: HeldEmailAction):
+# Furthest a confirmed email can be scheduled.
+MAX_SEND_DELAY = timedelta(days=7)
+
+
+def _send_time(send_at: Optional[datetime]) -> datetime:
+    now = datetime.utcnow()
+    if send_at is None:
+        return now
+    if send_at.tzinfo is not None:
+        send_at = send_at.astimezone(timezone.utc).replace(tzinfo=None)
+    if send_at > now + MAX_SEND_DELAY:
+        raise HTTPException(422, "send_at must be within 7 days")
+    return max(now, send_at)
+
+
+def _held_query(db: Session, payload: HeldEmailAction, status_filter=None):
     query = db.query(BatchEmailOutbox).filter(
         BatchEmailOutbox.status == BatchEmailOutbox.STATUS_HELD
+        if status_filter is None
+        else status_filter
     )
     if payload.groups is not None:
         query = query.filter(
@@ -497,19 +593,34 @@ def _held_query(db: Session, payload: HeldEmailAction):
 def release_held_emails(
     payload: HeldEmailAction, user=Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    """One-click confirm: schedule the held emails (the cron sends them)."""
+    """One-click confirm: schedule the held emails (the cron sends them, now or at ``send_at``)."""
     _require_admin(user)
+    send_at = _send_time(payload.send_at)
     released = _held_query(db, payload).update(
         {
             BatchEmailOutbox.status: BatchEmailOutbox.STATUS_PENDING,
-            BatchEmailOutbox.scheduled_for: datetime.utcnow(),
+            BatchEmailOutbox.scheduled_for: send_at,
             # A row re-held mid-delivery keeps a lease stamp: clear it.
             BatchEmailOutbox.sent_at: None,
         },
         synchronize_session=False,
     )
     db.commit()
-    return {"released": released}
+    return {"released": released, "send_at": send_at.isoformat()}
+
+
+@router.post("/outbox/unschedule")
+def unschedule_emails(
+    payload: HeldEmailAction, user=Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """Take confirmed emails that have not gone out yet back to the held list."""
+    _require_admin(user)
+    held_again = _held_query(db, payload, _scheduled_filter(datetime.utcnow())).update(
+        {BatchEmailOutbox.status: BatchEmailOutbox.STATUS_HELD, BatchEmailOutbox.sent_at: None},
+        synchronize_session=False,
+    )
+    db.commit()
+    return {"held": held_again}
 
 
 @router.post("/outbox/discard")
