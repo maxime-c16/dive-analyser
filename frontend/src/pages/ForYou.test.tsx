@@ -1,6 +1,6 @@
 import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ForYou, { appendFeedItems, FEED_PREFETCH_REMAINING } from './ForYou'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
@@ -13,7 +13,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }))
 
 /** The viewer stand-in: shows the current clip and exposes the feed hooks. */
-let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed; feedTabs?: { onSelect: (tab: 'forYou' | 'mine') => void } } | null = null
+let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed; feedTabs?: { onSelect: (tab: 'forYou' | 'mine') => void }; backLabel?: string } | null = null
 vi.mock('../components/clip-viewer/ClipViewer', () => ({
   default: (props: NonNullable<typeof viewer>) => {
     viewer = props
@@ -238,8 +238,29 @@ describe('For You feed', () => {
     pages = [{ items: [1], next: null }]
     open()
     await screen.findByText('clip 1')
+    expect(viewer!.backLabel).toBeUndefined()
     act(() => viewer!.onClose())
     expect(await screen.findByText('Library')).toBeInTheDocument()
+  })
+
+  it('opened from another page without a return address, closes back to that page', async () => {
+    pages = [{ items: [1], next: null }]
+    window.history.replaceState({ usr: null, key: 'start', idx: 0 }, '', '/getting-started')
+    window.history.pushState({ usr: null, key: 'feed', idx: 1 }, '', '/dives/for-you')
+    render(
+      <BrowserRouter>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/getting-started" element={<p>Getting started</p>} />
+          <Route path="/dives" element={<p>Library</p>} />
+        </Routes>
+      </BrowserRouter>,
+    )
+    await screen.findByText('clip 1')
+    expect(viewer!.backLabel).toBe('Back')
+    act(() => viewer!.onClose())
+    expect(await screen.findByText('Getting started')).toBeInTheDocument()
+    window.history.replaceState(null, '', '/')
   })
 })
 
@@ -359,15 +380,40 @@ it('pauses a long run of empty pages and resumes from the saved cursor', async (
 
 
 describe('the "My dives" tab', () => {
+  it('a For You restored by the mobile tab bar hands "My dives" no way back into the previous tab', async () => {
+    localStorage.setItem('player-tab-mine-clip', '42')
+    pages = [{ items: [1], next: null }]
+    let state: unknown
+    function Where() {
+      state = useLocation().state
+      return <p>Library</p>
+    }
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/dives/for-you', state: { mobileTabRestore: 0 } }]}>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/dives" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('clip 1')
+    await act(async () => { viewer!.feedTabs!.onSelect('mine') })
+    await waitFor(() => expect(state).toMatchObject({ playerTabs: true, playerDepth: 2, playerNoOrigin: true }))
+    expect(state).not.toHaveProperty('mobileTabRestore')
+    localStorage.removeItem('player-tab-mine-clip')
+  })
+
   it('opens the newest own dive, and coming back resumes the same feed at the same clip', async () => {
     localStorage.removeItem('player-tab-mine-clip')
     pages = [{ items: [1, 2, 3], next: 'c'.repeat(32) + '.1' }]
     const { api } = await import('../services/api')
     const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { items: [{ id: 42 }] } } as never)
     let where = ''
+    let depth: unknown
     function Where() {
       const location = useLocation()
       where = location.pathname + location.search
+      depth = (location.state as { playerDepth?: unknown } | null)?.playerDepth
       return <p>Library</p>
     }
     const { unmount } = render(
@@ -383,6 +429,8 @@ describe('the "My dives" tab', () => {
     await act(async () => { viewer!.feedTabs!.onSelect('mine') })
     await waitFor(() => expect(where).toBe('/dives?scope=self&clip=42'))
     expect(localStorage.getItem('player-tab')).toBe('mine')
+    // "My dives" sits one history entry above For You: closing it skips both feeds.
+    expect(depth).toBe(2)
     unmount()
 
     const before = requests.length

@@ -1,0 +1,8 @@
+{
+  "id": "contextual-back",
+  "date": "2026-12-19",
+  "title": "Back returns to where you were",
+  "body": "A dive opened from a profile, a message, Activity or a notification now closes back to that page instead of the Library. The same goes for a profile and a code analysis: Back takes you to the page you came from.",
+  "audience": "all",
+  "components": ["frontend"]
+}

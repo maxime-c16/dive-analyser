@@ -10,7 +10,7 @@ import { createFeedEvents, type FeedEvents } from '../services/reelsFeedEvents'
 import { createWatchTracker, type WatchTracker } from '../utils/reelsWatch'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
-import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab, tabSlide, type PlayerTab } from '../utils/playerTabs'
+import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, playerExitSteps, rememberPlayerTab, switchedFeedState, tabSlide, type PlayerTab } from '../utils/playerTabs'
 import { PlayerShell } from '../components/clip-viewer/PlayerFeedTabs'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
@@ -341,7 +341,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     setLeaving(true)
     const id = await pending
     if (attempt !== switchRef.current) return
-    navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, from: (location.state as { from?: string } | null)?.from } })
+    navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, ...switchedFeedState(location.state) } })
   }, [account, cursor, location.state, navigate])
   // "Pour vous" tapped again before "Mes plongeons" opened: stay here.
   const stayForYou = useCallback(() => {
@@ -356,7 +356,9 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
   const close = useCallback(() => {
     switchRef.current++
     const from = (location.state as { from?: string } | null)?.from
+    const steps = playerExitSteps(location.state)
     if (from) navigate(from, { replace: true })
+    else if (steps) navigate(-steps)
     else navigate('/dives', { replace: true })
   }, [location.state, navigate])
 
@@ -422,9 +424,11 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
 
   // Everything loaded was hidden, and more is on its way.
   const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && !scanPaused && online
-  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} />
+  // Closing steps back to the page that opened the player (no return address): say "Back".
+  const backLabel = !(location.state as { from?: string } | null)?.from && playerExitSteps(location.state) ? t('common.back') : undefined
+  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} backLabel={backLabel} />
   const selectTab = (tab: PlayerTab) => (tab === 'mine' ? void showMine() : stayForYou())
-  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} />
+  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} backLabel={backLabel} />
   if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return shell
   if (load !== 'ready' || !current || !feed) {
     const failed = load === 'error' || moreFailed
@@ -446,6 +450,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
         attempt={current.attempt}
         attempts={attempts}
         onClose={close}
+        backLabel={backLabel}
         onMove={moveTo}
         playbackRate={playbackRate}
         onPlaybackRateChange={setPlaybackRate}

@@ -21,6 +21,7 @@ import { clearCodeSummaryCache, getCodeAttemptsResult, getCodeSummaries, peekCod
 import { attemptScore, type Attempt } from '../utils/attemptPresentation'
 import { DAY_MS, median, quantile, recentTrend, rolling, scoreBand, smoothingWindow, type Extreme, fmtScore } from '../utils/codeStats'
 import { appLocale } from '../utils/dateLocale'
+import { canGoBackInApp } from '../utils/historyBack'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
 
@@ -270,7 +271,9 @@ export default function CodeAnalysis() {
 
   const back = () => diverId
     ? ((location.state as { codeDiverOpened?: boolean } | null)?.codeDiverOpened ? navigate(-1) : update({ diver: null, clip: null, sel: null }))
-    : returnTo ? navigate(returnTo) : navigate(`/dives?view=codes${scope !== 'self' ? `&scope=${scope}` : ''}`)
+    // The page behind this one (the clip, the Codes view, a profile…) when
+    // there is one in this tab; a deep link falls back to its parent.
+    : canGoBackInApp(location.state) ? navigate(-1) : returnTo ? navigate(returnTo) : navigate(`/dives?view=codes${scope !== 'self' ? `&scope=${scope}` : ''}`)
   const openDiver = (id: number, clip?: number, onCode = code) => navigate(`/dives/analysis/${encodeURIComponent(onCode)}?diver=${id}${clip ? `&clip=${clip}` : ''}${onCode !== code && communityHeight ? `&h=${encodeURIComponent(communityHeight)}` : ''}`,
     { state: { ...(location.state as object | null), codeDiverOpened: true } })
   const communityPanel = !diverId && meRow && community && (community.members.length > 0 || (community.variants?.length ?? 0) > 0)
@@ -282,7 +285,7 @@ export default function CodeAnalysis() {
   // Same title row as the other pages: back pill, then the shell's notifications + account on mobile.
   const diverChip = diverId ? <div className="ca-diver-chip">{diver && <MemberAvatar member={diver.account ?? { display_name: diverName(diver) }} size={32} />}<b>{diver ? diverName(diver) : '…'}</b></div> : null
   const topbar = <>
-    <div className={`ca-topbar${!diverId && !fromClip ? ' sm:hidden' : ''}`}><button type="button" className="ca-back" onClick={back}><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span>{diverId ? ((location.state as { fromProfile?: boolean } | null)?.fromProfile ? t('common.back') : t('codeAnalysis.community.backToMine')) : fromClip ? t('analysis.backToClip') : t('notFound.backToLibrary')}</span></button>
+    <div className={`ca-topbar${!diverId && !fromClip ? ' sm:hidden' : ''}`}><button type="button" className="ca-back" onClick={back}><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span>{diverId ? ((location.state as { fromProfile?: boolean } | null)?.fromProfile ? t('common.back') : t('codeAnalysis.community.backToMine')) : fromClip ? t('analysis.backToClip') : canGoBackInApp(location.state) ? t('common.back') : t('notFound.backToLibrary')}</span></button>
       {diverChip}<span className="ca-topbar-fill" /><MobileShellActions /></div>
     {diverChip && <div className="ca-topbar-chip">{diverChip}</div>}
   </>

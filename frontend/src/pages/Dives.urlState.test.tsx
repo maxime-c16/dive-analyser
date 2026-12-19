@@ -310,18 +310,61 @@ it('closing an in-library viewer then Back reaches the preceding page, without a
   await waitFor(() => expect(window.location.pathname).toBe('/messages/42'))
 })
 
-it.each(['/users/5', '/messages/42'])('closing a clip linked from %s stays in Library and Back returns to its source', async source => {
-  window.history.pushState(null, '', source)
-  window.history.pushState(null, '', '/dives?scope=all&clip=2')
+// React Router numbers its entries (history.state.idx): the source page is
+// entry 0 and the clip it opened is entry 1, as in the app.
+function renderFrom(source: string, clipUrl: string) {
+  window.history.replaceState({ usr: null, key: 'source', idx: 0 }, '', source)
+  window.history.pushState({ usr: null, key: 'clip', idx: 1 }, '', clipUrl)
+  return render(<BrowserRouter><Dives /></BrowserRouter>)
+}
+
+it.each(['/users/5', '/messages/42', '/notifications'])('closing a clip opened from %s returns to that page', async source => {
+  renderFrom(source, '/dives?scope=all&clip=2')
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(window.location.pathname).toBe(source))
+  expect(window.location.search).toBe('')
+})
+
+it('a clip opened from another page keeps its way back after moving to the next clip', async () => {
+  renderFrom('/users/5', '/dives?scope=all&clip=1')
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+  await screen.findByText('Native player uuid-2')
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/users/5'))
+})
+
+it('"My dives" reached from For You closes past both feeds to the page that opened the player', async () => {
+  window.history.replaceState({ usr: null, key: 'start', idx: 0 }, '', '/getting-started')
+  window.history.pushState({ usr: { tab: 'forYou' }, key: 'feed', idx: 1 }, '', '/dives/for-you')
+  window.history.pushState({ usr: { playerTabs: true, playerDepth: 2 }, key: 'mine', idx: 2 }, '', '/dives?scope=self&clip=2')
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/getting-started'))
+})
+
+it('"My dives" switched from a tab-bar-restored For You closes into the Library, not the previous tab', async () => {
+  window.history.replaceState({ usr: null, key: 'other-tab', idx: 0 }, '', '/messages')
+  window.history.pushState({ usr: null, key: 'some-page', idx: 1 }, '', '/community')
+  window.history.pushState({ usr: { mobileTabRestore: 0 }, key: 'feed', idx: 2 }, '', '/dives/for-you')
+  window.history.pushState({ usr: { playerTabs: true, playerDepth: 2, playerNoOrigin: true }, key: 'mine', idx: 3 }, '', '/dives?scope=self&clip=2')
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(window.location.pathname).toBe('/dives')
+  expect(window.location.search).toBe('?scope=self')
+})
+
+it('a deep-linked clip with no page behind it closes into the Library', async () => {
   renderAt('/dives?scope=all&clip=2')
   await screen.findByRole('dialog')
   await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(window.location.pathname).toBe('/dives')
   expect(window.location.search).toBe('?scope=all')
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Search dives' })).toHaveFocus())
-  window.history.back()
-  await waitFor(() => expect(window.location.pathname).toBe(source))
 })
 
 

@@ -84,11 +84,14 @@ export function PlayerShell({
   onSelect,
   onClose,
   message,
+  backLabel,
 }: {
   active: PlayerTab;
   onSelect: (tab: PlayerTab) => void;
   onClose: () => void;
   message?: string;
+  /** "Back" when closing returns to the page that opened the player rather than the Library. */
+  backLabel?: string;
 }) {
   const { t } = useTranslation();
   const [studio] = useState(() => window.matchMedia?.(STUDIO_QUERY).matches ?? true);
@@ -96,9 +99,9 @@ export function PlayerShell({
     <div className="fixed inset-0 z-50 overscroll-none bg-black" role="presentation">
       <section className={`clip-viewer is-shell ${studio ? "is-studio" : "is-reels"}`} aria-busy="true" aria-label={t(active === "forYou" ? "forYou.title" : "forYou.mine")}>
         <header className="clip-header">
-          <button type="button" onClick={onClose} aria-label={t("notFound.backToLibrary")} className="clip-back">
+          <button type="button" onClick={onClose} aria-label={backLabel ?? t("notFound.backToLibrary")} className="clip-back">
             <ArrowLeft size={20} />
-            <span>{t("nav.dives")}</span>
+            <span>{backLabel ?? t("nav.dives")}</span>
           </button>
           <div className="clip-header-end">
             <PlayerFeedTabs active={active} onSelect={onSelect} />

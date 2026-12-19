@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
 import { Activity, ArrowLeft, BadgeCheck, Grid3x3, Hash, Heart, Layers, MessageCircle, TrendingUp } from 'lucide-react'
@@ -25,6 +25,7 @@ import { appLocale } from '../utils/dateLocale'
 import type { CodeSummary } from '../services/codeSummariesApi'
 import '../components/code-analysis/codeAnalysis.css'
 import '../components/community/community.css'
+import { canGoBackInApp } from '../utils/historyBack'
 
 const PAGE_SIZE = 30
 /** Compact age for a stat tile: "3 h", "18 j", "2 mois", "1 an". */
@@ -85,9 +86,13 @@ export default function MemberProfile() {
   currentUserId.current = userId
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab: ProfileTab = PROFILE_TABS.find(value => value === searchParams.get('tab')) ?? 'dives'
-  const setTab = (next: ProfileTab) => setSearchParams(next === 'dives' ? {} : { tab: next }, { replace: true, preventScrollReset: true })
+  const setTab = (next: ProfileTab) => setSearchParams(next === 'dives' ? {} : { tab: next }, { replace: true, preventScrollReset: true, state: location.state })
+  // Back returns to the page this profile was opened from (Community, a
+  // message, a clip…); a deep link or a tab-bar restore goes to Community.
+  const backInApp = canGoBackInApp(location.state)
   // Tabs only change the URL query: panels stay mounted once opened, so switching back is instant.
   const [visited, setVisited] = useState<{ user?: string; tabs: Set<ProfileTab> }>(() => ({ user: userId, tabs: new Set([tab]) }))
   useEffect(() => setVisited(previous => previous.user === userId ? (previous.tabs.has(tab) ? previous : { user: userId, tabs: new Set(previous.tabs).add(tab) }) : { user: userId, tabs: new Set([tab]) }), [userId, tab])
@@ -189,7 +194,8 @@ export default function MemberProfile() {
   // buttons, then icon tabs over an edge-to-edge grid.
   return <div className="ca cm-profile cm-ig ca-arrive">
     <div className="cm-ig-top lg:hidden">
-      <Link to="/community" className="cm-ig-round" aria-label={t('community.back')}><ArrowLeft size={22} aria-hidden="true" /></Link>
+      <Link to="/community" className="cm-ig-round" aria-label={backInApp ? t('common.back') : t('community.back')}
+        onClick={event => { if (backInApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); navigate(-1) } }}><ArrowLeft size={22} aria-hidden="true" /></Link>
       <p className="cm-ig-handle">{profile.handle ?? profile.display_name}</p>
       <MobileShellActions />
     </div>

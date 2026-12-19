@@ -228,6 +228,7 @@ export default function ClipViewer({
   workflow,
   feed,
   feedTabs,
+  backLabel,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
@@ -242,6 +243,8 @@ export default function ClipViewer({
   feed?: ClipFeed;
   /** "Pour toi / Mes plongeons" in the header, when this player is one of the two feeds. */
   feedTabs?: { active: "forYou" | "mine"; onSelect: (tab: "forYou" | "mine") => void };
+  /** Label of the back button when it returns to the previous page rather than the Library. */
+  backLabel?: string;
 }) {
   const { t, i18n } = useTranslation();
   const navigationBlocked = Boolean(workflow?.navigationDisabled);
@@ -1205,11 +1208,11 @@ export default function ClipViewer({
           <button
             type="button"
             onClick={onClose}
-            aria-label={workflow?.backLabel ?? t("notFound.backToLibrary")}
+            aria-label={workflow?.backLabel ?? backLabel ?? t("notFound.backToLibrary")}
             className="clip-back"
           >
             <ArrowLeft size={20} />
-            <span>{workflow?.backLabel ?? t("nav.dives")}</span>
+            <span>{workflow?.backLabel ?? backLabel ?? t("nav.dives")}</span>
           </button>
           {workflow && <h2 id="clip-viewer-title" className="clip-workflow-title">{workflow.title}</h2>}
           <div className="clip-header-end">
