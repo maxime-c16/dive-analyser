@@ -7,9 +7,13 @@ import { editMentionValue } from './mentionValue'
 import type { MentionValue } from './mentionValue'
 import './mentions.css'
 
-export default function MentionComposer({ value, onChange, id, placeholder, disabled, allowMentions = true, inputRef }: {
+/** On a composer's send button: the tap must not blur the field first, or the phone keyboard closes, the layout jumps and the tap misses. */
+export const keepComposerFocus = (event: { preventDefault(): void }) => event.preventDefault()
+
+/** `readOnly` (not `disabled`) while a send is in flight keeps focus, so a phone keyboard stays open. */
+export default function MentionComposer({ value, onChange, id, placeholder, disabled, readOnly, allowMentions = true, inputRef }: {
   value: MentionValue; onChange: (value: MentionValue) => void; id: string; placeholder: string
-  disabled?: boolean; allowMentions?: boolean; inputRef?: RefObject<HTMLTextAreaElement>
+  disabled?: boolean; readOnly?: boolean; allowMentions?: boolean; inputRef?: RefObject<HTMLTextAreaElement>
 }) {
   const { t } = useTranslation()
   const ownRef = useRef<HTMLTextAreaElement>(null)
@@ -24,7 +28,7 @@ export default function MentionComposer({ value, onChange, id, placeholder, disa
   const match = value.body.slice(0, cursor).match(/(?:^|\s)@([^@\n]{0,40})$/)
   const query = match?.[1] ?? null
   const start = query === null ? 0 : cursor - query.length - 1
-  const open = allowMentions && !disabled && !dismissed && query !== null && !value.mentions.some(m => start >= m.start && start < m.end)
+  const open = allowMentions && !disabled && !readOnly && !dismissed && query !== null && !value.mentions.some(m => start >= m.start && start < m.end)
   useEffect(() => {
     setItems([]); setSelected(0)
     if (!open || query === null) return
@@ -47,7 +51,7 @@ export default function MentionComposer({ value, onChange, id, placeholder, disa
     requestAnimationFrame(() => { ref.current?.focus(); ref.current?.setSelectionRange(start + label.length + 1, start + label.length + 1) })
   }
   return <div className="mention-composer">
-    <textarea ref={ref} id={id} placeholder={placeholder} maxLength={2000} rows={2} value={value.body} disabled={disabled}
+    <textarea ref={ref} id={id} placeholder={placeholder} maxLength={2000} rows={2} value={value.body} disabled={disabled} readOnly={readOnly}
       aria-autocomplete={allowMentions ? 'list' : undefined} aria-controls={open ? listId : undefined}
       aria-expanded={allowMentions ? open : undefined} aria-activedescendant={open && items[selected] ? `${listId}-${selected}` : undefined}
       onBlur={() => setDismissed(true)}

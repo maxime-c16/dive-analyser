@@ -1,0 +1,8 @@
+{
+  "id": "send-first-tap",
+  "date": "2026-12-19",
+  "title": "Send on the first tap",
+  "body": "On a phone, the send button in messages and clip comments now sends right away instead of only closing the keyboard. The keyboard stays open for your next message.",
+  "audience": "all",
+  "components": ["frontend"]
+}

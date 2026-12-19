@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from 'react-i18next'
 import { Send } from "lucide-react";
 import { api } from "../../services/api";
-import MentionComposer from '../mentions/MentionComposer';
+import MentionComposer, { keepComposerFocus } from '../mentions/MentionComposer';
 import { emptyMentionValue, mentionPayload } from '../mentions/mentionValue';
 import CommentThread from "./CommentThread";
 import type { Comment } from "./useDiveSocial";
@@ -128,8 +128,8 @@ export default function ClipComments({
         {me && <MemberAvatar member={me} size={40} />}
         <div className="clip-composer">
           <MentionComposer id="clip-comment" placeholder={t('comments.placeholder')}
-            value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
-          <button aria-label={t('comments.post')} disabled={busy || !body.body.trim()}>
+            value={body} onChange={setBody} readOnly={busy} allowMentions={guestId === undefined} />
+          <button aria-label={t('comments.post')} onPointerDown={keepComposerFocus} onMouseDown={keepComposerFocus} disabled={busy || !body.body.trim()}>
             <Send size={18} />
           </button>
         </div>
