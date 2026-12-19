@@ -139,6 +139,13 @@ function GalleryWorkspace({
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [pollDetection, session])
+  // Scans beyond the loaded recordings are only seen in the session-wide progress.
+  const scansDone = useRef<number | null>(null)
+  useEffect(() => {
+    const before = scansDone.current
+    scansDone.current = wholeTrainingProgress ? wholeTrainingProgress.done : null
+    if (before != null && (wholeTrainingProgress == null || wholeTrainingProgress.done > before)) setScansFinished(count => count + 1)
+  }, [wholeTrainingProgress])
   const identityValidUntil = useMemo(() => identityProgress ? performance.now() + 60_000 : null, [identityProgress])
   // Scanned recordings keep a slow refresh armed: the worker may start later, or retry a clip a day on.
   const scanned = scansFinished > 0 || Boolean(session.identity_scanned)
