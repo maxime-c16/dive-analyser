@@ -590,6 +590,7 @@ def test_the_session_card_reads_how_far_the_worker_is(clip_env, monkeypatch):
                            json=_result(job, vector)).status_code == 204
 
     assert card() is None  # no worker: nothing to wait for
+    assert session_detection.has_scanned_clips(db, session_id, db.get(clip_identity.AppUser, owner_id))  # keep asking
     worker.post(JOBS, headers=WORKER, json={**POLL, "model": "other"})
     assert card() is None
     settle([1, 0, 0])

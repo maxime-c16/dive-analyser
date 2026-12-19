@@ -647,12 +647,21 @@ def _active_job_states(now: datetime):
     return running, queued
 
 
+def _scanned(db: Session, session_id: int, user: AppUser):
+    return _session_jobs(db, session_id, user, SessionDetectionJob.session_video_id).filter(
+        SessionDetectionJob.status == "complete", SessionDetectionJob.proposal_count > 0)
+
+
+def has_scanned_clips(db: Session, session_id: int, user: AppUser) -> bool:
+    """True when DiverID has, or may later have, clips of this session to look at."""
+    return _scanned(db, session_id, user).first() is not None
+
+
 def identity_progress(db: Session, session_id: int, user: AppUser) -> dict | None:
     """DiverID over the session's scanned recordings: clips looked at, clips in all, seconds left."""
     from app.services import clip_identity
 
-    scanned = _session_jobs(db, session_id, user, SessionDetectionJob.session_video_id).filter(
-        SessionDetectionJob.status == "complete", SessionDetectionJob.proposal_count > 0).subquery()
+    scanned = _scanned(db, session_id, user).subquery()
     return clip_identity.progress(db, select(scanned.c.session_video_id))
 
 

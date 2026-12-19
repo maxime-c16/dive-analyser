@@ -141,7 +141,7 @@ function GalleryWorkspace({
   }, [pollDetection, session])
   const identityValidUntil = useMemo(() => identityProgress ? performance.now() + 60_000 : null, [identityProgress])
   // Scanned recordings keep a slow refresh armed: the worker may start later, or retry a clip a day on.
-  const scanned = scansFinished > 0 || videos.some(item => item.detection?.status === 'complete' && item.detection.count)
+  const scanned = scansFinished > 0 || Boolean(session.identity_scanned)
   const pollIdentity = !guest && !suspended && (Boolean(identityProgress) || scanned)
   useEffect(() => {
     if (!pollIdentity) return

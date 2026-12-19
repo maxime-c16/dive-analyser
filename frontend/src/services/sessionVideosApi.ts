@@ -204,6 +204,8 @@ import type { ClipTriageSessionCounts } from './clipTriageApi'
 export type SharedTrainingSession = {
   detection_progress?: TrainingDetectionProgress | null
   identity_progress?: SessionIdentityProgress | null
+  /** Some recording of the session, loaded or not, has scanned clips DiverID may look at. */
+  identity_scanned?: boolean
   title?: string | null; can_manage?: boolean; session_id: number; date: string; videos: SessionVideoInfo[]; video_count: number;
   total_duration: number; total_bytes: number; has_more: boolean; next_video_id?: number | null;
   clip_triage?: ClipTriageSessionCounts | null
