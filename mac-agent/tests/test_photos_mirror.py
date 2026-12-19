@@ -477,8 +477,8 @@ def _poster(tmp_path, server, *, runner=None, finder=None, max_total=5, mode="im
                 photos=NS(library_path="/nowhere"), agent=NS(id="mac-media-01"))
     posted = []
 
-    def default_runner(name, video, comment):
-        posted.append((name, video.name, video.read_bytes(), comment.read_text()))
+    def default_runner(target, video, comment):
+        posted.append((target.shortcut, video.name, video.read_bytes(), comment.read_text()))
 
     poster = pm.SharedAlbumPoster(config, target, post=server, runner=runner or default_runner,
                                   finder=finder or (lambda name: []), root=tmp_path / "state", clock=clock)
@@ -543,7 +543,7 @@ def test_server_without_targets_never_gets_a_library_clip_posted(tmp_path, fake_
 
 
 def test_failed_shortcut_posts_nothing_and_releases(tmp_path, fake_media):
-    def runner(name, video, comment):
+    def runner(target, video, comment):
         raise pm.MirrorError("shortcut_failed")
     server = FakeServer([SHARED])
     poster, _ = _poster(tmp_path, server, runner=runner)
@@ -578,3 +578,16 @@ def test_shared_dry_run_writes_its_own_report(tmp_path):
     assert poster.run_once() == "dry_run"
     assert server.calls == [("/preview", {"target": "shared:41"})]
     assert (tmp_path / "state" / "shared-41" / "dry_run_report.json").exists()
+
+
+def test_post_command_runs_the_shortcut_or_the_configured_command():
+    from src.config import SharedAlbumTarget
+    shortcut = SharedAlbumTarget(diver_id=41, shortcut="S")
+    assert pm.post_command(shortcut, Path("/v.mp4"), Path("/c.txt")) == [
+        "shortcuts", "run", "S", "--input-path", "/v.mp4", "--input-path", "/c.txt"]
+    command = SharedAlbumTarget(diver_id=41, album="King Louis", command=["/bin/post", "{video}", "{comment}", "{album}"])
+    assert pm.post_command(command, Path("/v.mp4"), Path("/c.txt")) == ["/bin/post", "/v.mp4", "/c.txt", "King Louis"]
+    with pytest.raises(ValueError, match="one of them"):
+        SharedAlbumTarget(diver_id=41)
+    with pytest.raises(ValueError, match="video"):
+        SharedAlbumTarget(diver_id=41, command=["/bin/post"])

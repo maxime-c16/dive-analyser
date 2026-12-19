@@ -615,16 +615,29 @@ def shared_comment(meta: dict) -> str:
     return f"{meta['title']}\n{meta['caption']}" if meta["title"] else meta["caption"]
 
 
-def run_shortcut(name: str, video: Path, comment: Path) -> None:
-    """The Shortcut receives [clip, comment file], in that order, and posts the clip."""
+def post_command(target, video: Path, comment: Path) -> list[str]:
+    """The Shortcut receives [clip, comment file], in that order; a command gets them by placeholder."""
+    if target.command:
+        values = {"video": str(video), "comment": str(comment), "album": target.album}
+        # Plain replacement: a literal brace in an argument is never read as a format field.
+        out = []
+        for arg in target.command:
+            for key, value in values.items():
+                arg = arg.replace("{" + key + "}", value)
+            out.append(arg)
+        return out
+    return ["shortcuts", "run", target.shortcut, "--input-path", str(video), "--input-path", str(comment)]
+
+
+def run_poster(target, video: Path, comment: Path) -> None:
+    cmd = post_command(target, video, comment)
     try:
-        result = subprocess.run(["shortcuts", "run", name, "--input-path", str(video), "--input-path", str(comment)],
-                                capture_output=True, text=True, timeout=SHORTCUT_TIMEOUT_SECONDS)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=SHORTCUT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise MirrorError("shortcut_timeout", defer=True) from None
     if result.returncode:
         detail = " ".join((result.stderr or "").split())[:160]
-        logger.warning("Shortcut %r failed: %s", name, detail)
+        logger.warning("Shared album post %r failed: %s", cmd[0] if target.command else target.shortcut, detail)
         raise MirrorError("shortcut_failed")
 
 
@@ -640,7 +653,7 @@ class SharedAlbumPoster:
         self.root = (root or state_root()) / f"shared-{int(target.diver_id)}"
         library = PhotosMirror(config)
         self.post = post or library.post
-        self.runner = runner or run_shortcut
+        self.runner = runner or run_poster
         self.finder = finder or library.finder
         self.clock = clock
 
@@ -729,7 +742,7 @@ class SharedAlbumPoster:
             ledger.put(dive_id, status="importing", job_id=int(job["job_id"]), sha256=sha, size_bytes=size,
                        started_at=self.clock())
             try:
-                self.runner(self.target.shortcut, out, comment)
+                self.runner(self.target, out, comment)
             except MirrorError as exc:
                 if exc.reason != "shortcut_timeout":
                     # The Shortcut reported a failure: nothing was posted.
