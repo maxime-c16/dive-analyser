@@ -1,0 +1,11 @@
+{
+  "id": "save-dives-to-photos",
+  "date": "2026-12-19",
+  "title": "Your new dives, straight to Photos",
+  "body": "Your new clips are now set aside for your phone's Photos app: a card in the Library saves them all in one share sheet. On iPhone, an Apple Shortcut can save them on its own every evening, without opening the app. It is on for everyone; turn it off in Account → Photos.",
+  "audience": "all",
+  "components": [
+    "backend",
+    "frontend"
+  ]
+}

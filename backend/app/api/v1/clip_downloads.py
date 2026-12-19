@@ -160,10 +160,11 @@ def _revalidate_download_access(
     expected_identity: tuple,
     quality: Literal['original', 'light'],
     b2_enabled: bool,
+    current_user=get_current_user,
 ) -> None:
-    """Re-verify session cookie, dive access, and exact storage identity after provider I/O."""
+    """Re-verify the caller's credential, dive access, and exact storage identity after provider I/O."""
     try:
-        fresh_user = get_current_user(request, db)
+        fresh_user = current_user(request, db)
         fresh = _resolve_download_plan(db, fresh_user, dive_id, quality, b2_enabled)
         loc = fresh['location']
         actual_identity = (
@@ -182,13 +183,14 @@ def _resolve_legacy_fallback(
     video_uuid: str,
     is_browser_original: bool,
     recheck: tuple[Request, int] | None = None,
+    current_user=get_current_user,
 ):
     try:
         if recheck is not None:
             # The provider round trip took time: the session and the dive's
             # media must still be the ones authorized before serving bytes.
             request, dive_id = recheck
-            fresh = _resolve_download_plan(db, get_current_user(request, db), dive_id, 'original', False)
+            fresh = _resolve_download_plan(db, current_user(request, db), dive_id, 'original', False)
             if fresh['video_uuid'] != video_uuid:
                 raise HTTPException(404, 'Video unavailable')
         source = legacy_media.resolve_legacy_media_source(db, SimpleNamespace(video_uuid=video_uuid))
@@ -210,6 +212,20 @@ async def download_clip(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
+    return await serve_download(dive_id, request, for_share=for_share, quality=quality, db=db, user=user)
+
+
+async def serve_download(
+    dive_id: int,
+    request: Request,
+    *,
+    for_share: bool,
+    quality: Literal['original', 'light'],
+    db: Session,
+    user,
+    current_user=get_current_user,
+):
+    """`current_user(request, db)` re-resolves the caller after slow provider I/O."""
     b2_enabled = bool(get_settings().b2_playback_canary_enabled)
     plan = await run_to_completion(asyncio.to_thread(_resolve_download_plan, db, user, dive_id, quality, b2_enabled))
     video_uuid = plan['video_uuid']
@@ -231,7 +247,8 @@ async def download_clip(
             if for_share:
                 async def _recheck_after_open():
                     await run_to_completion(asyncio.to_thread(
-                        _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled
+                        _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled,
+                        current_user,
                     ))
                 return await _share_file(
                     bucket, object_key, filename,
@@ -241,7 +258,8 @@ async def download_clip(
             if not b2_presign.head_is_cached(bucket, object_key):
                 await run_to_completion(asyncio.to_thread(b2_presign.head_object, bucket=bucket, object_key=object_key))
                 await run_to_completion(asyncio.to_thread(
-                    _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled
+                    _revalidate_download_access, db, request, dive_id, expected_identity, quality, b2_enabled,
+                    current_user,
                 ))
             signed = b2_presign.presign_get(
                 bucket=bucket, object_key=object_key,
@@ -258,7 +276,7 @@ async def download_clip(
     if source is None:
         source = await run_to_completion(asyncio.to_thread(
             _resolve_legacy_fallback, db, video_uuid, is_browser_original,
-            (request, dive_id) if provider_failed else None,
+            (request, dive_id) if provider_failed else None, current_user,
         ))
     if not source:
         raise HTTPException(503 if provider_failed else 404, 'Video unavailable')
