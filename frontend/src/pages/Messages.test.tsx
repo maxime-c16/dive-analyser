@@ -340,3 +340,23 @@ it('keeps a shared dive identifiable when its poster fails', async () => {
   expect(screen.getByText('Preview unavailable')).toBeInTheDocument()
   expect(screen.getByRole('link', { name:'Watch dive · 101A · 1m' })).toHaveAttribute('href', '/dives?clip=5&scope=all')
 })
+it('keeps the field focused when send is tapped, so a phone keyboard stays open and the first tap sends', async () => {
+  let resolve!: (m: Message) => void
+  vi.mocked(api.sendMessage).mockReturnValue(new Promise(r => { resolve = r }))
+  show()
+  await screen.findByText(message.body)
+  const field = screen.getByRole('textbox', { name: 'Your message' }) as HTMLTextAreaElement
+  field.focus()
+  fireEvent.change(field, { target: { value: 'One tap' } })
+  const send = screen.getByRole('button', { name: 'Send' })
+  expect(fireEvent.pointerDown(send)).toBe(false)
+  expect(fireEvent.mouseDown(send)).toBe(false)
+  fireEvent.click(send)
+  expect(api.sendMessage).toHaveBeenCalledTimes(1)
+  expect(field).not.toBeDisabled()
+  expect(field).toHaveAttribute('readonly')
+  expect(document.activeElement).toBe(field)
+  await act(async () => resolve({ ...message, id: 8, body: 'One tap', sender_id: 1 }))
+  expect(field).not.toHaveAttribute('readonly')
+  expect(document.activeElement).toBe(field)
+})

@@ -7,7 +7,7 @@ import { Heart, Send, Trash2, X } from "lucide-react";
 import { api } from "../../services/api";
 import { useAuth } from "../../contexts/AuthContext";
 import { appLanguage } from "../../utils/dateLocale";
-import MentionComposer from '../mentions/MentionComposer';
+import MentionComposer, { keepComposerFocus } from '../mentions/MentionComposer';
 import MentionText from '../mentions/MentionText';
 import { emptyMentionValue, mentionPayload } from '../mentions/mentionValue';
 import MemberLink from "../activity/MemberLink";
@@ -111,8 +111,8 @@ export default function CommentThread({ comment, diveId, basePath = `/api/v1/div
           </div>
           <div className="clip-composer">
             <MentionComposer inputRef={input} id={`reply-${comment.id}`} placeholder={t('comments.replyPlaceholder')}
-              value={body} onChange={setBody} disabled={busy} allowMentions={guestId === undefined} />
-            <button type="submit" aria-label={t('comments.postReplyTo', { author: comment.author })} disabled={busy || !body.body.trim()}><Send size={18} /></button>
+              value={body} onChange={setBody} readOnly={busy} allowMentions={guestId === undefined} />
+            <button type="submit" onPointerDown={keepComposerFocus} onMouseDown={keepComposerFocus} aria-label={t('comments.postReplyTo', { author: comment.author })} disabled={busy || !body.body.trim()}><Send size={18} /></button>
           </div>
         </form>
   );

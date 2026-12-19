@@ -13,7 +13,7 @@ import * as api from '../services/messagesApi'
 import type { Conversation, Message } from '../services/messagesApi'
 import MemberPicker from '../components/messages/MemberPicker'
 import MessageBubble from '../components/messages/MessageBubble'
-import MentionComposer from '../components/mentions/MentionComposer'
+import MentionComposer, { keepComposerFocus } from '../components/mentions/MentionComposer'
 import { readMessageDraft, saveMessageDraft, readPendingSend, savePendingSend, completePendingSend, discardPendingSend } from '../navigation/messageDraft'
 import PageLoading from '../components/PageLoading'
 import { useMobileViewport, useBottomAction } from '../navigation/useMobileNavigation'
@@ -279,8 +279,8 @@ function Thread({ id, onLeave, inboxHref }: { id: number; onLeave: (id: number) 
       finally { if (alive.current) setBusy(false) }
     }}>
       <label htmlFor="direct-message" className="sr-only">{t('messages.compose')}</label>
-      <MentionComposer id="direct-message" placeholder={t('messages.placeholderShort')} value={body} onChange={changeBody} disabled={busy || !canCompose} />
-      <button type="submit" className="msg-send" aria-label={t('messages.send')} disabled={busy || !canCompose || !body.body.trim()}><Send size={18} /></button>
+      <MentionComposer id="direct-message" placeholder={t('messages.placeholderShort')} value={body} onChange={changeBody} disabled={!canCompose} readOnly={busy} />
+      <button type="submit" className="msg-send" onPointerDown={keepComposerFocus} onMouseDown={keepComposerFocus} aria-label={t('messages.send')} disabled={busy || !canCompose || !body.body.trim()}><Send size={18} /></button>
     </form>
   </section>
 }
