@@ -310,18 +310,38 @@ it('closing an in-library viewer then Back reaches the preceding page, without a
   await waitFor(() => expect(window.location.pathname).toBe('/messages/42'))
 })
 
-it.each(['/users/5', '/messages/42'])('closing a clip linked from %s stays in Library and Back returns to its source', async source => {
-  window.history.pushState(null, '', source)
-  window.history.pushState(null, '', '/dives?scope=all&clip=2')
+// React Router numbers its entries (history.state.idx): the source page is
+// entry 0 and the clip it opened is entry 1, as in the app.
+function renderFrom(source: string, clipUrl: string) {
+  window.history.replaceState({ usr: null, key: 'source', idx: 0 }, '', source)
+  window.history.pushState({ usr: null, key: 'clip', idx: 1 }, '', clipUrl)
+  return render(<BrowserRouter><Dives /></BrowserRouter>)
+}
+
+it.each(['/users/5', '/messages/42', '/notifications'])('closing a clip opened from %s returns to that page', async source => {
+  renderFrom(source, '/dives?scope=all&clip=2')
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(window.location.pathname).toBe(source))
+  expect(window.location.search).toBe('')
+})
+
+it('a clip opened from another page keeps its way back after moving to the next clip', async () => {
+  renderFrom('/users/5', '/dives?scope=all&clip=1')
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+  await screen.findByText('Native player uuid-2')
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/users/5'))
+})
+
+it('a deep-linked clip with no page behind it closes into the Library', async () => {
   renderAt('/dives?scope=all&clip=2')
   await screen.findByRole('dialog')
   await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(window.location.pathname).toBe('/dives')
   expect(window.location.search).toBe('?scope=all')
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Search dives' })).toHaveFocus())
-  window.history.back()
-  await waitFor(() => expect(window.location.pathname).toBe(source))
 })
 
 

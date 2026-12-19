@@ -1,6 +1,7 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
 import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab, tabSlide, type PlayerTab } from "../utils/playerTabs";
 import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
+import { canGoBackInApp } from "../utils/historyBack";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { loadChunk } from "../utils/chunkLoad";
@@ -939,12 +940,20 @@ function DiveLibrary() {
   }, [lastTab, user]);
   // Leaving the player (or this page) cancels a pending tab switch.
   useEffect(() => () => { tabSwitchRef.current++; }, []);
+  const playerOrigin = (location.state as { from?: string } | null)?.from;
+  // A clip reached from outside the Library (and not a deep link) has a page
+  // behind it in this tab; closing returns there instead of to the Library.
+  const viewerHasOrigin = Boolean(clipParam) && location.state?.libraryViewerOrigin == null && canGoBackInApp(location.state);
   const closeViewer = () => {
     tabSwitchRef.current++;
     const clean = new URLSearchParams(searchParams);
     clean.delete('clip');
     const libraryUrl = location.pathname + (clean.size ? `?${clean}` : '');
     if (location.state?.libraryViewerOrigin === libraryUrl) navigate(-1);
+    // The player's two feeds close to where For You was opened from.
+    else if (playerTabs && playerOrigin) navigate(playerOrigin, { replace: true });
+    // Opened from another page (a profile, a message, Activity…): back to it.
+    else if (!playerTabs && viewerHasOrigin) navigate(-1);
     else update({ clip: null }, { state: { ...location.state, libraryViewerOrigin: undefined } });
   };
 
@@ -1454,6 +1463,7 @@ function DiveLibrary() {
           onUpdate={updated => { clearLibraryCache(); setDives(current => current.map(dive => dive.id === updated.id ? updated as Dive : dive)); }}
           onDelete={() => { clearLibraryCache(); setDives(current => current.filter(dive => dive.id !== selected.id)); closeViewer(); }}
           feedTabs={playerTabs ? { active: "mine", onSelect: selectTab } : undefined}
+          backLabel={!playerTabs && viewerHasOrigin ? t("common.back") : undefined}
           />
         </Suspense>
       )}

@@ -12,6 +12,7 @@ import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
 import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, rememberPlayerTab, tabSlide, type PlayerTab } from '../utils/playerTabs'
 import { PlayerShell } from '../components/clip-viewer/PlayerFeedTabs'
+import { canGoBackInApp } from '../utils/historyBack'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
 
@@ -357,6 +358,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     switchRef.current++
     const from = (location.state as { from?: string } | null)?.from
     if (from) navigate(from, { replace: true })
+    else if (canGoBackInApp(location.state)) navigate(-1)
     else navigate('/dives', { replace: true })
   }, [location.state, navigate])
 
