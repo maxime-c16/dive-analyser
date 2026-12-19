@@ -1,0 +1,8 @@
+{
+  "id": "iphone-save-to-photos",
+  "date": "2026-12-19",
+  "title": "Save a dive to Photos without leaving the app on iPhone",
+  "body": "On iPhone and iPad, Download now prepares the video right away and opens the share sheet, so you can tap Save Video and stay in the app. The For You button in Getting started is readable again.",
+  "audience": "all",
+  "components": ["frontend"]
+}
