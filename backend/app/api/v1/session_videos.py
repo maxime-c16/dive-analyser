@@ -406,12 +406,18 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     detection_rate = (session_detection.seconds_per_footage_second(db)
                       if any(job.status == 'running' for job in detection_jobs.values()) else None)
     grouped = {id: [] for id in ids}
+    detections = {}
+    if detection_enabled:
+        for v in rows:
+            if can_manage(user, v) and session_detection.eligible(v):
+                job = detection_jobs.get(v.id)
+                current = job if job and job.source_etag == v.etag else None
+                detections[v.id] = session_detection.public_status(current, v, rate=detection_rate)
+        session_detection.with_identity(db, detections)
     for v in rows:
         item = serialize(v, can_share=can_manage(user, v))
-        if detection_enabled and item["can_share"] and session_detection.eligible(v):
-            job = detection_jobs.get(v.id)
-            current = job if job and job.source_etag == v.etag else None
-            item["detection"] = session_detection.public_status(current, v, rate=detection_rate)
+        if v.id in detections:
+            item["detection"] = detections[v.id]
         if guest_base:
             item.update(video_url=f'{guest_base}/videos/{v.id}/play', download_url='',
                         poster_url=f'{guest_base}/videos/{v.id}/images/poster',

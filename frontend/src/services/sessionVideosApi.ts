@@ -8,6 +8,8 @@ export type SessionDetectionStatus = {
   progress?: number | null
   /** Estimated seconds left once the worker has started. */
   eta_seconds?: number | null
+  /** After the scan, while DiverID still looks at this recording's clips. */
+  identity?: { done: number; total: number; eta_seconds: number }
 }
 
 export type TrainingDetectionProgress = {

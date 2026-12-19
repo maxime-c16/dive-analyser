@@ -328,7 +328,17 @@ def video_status(db: Session, video_id: int, user) -> dict:
     if job is None or job.source_etag != video.etag:
         return public_status(None)
     rate = seconds_per_footage_second(db) if job.status == "running" else None
-    return public_status(job, video, rate=rate)
+    return with_identity(db, {video.id: public_status(job, video, rate=rate)})[video.id]
+
+
+def with_identity(db: Session, statuses: dict[int, dict]) -> dict[int, dict]:
+    """Adds DiverID progress to finished scans whose clips are still being looked at."""
+    from app.services import clip_identity
+
+    finished = [video_id for video_id, status in statuses.items() if status["status"] == "complete" and status["count"]]
+    for video_id, found in (clip_identity.progress(db, finished) if finished else {}).items():
+        statuses[video_id]["identity"] = found
+    return statuses
 
 
 # An upload stuck in probing longer than this no longer holds back alerts.

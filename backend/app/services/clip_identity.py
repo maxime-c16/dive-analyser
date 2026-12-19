@@ -329,6 +329,64 @@ def holds_review(db: Session, video_ids, now: datetime) -> bool:
         raise
 
 
+# Seconds per clip until the worker's own pace can be read from recent results.
+DEFAULT_CLIP_S = 45.0
+PACE_WINDOW = timedelta(minutes=15)
+
+
+def progress(db: Session, video_ids, now: Optional[datetime] = None) -> dict[int, dict[str, Any]]:
+    """Per recording still being worked on: clips settled, clips in all, seconds until its last one.
+
+    The worker takes the newest recording first, so clips of newer recordings count as ahead.
+    """
+    video_ids = set(video_ids)
+    if not video_ids or not enabled() or not _worker_polling():
+        return {}
+    now = now or datetime.utcnow()
+    settled = case((and_(
+        SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
+        SessionClipIdentity.source_etag == SessionVideo.etag,
+        or_(SessionClipIdentity.done.is_(True), SessionClipIdentity.attempts >= MAX_ATTEMPTS),
+    ), 1), else_=0)
+    try:
+        with db.begin_nested():
+            rows = (
+                db.query(SessionVideo.id, SessionVideo.recorded_at, func.count(SessionClipCandidate.id), func.sum(settled))
+                .join(SessionClipCandidate, SessionClipCandidate.session_video_id == SessionVideo.id)
+                .outerjoin(SessionClipIdentity, SessionClipIdentity.candidate_id == SessionClipCandidate.id)
+                .filter(
+                    SessionClipCandidate.assignment_parent_id.is_(None),
+                    or_(
+                        SessionClipCandidate.triage_status == "kept",
+                        and_(SessionClipCandidate.triage_status == "pending", SessionClipCandidate.skipped_at.is_(None)),
+                    ),
+                    SessionVideo.status == "ready", SessionVideo.deleted_at.is_(None), SessionVideo.etag.is_not(None),
+                )
+                .group_by(SessionVideo.id, SessionVideo.recorded_at)
+                .having(func.count(SessionClipCandidate.id) > func.sum(settled))
+                .all()
+            )
+            if not any(video_id in video_ids for video_id, _, _, _ in rows):
+                return {}
+            stamps = [stamp for (stamp,) in db.query(SessionClipIdentity.updated_at).filter(
+                SessionClipIdentity.done.is_(True), SessionClipIdentity.updated_at >= now - PACE_WINDOW,
+            ).order_by(SessionClipIdentity.updated_at.desc()).limit(20)]
+    except (OperationalError, ProgrammingError) as exc:
+        if _missing_table(exc):
+            return {}
+        raise
+    pace = DEFAULT_CLIP_S
+    if len(stamps) >= 3:
+        pace = min(300.0, max(5.0, (stamps[0] - stamps[-1]).total_seconds() / (len(stamps) - 1)))
+    rows.sort(key=lambda row: (row[1] is None, -(row[1].timestamp() if row[1] else 0), -row[0]))
+    out, ahead = {}, 0
+    for video_id, _, total, done in rows:
+        ahead += int(total) - int(done)
+        if video_id in video_ids:
+            out[video_id] = {"done": int(done), "total": int(total), "eta_seconds": int(round(ahead * pace))}
+    return out
+
+
 def review_counts(db: Session, video_ids) -> tuple[Optional[int], int]:
     """Clips still to assign, and clips assigned automatically and not yet looked at.
 

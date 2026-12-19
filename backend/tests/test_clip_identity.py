@@ -539,3 +539,34 @@ def test_a_refused_assignment_names_the_diver_that_no_longer_exists(clip_env):
     refused = _write(clip_env["as_user"]("alice"), clip, {"triage_status": "kept", "diver_id": 999999})
     assert (refused.status_code, refused.json()["detail"]) == (404, "Diver not found")
     assert refused.headers["x-missing-divers"] == "999999"
+
+
+def test_the_session_card_reads_how_far_the_worker_is(clip_env):
+    from datetime import datetime
+
+    from app.models.session_clip_triage import SessionDetectionJob
+    from app.services import session_detection
+
+    db, worker = clip_env["db"], TestClient(app)
+    _clips(clip_env, 4)
+    video_id = clip_env["video_id"]
+    video = db.get(clip_identity.SessionVideo, video_id)
+    owner_id, now = video.owner_user_id, datetime.utcnow()
+    db.add(SessionDetectionJob(session_video_id=video_id, source_etag=video.etag, status="complete",
+                               proposal_count=4, queued_at=now, finished_at=now))
+    db.commit()
+
+    def card():
+        db.expire_all()
+        return session_detection.video_status(db, video_id, db.get(clip_identity.AppUser, owner_id)).get("identity")
+
+    assert card() is None  # no worker: nothing to wait for
+    job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]
+    assert card() == {"done": 0, "total": 4, "eta_seconds": 180}
+    assert worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER,
+                       json=_result(job, [1, 0, 0])).status_code == 204
+    assert card() == {"done": 1, "total": 4, "eta_seconds": 135}
+    for _ in range(3):
+        job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]
+        worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER, json=_result(job, None))
+    assert card() is None
