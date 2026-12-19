@@ -532,3 +532,10 @@ def test_a_held_alert_is_released_before_storage_is_reached(monkeypatch, clip_en
     with pytest.raises(RuntimeError):
         session_videos.reconcile(clip_env["db"])
     assert swept == [True]
+
+
+def test_a_refused_assignment_names_the_diver_that_no_longer_exists(clip_env):
+    (clip,) = _clips(clip_env, 1)
+    refused = _write(clip_env["as_user"]("alice"), clip, {"triage_status": "kept", "diver_id": 999999})
+    assert (refused.status_code, refused.json()["detail"]) == (404, "Diver not found")
+    assert refused.headers["x-missing-divers"] == "999999"

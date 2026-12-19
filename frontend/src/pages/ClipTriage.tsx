@@ -1865,7 +1865,17 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       if (!optimistic) rememberDetails()
       if (opGen !== generation.current) return
       if (editingRecent) closeRecentEdit()
-    } catch {
+    } catch (error) {
+      // A remembered diver whose profile no longer exists: stop offering it.
+      const refused = (error as {
+        response?: { status?: number; data?: { detail?: unknown }; headers?: Record<string, unknown> }
+      })?.response
+      const diverGone = refused?.status === 404 && refused.data?.detail === 'Diver not found'
+      if (diverGone) {
+        // The server names the missing ones; the list on the page is only its first page.
+        const missing = new Set(String(refused?.headers?.['x-missing-divers'] ?? '').split(',').map(Number))
+        setRecents((previous) => ({ ...previous, divers: previous.divers.filter((diver) => !missing.has(diver.id)) }))
+      }
       if (optimistic && pending) {
         // Whatever is on screen by now: the refused answer is no reference, and what rested on it comes back.
         likenessLocal.current.set(snapshot.id, 'open')
@@ -1897,7 +1907,7 @@ function ClipTriageWorkspace({ recentsKey, canCreateDiver }: { recentsKey: strin
       }
       setUndoEntry((prev) => (prev?.candidate.id === snapshot.id ? null : prev))
       setSaveState('error')
-      setError(t('clipTriage.saveError'))
+      setError(t(diverGone ? 'clipTriage.diverGone' : 'clipTriage.saveError'))
     } finally {
       setQueueActionPending(snapshot.id, false)
       // Saved or refused, what was sorted on screen can now be sent or must come back.
