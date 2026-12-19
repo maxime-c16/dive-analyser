@@ -200,7 +200,19 @@ def publish(page, frame, album_name, video, comment):
         if route != receipt["asset"] or not verify_filename(frame, upload_stem):
             raise PublishError("La vidéo du reçu n’a pas pu être confirmée.")
     else:
-        route, uuid = find_uploaded_asset(page, frame, album_route, upload_stem)
+        for attempt in range(3):
+            try:
+                route, uuid = find_uploaded_asset(page, frame, album_route, upload_stem)
+                break
+            except (BrowserError, PublishError):
+                # Right after an upload the album grid re-renders and iCloud may still be
+                # processing the video: reload the album and look again before giving up.
+                if attempt == 2:
+                    raise
+                page.wait_for_timeout(5000)
+                page.goto(PHOTOS_URL, wait_until="domcontentloaded", timeout=45000)
+                frame = wait_for_app(page, 45)
+                open_album(frame, album_name)
         receipt["asset"] = route
         write_json(receipt_path, receipt)
 
