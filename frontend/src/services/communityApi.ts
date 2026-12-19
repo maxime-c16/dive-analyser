@@ -54,8 +54,9 @@ export function getMemberDirectory(after?: number, signal?: AbortSignal): Promis
 }
 export const communityDirectory = routeRead('community:directory', () => getMemberDirectory())
 
-export function getProfileDives(id: number, before?: string): Promise<DivePage> {
-  return request(`/${id}/dives${before ? `?before=${encodeURIComponent(before)}` : ''}`)
+export function getProfileDives(id: number, before?: string, limit?: number): Promise<DivePage> {
+  const query = [before && `before=${encodeURIComponent(before)}`, limit && `limit=${limit}`].filter(Boolean).join('&')
+  return request(`/${id}/dives${query ? `?${query}` : ''}`)
 }
 export type ProfileMoment = import('../utils/attemptPresentation').DiveMoment & { dive_id: number; dive_datetime: string }
 /** The member's latest firsts among the dives I may see, newest first. */

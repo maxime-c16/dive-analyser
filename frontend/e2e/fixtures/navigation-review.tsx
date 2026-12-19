@@ -22,6 +22,7 @@ const member = { ...peer, is_admin: false, is_self: false, joined_at: '2026-10-0
 const conversations = [1,2].map(id => ({ id, kind: 'direct', members: [peer], updated_at: '2026-10-09', unread_count: 0 }))
 let messages = Array.from({ length: 12 }, (_,i) => ({ id:i+1, conversation_id:1, sender_id:900002, client_id:`local-${i}`, body:`Local message ${i+1}`, mentions:[], created_at:'2026-10-09T10:00:00Z',dive:null,receipts:[],reactions:[] }))
 const managedUser = { user_id:900002, display_name:'Fixture Fanny',email:'fixture-fanny@example.test',role:'friend',is_admin:false,is_active:true,live_sessions:0,created_at:'2026-10-01',diver_ids:[],diver_binding_total:0 }
+const directory = [managedUser, { ...managedUser, user_id: 900003, display_name: 'Fixture Alex', email: 'alex@example.test' }]
 const nativeFetch = window.fetch.bind(window)
 window.fetch = async (input, init) => {
   const url = String(input)
@@ -40,11 +41,20 @@ window.fetch = async (input, init) => {
     if (/conversations\/\d+$/.test(url)) return Response.json(conversations[0])
     return Response.json({ items:conversations,next_before:null })
   }
-  if (/\/admin\/users\/\d+$/.test(url)) return Response.json(managedUser)
-  if (url.includes('/admin/users')) return Response.json({ users:[managedUser],total:1,limit:50,offset:0 })
+  if (/\/admin\/users\/\d+$/.test(url)) return Response.json(directory.find(user => url.endsWith('/' + user.user_id)) ?? managedUser)
+  if (url.includes('/access-studio')) return Response.json({ bindings: [], total: 0, viewable_dives: 0, manageable_dives: 0 })
+  if (url.includes('/admin/divers')) return Response.json({ divers: [], total: 0 })
+  if (url.includes('/admin/users')) return Response.json({ users:directory,total:directory.length,limit:50,offset:0 })
   if (/\/users\/\d+\/dives/.test(url)) return Response.json({ items:attempts.map(a => ({...a,poster_url:null})),next_before:null })
   if (/\/users\/\d+\/activity/.test(url)) return Response.json({ items:[],next_before:null })
   if (/\/users\/\d+$/.test(url)) return Response.json(member)
+  if (url.includes('/users/directory?')) return Response.json({ items: [member], has_more: false })
+  if (url.includes('/users/leaderboard?')) return Response.json({
+    period: 'week',
+    members: ['Fixture Fanny', 'Fixture Alex', 'Fixture Sam'].map((display_name, i) => ({
+      ...peer, display_name, user_id: 900002 + i, attempts: 6 - i, codes: 1, streak_weeks: 1, delta: null,
+    })),
+  })
   if (url.includes('/users?')) return Response.json({ items:Array.from({length:params.has('long') ? 30 : 1},(_,i) => ({...peer,user_id:900002+i})),next_after:null })
   if (url.includes('/activity')) return Response.json({ items:[],next_before:null })
   return Response.json({ items: [], unread_count: params.has('unread') ? 12 : 0, total:0, next_before:null })

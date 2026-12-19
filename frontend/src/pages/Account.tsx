@@ -1,9 +1,10 @@
+import './preferences.css'
 import { api } from "../services/api"
 import MemberAvatar from '../components/MemberAvatar'
 import AvatarManager from '../components/AvatarManager'
 import React, { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { Bell, Globe, Globe2, History, ImageDown, KeyRound, LogOut, Sparkles, UserRound } from 'lucide-react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Bell, BookOpen, Camera, Check, ChevronRight, Gauge, Globe, Globe2, ShieldCheck, History, ImageDown, KeyRound, LogOut, Sparkles, UserRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
@@ -20,6 +21,9 @@ import {
 } from '../services/notificationsApi'
 import { getBatchEmailPref, setBatchEmailPref } from '../services/depositsApi'
 import { MobileShellActions } from '../navigation/mobileShellActions'
+import ConfirmDialog from '../components/workspace/ConfirmDialog'
+import usePhone from '../components/workspace/usePhone'
+import Toast from '../components/workspace/Toast'
 
 /** Initials for the avatar. Trims and falls back to the email local part. */
 export function initials(name: string, fallbackEmail = ''): string {
@@ -107,32 +111,29 @@ function loadServerFallback(userId?: number | string): Record<ServerNotifType, b
 /**
  * Server notification preferences. The server is the source of truth;
  * the local cache (seeded once from the legacy `milestoneAlerts` toggle)
- * only covers API outages. Email and weekly digest stay per-device
- * local-only until a later PR ships their delivery.
+ * only covers API outages. Unconfirmed values stay read-only until retry.
  */
 function useServerNotifPrefs(active: boolean, userId?: number | string): {
   prefs: Record<ServerNotifType, boolean>
   loaded: boolean
-  busy: ServerNotifType | null
+  busy: ReadonlySet<ServerNotifType>
+  /** The switches whose last save failed: each message shows in its own row. */
+  failed: ReadonlySet<ServerNotifType>
   error: string
+  retry: () => void
   setPref: (type: ServerNotifType, next: boolean) => Promise<void>
 } {
   const { t } = useTranslation()
   const cacheKey = serverPrefsCacheKey(userId)
   const [prefs, setPrefs] = useState<Record<ServerNotifType, boolean>>(() => loadServerFallback(userId))
   const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState<ServerNotifType | null>(null)
+  const [busy, setBusy] = useState<ReadonlySet<ServerNotifType>>(() => new Set())
   const [error, setError] = useState('')
-  // Account switch: drop the previous account's prefs and refetch. Without
-  // this, `loaded` stays true and user B would keep seeing user A's values.
-  useEffect(() => {
-    setPrefs(loadServerFallback(userId))
-    setLoaded(false)
-    // Keyed by the resolved storage key (derived from userId).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey])
+  const [failed, setFailed] = useState<ReadonlySet<ServerNotifType>>(() => new Set())
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!active || loaded) return
+    setError('')
     let alive = true
     getNotificationPrefs()
       .then(async data => {
@@ -214,17 +215,17 @@ function useServerNotifPrefs(active: boolean, userId?: number | string): {
       .catch(() => {
         if (!alive) return
         setError(t('account.notifLoadError'))
-        setLoaded(true)
       })
     return () => {
       alive = false
     }
-  }, [active, loaded, cacheKey, t])
+  }, [active, loaded, cacheKey, t, attempt])
   const setPref = async (type: ServerNotifType, next: boolean) => {
     const previous = prefs[type]
     setPrefs(prev => ({ ...prev, [type]: next }))
-    setBusy(type)
-    setError('')
+    setBusy(current => new Set(current).add(type))
+    // Only this row's error goes: another switch may still be showing its own.
+    setFailed(current => { if (!current.has(type)) return current; const kept = new Set(current); kept.delete(type); return kept })
     try {
       const saved = await putNotificationPref(type, next)
       const value = !!saved.enabled
@@ -238,62 +239,61 @@ function useServerNotifPrefs(active: boolean, userId?: number | string): {
       }
     } catch {
       setPrefs(prev => ({ ...prev, [type]: previous }))
-      setError(t('account.notifSaveError'))
+      setFailed(current => new Set(current).add(type))
     } finally {
-      setBusy(null)
+      setBusy(current => { const next = new Set(current); next.delete(type); return next })
     }
   }
-  return { prefs, loaded, busy, error, setPref }
+  return { prefs, loaded, busy, failed, error, setPref, retry: () => setAttempt(n => n + 1) }
 }
 
-/**
- * Server-backed batch-email opt-out ("Récupérer mes plongeons" mail).
- * Independent from the per-device email toggle below: this one actually
- * stops the server from sending deposit-batch emails.
- */
-function BatchEmailToggle() {
+function EmailToggle({ session = false }: { session?: boolean }) {
   const { t } = useTranslation()
-  const [enabled, setEnabled] = useState(true)
-  const [loaded, setLoaded] = useState(false)
+  const [enabled, setEnabled] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const label = t(session ? 'account.notifGroupEmails' : 'deposits.emailToggle')
   useEffect(() => {
     let live = true
-    getBatchEmailPref()
-      .then((value) => {
-        if (live) {
-          setEnabled(value)
-          setLoaded(true)
-        }
-      })
-      .catch(() => {
-        if (live) setLoaded(true)
-      })
-    return () => {
-      live = false
-    }
-  }, [])
-  const toggle = async () => {
+    setError(false)
+    const request = session
+      ? api.get('/api/v1/session-preferences').then(r => r.data.enabled)
+      : getBatchEmailPref()
+    request.then(value => {
+      if (typeof value !== 'boolean') throw new Error('Missing preference')
+      if (live) setEnabled(value)
+    }).catch(() => { if (live) setError(true) })
+    return () => { live = false }
+  }, [attempt, session])
+
+  async function toggle() {
+    if (enabled === null || busy) return
     setBusy(true)
+    setError(false)
     try {
-      setEnabled(await setBatchEmailPref(!enabled))
+      if (session) {
+        await api.put('/api/v1/session-preferences', { enabled: !enabled })
+        setEnabled(!enabled)
+      } else setEnabled(await setBatchEmailPref(!enabled))
     } catch {
-      // Keep the previous state; the row below explains the failure path.
+      setError(true)
     } finally {
       setBusy(false)
     }
   }
   return (
-    <div className="flex items-center justify-between gap-4 py-3">
+    <div className="pref-row">
       <div>
-        <div className="text-sm font-medium text-app-text">{t('deposits.emailToggle')}</div>
-        <div className="text-xs text-app-muted">{t('deposits.emailToggleDesc')}</div>
+        <b>{label}</b>
+        {!session && <small>{t('deposits.emailToggleDesc')}</small>}
+        {error && <small className="pref-row-error" aria-live="polite">
+          {t(enabled === null ? 'settings.unavailable' : 'account.notifSaveError')}
+        </small>}
       </div>
-      <Toggle
-        checked={enabled}
-        onChange={() => void toggle()}
-        label={t('deposits.emailToggle')}
-        disabled={!loaded || busy}
-      />
+      {enabled === null && error
+        ? <button type="button" className="ws-link" onClick={() => setAttempt(n => n + 1)}>{t('common.retry')}</button>
+        : <Toggle checked={enabled === true} onChange={toggle} label={label} disabled={enabled === null} busy={busy} />}
     </div>
   )
 }
@@ -303,11 +303,14 @@ function Toggle({
   onChange,
   label,
   disabled = false,
+  busy = false,
 }: {
   checked: boolean
   onChange: () => void
   label: string
   disabled?: boolean
+  /** A write for this switch is in flight: it shows it, the others stay usable. */
+  busy?: boolean
 }) {
   return (
     <button
@@ -315,70 +318,60 @@ function Toggle({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      aria-disabled={disabled || undefined}
-      onClick={onChange}
+      aria-disabled={disabled || busy || undefined}
+      aria-busy={busy || undefined}
+      onClick={() => { if (!busy) onChange() }}
       disabled={disabled}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-        checked ? 'border-app-accent bg-app-accent' : 'border-app bg-app-panel-elevated'
-      }`}
+      className="pref-switch"
     >
-      <span
-        aria-hidden
-        className={`inline-block h-4 w-4 rounded-full bg-[var(--app-text)] transition-transform ${
-          checked ? 'translate-x-5' : 'translate-x-1'
-        }`}
-      />
+      <span aria-hidden />
     </button>
   )
 }
 
-const inputCls =
-  'app-input w-full text-sm'
-const labelCls =
-  'mb-1.5 block text-sm font-medium text-app-text'
 
 const sections = [
   { id: 'profile', labelKey: 'account.sections.profile', icon: UserRound },
+  { id: 'photo', labelKey: 'settings.photo', icon: Camera },
+  { id: 'score', labelKey: 'account.diverScore.title', icon: Gauge },
   { id: 'activity', labelKey: 'account.sections.activity', icon: History },
   { id: 'notifications', labelKey: 'account.notifications', icon: Bell },
   { id: 'forYou', labelKey: 'forYou.title', icon: Sparkles },
   { id: 'photos', labelKey: 'photosAutosave.section', icon: ImageDown },
+  { id: 'language', labelKey: 'settings.language', icon: Globe },
   { id: 'fediverse', labelKey: 'account.fediverse.section', icon: Globe2 },
   { id: 'security', labelKey: 'account.security', icon: KeyRound },
 ] as const
 
 type SectionId = (typeof sections)[number]['id']
+const groups: { labelKey: string; ids: SectionId[] }[] = [
+  { labelKey: 'account.groups.you', ids: ['photo', 'score', 'activity'] },
+  { labelKey: 'account.groups.preferences', ids: ['notifications', 'forYou', 'photos', 'language'] },
+  { labelKey: 'account.groups.sharing', ids: ['fediverse', 'security'] },
+]
 
+/** Phones show one screen at a time; wider screens keep the list beside it. */
 function LanguageSection() {
   const { t } = useTranslation()
   const { language, setLanguage } = useLang()
   return (
-    <section aria-label={t('settings.language')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-      <h2 className="text-base font-semibold text-app-text">
-        {t('settings.language')}
-      </h2>
-      <p className="mt-1 text-sm text-app-muted">{t('settings.languageDesc')}</p>
-      <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label={t('settings.language')}>
+    <section aria-label={t('settings.language')} className="pref-group">
+      <h2 className="pref-pane-title">{t('settings.language')}</h2>
+      <p className="ws-lede">{t('settings.languageDesc')}</p>
+      <div className="pref-languages" role="radiogroup" aria-label={t('settings.language')}>
         {LANGUAGES.map(option => {
           const selected = language === option.value
           return (
-            <label
-              key={option.value}
-              className={`touch-target inline-flex cursor-pointer items-center justify-center rounded-lg border px-2 py-2 text-center text-sm font-medium transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--app-accent)] ${
-                selected
-                  ? 'border-app-accent bg-[var(--app-accent-soft)] text-app-accent'
-                  : 'border-app bg-app-panel-elevated text-app-muted hover:border-app-strong hover:text-app-text'
-              }`}
-            >
+            <label key={option.value}>
               <input
                 type="radio"
                 name="app-language"
                 value={option.value}
                 checked={selected}
                 onChange={() => setLanguage(option.value as LanguageCode)}
-                className="sr-only"
               />
-              {option.labelKey ? t(option.labelKey) : option.label}
+              <span>{option.labelKey ? t(option.labelKey) : option.label}</span>
+              <Check size={20} aria-hidden />
             </label>
           )
         })}
@@ -393,8 +386,7 @@ function LanguageSection() {
  * community from likes/comments sent and received. Stays hidden when the API
  * is unreachable or returns an unexpected shape.
  */
-function DiverScoreSection() {
-  const { t, i18n } = useTranslation()
+function useDiverScore() {
   const [score, setScore] = useState<DiverScore | null>(null)
   const [loaded, setLoaded] = useState(false)
   useEffect(() => {
@@ -404,7 +396,8 @@ function DiverScoreSection() {
       .then(() => getDiverScore())
       .then(data => {
         if (!alive) return
-        if (typeof data?.score === 'number') setScore(data)
+        if (Number.isFinite(data?.score) && [data.performance, data.judging, data.community]
+          .every(row => Number.isFinite(row?.points) && Number.isFinite(row?.weight))) setScore(data)
         setLoaded(true)
       })
       .catch(() => {
@@ -414,11 +407,21 @@ function DiverScoreSection() {
       alive = false
     }
   }, [])
-  if (!loaded || !score) return null
+  return { score, loaded }
+}
+
+function DiverScoreSection({ score, loaded }: { score: DiverScore | null; loaded: boolean }) {
+  const { t, i18n } = useTranslation()
+  if (!score) return (
+    <section aria-label={t('account.diverScore.title')} className="pref-group pref-score">
+      <h2 className="pref-pane-title">{t('account.diverScore.title')}</h2>
+      <p className="ws-lede" role={loaded ? undefined : 'status'}>{loaded ? t('account.diverScore.unavailable') : t('common.loading')}</p>
+    </section>
+  )
   const rows = [
     {
       label: t('account.diverScore.performance', {
-        mean: score.performance.mean_score !== null ? score.performance.mean_score.toLocaleString(i18n.language, { minimumFractionDigits:1, maximumFractionDigits:1 }) : '—',
+        mean: score.performance.mean_score != null ? score.performance.mean_score.toLocaleString(i18n.language, { minimumFractionDigits:1, maximumFractionDigits:1 }) : '—',
         count: score.performance.rating_count,
       }),
       points: score.performance.points,
@@ -436,43 +439,22 @@ function DiverScoreSection() {
     },
   ]
   return (
-    <section aria-label={t('account.diverScore.title')} className="mt-6 border-t border-app pt-5">
-      <div className="flex items-baseline justify-between gap-3">
-        <div className="flex items-baseline gap-2.5">
-          <h2 className="text-sm font-semibold text-app-text">{t('account.diverScore.title')}</h2>
-          {score.provisional && (
-            <span className="text-xs font-medium text-app-accent">
-              {t('account.diverScore.provisional')}
-            </span>
-          )}
-        </div>
-        <p className="text-2xl font-semibold tabular-nums text-app-accent" aria-live="polite">
-          {score.score.toLocaleString(i18n.language)}
-          <span className="text-sm font-normal text-app-muted"> / 100</span>
-        </p>
-      </div>
-      <p className="mt-1 text-sm text-app-muted">{t('account.diverScore.subtitle')}</p>
-      <ul className="mt-4 space-y-3">
+    <section aria-label={t('account.diverScore.title')} className="pref-group pref-score">
+      <h2 className="pref-pane-title">{t('account.diverScore.title')}</h2>
+      <p className="pref-score-value" aria-live="polite">
+        {score.score.toLocaleString(i18n.language)}<span> / 100</span>
+        {score.provisional && <em>{t('account.diverScore.provisional')}</em>}
+      </p>
+      <p className="ws-lede">{t('account.diverScore.subtitle')}</p>
+      <ul>
         {rows.map(row => (
           <li key={row.label}>
-            <div className="flex items-baseline justify-between gap-4 text-sm">
-              <span className="text-app-text">{row.label}</span>
-              <span className="shrink-0 text-xs tabular-nums text-app-muted">
-                {row.points.toLocaleString(i18n.language)} / {row.weight.toLocaleString(i18n.language)}
-              </span>
+            <div>
+              <span>{row.label}</span>
+              <span>{row.points.toLocaleString(i18n.language)} / {row.weight.toLocaleString(i18n.language)}</span>
             </div>
-            <div
-              role="progressbar"
-              aria-label={row.label}
-              aria-valuenow={row.points}
-              aria-valuemin={0}
-              aria-valuemax={row.weight}
-              className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-app-panel-elevated"
-            >
-              <div
-                className="h-full rounded-full bg-app-accent"
-                style={{ width: `${row.weight ? Math.min(100, (row.points / row.weight) * 100) : 0}%` }}
-              />
+            <div role="progressbar" aria-label={row.label} aria-valuenow={row.points} aria-valuemin={0} aria-valuemax={row.weight}>
+              <i style={{ width: `${row.weight ? Math.min(100, (row.points / row.weight) * 100) : 0}%` }} />
             </div>
           </li>
         ))}
@@ -491,6 +473,7 @@ function useFediverseEnabled(active: boolean): {
   loaded: boolean
   busy: boolean
   error: string
+  retry: () => void
   setEnabled: (next: boolean) => Promise<void>
 } {
   const { t } = useTranslation()
@@ -498,8 +481,10 @@ function useFediverseEnabled(active: boolean): {
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!active || loaded) return
+    setError('')
     let alive = true
     fetch('/api/v1/fediverse/settings', { credentials: 'same-origin' })
       .then(async res => {
@@ -513,13 +498,12 @@ function useFediverseEnabled(active: boolean): {
       .catch(() => {
         if (alive) {
           setError(t('account.fediverse.errorLoad'))
-          setLoaded(true)
         }
       })
     return () => {
       alive = false
     }
-  }, [active, loaded])
+  }, [active, loaded, attempt, t])
   const setEnabled = async (next: boolean) => {
     setBusy(true)
     setError('')
@@ -539,19 +523,73 @@ function useFediverseEnabled(active: boolean): {
       setBusy(false)
     }
   }
-  return { enabled, loaded, busy, error, setEnabled }
+  return { enabled, loaded, busy, error, setEnabled, retry: () => setAttempt(n => n + 1) }
 }
 
 export default function Account() {
+  const { user } = useAuth()
+  return <AccountSettings key={user?.user_id} />
+}
+
+function AccountSettings() {
   const { user, signOut, refresh } = useAuth()
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const [section, setSection] = useState<SectionId>('profile')
+  const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  const requested = params.get('section')
+  const requestedSection: SectionId = sections.find(item => item.id === requested)?.id ?? 'profile'
+  const { language } = useLang()
+  const currentLanguage = LANGUAGES.find(option => option.value === language)!
+  const phone = usePhone()
+  // Beside the list the score lives on the profile pane, so its deep link opens there.
+  const section: SectionId = !phone && requestedSection === 'score' ? 'profile' : requestedSection
+  // A link to the score lands on it, not at the top of the profile pane.
+  React.useEffect(() => {
+    if (phone || requestedSection !== 'score') return
+    const target = document.getElementById('pref-score')
+    // Only as far as needed: the page title stays when the score already shows.
+    target?.scrollIntoView({ block: 'nearest' })
+    target?.focus({ preventScroll: true })
+  }, [phone, requestedSection])
+  // Where the list was when a section opened, to come back to the same row.
+  const listScroll = React.useRef(0)
+  const open = (id: SectionId) => {
+    if (section === id) return
+    if (section === 'profile') listScroll.current = window.scrollY
+    // Phones open a screen you can go Back from. Beside the list, Back leaves Account.
+    setParams(id === 'profile' ? {} : { section: id }, phone ? { state: { fromAccount: section === 'profile' } } : { replace: true })
+  }
+  const goBack = () => {
+    if (location.state?.fromAccount) navigate(-1)
+    else setParams({}, { replace: true })
+  }
+  const heading = React.useRef<HTMLHeadingElement>(null)
+  const firstSection = React.useRef(true)
+  React.useLayoutEffect(() => {
+    if (!phone) return
+    if (section !== 'profile') window.scrollTo(0, 0)
+    else if (!firstSection.current) window.scrollTo(0, listScroll.current)
+    if (!firstSection.current) heading.current?.focus({ preventScroll: true })
+    firstSection.current = false
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section])
+  const score = useDiverScore()
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
 
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  useEffect(() => {
+    if (section !== 'security') {
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirm('')
+      setMessage(null)
+    }
+  }, [section])
   const [busy, setBusy] = useState(false)
 
   const displayName = user?.display_name ?? user?.email ?? ''
@@ -599,10 +637,26 @@ export default function Account() {
   }
 
   const logout = async () => {
-    await signOut()
-    navigate('/login', { replace: true })
+    setSigningOut(true)
+    try {
+      await signOut()
+      navigate('/login', { replace: true })
+    } finally { setSigningOut(false) }
   }
-
+  const sectionLabel = t(sections.find(item => item.id === section)!.labelKey)
+  const rowValue = (id: SectionId) => id === 'language' ? (currentLanguage.labelKey ? t(currentLanguage.labelKey) : currentLanguage.label)
+    : id === 'score' ? (score.score ? `${score.score.score.toLocaleString(language === 'system' ? undefined : language)} / 100` : score.loaded ? '—' : '')
+    : null
+  const notifRow = (row: { type: ServerNotifType; label: string; desc: string }) => (
+    <div key={row.type} className="pref-row">
+      <div><b>{row.label}</b>{serverNotifs.failed.has(row.type)
+        ? <small className="pref-row-error" role="alert">{t('account.notifSaveError')}</small>
+        : <small>{row.desc}</small>}</div>
+      <Toggle checked={serverNotifs.prefs[row.type]} label={row.label} disabled={!serverNotifs.loaded}
+        busy={serverNotifs.busy.has(row.type)}
+        onChange={() => void serverNotifs.setPref(row.type, !serverNotifs.prefs[row.type])} />
+    </div>
+  )
   const serverNotifRows: { type: ServerNotifType; label: string; desc: string }[] = [
     { type: 'new_video', label: t('account.notifNewVideo'), desc: t('account.notifNewVideoDesc') },
     { type: 'video_ready', label: t('account.notifVideoReady'), desc: t('account.notifVideoReadyDesc') },
@@ -625,169 +679,103 @@ export default function Account() {
       : []
 
   return (
-    <div className="max-w-[1440px] pb-10">
-      <header className="mb-6 border-b border-app pb-4">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="min-w-0 flex-1 text-[30px] font-semibold leading-tight tracking-tight text-app-text sm:text-[32px]">{t('account.title')}</h1>
-          {user && (
-            <Link
-              to={`/users/${user.user_id}`}
-              className="hidden min-h-11 items-center gap-2 rounded-full border border-app bg-app-panel px-4 text-sm font-medium text-app-text transition-colors hover:border-app-strong hover:bg-app-panel-elevated sm:inline-flex"
-            >
-              <UserRound className="h-4 w-4 text-app-muted" aria-hidden />
-              {t('community.myProfile')}
-            </Link>
-          )}
-          <MobileShellActions />
-        </div>
-        <p className="mt-1 text-sm text-app-muted">
-          {t('account.signedInAs')} {displayName}
-        </p>
+    <div className="preferences" data-section={section}>
+      <header className="workspace-title">
+        {section !== 'profile' && <button className="ws-round pref-back" type="button" aria-label={t('account.backToAccount')} onClick={goBack}>
+          <ArrowLeft size={23} aria-hidden />
+        </button>}
+        <h1 tabIndex={-1} ref={heading}>{phone && section !== 'profile' ? sectionLabel : t('account.title')}</h1>
+        <MobileShellActions />
       </header>
 
-      <div className="grid gap-5 md:grid-cols-[208px_1fr] md:gap-6">
-        <nav
-          aria-label={t('account.sectionsAria')}
-          className="flex h-fit flex-wrap gap-1.5 md:sticky md:top-6 md:block md:space-y-0.5"
-        >
-          {sections.map((item: { id: SectionId; labelKey: string; icon: React.ComponentType<{ className?: string }> }) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSection(item.id)}
-              aria-current={section === item.id ? 'true' : undefined}
-              className={`touch-target flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium transition-colors md:w-full md:gap-3 md:px-3 md:text-sm ${
-                section === item.id
-                  ? 'bg-app-panel-elevated font-semibold text-app-text'
-                  : 'text-app-muted hover:bg-[var(--app-hover)] hover:text-app-text'
-              }`}
-            >
-              <item.icon className="h-4 w-4 shrink-0" aria-hidden />
-              {t(item.labelKey)}
-            </button>
-          ))}
-          <div className="mt-3 hidden border-t border-app pt-3 md:block">
-            <button
-              type="button"
-              onClick={logout}
-              className="touch-target flex w-full items-center gap-3 rounded-lg px-3 text-sm font-medium text-app-muted transition-colors hover:bg-[var(--app-hover)] hover:text-app-text"
-            >
-              <LogOut className="h-4 w-4 shrink-0" aria-hidden />
-              {t('account.signOut')}
-            </button>
-          </div>
+      <div className="pref-layout">
+        <nav className="pref-list" aria-label={t('account.sectionsAria')}>
+          <button type="button" className="pref-home" onClick={() => open('profile')} aria-current={section === 'profile' ? 'page' : undefined}>
+            <UserRound size={21} strokeWidth={1.8} aria-hidden /><span>{t('account.sections.profile')}</span>
+          </button>
+          {groups.map(group => <React.Fragment key={group.labelKey}>
+            <h2 className="ws-label">{t(group.labelKey)}</h2>
+            {group.ids.map(id => {
+              const { labelKey, icon: Icon } = sections.find(item => item.id === id)!
+              const value = rowValue(id)
+              return <button key={id} type="button" data-section={id} onClick={() => open(id)} aria-current={section === id ? 'page' : undefined}>
+                <Icon size={21} strokeWidth={1.8} aria-hidden />
+                <span>{t(labelKey)}</span>
+                {value !== null && <small>{value}</small>}
+                <ChevronRight size={17} aria-hidden />
+              </button>
+            })}
+          </React.Fragment>)}
+          <h2 className="ws-label">{t('account.groups.more')}</h2>
+          {!isDiver && <Link to="/admin" state={{ fromAccount: true }}>
+            <ShieldCheck size={21} strokeWidth={1.8} aria-hidden /><span>{t('nav.administration')}</span><ChevronRight size={17} aria-hidden />
+          </Link>}
+          <Link to="/dives?onboarding=1">
+            <BookOpen size={21} strokeWidth={1.8} aria-hidden /><span>{t('onboarding.reopen')}</span><ChevronRight size={17} aria-hidden />
+          </Link>
+          <button type="button" className="pref-logout" onClick={() => setConfirmSignOut(true)}>
+            <LogOut size={21} strokeWidth={1.8} aria-hidden /><span>{t('account.signOut')}</span>
+          </button>
         </nav>
 
-        <div className="min-w-0 space-y-5">
-
-          {section === 'profile' && (
-            <section aria-label={t('account.profileAria')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-              <div className="flex items-center gap-4">
-                <MemberAvatar member={user ?? { display_name: displayName }} size={56} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <span className="truncate text-base font-semibold text-app-text">{displayName}</span>
-                    <span className="text-xs font-medium text-app-muted">
-                      {isDiver ? t('roles.Diver') : t('roles.Administrator')}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate text-sm text-app-muted">{user?.email}</div>
+        <div className="pref-content">
+          {section === 'profile' && user && (
+            <section aria-label={t('account.profileAria')}>
+              <div className="pref-identity">
+                <MemberAvatar member={user} size={phone ? 68 : 88} />
+                <div>
+                  <h2>{displayName}</h2>
+                  <p title={user.email}>{user.email}</p>
+                  <span>{isDiver ? t('roles.Diver') : t('roles.Administrator')}</span>
                 </div>
               </div>
-              {!isDiver && (
-                <p className="mt-4 text-sm leading-6 text-app-muted">
-                  <a href="/admin" className="font-medium text-app-accent hover:underline">
-                    {t('account.adminHintLink')}
-                  </a>
-                  {t('account.adminHint')}
-                </p>
-              )}
-              <p className="mt-3 text-xs leading-5 text-app-muted">
-                {t('account.editOnProfile')}
-              </p>
-              {user && (
-                <Link to={`/users/${user.user_id}`} className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:hidden">
-                  {t('community.myProfile')}
-                </Link>
-              )}
-              {user && <AvatarManager member={user} onChange={async () => { await refresh() }} />}
-              <DiverScoreSection />
+              <div className="pref-actions">
+                <Link className="ws-btn is-primary" to={`/users/${user.user_id}?edit=1`}>{t('community.edit')}</Link>
+                <Link className="ws-btn" to={`/users/${user.user_id}`}>{t('account.viewProfile')}</Link>
+              </div>
+              <div className="pref-desktop" id="pref-score" tabIndex={-1}><DiverScoreSection {...score} /></div>
             </section>
           )}
-
+          {section === 'photo' && user && <section aria-label={t('settings.photo')}>
+            <h2 className="pref-pane-title">{t('settings.photo')}</h2>
+            <AvatarManager member={user} onChange={async () => { await refresh() }} />
+          </section>}
+          {section === 'score' && <DiverScoreSection {...score} />}
+          {section === 'language' && <LanguageSection />}
           {section === 'activity' && <ActivitySection />}
 
           {section === 'notifications' && (
-            <section aria-label={t('account.notificationsAria')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-              <h2 className="text-base font-semibold text-app-text">{t('account.notifications')}</h2>
-              <p className="mt-1 text-sm text-app-muted">{t('account.notificationsStored')}</p>
-              <h3 className="mt-4 text-sm font-semibold text-app-text">{t('account.notifInApp')}</h3>
-              <p className="mt-1 text-xs text-app-muted">{t('account.notifInAppDesc')}</p>
-              {!serverNotifs.loaded && (
-                <p role="status" className="mt-2 text-xs text-app-muted">
-                  {t('common.loading')}
-                </p>
-              )}
-              {serverNotifs.busy && (
-                <p role="status" className="mt-2 text-xs text-app-muted">
-                  {t('account.notifSaving')}
-                </p>
-              )}
+            <section aria-label={t('account.notificationsAria')} className="pref-group">
+              <h2 className="pref-pane-title">{t('account.notifications')}</h2>
+              <p className="ws-lede">{t('account.notificationsStored')}</p>
               {serverNotifs.error && (
-                <p role="alert" className="mt-2 text-sm text-red-400">
+                <p role="alert" className="ws-notice is-error">
                   {serverNotifs.error}
+                  {!serverNotifs.loaded && <button type="button" onClick={serverNotifs.retry}>{t('common.retry')}</button>}
                 </p>
               )}
-              <div className="mt-1 divide-y divide-[var(--app-border)]">
-                {serverNotifRows.map(row => (
-                  <div key={row.type} className="flex items-center justify-between gap-4 py-3">
-                    <div>
-                      <div className="text-sm font-medium text-app-text">{row.label}</div>
-                      <div className="text-xs text-app-muted">{row.desc}</div>
-                    </div>
-                    <Toggle
-                      checked={serverNotifs.prefs[row.type]}
-                      onChange={() => void serverNotifs.setPref(row.type, !serverNotifs.prefs[row.type])}
-                      label={row.label}
-                      disabled={!serverNotifs.loaded || serverNotifs.busy === row.type}
-                    />
-                  </div>
-                ))}
-              </div>
+              <section aria-labelledby="notif-app" aria-busy={!serverNotifs.loaded && !serverNotifs.error}>
+                <h3 id="notif-app" className="pref-subhead">{t('account.notifInApp')}</h3>
+                <p className="pref-subnote">{t('account.notifInAppDesc')}</p>
+                {!serverNotifs.loaded && !serverNotifs.error && <span role="status" className="sr-only">{t('common.loading')}</span>}
+                {serverNotifRows.map(notifRow)}
+              </section>
               {calendarNotifRows.length > 0 && (
-                <section aria-labelledby="notif-calendar-heading">
-                  <h3 id="notif-calendar-heading" className="mt-4 text-sm font-semibold text-app-text">
-                    {t('account.notifCalendarHeading')}
-                  </h3>
-                  <p className="mt-1 text-xs text-app-muted">{t('account.notifCalendarDesc')}</p>
-                  <div className="mt-1 divide-y divide-[var(--app-border)]">
-                    {calendarNotifRows.map(row => (
-                      <div key={row.type} className="flex items-center justify-between gap-4 py-3">
-                        <div>
-                          <div className="text-sm font-medium text-app-text">{row.label}</div>
-                          <div className="text-xs text-app-muted">{row.desc}</div>
-                        </div>
-                        <Toggle
-                          checked={serverNotifs.prefs[row.type]}
-                          onChange={() => void serverNotifs.setPref(row.type, !serverNotifs.prefs[row.type])}
-                          label={row.label}
-                          disabled={!serverNotifs.loaded || serverNotifs.busy === row.type}
-                        />
-                      </div>
-                    ))}
-                  </div>
+                <section aria-labelledby="notif-calendar">
+                  <h3 id="notif-calendar" className="pref-subhead">{t('account.notifCalendarHeading')}</h3>
+                  <p className="pref-subnote">{t('account.notifCalendarDesc')}</p>
+                  {calendarNotifRows.map(notifRow)}
                 </section>
               )}
-              <h3 className="mt-5 border-t border-app pt-4 text-sm font-semibold text-app-text">{t('account.notifEmailHeading')}</h3>
-              <div className="mt-1 divide-y divide-[var(--app-border)]">
-                <BatchEmailToggle />
-                {user?.features?.shared_sessions && <SessionEmailToggle />}
-              </div>
-              <h3 className="mt-5 border-t border-app pt-4 text-sm font-semibold text-app-text">{t('account.notifOnDevice')}</h3>
-              <PushOptInSection />
-              <Link to="/dives?onboarding=1" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:min-h-9">
-                {t('onboarding.reopen')}
-              </Link>
+              <section aria-labelledby="notif-email">
+                <h3 id="notif-email" className="pref-subhead">{t('account.notifEmailHeading')}</h3>
+                <EmailToggle />
+                {user?.features?.shared_sessions && <EmailToggle session />}
+              </section>
+              <section aria-labelledby="notif-device">
+                <h3 id="notif-device" className="pref-subhead">{t('account.notifOnDevice')}</h3>
+                <PushOptInSection />
+              </section>
             </section>
           )}
 
@@ -796,189 +784,79 @@ export default function Account() {
           {section === 'photos' && <PhotosAutosaveSettings key={user?.user_id} Toggle={Toggle} />}
 
           {section === 'fediverse' && (
-            <section aria-label={t('account.fediverse.section')} className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-              <h2 className="text-base font-semibold text-app-text">{t('account.fediverse.heading')}</h2>
-              <p className="mt-1 text-sm text-app-muted">
-                {t('account.fediverse.description')}
-              </p>
-
-              <p
-                role="note"
-                aria-label={t('account.fediverse.noteAria')}
-                className="mt-3 text-sm leading-6 text-app-muted"
-              >
-                {t('account.fediverse.noteFull')}
-              </p>
-
-              <div className="mt-3 flex items-center justify-between gap-4 py-2">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-app-text">{t('account.fediverse.heading')}</div>
-                  <div className="text-xs text-app-muted">
+            <section aria-label={t('account.fediverse.section')} className="pref-group">
+              <h2 className="pref-pane-title">{t('account.fediverse.heading')}</h2>
+              <div className="pref-row">
+                <div>
+                  <b>{t('account.fediverse.switch')}</b>
+                  <small>
                     {fediverse.loaded
                       ? fediverse.enabled
                         ? t('account.fediverse.statusOn')
                         : t('account.fediverse.statusOff')
-                      : t('common.loading')}
-                  </div>
+                      : fediverse.error ? '—' : t('common.loading')}
+                  </small>
                 </div>
                 <Toggle
                   checked={fediverse.enabled}
                   onChange={() => void fediverse.setEnabled(!fediverse.enabled)}
-                  label={t('account.fediverse.heading')}
+                  label={t('account.fediverse.switch')}
+                  disabled={!fediverse.loaded}
+                  busy={fediverse.busy}
                 />
               </div>
-              {fediverse.busy && (
-                <p role="status" className="text-xs text-app-muted">
-                  {t('account.fediverse.saving')}
-                </p>
-              )}
               {fediverse.error && (
-                <p role="alert" className="mt-1 text-sm text-red-400">
+                <p role="alert" className="ws-notice is-error">
                   {fediverse.error}
+                  {!fediverse.loaded && <button type="button" onClick={fediverse.retry}>{t('common.retry')}</button>}
                 </p>
               )}
 
-              <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-6 text-app-muted">
+              <p className="ws-lede pref-after">{t('account.fediverse.description')}</p>
+              <ol className="pref-steps" aria-label={t('account.fediverse.noteAria')}>
                 <li>{t('account.fediverse.step1')}</li>
                 <li>{t('account.fediverse.step2')}</li>
                 <li>{t('account.fediverse.step3')}</li>
-              </ul>
+              </ol>
             </section>
           )}
 
           {section === 'security' && (
-            <section aria-label={t('account.securityAria')} className="space-y-5">
-              <div className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-                <h2 className="text-base font-semibold text-app-text">
-                  {t('account.changePassword')}
-                </h2>
+            <section aria-label={t('account.securityAria')}>
+              <div className="pref-group">
+                <h2 className="pref-pane-title">{t('account.security')}</h2>
+                <h3 className="pref-subtitle">{t('account.changePassword')}</h3>
                 {/* data-bwignore: documented Bitwarden extension exclusion —
                     this is an account-maintenance form, not a sign-in, so it
                     must not read as a login (no autofill/capture where the
                     user honors the attribute). */}
-                <form onSubmit={changePassword} className="mt-4 space-y-4">
-                  <div>
-                    <label className={labelCls} htmlFor="account-current-password">
-                      {t('account.currentPassword')}
-                    </label>
-                    <input
-                      id="account-current-password"
-                      type="password"
-                      value={currentPassword}
-                      onChange={e => setCurrentPassword(e.target.value)}
-                      autoComplete="current-password"
-                      data-bwignore="true"
-                      className={inputCls}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls} htmlFor="account-new-password">
-                      {t('account.newPassword')} <span className="font-normal text-app-muted">{t('account.newPasswordHint')}</span>
-                    </label>
-                    <input
-                      id="account-new-password"
-                      type="password"
-                      value={newPassword}
-                      onChange={e => setNewPassword(e.target.value)}
-                      autoComplete="new-password"
-                      data-bwignore="true"
-                      minLength={10}
-                      className={inputCls}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls} htmlFor="account-confirm-password">
-                      {t('account.confirmNewPassword')}
-                    </label>
-                    <input
-                      id="account-confirm-password"
-                      type="password"
-                      value={confirm}
-                      onChange={e => setConfirm(e.target.value)}
-                      autoComplete="new-password"
-                      data-bwignore="true"
-                      className={inputCls}
-                      required
-                    />
-                  </div>
-                  {message && (
-                    <p role={message.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${message.kind === 'ok' ? 'text-app-accent' : 'text-red-400'}`}>
-                      {message.text}
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="app-btn-primary touch-target inline-flex items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
-                  >
+                <form onSubmit={changePassword} className="ws-form pref-form">
+                  <label>{t('account.currentPassword')}
+                    <input id="account-current-password" type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)}
+                      autoComplete="current-password" data-bwignore="true" required />
+                  </label>
+                  <label><span>{t('account.newPassword')} <small>{t('account.newPasswordHint')}</small></span>
+                    <input id="account-new-password" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)}
+                      autoComplete="new-password" data-bwignore="true" minLength={10} required />
+                  </label>
+                  <label>{t('account.confirmNewPassword')}
+                    <input id="account-confirm-password" type="password" value={confirm} onChange={e => setConfirm(e.target.value)}
+                      autoComplete="new-password" data-bwignore="true" required />
+                  </label>
+                  {message?.kind === 'error' && <p role="alert" className="ws-notice is-error">{message.text}</p>}
+                  <Toast message={message?.kind === 'ok' ? message.text : ''} onDone={() => setMessage(null)} />
+                  <button type="submit" disabled={busy} className="ws-btn is-primary">
                     {busy ? t('account.changing') : t('account.changePassword')}
                   </button>
                 </form>
               </div>
 
-              <div className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-                <h2 className="text-base font-semibold text-app-text">{t('account.sessions')}</h2>
-                <p className="mt-1 text-sm text-app-muted">{t('account.sessionsHint')}</p>
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="app-btn-secondary touch-target mt-4 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm"
-                >
-                  <LogOut className="h-4 w-4" aria-hidden />
-                  {t('account.signOut')}
-                </button>
-              </div>
             </section>
-          )}
-          <LanguageSection />
-          {section !== 'security' && (
-            <div className="md:hidden">
-              <button
-                type="button"
-                onClick={logout}
-                className="app-btn-secondary touch-target inline-flex w-full items-center justify-center gap-2 px-4 py-2.5 text-sm"
-              >
-                <LogOut className="h-4 w-4" aria-hidden />
-                {t('account.signOut')}
-              </button>
-            </div>
           )}
         </div>
       </div>
-    </div>
-  )
-}
-
-function SessionEmailToggle() {
-  const { t } = useTranslation()
-  const [enabled, setEnabled] = useState<boolean | null>(null)
-  const [saving, setSaving] = useState(false)
-  useEffect(() => {
-    let alive = true
-    api.get('/api/v1/session-preferences').then(r => { if (alive) setEnabled(r.data.enabled) }).catch(() => {})
-    return () => { alive = false }
-  }, [])
-  if (enabled === null) return null
-  return (
-    <div className="flex items-center justify-between gap-4 py-3">
-      <div className="text-sm font-medium text-app-text">{t('account.notifGroupEmails')}</div>
-      <Toggle
-        checked={enabled}
-        disabled={saving}
-        label={t('account.notifGroupEmails')}
-        onChange={async () => {
-          const value = !enabled
-          setSaving(true)
-          try {
-            await api.put('/api/v1/session-preferences', { enabled: value })
-            setEnabled(value)
-          } finally {
-            setSaving(false)
-          }
-        }}
-      />
+      {confirmSignOut && <ConfirmDialog title={t('account.signOutConfirm')} confirmLabel={t('account.signOut')} danger busy={signingOut}
+        onCancel={() => setConfirmSignOut(false)} onConfirm={() => void logout()} />}
     </div>
   )
 }

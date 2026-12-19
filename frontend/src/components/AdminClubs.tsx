@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
+  CalendarCheck,
   CheckCircle2,
   ChevronLeft,
+  Circle,
+  ChevronRight,
+  FileDown,
+  Layers,
   Plus,
   RefreshCw,
+  UserPlus,
   Users,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,7 +25,12 @@ import {
 type ClubCandidate = { user_id: number; display_name: string; email: string };
 import type { Role } from "../calendar/api";
 import { keepFocusOnPress } from "../calendar/useStrings";
-import PageLoading from "./PageLoading";
+import MemberAvatar from "./MemberAvatar";
+import { askConfirm } from "./workspace/confirm";
+import ConfirmDialog from "./workspace/ConfirmDialog";
+import SkeletonRows from "./workspace/SkeletonRows";
+import Toast from "./workspace/Toast";
+import WorkspaceTabs from "./workspace/WorkspaceTabs";
 import "./AdminClubs.css";
 
 const copy = {
@@ -44,6 +55,7 @@ const copy = {
       "Aucun club. Créez le premier club pour préparer ses membres et ses groupes.",
     selectPage: "Sélectionner cette page",
     selected: "sélectionnés",
+    selectedOne: "1 sélectionné",
     clearSelection: "Vider la sélection",
     bulkGroup: "Affecter un groupe",
     bulkRole: "Changer le rôle",
@@ -57,8 +69,8 @@ const copy = {
       "20 résultats maximum par recherche ; affinez le nom pour retrouver un autre compte.",
     members: "Membres",
     groups: "Groupes",
-    imports: "Calendriers et imports",
-    launch: "Ouverture du calendrier",
+    imports: "Imports",
+    launch: "Ouverture",
     memberNote:
       "Comptes de l’application uniquement. Un responsable gère le club ; un coach dispose des autorisations choisies ci-dessous.",
     addMember: "Rattacher un compte existant",
@@ -78,6 +90,7 @@ const copy = {
     publish: "Publier des événements",
     assignGrant: "Affecter les groupes",
     remove: "Retirer du club",
+    removeShort: "Retirer",
     removeConfirm: "Retirer ce membre du club ? Son historique sera conservé.",
     groupsNote:
       "Les membres voient les entraînements du groupe qui leur est affecté. Les coachs voient les deux groupes.",
@@ -117,18 +130,22 @@ const copy = {
     applied:
       "Import appliqué. Prévisualisez à nouveau pour vérifier le résultat.",
     saved: "Modifications enregistrées.",
+    done: "Fait",
+    todo: "À faire",
+    select: "Sélectionner",
+    doneSelecting: "Terminer",
     off: "Calendrier fermé",
     on: "Calendrier ouvert",
     global:
       "Ce réglage ouvre ou ferme l’onglet Calendrier pour tous les utilisateurs connectés. Les droits des clubs et des groupes continuent de limiter les événements visibles.",
-    preparation: "Préparation du pilote",
+    preparation: "Avant l’ouverture",
     managers: "Responsable nommé",
     readyGroups: "Groupes créés",
     assigned: "Membres affectés",
     events: "Séances publiées",
-    worker: "Deux passages récents du traitement programmé",
+    worker: "Envois automatiques vérifiés (2 passages)",
     operator:
-      "L’installation du traitement programmé reste une opération serveur. Le compteur ci-dessous constate ses passages ; il ne prouve pas à lui seul que le timer est installé.",
+      "Les envois automatiques s’installent sur le serveur. Le compteur ci-dessus constate leurs passages ; il ne prouve pas à lui seul que l’installation est faite.",
     sources_reviewed: "J’ai vérifié les sources et les événements du pilote.",
     roles_reviewed:
       "J’ai vérifié les responsables, coachs et groupes des membres.",
@@ -167,6 +184,7 @@ const copy = {
     empty: "No clubs yet. Create a club to prepare its members and groups.",
     selectPage: "Select this page",
     selected: "selected",
+    selectedOne: "1 selected",
     clearSelection: "Clear selection",
     bulkGroup: "Assign a group",
     bulkRole: "Change role",
@@ -180,8 +198,8 @@ const copy = {
       "Up to 20 results per search; narrow the name to find another account.",
     members: "Members",
     groups: "Groups",
-    imports: "Calendars and imports",
-    launch: "Calendar opening",
+    imports: "Imports",
+    launch: "Opening",
     memberNote:
       "App accounts only. Managers administer the club; coaches have the permissions selected below.",
     addMember: "Add an existing account",
@@ -201,6 +219,7 @@ const copy = {
     publish: "Publish events",
     assignGrant: "Assign groups",
     remove: "Remove from club",
+    removeShort: "Remove",
     removeConfirm:
       "Remove this member from the club? Their history will be kept.",
     groupsNote:
@@ -238,18 +257,22 @@ const copy = {
     noChanges: "No sessions to create or update.",
     applied: "Import applied. Preview again to verify the result.",
     saved: "Changes saved.",
+    done: "Done",
+    todo: "To do",
+    select: "Select",
+    doneSelecting: "Done",
     off: "Calendar closed",
     on: "Calendar open",
     global:
       "This setting opens or closes the Calendar tab for all signed-in users. Club and group permissions still restrict which events they can see.",
-    preparation: "Pilot preparation",
+    preparation: "Before opening",
     managers: "Manager appointed",
     readyGroups: "Groups created",
     assigned: "Members assigned",
     events: "Published sessions",
-    worker: "Two recent scheduled worker observations",
+    worker: "Automatic sends checked (2 runs)",
     operator:
-      "Installing the scheduled worker remains a server operation. The counter below observes its runs; it does not by itself prove the timer is installed.",
+      "Automatic sends are installed on the server. The counter above observes their runs; it does not by itself prove the installation is done.",
     sources_reviewed: "I have reviewed the pilot sources and events.",
     roles_reviewed: "I have reviewed managers, coaches and member groups.",
     device_tested:
@@ -270,7 +293,18 @@ const copy = {
   },
 };
 type Copy = typeof copy.en;
-type Run = (fn: () => Promise<unknown>, message?: string) => Promise<void>;
+const picked = (t: Copy, n: number) => (n === 1 ? t.selectedOne : `${n} ${t.selected}`);
+type Run = (fn: () => Promise<unknown>, message?: string) => Promise<boolean>;
+const sections = ["members", "groups", "imports", "launch"] as const;
+export type ClubSection = (typeof sections)[number];
+const sectionIcons = { members: Users, groups: Layers, imports: FileDown, launch: CalendarCheck };
+/** Where the club screen is, when the page keeps it in its URL. */
+export type ClubRoute = {
+  club: number | null;
+  part: string | null;
+  open: (club: number | null) => void;
+  setPart: (part: ClubSection) => void;
+};
 const checksInitial = {
   sources_reviewed: false,
   roles_reviewed: false,
@@ -287,26 +321,34 @@ const slugify = (value: string) =>
     .replace(/^-|-$/g, "")
     .slice(0, 64);
 
-export default function AdminClubs() {
+export default function AdminClubs({ route, onName }: { route?: ClubRoute; onName?: (name: string | null) => void }) {
   const { i18n } = useTranslation();
   const t = copy[i18n.resolvedLanguage?.startsWith("fr") ? "fr" : "en"];
   const { refresh: refreshAuth } = useAuth();
   const [clubs, setClubs] = useState<Club[]>([]);
   const [clubCursor, setClubCursor] = useState<number | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  // Without a route (rendered on its own) the open club lives in state.
+  const [ownClub, setOwnClub] = useState<number | null>(null);
+  const [ownPart, setOwnPart] = useState<ClubSection>("members");
+  const selected = route ? route.club : ownClub;
+  const section: ClubSection =
+    sections.find((key) => key === (route ? route.part : ownPart)) ?? "members";
+  const open = route ? route.open : setOwnClub;
+  const setSection = route ? route.setPart : setOwnPart;
   const [detail, setDetail] = useState<ClubDetail | null>(null);
   const [cursors, setCursors] = useState([0]);
-  const [section, setSection] = useState<
-    "members" | "groups" | "imports" | "launch"
-  >("members");
   const [creating, setCreating] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const lock = useRef(false);
   const cursor = cursors[cursors.length - 1];
+  useEffect(() => {
+    setDetail(null);
+    setCursors([0]);
+  }, [selected]);
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -334,109 +376,123 @@ export default function AdminClubs() {
     };
   }, [selected, cursor, revision, t.unavailable]);
   const run: Run = async (fn, message = t.saved) => {
-    if (lock.current) return;
+    if (lock.current) return false;
     lock.current = true;
     setBusy(true);
     setError(null);
-    setNotice(null);
     try {
       await fn();
       setNotice(message);
       if (message) setRevision((v) => v + 1);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : t.unavailable);
+      return false;
     } finally {
       lock.current = false;
       setBusy(false);
     }
   };
+  const shown = selected !== null && detail?.club.id === selected ? detail : null;
+  const shownName = shown?.club.name ?? null;
+  useEffect(() => {
+    onName?.(shownName);
+    return () => onName?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownName]);
   return (
     <section className="admin-clubs" aria-label={t.title}>
-      <div className="clubs-heading">
+      {selected !== null && !onName && (
+        <button
+          type="button"
+          className="ws-link clubs-back"
+          disabled={busy}
+          onClick={() => open(null)}
+        >
+          <ChevronLeft size={18} aria-hidden />
+          {t.back}
+        </button>
+      )}
+      {/* An open club is named by the page title; its refresh sits beside the tabs. */}
+      {!(selected !== null && onName) && (
+      <div className={`admin-head${selected === null ? " is-repeat" : onName ? " is-titled" : ""}`}>
         <div>
-          {selected !== null && (
+          <h2>{selected === null ? t.title : shown?.club.name ?? "\u00a0"}</h2>
+          {selected === null && <p className="ws-lede">{t.intro}</p>}
+          {shown && !onName && <p className="ws-lede">{shown.club.timezone}</p>}
+        </div>
+        <div className="admin-actions">
+          <button
+            type="button"
+            className="ws-btn is-icon"
+            disabled={busy || loading}
+            aria-label={t.refresh}
+            title={t.refresh}
+            onClick={() => setRevision((v) => v + 1)}
+          >
+            <RefreshCw size={17} aria-hidden />
+          </button>
+          {selected === null && (
             <button
-              className="clubs-back"
+              type="button"
+              className="ws-btn is-primary directory-create"
               disabled={busy}
-              onClick={() => {
-                setSelected(null);
-                setDetail(null);
-                setCursors([0]);
-                setNotice(null);
-              }}
+              onClick={() => setCreating(true)}
             >
-              <ChevronLeft size={16} />
-              {t.back}
+              <Plus size={18} aria-hidden />
+              <span>{t.create}</span>
             </button>
           )}
-          <h2>{detail?.club.name || t.title}</h2>
-          <p>{t.intro}</p>
         </div>
-        <button
-          disabled={busy || loading}
-          onClick={() => setRevision((v) => v + 1)}
-        >
-          <RefreshCw size={16} />
-          {t.refresh}
-        </button>
       </div>
+      )}
       {error && (
-        <p role="alert" className="clubs-error">
+        <p role="alert" className="ws-notice is-error">
           {error}
         </p>
       )}
-      {notice && (
-        <p role="status" className="clubs-notice">
-          {notice}
-        </p>
+      <Toast message={notice} onDone={() => setNotice("")} />
+      {loading && !(selected === null ? clubs.length : shown) && (
+        <div role="status" aria-label={t.loading}>
+          <SkeletonRows count={3} height={64} avatar={0} />
+        </div>
       )}
-      {loading && <PageLoading message={t.loading} />}
-      <fieldset disabled={busy || loading} className="clubs-fieldset">
-        {selected === null && !loading && (
+      <fieldset disabled={busy} className="clubs-fieldset" aria-busy={loading}>
+        {creating && (
+          <ConfirmDialog form title={t.create} onCancel={() => setCreating(false)}>
+            <ClubForm
+              t={t}
+              error={error}
+              cancel={() => setCreating(false)}
+              create={async (body) => {
+                await run(async () => {
+                  const club = await api.create(body);
+                  setCreating(false);
+                  open(club.id);
+                });
+              }}
+            />
+          </ConfirmDialog>
+        )}
+        {selected === null && !(loading && !clubs.length) && (
           <>
-            {!creating ? (
-              <button onClick={() => setCreating(true)}>
-                <Plus size={16} />
-                {t.create}
-              </button>
-            ) : (
-              <ClubForm
-                t={t}
-                cancel={() => setCreating(false)}
-                create={(body) =>
-                  run(async () => {
-                    const club = await api.create(body);
-                    setCreating(false);
-                    setSelected(club.id);
-                  })
-                }
-              />
-            )}
-            {!clubs.length && !creating && (
-              <p className="clubs-empty">{t.empty}</p>
-            )}
+            {!clubs.length && !error && <p className="ws-empty">{t.empty}</p>}
             <div className="clubs-list">
               {clubs.map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => {
-                    setDetail(null);
-                    setSelected(c.id);
-                    setSection("members");
-                    setCursors([0]);
-                  }}
-                >
-                  <Users size={20} />
+                <button type="button" key={c.id} onClick={() => open(c.id)}>
+                  <Users size={21} strokeWidth={1.8} aria-hidden />
                   <span>
                     <strong>{c.name}</strong>
                     <small>{c.timezone}</small>
                   </span>
-                  <span aria-hidden>›</span>
+                  <ChevronRight size={17} aria-hidden />
                 </button>
               ))}
             </div>
             {clubCursor !== null && (
               <button
+                type="button"
+                className="ws-btn"
                 onClick={() =>
                   void run(async () => {
                     const data = await api.list(clubCursor);
@@ -450,82 +506,99 @@ export default function AdminClubs() {
             )}
           </>
         )}
-        {detail && (
+        {shown && (
           <>
-            <nav aria-label={detail.club.name} className="clubs-sections">
-              {(["members", "groups", "imports", "launch"] as const).map(
-                (key) => (
-                  <button
-                    key={key}
-                    aria-current={section === key ? "page" : undefined}
-                    onClick={() => setSection(key)}
-                  >
-                    {t[key]}
-                  </button>
-                ),
+            <div className="clubs-tabs-row">
+              <WorkspaceTabs
+                label={shown.club.name}
+                className="clubs-tabs is-fit"
+                value={section}
+                onChange={setSection}
+                items={sections.map((id) => ({ id, label: t[id], icon: sectionIcons[id] }))}
+              />
+              {onName && (
+                <button
+                  type="button"
+                  className="ws-btn is-icon clubs-refresh"
+                  disabled={busy || loading}
+                  aria-label={t.refresh}
+                  title={t.refresh}
+                  onClick={() => setRevision((v) => v + 1)}
+                >
+                  <RefreshCw size={17} aria-hidden />
+                </button>
               )}
-            </nav>
+            </div>
             {section === "members" && (
               <>
-                <p>{t.memberNote}</p>
-                <AddMember t={t} clubId={detail.club.id} run={run} />
                 <MemberList
-                  key={detail.club.id}
+                  key={shown.club.id}
                   t={t}
-                  detail={detail}
+                  detail={shown}
                   revision={revision}
                   run={run}
+                  error={error}
                 />
-                <div className="clubs-actions">
-                  <button
-                    disabled={cursors.length === 1}
-                    onClick={() => setCursors((old) => old.slice(0, -1))}
-                  >
-                    {t.previous}
-                  </button>
-                  <button
-                    disabled={detail.next_cursor === null}
-                    onClick={() =>
-                      setCursors((old) => [...old, detail.next_cursor!])
-                    }
-                  >
-                    {t.next}
-                  </button>
-                </div>
+                {(cursors.length > 1 || shown.next_cursor !== null) && (
+                  <div className="directory-pages">
+                    <span />
+                    <button
+                      type="button"
+                      className="ws-btn"
+                      disabled={cursors.length === 1}
+                      onClick={() => setCursors((old) => old.slice(0, -1))}
+                    >
+                      {t.previous}
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-btn"
+                      disabled={shown.next_cursor === null}
+                      onClick={() =>
+                        setCursors((old) => [...old, shown.next_cursor!])
+                      }
+                    >
+                      {t.next}
+                    </button>
+                  </div>
+                )}
               </>
             )}
             {section === "groups" && (
-              <>
-                <p>{t.groupsNote}</p>
-                {detail.groups.length ? (
-                  <ul>
-                    {detail.groups.map((g) => (
-                      <li key={g.id}>{g.name}</li>
+              <div className="admin-block">
+                <p className="ws-lede">{t.groupsNote}</p>
+                {shown.groups.length ? (
+                  <ul className="admin-list clubs-groups">
+                    {shown.groups.map((g) => (
+                      <li key={g.id}>
+                        <Layers size={19} strokeWidth={1.8} aria-hidden />
+                        {g.name}
+                      </li>
                     ))}
                   </ul>
                 ) : (
-                  <p>{t.noGroups}</p>
+                  <p className="ws-empty">{t.noGroups}</p>
                 )}
                 <GroupForm
                   t={t}
-                  create={(slug, name) =>
-                    run(() => api.createGroup(detail.club.id, slug, name))
-                  }
+                  create={async (slug, name) => {
+                    await run(() => api.createGroup(shown.club.id, slug, name));
+                  }}
                 />
-              </>
+              </div>
             )}
             {section === "imports" && (
               <ImportPanel
-                key={detail.club.id}
+                key={shown.club.id}
                 t={t}
-                detail={detail}
+                detail={shown}
                 run={run}
               />
             )}
             {section === "launch" && (
               <LaunchPanel
                 t={t}
-                detail={detail}
+                detail={shown}
                 run={run}
                 refreshAuth={refreshAuth}
               />
@@ -539,10 +612,12 @@ export default function AdminClubs() {
 
 function ClubForm({
   t,
+  error,
   cancel,
   create,
 }: {
   t: Copy;
+  error: string | null;
   cancel: () => void;
   create: (body: Omit<Club, "id">) => Promise<void>;
 }) {
@@ -553,7 +628,7 @@ function ClubForm({
     [join, setJoin] = useState(false);
   return (
     <form
-      className="clubs-panel"
+      className="ws-form"
       onSubmit={(e) => {
         e.preventDefault();
         void create({
@@ -565,7 +640,6 @@ function ClubForm({
         });
       }}
     >
-      <h3>{t.create}</h3>
       <div className="clubs-form-grid">
         <label>
           {t.name}
@@ -615,13 +689,14 @@ function ClubForm({
         />
         {t.selfJoin}
       </label>
-      <p>{t.selfJoinNote}</p>
-      <div className="clubs-actions">
-        <button type="submit" {...keepFocusOnPress}>
-          {t.create}
-        </button>
-        <button type="button" onClick={cancel}>
+      <p className="ws-lede">{t.selfJoinNote}</p>
+      {error && <p className="ws-notice is-error">{error}</p>}
+      <div className="ws-dialog-actions">
+        <button type="button" className="ws-btn" onClick={cancel}>
           {t.cancel}
+        </button>
+        <button type="submit" className="ws-btn is-primary" {...keepFocusOnPress}>
+          {t.create}
         </button>
       </div>
     </form>
@@ -639,7 +714,7 @@ function GroupForm({
     [slug, setSlug] = useState("");
   return (
     <form
-      className="clubs-panel"
+      className="ws-form clubs-block"
       onSubmit={(e) => {
         e.preventDefault();
         void create(slug, name.trim());
@@ -671,28 +746,45 @@ function GroupForm({
           />
         </label>
       </div>
-      <button type="submit" {...keepFocusOnPress}>
+      <button type="submit" className="ws-btn is-primary" {...keepFocusOnPress}>
         {t.createGroup}
       </button>
     </form>
   );
 }
 
-function AddMember({ t, clubId, run }: { t: Copy; clubId: number; run: Run }) {
+function AddMember({
+  t,
+  clubId,
+  run,
+  error: saveError,
+  close,
+}: {
+  t: Copy;
+  clubId: number;
+  run: Run;
+  error: string | null;
+  close: () => void;
+}) {
   const [query, setQuery] = useState(""),
     [users, setUsers] = useState<ClubCandidate[]>([]),
     [chosen, setChosen] = useState<Map<number, ClubCandidate>>(new Map()),
     [role, setRole] = useState<Role>("member"),
-    [error, setError] = useState(false);
+    [error, setError] = useState(false),
+    [searched, setSearched] = useState(false);
   useEffect(() => {
     let live = true;
     setUsers([]);
     setError(false);
+    setSearched(false);
     if (!query.trim()) return;
     const timer = window.setTimeout(() => {
       api.candidates(clubId, query)
         .then((data) => {
-          if (live) setUsers(data.items);
+          if (live) {
+            setUsers(data.items);
+            setSearched(true);
+          }
         })
         .catch(() => {
           if (live) setError(true);
@@ -711,91 +803,95 @@ function AddMember({ t, clubId, run }: { t: Copy; clubId: number; run: Run }) {
       return next;
     });
   return (
-    <details className="clubs-panel clubs-add-member">
-      <summary>{t.addMember}</summary>
+    <ConfirmDialog form title={t.addMember} onCancel={close}>
       <form
+        className="ws-form"
         onSubmit={(e) => {
           e.preventDefault();
           if (chosen.size)
-            void run(async () => {
-              await api.bulk(clubId, {
+            void run(() =>
+              api.bulk(clubId, {
                 action: "add",
                 ids: [...chosen.keys()],
                 role,
-              });
-              setChosen(new Map());
+              }),
+            ).then((ok) => {
+              if (ok) close();
             });
         }}
       >
-        <div className="clubs-form-grid">
-          <label>
-            {t.search}
+        <label>
+          {t.search}
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        {users.length > 1 && (
+          <label className="clubs-check">
             <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
-          <RoleField t={t} value={role} change={setRole} />
-        </div>
-        <p>{t.searchHint}</p>
-        {users.length > 0 && (
-          <>
-            <label className="clubs-check">
-              <input
-                type="checkbox"
-                checked={users.every((u) => chosen.has(u.user_id))}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setChosen((old) => {
-                    const next = new Map(old);
-                    users.forEach((u) => {
-                      if (checked && next.size < 100) next.set(u.user_id, u);
-                      else if (!checked) next.delete(u.user_id);
-                    });
-                    return next;
+              type="checkbox"
+              checked={users.every((u) => chosen.has(u.user_id))}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setChosen((old) => {
+                  const next = new Map(old);
+                  users.forEach((u) => {
+                    if (checked && next.size < 100) next.set(u.user_id, u);
+                    else if (!checked) next.delete(u.user_id);
                   });
-                }}
-              />
-              {t.selectAccount}
-            </label>
-            <div className="clubs-account-results">
-              {users.map((u) => (
-                <label className="clubs-check" key={u.user_id}>
-                  <input
-                    type="checkbox"
-                    checked={chosen.has(u.user_id)}
-                    disabled={chosen.size >= 100 && !chosen.has(u.user_id)}
-                    onChange={(e) => toggle(u, e.target.checked)}
-                  />
-                  <span>
-                    {u.display_name}
-                    <small>{u.email}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </>
+                  return next;
+                });
+              }}
+            />
+            {t.selectAccount}
+          </label>
         )}
-        {error && <p role="alert">{t.unavailable}</p>}
-        <p aria-live="polite">
-          {chosen.size} {t.selected}
+        {users.length > 0 && (
+          <div className="clubs-account-results">
+            {users.map((u) => (
+              <label className="clubs-check" key={u.user_id}>
+                <input
+                  type="checkbox"
+                  checked={chosen.has(u.user_id)}
+                  disabled={chosen.size >= 100 && !chosen.has(u.user_id)}
+                  onChange={(e) => toggle(u, e.target.checked)}
+                />
+                <span>
+                  {u.display_name}
+                  <small>{u.email}</small>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+        {searched && !users.length && <p className="ws-empty">{t.noResults}</p>}
+        {users.length >= 20 && <p className="ws-lede">{t.searchHint}</p>}
+        {error && <p role="alert" className="ws-notice is-error">{t.unavailable}</p>}
+        {saveError && <p className="ws-notice is-error">{saveError}</p>}
+        <RoleField t={t} value={role} change={setRole} />
+        <p aria-live="polite" className="ws-lede">
+          {picked(t, chosen.size)}
           {chosen.size > 0 && (
             <> — {[...chosen.values()].map((u) => u.display_name).join(", ")}</>
           )}
         </p>
-        <div className="clubs-actions">
-          <button type="submit" disabled={!chosen.size} {...keepFocusOnPress}>
+        <div className="ws-dialog-actions">
+          <button type="button" className="ws-btn" onClick={close}>
+            {t.cancel}
+          </button>
+          <button
+            type="submit"
+            className="ws-btn is-primary"
+            disabled={!chosen.size}
+            {...keepFocusOnPress}
+          >
             {t.attachAccounts} ({chosen.size})
           </button>
-          {chosen.size > 0 && (
-            <button type="button" onClick={() => setChosen(new Map())}>
-              {t.clearSelection}
-            </button>
-          )}
         </div>
       </form>
-    </details>
+    </ConfirmDialog>
   );
 }
 
@@ -804,14 +900,21 @@ function MemberList({
   detail,
   revision,
   run,
+  error,
 }: {
   t: Copy;
   detail: ClubDetail;
   revision: number;
   run: Run;
+  error: string | null;
 }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [action, setAction] = useState<"group" | "role" | "remove">("group");
+  const [adding, setAdding] = useState(false);
+  // Tick boxes appear only while choosing members for one action on several.
+  const [selecting, setSelecting] = useState(false);
+  const [editing, setEditing] = useState<number | null>(null);
+  // The bulk action being filled in, in its own sheet.
+  const [bulk, setBulk] = useState<"group" | "role" | null>(null);
   const [role, setRole] = useState<Role>("member"),
     [group, setGroup] = useState(""),
     [publish, setPublish] = useState(false),
@@ -830,74 +933,101 @@ function MemberList({
   }, [firstId]);
   const pageIds = detail.members.map((m) => m.membership.id);
   const ids = pageIds.filter((id) => selected.has(id));
+  const edited = detail.members.find((m) => m.membership.id === editing);
+  const apply = async (action: "group" | "role" | "remove") => {
+    const ok = await run(async () => {
+      await api.bulk(detail.club.id, {
+        action,
+        ids,
+        ...(action === "group"
+          ? { group_id: group === "none" ? null : Number(group), effective_from: from }
+          : action === "role"
+            ? { role, can_publish: publish, can_assign_groups: assignGrant }
+            : {}),
+      });
+    });
+    if (ok) {
+      setSelected(new Set());
+      setBulk(null);
+      setSelecting(false);
+    }
+  };
+  // A sheet closes once its change is saved; a failure keeps it open.
+  const runAndClose: Run = async (fn, message) => {
+    const ok = await run(fn, message);
+    if (ok) setEditing(null);
+    return ok;
+  };
   return (
     <div className="clubs-members">
       <div className="clubs-selection">
-        <label className="clubs-check">
-          <input
-            type="checkbox"
-            checked={pageIds.length > 0 && ids.length === pageIds.length}
-            disabled={!pageIds.length}
-            onChange={(e) =>
-              setSelected(e.target.checked ? new Set(pageIds) : new Set())
-            }
-          />
-          {t.selectPage} ({pageIds.length})
-        </label>
-        <span aria-live="polite">
-          {ids.length} {t.selected}
-        </span>
-        {ids.length > 0 && (
-          <button onClick={() => setSelected(new Set())}>
-            {t.clearSelection}
-          </button>
+        {selecting ? (
+          <>
+            <label className="clubs-check">
+              <input
+                type="checkbox"
+                checked={pageIds.length > 0 && ids.length === pageIds.length}
+                onChange={(e) =>
+                  setSelected(e.target.checked ? new Set(pageIds) : new Set())
+                }
+              />
+              {t.selectPage} ({pageIds.length})
+            </label>
+            <span aria-live="polite">{ids.length > 0 && picked(t, ids.length)}</span>
+            <button
+              type="button"
+              className="ws-btn"
+              onClick={() => {
+                setSelecting(false);
+                setSelected(new Set());
+              }}
+            >
+              {t.doneSelecting}
+            </button>
+          </>
+        ) : (
+          <>
+            <span />
+            {pageIds.length > 0 && (
+              <button type="button" className="ws-btn" onClick={() => setSelecting(true)}>
+                {t.select}
+              </button>
+            )}
+            <button
+              type="button"
+              className="ws-btn is-primary"
+              onClick={() => setAdding(true)}
+            >
+              <UserPlus size={18} aria-hidden />
+              {t.add}
+            </button>
+          </>
         )}
       </div>
-      {ids.length > 0 && (
-        <form
-          className="clubs-bulk-bar"
-          aria-label={t.applySelection}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (
-              window.confirm(
-                `${t.bulkConfirm} (${ids.length})\n${action === "group" ? t.bulkGroup + ": " + (detail.groups.find((g) => g.id === Number(group))?.name || t.none) + " — " + from : action === "role" ? t.bulkRole + ": " + t[role] : t.bulkRemove}`,
-              )
-            )
-              void run(async () => {
-                await api.bulk(detail.club.id, {
-                  action,
-                  ids,
-                  ...(action === "group"
-                    ? {
-                        group_id: group === "none" ? null : Number(group),
-                        effective_from: from,
-                      }
-                    : action === "role"
-                      ? {
-                          role,
-                          can_publish: publish,
-                          can_assign_groups: assignGrant,
-                        }
-                      : {}),
-                });
-                setSelected(new Set());
-              });
-          }}
+      {adding && (
+        <AddMember
+          t={t}
+          clubId={detail.club.id}
+          run={run}
+          error={error}
+          close={() => setAdding(false)}
+        />
+      )}
+      {bulk && ids.length > 0 && (
+        <ConfirmDialog
+          form
+          title={`${bulk === "group" ? t.bulkGroup : t.bulkRole} · ${picked(t, ids.length)}`}
+          onCancel={() => setBulk(null)}
         >
-          <label>
-            {t.action}
-            <select
-              value={action}
-              onChange={(e) => setAction(e.target.value as typeof action)}
-            >
-              <option value="group">{t.bulkGroup}</option>
-              <option value="role">{t.bulkRole}</option>
-              <option value="remove">{t.bulkRemove}</option>
-            </select>
-          </label>
-          {action === "group" && (
-            <>
+          <form
+            className="ws-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void apply(bulk);
+            }}
+          >
+            {bulk === "group" && (
+              <>
               <label>
                 {t.group}
                 <select
@@ -923,10 +1053,10 @@ function MemberList({
                   onChange={(e) => setFrom(e.target.value)}
                 />
               </label>
-            </>
-          )}
-          {action === "role" && (
-            <>
+              </>
+            )}
+            {bulk === "role" && (
+              <>
               <RoleField t={t} value={role} change={setRole} />
               {role === "coach" && (
                 <>
@@ -948,20 +1078,28 @@ function MemberList({
                   </label>
                 </>
               )}
-            </>
-          )}
-          <button
-            type="submit"
-            {...keepFocusOnPress}
-            className={action === "remove" ? "clubs-danger" : "clubs-primary"}
-          >
-            {t.applySelection} ({ids.length})
-          </button>
-        </form>
+              </>
+            )}
+            {error && (
+              <p role="alert" className="ws-notice is-error">
+                {error}
+              </p>
+            )}
+            <div className="ws-dialog-actions">
+              <button type="button" className="ws-btn" onClick={() => setBulk(null)}>
+                {t.cancel}
+              </button>
+              <button type="submit" {...keepFocusOnPress} className="ws-btn is-primary">
+                {t.applySelection}
+              </button>
+            </div>
+          </form>
+        </ConfirmDialog>
       )}
+      {!detail.members.length && <p className="ws-empty">{t.memberNote}</p>}
       {detail.members.map((m) => (
         <article key={m.membership.id} className="clubs-roster-row">
-          <label className="clubs-check">
+          {selecting && <label className="clubs-check">
             <input
               type="checkbox"
               aria-label={`${t.choose}: ${m.display_name}`}
@@ -975,28 +1113,70 @@ function MemberList({
                 })
               }
             />
+          </label>}
+          <button
+            type="button"
+            className="clubs-roster-open"
+            aria-label={`${t.editMember}: ${m.display_name}`}
+            onClick={() => setEditing(m.membership.id)}
+          >
+            <MemberAvatar member={m} size={40} />
             <span>
               <strong>{m.display_name}</strong>
               <small>{m.email}</small>
+              <small>
+                <b>{t[m.membership.role]}</b> ·{" "}
+                {detail.groups.find((g) => g.id === m.assignment?.group_id)
+                  ?.name || t.none}
+              </small>
             </span>
-          </label>
-          <span className="clubs-role-badge">{t[m.membership.role]}</span>
-          <span className="clubs-roster-group">
-            {detail.groups.find((g) => g.id === m.assignment?.group_id)?.name ||
-              t.none}
-          </span>
-          <details>
-            <summary>{t.editMember}</summary>
-            <MemberRow
-              key={`${m.membership.id}-${revision}`}
-              t={t}
-              member={m}
-              detail={detail}
-              run={run}
-            />
-          </details>
+            <ChevronRight size={17} aria-hidden />
+          </button>
         </article>
       ))}
+      {/* The roster stays in view while choosing: the actions wait in a bar above the navigation. */}
+      {selecting && ids.length > 0 && (
+        <div className="clubs-bulk-bar" role="region" aria-label={t.applySelection}>
+          <strong>{picked(t, ids.length)}</strong>
+          <button type="button" className="ws-btn" onClick={() => setBulk("group")}>
+            {t.group}
+          </button>
+          <button type="button" className="ws-btn" onClick={() => setBulk("role")}>
+            {t.role}
+          </button>
+          <button
+            type="button"
+            className="ws-btn is-danger"
+            onClick={() =>
+              void askConfirm({
+                title: `${t.bulkRemove} · ${picked(t, ids.length)}`,
+                confirmLabel: t.bulkRemove,
+                danger: true,
+              }).then((ok) => {
+                if (ok) void apply("remove");
+              })
+            }
+          >
+            {t.removeShort}
+          </button>
+        </div>
+      )}
+      {edited && (
+        <ConfirmDialog
+          form
+          title={edited.display_name}
+          onCancel={() => setEditing(null)}
+        >
+          <MemberRow
+            key={`${edited.membership.id}-${revision}`}
+            t={t}
+            member={edited}
+            detail={detail}
+            run={runAndClose}
+            error={error}
+          />
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
@@ -1029,11 +1209,13 @@ function MemberRow({
   member: m,
   detail,
   run,
+  error,
 }: {
   t: Copy;
   member: Member;
   detail: ClubDetail;
   run: Run;
+  error: string | null;
 }) {
   const [role, setRole] = useState(m.membership.role),
     [publish, setPublish] = useState(m.membership.can_publish),
@@ -1049,22 +1231,35 @@ function MemberRow({
         day: "2-digit",
       }).format(new Date()),
     );
+  const savedGroup = m.assignment ? String(m.assignment.group_id) : "";
+  const roleChanged =
+    role !== m.membership.role ||
+    publish !== m.membership.can_publish ||
+    assignGrant !== m.membership.can_assign_groups;
+  const groupChanged = group !== savedGroup;
   return (
-    <article className="clubs-member">
-      <div>
-        <h3>{m.display_name}</h3>
-        <p>{m.email}</p>
-      </div>
+    <div className="clubs-member">
+      <p className="ws-lede">{m.email}</p>
       <form
+        className="ws-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(() =>
-            api.updateMember(detail.club.id, m.membership.id, {
-              role,
-              can_publish: publish,
-              can_assign_groups: assignGrant,
-            }),
-          );
+          // One save: the role and the group go together, each only if it changed.
+          void run(async () => {
+            if (roleChanged)
+              await api.updateMember(detail.club.id, m.membership.id, {
+                role,
+                can_publish: publish,
+                can_assign_groups: assignGrant,
+              });
+            if (groupChanged)
+              await api.assign(
+                detail.club.id,
+                m.membership.user_id,
+                group ? Number(group) : null,
+                from,
+              );
+          });
         }}
       >
         <RoleField t={t} value={role} change={setRole} />
@@ -1088,23 +1283,6 @@ function MemberRow({
             </label>
           </>
         )}
-        <button type="submit" {...keepFocusOnPress}>
-          {t.save}
-        </button>
-      </form>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run(() =>
-            api.assign(
-              detail.club.id,
-              m.membership.user_id,
-              group ? Number(group) : null,
-              from,
-            ),
-          );
-        }}
-      >
         <label>
           {t.group}
           <select value={group} onChange={(e) => setGroup(e.target.value)}>
@@ -1116,29 +1294,39 @@ function MemberRow({
             ))}
           </select>
         </label>
-        <label>
-          {t.from}
-          <input
-            type="date"
-            required
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-          />
-        </label>
-        <button type="submit" {...keepFocusOnPress}>
-          {t.assign}
+        {groupChanged && (
+          <label>
+            {t.from}
+            <input
+              type="date"
+              required
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+          </label>
+        )}
+        {error && <p className="ws-notice is-error">{error}</p>}
+        <button
+          type="submit"
+          className="ws-btn is-primary is-wide"
+          disabled={!roleChanged && !groupChanged}
+          {...keepFocusOnPress}
+        >
+          {t.save}
         </button>
       </form>
       <button
-        className="clubs-danger"
+        type="button"
+        className="ws-link clubs-remove"
         onClick={() => {
-          if (window.confirm(t.removeConfirm))
-            void run(() => api.removeMember(detail.club.id, m.membership.id));
+          void askConfirm({ title: t.removeConfirm, confirmLabel: t.remove, danger: true }).then((ok) => {
+            if (ok) void run(() => api.removeMember(detail.club.id, m.membership.id));
+          });
         }}
       >
         {t.remove}
       </button>
-    </article>
+    </div>
   );
 }
 
@@ -1185,14 +1373,14 @@ function ImportPanel({
   };
   return (
     <div className="clubs-import">
-      <p>{t.importNote}</p>
+      <p className="ws-lede">{t.importNote}</p>
       {loadError ? (
-        <p role="alert">{t.unavailable}</p>
+        <p role="alert" className="ws-notice is-error">{t.unavailable}</p>
       ) : !bundles.length ? (
-        <p className="clubs-empty">{t.noBundles}</p>
+        <p className="ws-empty">{t.noBundles}</p>
       ) : (
         <form
-          className="clubs-panel"
+          className="ws-form clubs-block"
           onSubmit={(e) => {
             e.preventDefault();
             setPreview(null);
@@ -1250,13 +1438,13 @@ function ImportPanel({
               </label>
             ))}
           </div>
-          <button type="submit" {...keepFocusOnPress}>
+          <button type="submit" className="ws-btn is-primary" {...keepFocusOnPress}>
             {t.preview}
           </button>
         </form>
       )}
       {preview && (
-        <section className="clubs-panel">
+        <section className="clubs-block">
           <h3>{t.review}</h3>
           <dl className="clubs-counts">
             {(
@@ -1328,6 +1516,8 @@ function ImportPanel({
             {t.confirmImport}
           </label>
           <button
+            type="button"
+            className="ws-btn is-primary"
             disabled={!confirmed}
             onClick={() =>
               void run(async () => {
@@ -1364,6 +1554,7 @@ function LaunchPanel({
   refreshAuth: () => Promise<void>;
 }) {
   const [checks, setChecks] = useState(checksInitial);
+  const lang = useTranslation().i18n.resolvedLanguage;
   const r = detail.readiness;
   const rows = [
     [t.managers, r.managers > 0, r.managers],
@@ -1371,7 +1562,7 @@ function LaunchPanel({
     [
       t.assigned,
       r.unassigned_members === 0,
-      r.unassigned_members === 0 ? "✓" : `${r.unassigned_members} ${t.none}`,
+      r.unassigned_members === 0 ? "" : `${r.unassigned_members} ${t.none}`,
     ],
     [t.events, r.occurrences > 0, r.occurrences],
     [
@@ -1381,7 +1572,7 @@ function LaunchPanel({
     ],
   ] as const;
   return (
-    <div className="clubs-panel">
+    <div className="clubs-block">
       <div className="clubs-heading">
         <h3>
           <CalendarDays size={18} />
@@ -1396,9 +1587,11 @@ function LaunchPanel({
       <ul className="clubs-readiness">
         {rows.map(([label, okay, value]) => (
           <li key={label}>
-            <span className={okay ? "text-app-accent" : ""}>
-              {okay ? "✓" : "○"}
-            </span>
+            {okay ? (
+              <CheckCircle2 size={18} className="is-ok" aria-label={t.done} />
+            ) : (
+              <Circle size={18} aria-label={t.todo} />
+            )}
             <span>{label}</span>
             <strong>{value}</strong>
           </li>
@@ -1415,12 +1608,12 @@ function LaunchPanel({
             "scheduled_checks_missing",
           ].includes(p),
       ) && (
-        <p role="alert" className="clubs-error">
+        <p role="alert" className="ws-notice is-error">
           {t.alertProblem}
         </p>
       )}
       {r.last_check_at && (
-        <p>{new Date(`${r.last_check_at}Z`).toLocaleString()}</p>
+        <p>{new Date(`${r.last_check_at}Z`).toLocaleString(lang)}</p>
       )}
       {!detail.calendar_enabled && (
         <div className="clubs-checks">
@@ -1439,18 +1632,19 @@ function LaunchPanel({
         </div>
       )}
       <button
-        className={detail.calendar_enabled ? "clubs-danger" : "clubs-primary"}
+        type="button"
+        className={`ws-btn ${detail.calendar_enabled ? "is-danger" : "is-primary"}`}
         disabled={
           !detail.calendar_enabled &&
           (r.problems.length > 0 || !Object.values(checks).every(Boolean))
         }
         onClick={() => {
-          if (
-            window.confirm(
-              detail.calendar_enabled ? t.pauseConfirm : t.enableConfirm,
-            )
-          )
-            void run(async () => {
+          void askConfirm({
+            title: detail.calendar_enabled ? t.pauseConfirm : t.enableConfirm,
+            confirmLabel: detail.calendar_enabled ? t.pause : t.enable,
+            danger: detail.calendar_enabled,
+          }).then((ok) => {
+            if (ok) void run(async () => {
               await api.activate(
                 detail.club.id,
                 !detail.calendar_enabled,
@@ -1458,6 +1652,7 @@ function LaunchPanel({
               );
               await refreshAuth();
             });
+          });
         }}
       >
         {detail.calendar_enabled ? t.pause : t.enable}

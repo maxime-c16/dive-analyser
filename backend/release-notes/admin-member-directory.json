@@ -1,0 +1,10 @@
+{
+  "id": "admin-member-directory",
+  "date": "2026-12-19",
+  "title": "Manage accounts from the mobile directory",
+  "body": "Open Administration to search and filter users. Open an account to see the person first: make them an administrator or a member, edit their name and email in a sheet, and review linked divers, security and history. The Emails tab shows how many are waiting, invites are split into links waiting and links used, and in a club you select members and act on them from the bar at the bottom. A sheet asks before discarding what you typed.",
+  "audience": "admin",
+  "components": [
+    "frontend"
+  ]
+}

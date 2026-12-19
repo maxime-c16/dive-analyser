@@ -32,11 +32,7 @@ describe('Community discovery', () => {
     const divers = await screen.findByRole('region', { name: /Divers/ })
     expect(divers).toHaveTextContent(/32 shared dives/)
     const others = screen.getByRole('region', { name: /Other members/ })
-    expect(within(others).getByRole('link', { name: /Alex.*Last seen 1 day ago/ })).toBeInTheDocument()
-    const connections = screen.getByRole('region', { name: /Recently connected/ })
-    const cards = within(connections).getAllByRole('link')
-    expect(cards[0]).toHaveTextContent('Alex')
-    expect(cards[1]).toHaveTextContent('Fanny')
+    expect(within(others).getByRole('link', { name: /Alex/ })).toBeInTheDocument()
     expect(screen.queryByText('Me')).not.toBeInTheDocument()
     expect(screen.queryByText('Twin')).not.toBeInTheDocument()
   })
@@ -85,14 +81,15 @@ describe('Community discovery', () => {
     expect(screen.getByRole('button', { name: 'Load more members' })).toHaveTextContent('Load more members')
   })
 
-  it('ranks the most active members on a podium, you highlighted, your own diver left out', async () => {    const member = (user_id: number, display_name: string, attempts: number) => ({ user_id, display_name, handle: null, avatar_url: null, attempts, sessions: 1, codes: 1, median: null, delta: null, streak_weeks: 1, last_attempt_at: null })
+  it('ranks the most active members, you highlighted, your own diver left out', async () => {    const member = (user_id: number, display_name: string, attempts: number) => ({ user_id, display_name, handle: null, avatar_url: null, attempts, sessions: 1, codes: 1, median: null, delta: null, streak_weeks: 1, last_attempt_at: null })
     api(() => ({ items: [{ ...fanny, accessible_dive_count: 3 }, { ...fanny, user_id: 4, display_name: 'Twin', linked: true }], next_after: null }),
       { ...board, members: [member(4, 'Twin', 50), member(2, 'Fanny', 12), member(1, 'Me', 8)] })
     renderPage()
-    const podium = await screen.findByRole('list', { name: 'Podium' })
-    expect(podium).toHaveTextContent('Fanny')
-    expect(podium).toHaveTextContent('You')
-    expect(podium).not.toHaveTextContent('Twin')
+    await userEvent.click(screen.getByRole('button', { name: 'Rankings' }))
+    const ranking = await screen.findByRole('list', { name: 'Most active' })
+    expect(ranking).toHaveTextContent('Fanny')
+    expect(ranking).toHaveTextContent('You')
+    expect(ranking).not.toHaveTextContent('Twin')
   })
 
   it('searches names/handles and links to the selected member profile', async () => {
@@ -104,7 +101,7 @@ describe('Community discovery', () => {
     // Library's "Search dives" — a placeholder alone would announce nothing.
     const search = screen.getByRole('searchbox', { name: 'Search by name or @handle' })
     await user.type(search, '@fanny')
-    expect(await screen.findByRole('link', { name: /Fanny.*No shared dives yet.*Last seen 2 days ago/ })).toHaveAttribute('href', '/users/2')
+    expect(await screen.findByRole('link', { name: /Fanny.*No shared dives yet/ })).toHaveAttribute('href', '/users/2')
     expect(screen.getByRole('link', { name: 'My profile' })).toHaveAttribute('href', '/users/1')
     expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/users?q=%40fanny', expect.objectContaining({ credentials: 'same-origin' }))
   })
@@ -120,18 +117,17 @@ describe('Community discovery', () => {
     // Vertically stacked words are one computed name for screen readers:
     // "Louis" and "2 shared dives" must be separated, not "Louis2 shared
     // dives".
-    const card = await screen.findByRole('link', { name: /Louis @fanny_dive\s*,\s*2 shared dives/ })
+    const card = await screen.findByRole('link', { name: /Louis\s*,\s*@fanny_dive\s*,\s*2 shared dives/ })
     expect(card.getAttribute('href')).toBe('/users/2')
-    expect(card).toHaveTextContent('Last seen 2 days ago')
-    expect(card).not.toHaveTextContent('19 days ago')
-    expect(screen.getByRole('link', { name: /Alex/ })).not.toHaveTextContent('Last seen')
+    // The row says when they last dived, not when they last opened the app.
+    expect(card).toHaveTextContent('latest 19 days ago')
   })
 
-  it('separates the name and age on recently active story cards', async () => {
-    const recent = new Date(Date.now() - 19 * 86_400_000).toISOString()
-    api(() => ({ items: [{ ...fanny, user_id: 2, accessible_dive_count: 5, last_connected_at: recent }], next_after: null }))
+  it('separates the name and age on the new-dives rail', async () => {
+    const recent = new Date(Date.now() - 3 * 86_400_000).toISOString()
+    api(() => ({ items: [{ ...fanny, user_id: 2, accessible_dive_count: 5, latest_dive_at: recent }], next_after: null }))
     renderPage()
-    expect(await screen.findByRole('link', { name: /Fanny\s*,\s*\d+ days?/ })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: /^Fanny\s*,\s*3 days$/ })).toBeInTheDocument()
   })
 
   it('offers a working retry when initial discovery fails', async () => {
@@ -200,8 +196,12 @@ describe('Community discovery', () => {
         : { items: [], next_after: null },
       { ...board, members: [member(2, 'Fanny', 12), member(1, 'Me', 0)] })
     renderPage()
-    expect(await screen.findByRole('list', { name: 'Podium' })).toHaveTextContent('You')
+    await userEvent.click(screen.getByRole('button', { name: 'Rankings' }))
+    expect(await screen.findByRole('list', { name: 'Most active' })).toHaveTextContent('Fanny')
+    // Outside the ranked results, your own row sits apart under its own label.
+    expect(screen.getByText('Your result').parentElement).toHaveTextContent('Me')
     const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Members' }))
     await user.type(screen.getByRole('searchbox'), 'a')
     await screen.findByRole('link', { name: /Fanny/ })
     await user.click(screen.getByRole('button', { name: 'Load more members' }))
@@ -253,7 +253,7 @@ describe('Community discovery', () => {
         : { items: [{ ...fanny, user_id: 3, display_name: 'Alex', handle: 'alex' }], next_after: null, has_more: false, totals: { members: 2, divers: 2, others: 0, recent: 1 } })
       : { items: [], next_after: null })
     renderPage()
-    expect(await screen.findByRole('link', { name: /Fanny/ })).toBeInTheDocument()
+    expect(await within(await screen.findByRole('region', { name: /Divers/ })).findByRole('link', { name: /Fanny/ })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: /Divers/ })).toHaveTextContent('2')
     expect(screen.getByRole('button', { name: 'Show the remaining 1 member' })).toBeInTheDocument()
     const user = userEvent.setup()
@@ -324,9 +324,43 @@ it('recovers the rankings locally after a failed request', async () => {
     return response({ items: [], next_after: null })
   })
   renderPage()
+  await userEvent.click(screen.getByRole('button', { name: 'Rankings' }))
   const alert = await screen.findByRole('alert')
   await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
   expect(await screen.findByRole('link', { name: /Fanny.*7/ })).toBeInTheDocument()
   expect(rankingsCalls).toBe(2)
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('opens rankings on demand and searches from Members', async () => {
+  const calls = api(() => ({ items: [fanny], next_after: null }), {
+    ...board, members: [{ ...fanny, attempts: 6, streak_weeks: 1, codes: 2 }],
+  })
+  renderPage()
+  const user = userEvent.setup()
+  expect(await screen.findByRole('button', { name: 'Message Fanny' })).toBeVisible()
+  expect(calls.mock.calls.some(([url]) => String(url).includes('/leaderboard'))).toBe(false)
+  await user.click(screen.getByRole('button', { name: 'Rankings' }))
+  expect(await screen.findByRole('list', { name: 'Most active' })).toHaveTextContent('6 dives')
+  await user.click(within(screen.getByRole('group', { name: 'Ranking category' })).getAllByRole('button')[1])
+  expect(await screen.findByRole('list', { name: 'Consistency' })).toHaveTextContent('1 week')
+  // Search belongs to Members and brings the member list back.
+  await user.click(screen.getByRole('button', { name: 'Members' }))
+  const search = screen.getByRole('searchbox')
+  await user.type(search, 'Fanny')
+  expect(await screen.findByRole('region', { name: 'Results' })).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Clear search' }))
+  expect(search).toHaveFocus()
+  expect(await screen.findByRole('button', { name: 'Message Fanny' })).toBeVisible()
+})
+
+it('keeps search usable during a directory error', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(input => String(input).includes('/directory')
+    ? response({}, false)
+    : response({ items: [fanny], next_after: null }))
+  renderPage()
+  await screen.findByRole('alert')
+  await userEvent.type(screen.getByRole('searchbox'), 'Fanny')
+  expect(await screen.findByRole('link', { name: /Fanny/ })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
 })

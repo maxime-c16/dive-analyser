@@ -79,18 +79,23 @@ test('tablet keeps pills, profile mapping and evaluation tab URL survives naviga
   expect(await page.evaluate(()=>(window as any).reviewRouter.state.location.search)).toContain('tab=history')
   await page.evaluate(()=>(window as any).reviewRouter.navigate(-1));await expect(page.getByRole('heading',{name:'Library',level:1})).toBeVisible()
 })
-test('viewer, upload, jury and dirty admin actions hide pills, restore on exit',async({page})=>{
+test('viewer, upload and jury hide pills and restore on exit; the admin identity sheet stays on screen',async({page})=>{
   await page.setViewportSize({width:390,height:844});await open(page)
   await page.getByRole('button',{name:'Open 103B attempt'}).first().click();await expect(nav(page)).toHaveCount(0);expect(await offset(page)).toBe(0)
   // The clip URL hides navigation before the lazy viewer has mounted.
   // Wait for its actual overlay/focus registration before testing Escape.
-  await expect(page.getByRole('dialog',{name:'103B 3 Oct 2026'})).toBeFocused()
+  await expect(page.getByRole('dialog',{name:/Local reviewer 103B/})).toBeFocused()
   await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible()
   await page.locator('input[type=file]').setInputFiles({name:'local.mp4',mimeType:'video/mp4',buffer:Buffer.from('local fixture video')});page.once('dialog',dialog=>dialog.accept());await expect(nav(page)).toHaveCount(0);await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible()
-  await go(page,'/evaluations');await page.getByRole('button',{name:/^Deal \d+ more$/}).click();await expect(page.locator('.eval-stage-root')).toBeVisible();await expect(nav(page)).toHaveCount(0);await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible();
-  await go(page,'/admin/users/900002?section=profile');const name=page.getByRole('textbox',{name:'Display name',exact:true});await name.fill('Edited fixture')
-  await expect(nav(page)).toHaveCount(0);expect(await offset(page)).toBe(0);await expect(page.locator('.account-savebar')).toBeVisible()
-  await page.locator('.account-savebar').getByRole('button',{name:'Discard'}).click();await expect(nav(page)).toBeVisible()
+  await go(page,'/evaluations')
+  await page.getByRole('tab', {name:'Judge', exact:true}).click()
+  await page.getByRole('button',{name:/^Judge \d+ more$/}).click();await expect(page.locator('.eval-stage-root')).toBeVisible();await expect(nav(page)).toHaveCount(0);await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible();
+  // Name and email are edited in a sheet: its actions sit above the pills, inside the screen.
+  await go(page,'/admin/users/900002?section=profile');await page.getByRole('button',{name:'Edit',exact:true}).click()
+  const sheet=page.getByRole('dialog',{name:'Name and email'});await sheet.getByRole('textbox',{name:'Display name',exact:true}).fill('Edited fixture')
+  // The sheet rises into place first.
+  await expect.poll(()=>sheet.getByRole('button',{name:'Save changes'}).evaluate(el=>el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(844)
+  await sheet.getByRole('button',{name:'Cancel'}).click();await expect(sheet).toHaveCount(0);await expect(nav(page)).toBeVisible()
 })
 test('remembers URL and scroll, retap scrolls without route reset, never reopens a clip',async({page})=>{
   await page.setViewportSize({width:390,height:844});await open(page,'long=1')
@@ -126,14 +131,11 @@ test('viewer comments and mentions consume Escape before closing the reader',asy
   await page.keyboard.press('Escape');await expect(page.locator('.clip-viewer')).toBeVisible()
   await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible()
 })
-test('global sync notices reserve their height and pause for dirty admin actions',async({page})=>{
+test('global sync notices reserve their height',async({page})=>{
   await page.setViewportSize({width:390,height:844});await open(page,'long=1')
   await page.evaluate(()=>(window as any).showReviewSyncError());await expect(page.getByText('Local sync error').first()).toBeVisible()
   const rects=await page.locator('.mobile-bottom-notice').evaluateAll(els=>els.filter(e=>e.getBoundingClientRect().height>0).map(e=>e.getBoundingClientRect().toJSON()).sort((a,b)=>a.top-b.top))
   for(let i=1;i<rects.length;i++)expect(rects[i-1].bottom).toBeLessThanOrEqual(rects[i].top)
-  await go(page,'/admin/users/900002?section=profile');await page.getByRole('textbox',{name:'Display name',exact:true}).fill('Dirty')
-  await expect(page.locator('.mobile-bottom-notice')).toHaveCount(0);await expect(nav(page)).toHaveCount(0);await expect(page.locator('.account-savebar')).toBeVisible()
-  await page.locator('.account-savebar').getByRole('button',{name:'Discard'}).click();await expect(nav(page)).toBeVisible()
 })
 test('sidebar brand is a link back to the library',async({page})=>{
   await page.setViewportSize({width:1280,height:844});await open(page,'lang=fr&long=1')
@@ -150,3 +152,23 @@ test('touch editing policy and viewport shrink restore navigation after blur',as
   if(coarse){await expect(nav(page)).toHaveCount(0);expect(await offset(page)).toBe(0)}else await expect(nav(page)).toBeVisible()
   await page.evaluate(()=>(document.activeElement as HTMLElement).blur());await expect(nav(page)).toBeVisible()
 })
+
+// Stacked rows (phone) and table columns (desktop) are separate layouts.
+for (const width of [390, 1280]) {
+  test(`admin rows open the intended account at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    // Phones open Administration on its list of sections; Users is one tap in.
+    await open(page, `lang=en&path=${encodeURIComponent('/admin?tab=users')}`)
+    const search = page.getByRole('searchbox', { name: 'Search users' })
+    await search.fill('Fixture')
+    // A row-sized overlay on a table row can cover its siblings in WebKit.
+    const first = page.getByRole('button', { name: 'Manage Fixture Fanny' })
+    await expect(first).toBeEnabled()
+    await first.click()
+    await expect(page.getByRole('heading', { name: 'Fixture Fanny' })).toBeVisible()
+    await page.getByRole('button', { name: 'Back to users' }).click()
+    await expect(search).toHaveValue('Fixture')
+    await page.getByText('alex@example.test').click()
+    await expect(page.getByRole('heading', { name: 'Fixture Alex' })).toBeVisible()
+  })
+}

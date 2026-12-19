@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
-import { Activity, ArrowLeft, BadgeCheck, Grid3x3, Hash, Heart, Layers, MessageCircle, TrendingUp } from 'lucide-react'
+import { Activity, ArrowLeft, BadgeCheck, Grid3x3, Hash, Heart, Layers, MessageCircle, Settings, TrendingUp } from 'lucide-react'
 import {
   getUserProfile,
   getUserActivity,
@@ -97,7 +97,7 @@ export default function MemberProfile() {
   const [visited, setVisited] = useState<{ user?: string; tabs: Set<ProfileTab> }>(() => ({ user: userId, tabs: new Set([tab]) }))
   useEffect(() => setVisited(previous => previous.user === userId ? (previous.tabs.has(tab) ? previous : { user: userId, tabs: new Set(previous.tabs).add(tab) }) : { user: userId, tabs: new Set([tab]) }), [userId, tab])
   const opened = visited.user === userId ? visited.tabs : new Set([tab])
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(() => searchParams.get('edit') === '1')
   const [shared, setShared] = useState<false | 'copied' | 'failed'>(false)
   useEffect(() => {
     if (!shared) return
@@ -169,7 +169,7 @@ export default function MemberProfile() {
 
   if (notFound) return <div className="ca cm-profile"><div className="ca-note">{t('profile.notFoundTitle')} <Link className="ca-btn" to="/community">{t('community.back')}</Link></div></div>
   if (!profile) {
-    if (error) return <p role="alert" className="cm-alert">{error} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></p>
+    if (error) return <p role="alert" className="ws-notice is-error">{error} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></p>
     return <PageLoading />
   }
 
@@ -237,7 +237,7 @@ export default function MemberProfile() {
       <button type="button" className="cm-ig-btn" onClick={() => void shareProfile()}>{shared === 'copied' ? t('profile.linkCopied') : shared === 'failed' ? t('profile.shareFailed') : t('profile.share')}</button>
       {/* The button's text changes for a moment; screen readers hear it here. */}
       <span role="status" className="sr-only">{shared === 'copied' ? t('profile.linkCopied') : shared === 'failed' ? t('profile.shareFailed') : ''}</span>
-      {/* Instagram: two equal buttons, then a square icon one. */}
+      {profile.is_self && <Link to="/account" className="cm-ig-btn is-icon" aria-label={t('settings.title')} title={t('settings.title')}><Settings size={18} aria-hidden /></Link>}
       {profile.is_self
         ? <Link to="/series" className="cm-ig-btn is-icon" aria-label={t('series.mySeries')} title={t('series.mySeries')}><Layers size={18} aria-hidden="true" /></Link>
         : user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-icon" official iconOnly />}
@@ -269,15 +269,15 @@ export default function MemberProfile() {
         <ProfileDiveGrid key={profile.user_id} userId={profile.user_id} />
       </>}
       {key === 'codes' && (codes === null ? codesFailed
-          ? <p role="alert" className="cm-alert">{t('profile.codesError')} <button type="button" onClick={() => loadCodes(profile.user_id, () => currentUserId.current === String(profile.user_id))}>{t('common.retry')}</button></p>
+          ? <p role="alert" className="ws-notice is-error">{t('profile.codesError')} <button type="button" onClick={() => loadCodes(profile.user_id, () => currentUserId.current === String(profile.user_id))}>{t('common.retry')}</button></p>
           : <div className="ca-skeleton" style={{ height: 240 }} />
         : analysable.length ? <CodeCards codes={analysable} sort={codeSort} onSort={setCodeSort} diverId={diverId}
             onOpenClip={id => navigate(`/dives?clip=${id}&scope=all`)} />
-        : <p className="cm-empty">{t('community.noDives')}</p>)}
+        : <p className="ws-empty">{t('community.noDives')}</p>)}
       {key === 'activity' && <section className="ca-panel">
-        {error && items.length === 0 ? <p role="alert" className="cm-alert">{error}</p>
+        {error && items.length === 0 ? <p role="alert" className="ws-notice is-error">{error}</p>
           : !loaded && items.length === 0 ? <PageLoading message={t('account.activity.loading')} />
-          : items.length === 0 ? <p className="cm-empty">{t('profile.emptyActivity')}</p>
+          : items.length === 0 ? <p className="ws-empty">{t('profile.emptyActivity')}</p>
           : <>
               <ActivityTimeline items={items} />
               {cursor && <button type="button" className="ca-pill cm-more" onClick={loadOlder} disabled={loadingMore}>{loadingMore ? t('account.activity.loading') : t('account.activity.loadOlder')}</button>}

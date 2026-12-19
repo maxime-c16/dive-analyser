@@ -82,29 +82,29 @@ describe('role labels', () => {
 })
 
 describe('AdminUsers', () => {
-  it('lists users with Administrator and Diver badges', async () => {
+  it('lists users with Administrator and Member badges', async () => {
     installFetch()
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     expect(await screen.findByText('admin@example.test')).toBeInTheDocument()
-    expect(screen.getByText('diver@example.test')).toBeInTheDocument()
-    expect(screen.getByText('Administrator')).toBeInTheDocument()
-    expect(screen.getByText('Diver')).toBeInTheDocument()
+    // Each role sits in the row of the account it belongs to.
+    expect(screen.getByText('admin@example.test').closest('tr')).toHaveTextContent('Administrator')
+    expect(screen.getByText('diver@example.test').closest('tr')).toHaveTextContent('Member')
   })
 
   it('flags an account that owns several diver profiles', async () => {
     installFetch((url) => url.startsWith('/api/v1/admin/users?') || url === '/api/v1/admin/users'
       ? mockDirectory([adminUser, { ...diverUser, diver_count: 2 }])
       : undefined)
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     const row = (await screen.findByText('diver@example.test')).closest('tr')!
-    expect(within(row).getByText('2 · merge')).toBeInTheDocument()
+    expect(within(row).getByText('2 linked divers')).toBeInTheDocument()
     const adminRow = screen.getByText('admin@example.test').closest('tr')!
-    expect(within(adminRow).queryByText(/merge/)).toBeNull()
+    expect(within(adminRow).queryByText(/linked/)).toBeNull()
   })
 
   it('searches by name or email', async () => {
     const { calls } = installFetch()
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     await screen.findByText('diver@example.test')
     calls.length = 0
     fireEvent.change(screen.getByLabelText('Search users'), { target: { value: 'diver' } })
@@ -116,136 +116,58 @@ describe('AdminUsers', () => {
 
   it('filters by disabled status', async () => {
     const { calls } = installFetch()
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     await screen.findByText('diver@example.test')
     calls.length = 0
-    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'disabled' } })
+    fireEvent.click(within(screen.getByRole('group', { name: 'Filter by status' })).getByRole('button', { name: 'Disabled' }))
     await waitFor(() =>
       expect(calls.some(c => c.url.includes('is_active=false'))).toBe(true),
     )
   })
 
-  it('disables an account and reports sign-out', async () => {
-    const { calls } = installFetch((url, init) => {
-      if (url === '/api/v1/admin/users/2' && init?.method === 'PATCH') {
-        return { ...diverUser, is_active: false, revoked_sessions: 1 }
-      }
-      return undefined
-    })
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('diver@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1])
-    fireEvent.click(await screen.findByRole('button', { name: 'Disable account' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('disabled and signed out'))
-    const patch = calls.find(c => c.url === '/api/v1/admin/users/2' && c.init?.method === 'PATCH')
-    expect(JSON.parse(String(patch?.init?.body))).toMatchObject({ is_active: false })
-  })
-
   it('rejects short passwords in the create form without calling the API', async () => {
     const { calls } = installFetch()
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     await screen.findByText('diver@example.test')
     fireEvent.click(screen.getByRole('button', { name: 'New user' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'new@example.test' } })
     fireEvent.change(screen.getByLabelText(/Password/), { target: { value: 'short' } })
-    fireEvent.click(screen.getByRole('button', { name: /Create user/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('at least 10 characters')
     expect(calls.some(c => c.init?.method === 'POST' && c.url === '/api/v1/admin/users')).toBe(false)
   })
 
-  it('requires a diver binding when creating an administrator', async () => {
+  it('requires a linked diver when creating an administrator', async () => {
     const { calls } = installFetch()
-    render(<AdminUsers currentUserId={1} />)
+    render(<AdminUsers onManage={vi.fn()} />)
     await screen.findByText('diver@example.test')
     fireEvent.click(screen.getByRole('button', { name: 'New user' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'boss@example.test' } })
     fireEvent.change(screen.getByLabelText(/Password/), { target: { value: 'brand-new-password-99' } })
     fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'administrator' } })
-    fireEvent.click(screen.getByRole('button', { name: /Create user/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('needs a diver binding')
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('needs a linked diver')
     expect(calls.some(c => c.init?.method === 'POST' && c.url === '/api/v1/admin/users')).toBe(false)
   })
+})
 
-  it('hides self-lockout actions for your own account', async () => {
-    installFetch()
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('admin@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0])
-    const section = await screen.findByRole('region', { name: 'Manage admin@example.test' })
-    expect(within(section).queryByRole('button', { name: 'Disable account' })).not.toBeInTheDocument()
-    expect(within(section).queryByLabelText('New password')).not.toBeInTheDocument()
-    expect(within(section).getByText('You cannot remove your own administrator role.')).toBeInTheDocument()
-  })
+it('routes row and keyboard actions to the right account exactly once', async () => {
+  const { calls } = installFetch()
+  const manage = vi.fn()
+  render(<AdminUsers onManage={manage} />)
+  fireEvent.click(await screen.findByText('diver@example.test'))
+  fireEvent.click(screen.getByRole('button', { name: 'Manage Admin' }))
+  expect(manage.mock.calls).toEqual([[2], [1]])
+  expect(calls.some(call => call.url.includes('/admin/divers'))).toBe(false)
+})
 
-  it('resets a password and reports revoked sessions', async () => {
-    installFetch((url, init) => {
-      if (url === '/api/v1/admin/users/2/reset-password' && init?.method === 'POST') {
-        return { ok: true, revoked_sessions: 2 }
-      }
-      return undefined
-    })
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('diver@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1])
-    fireEvent.change(await screen.findByLabelText('New password'), { target: { value: 'brand-new-password-99' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('2 session(s) signed out'))
-  })
-
-  it('loads bindings from the user detail endpoint, not the directory list', async () => {
-    const { calls } = installFetch()
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('diver@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1])
-    await screen.findByRole('button', { name: 'Unbind' })
-    expect(
-      calls.some(c => c.url === '/api/v1/admin/users/2' && !c.init?.method),
-    ).toBe(true)
-  })
-
-  it('binds and unbinds divers', async () => {
-    const { calls } = installFetch((url, init) => {
-      if (url === '/api/v1/admin/users/2/divers' && init?.method === 'POST') {
-        return { ok: true, bound: true, noop: false }
-      }
-      return undefined
-    })
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('diver@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1])
-    fireEvent.click(await screen.findByRole('button', { name: 'Unbind' }))
-    await waitFor(() =>
-      expect(calls.some(c => c.url === '/api/v1/admin/users/2/divers/10' && c.init?.method === 'DELETE')).toBe(true),
-    )
-  })
-
-  it('reports an already-bound diver instead of a misleading success', async () => {
-    const noBindings = { ...diverUser, diver_ids: [], diver_binding_total: 0 }
-    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: unknown, init?: unknown) => {
-      const href = String(url)
-      const method = (init as RequestInit | undefined)?.method
-      if (href === '/api/v1/admin/users/2/divers' && method === 'POST') {
-        return new Response(JSON.stringify({ ok: true, bound: true, noop: true }), { status: 200 })
-      }
-      if (href === '/api/v1/admin/users/2' && (!method || method === 'GET')) {
-        return new Response(JSON.stringify(noBindings), { status: 200 })
-      }
-      if (href.startsWith('/api/v1/admin/users')) {
-        return new Response(JSON.stringify(mockDirectory()), { status: 200 })
-      }
-      if (href.startsWith('/api/v1/admin/divers')) {
-        return new Response(
-          JSON.stringify({ divers, total: divers.length, limit: 200, offset: 0 }),
-          { status: 200 },
-        )
-      }
-      return new Response('{}', { status: 404 })
-    })
-    void spy
-    render(<AdminUsers currentUserId={1} />)
-    await screen.findByText('diver@example.test')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1])
-    fireEvent.click(await screen.findByRole('button', { name: 'Bind' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Already bound to Aqua'))
-  })
+it('clears a cancelled new account form including its password', async () => {
+  installFetch()
+  render(<AdminUsers onManage={vi.fn()} />)
+  await screen.findByText('diver@example.test')
+  fireEvent.click(screen.getByRole('button', { name: 'New user' }))
+  fireEvent.change(screen.getByLabelText(/Password/), { target: { value: 'sample-password' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: 'New user' }))
+  expect(screen.getByLabelText(/Password/)).toHaveValue('')
 })

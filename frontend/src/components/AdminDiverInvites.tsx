@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Copy, Gift, Loader2, Mail, RefreshCw, UserPlus, X } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Copy, Mail, RefreshCw, Search, X } from 'lucide-react'
+import ConfirmDialog from './workspace/ConfirmDialog'
+import Toast from './workspace/Toast'
+import SkeletonRows from './workspace/SkeletonRows'
 import {
   createDiverInvite,
   listAllDivers,
@@ -7,6 +11,7 @@ import {
   revokeDiverInvite,
   type AdminDiver,
   type AdminDiverInvite,
+  adminError,
 } from '../services/adminUsersApi'
 
 /**
@@ -21,54 +26,47 @@ import {
 
 const INVITE_PAGE_SIZE = 50
 
-const inputCls =
-  'border border-app bg-app-panel-elevated px-3 py-2 text-sm text-app-text placeholder:text-app-muted focus:outline-none focus:ring-1 focus:ring-app-accent disabled:opacity-50'
-const buttonCls =
-  'inline-flex items-center justify-center gap-2 border border-app-strong bg-app-panel px-3 py-2 text-sm font-semibold text-app-text hover:bg-app-panel-elevated disabled:cursor-not-allowed disabled:opacity-45'
-
-function stamp(value: string | null) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-}
-
-function StatusBadge({ status }: { status: AdminDiverInvite['status'] }) {
-  const tone =
-    status === 'live'
-      ? 'border-app-accent/50 text-app-accent'
-      : status === 'used'
-        ? 'border-app text-app-muted'
-        : 'border-amber-700/50 text-amber-200'
-  return <span className={`inline-flex items-center border px-2 py-0.5 text-xs ${tone}`}>{status}</span>
-}
-
 export default function AdminDiverInvites() {
+  const { t, i18n } = useTranslation()
+  const stamp = (value: string | null) => value ? new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—'
+  // The diver being invited (the sheet asks for an optional email), or the link being revoked.
+  const [target, setTarget] = useState<AdminDiver | null>(null)
+  const [revoking, setRevoking] = useState<AdminDiverInvite | null>(null)
+  const [done, setDone] = useState('')
   const [divers, setDivers] = useState<AdminDiver[]>([])
   const [invites, setInvites] = useState<AdminDiverInvite[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [offset, setOffset] = useState(0)
+  // Below 1024px one list shows at a time; wider, both sit side by side.
+  const [list, setList] = useState<'invite' | 'sent'>('invite')
 
   // The just-minted link: the only place it can ever be read back.
   const [issued, setIssued] = useState<AdminDiverInvite | null>(null)
   const [copied, setCopied] = useState(false)
+  const [sentTo, setSentTo] = useState('')
   const [email, setEmail] = useState('')
 
   const refresh = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     setError(null)
+    setFailed(false)
     try {
       const [directory, live] = await Promise.all([
         listAllDivers(),
         listLiveInvites({ limit: INVITE_PAGE_SIZE, offset }),
       ])
       setDivers(directory)
+      if (offset > 0 && !live.invites.length) setOffset(0)
       setInvites(live.invites)
       setTotal(live.total)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to load invitations')
+      setFailed(true)
+      setError(adminError(reason, t))
     } finally {
       setLoading(false)
     }
@@ -91,11 +89,13 @@ export default function AdminDiverInvites() {
     setError(null)
     try {
       const created = await createDiverInvite(diverId, email.trim() || undefined)
+      setSentTo(email.trim())
       setIssued(created)
       setEmail('')
+      setTarget(null)
       await refresh(true)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to create the invitation')
+      setError(adminError(reason, t))
     } finally {
       setBusyId(null)
     }
@@ -107,9 +107,11 @@ export default function AdminDiverInvites() {
     try {
       await revokeDiverInvite(inviteId)
       setIssued((current) => (current?.invite_id === inviteId ? null : current))
+      setRevoking(null)
+      setDone(t('admin.invites.revokedDone'))
       await refresh(true)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to revoke the invitation')
+      setError(adminError(reason, t))
     } finally {
       setBusyId(null)
     }
@@ -124,226 +126,110 @@ export default function AdminDiverInvites() {
     } catch {
       // Clipboard denied: surface the link so it is never lost.
       setCopied(false)
-      setError(`Copy failed — link: ${url}`)
+      setError(t('admin.invites.copyFailed', { url }))
     }
   }
 
+  const paging = busyId !== null || loading
   return (
-    <div className="space-y-6">
-      <section className="border border-app bg-app-panel p-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <UserPlus aria-hidden className="h-5 w-5 text-app-accent" />
-          <h2 className="text-lg font-semibold text-app-text">Invite a diver</h2>
-          <button
-            type="button"
-            className={`${buttonCls} ml-auto`}
-            disabled={loading}
-            onClick={() => void refresh()}
-            aria-label="Refresh invitations"
-          >
-            <RefreshCw aria-hidden className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-        <p className="mt-2 text-sm text-app-muted">
-          Send a friend a one-time link to create their account with the dives already tied to their
-          name. The link works once and expires after seven days; creating a new link supersedes the
-          previous one.
-        </p>
-
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <label className="sr-only" htmlFor="invite-email">
-            Email the link to
-          </label>
-          <input
-            id="invite-email"
-            type="email"
-            className={`${inputCls} min-w-[220px] flex-1`}
-            placeholder="Optional — email the link to…"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            disabled={loading}
-          />
-          <label className="sr-only" htmlFor="invite-search">
-            Find a diver
-          </label>
-          <input
-            id="invite-search"
-            type="search"
-            className={`${inputCls} min-w-[220px] flex-1`}
-            placeholder="Find a diver by name or ID"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            disabled={loading}
-          />
-        </div>
-
+    <div className="admin-invites" data-list={list}>
+      <div className="admin-head is-repeat">
+        <div><h2>{t('admin.invites.title')}</h2><p className="ws-lede">{t('admin.invites.hint')}</p></div>
+        <button type="button" className="ws-btn is-icon" disabled={paging} onClick={() => void refresh()} aria-label={t('admin.refresh')} title={t('admin.refresh')}>
+          <RefreshCw size={17} aria-hidden className={loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
         {issued?.invite_url && (
-          <div className="mt-4 border border-app-accent/50 bg-app-panel-elevated p-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Gift aria-hidden className="h-4 w-4 shrink-0 text-app-accent" />
-              <strong className="text-sm text-app-text">
-                Link ready for {issued.diver_name ?? `diver #${issued.diver_id}`}
-              </strong>
-              <button type="button" className={`${buttonCls} ml-auto`} onClick={() => void copyLink()}>
-                <Copy aria-hidden className="h-4 w-4" />
-                {copied ? 'Copied' : 'Copy link'}
-              </button>
-              <button
-                type="button"
-                className={buttonCls}
-                onClick={() => {
-                  setIssued(null)
-                  setCopied(false)
-                }}
-                aria-label="Dismiss the new link"
-              >
-                <X aria-hidden className="h-4 w-4" />
-              </button>
+          <div className="account-issued" role="status">
+            <strong>{t('admin.invites.ready', { name: issued.diver_name ?? `#${issued.diver_id}` })}</strong>
+            <code>{issued.invite_url}</code>
+            {issued.email_sent === true && <small className="is-ok"><Mail aria-hidden className="mr-1 inline h-3.5 w-3.5" />{t('admin.invites.emailed', { email: sentTo })}</small>}
+            {issued.email_sent === false && <small className="is-warn">{t('admin.invites.emailFailed')}{issued.email_error ? ` (${issued.email_error})` : ''}</small>}
+            <small>{t('admin.invites.once')}</small>
+            <div className="account-inline">
+              <button type="button" className="ws-btn is-primary" onClick={() => void copyLink()}><Copy size={16} aria-hidden />{t(copied ? 'admin.copiedShort' : 'admin.invites.copy')}</button>
+              <button type="button" className="ws-btn" onClick={() => { setIssued(null); setCopied(false) }}>{t('common.close')}</button>
             </div>
-            <p className="mt-2 break-all font-mono text-xs text-app-muted">{issued.invite_url}</p>
-            {issued.email_sent === true && (
-              <p className="mt-2 text-xs text-app-accent">
-                <Mail aria-hidden className="mr-1 inline h-3.5 w-3.5" />
-                Emailed to {email || 'the recipient'}.
-              </p>
-            )}
-            {issued.email_sent === false && (
-              <p className="mt-2 text-xs text-amber-200">
-                Email not sent{issued.email_error ? ` — ${issued.email_error}` : ''}. Copy the link
-                and share it another way.
-              </p>
-            )}
-            <p className="mt-2 text-xs text-app-muted">
-              This is the only time the link is shown — the server keeps only its hash. Copy it now.
-            </p>
           </div>
         )}
 
-        {error && <p role="alert" className="mt-3 text-sm text-red-400">{error}</p>}
+        {error && !target && !revoking && <p role="alert" className="ws-notice is-error">{error}{failed && <button type="button" onClick={() => void refresh()}>{t('common.retry')}</button>}</p>}
 
-        <ul className="mt-4 divide-y divide-[var(--app-border)]">
-          {loading && !unclaimed.length && (
-            <li className="py-6 text-sm text-app-muted">
-              <Loader2 aria-hidden className="mr-2 inline h-4 w-4 animate-spin" />
-              Loading diver names…
-            </li>
-          )}
-          {!loading && !unclaimed.length && (
-            <li className="py-6 text-sm text-app-muted">
-              {query ? 'No diver matches your search.' : 'Every diver already has an account.'}
-            </li>
-          )}
-          {unclaimed.map((diver) => (
-            <li key={diver.diver_id} className="flex flex-wrap items-center gap-3 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-app-text">{diver.display_name}</div>
-                <div className="text-xs text-app-muted">
-                  #{diver.diver_id} · {diver.canonical_name}
-                  {diver.has_live_invite ? ' · link outstanding' : ''}
-                  {!diver.active ? ' · inactive diver' : ''}
-                </div>
-              </div>
-              <button
-                type="button"
-                className={buttonCls}
-                disabled={busyId !== null || loading}
-                onClick={() => void issue(diver.diver_id)}
-              >
-                {busyId === diver.diver_id ? (
-                  <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
-                ) : (
-                  <UserPlus aria-hidden className="h-4 w-4" />
-                )}
-                Create link
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="border border-app bg-app-panel p-5">
-        <h2 className="text-lg font-semibold text-app-text">Outstanding invitations</h2>
-        <p className="mt-2 text-sm text-app-muted">
-          Links that can still be used. Revoke one you no longer recognise.
-        </p>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-app text-xs uppercase tracking-wide text-app-muted">
-                <th className="py-2 pr-4">Diver</th>
-                <th className="py-2 pr-4">Status</th>
-                <th className="py-2 pr-4">Created</th>
-                <th className="py-2 pr-4">Expires</th>
-                <th className="py-2">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--app-border)]">
-              {invites.map((invite) => (
-                <tr key={invite.invite_id}>
-                  <td className="py-2 pr-4 text-app-text">
-                    {invite.diver_name ?? `#${invite.diver_id}`}
-                  </td>
-                  <td className="py-2 pr-4">
-                    <StatusBadge status={invite.status} />
-                  </td>
-                  <td className="py-2 pr-4 text-app-muted">{stamp(invite.created_at)}</td>
-                  <td className="py-2 pr-4 text-app-muted">{stamp(invite.expires_at)}</td>
-                  <td className="py-2">
-                    {invite.status === 'live' ? (
-                      <button
-                        type="button"
-                        className={buttonCls}
-                        disabled={busyId !== null}
-                        onClick={() => void revoke(invite.invite_id)}
-                      >
-                        {busyId === invite.invite_id ? (
-                          <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <X aria-hidden className="h-4 w-4" />
-                        )}
-                        Revoke
-                      </button>
-                    ) : (
-                      <span className="text-app-muted">—</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {!invites.length && (
-                <tr>
-                  <td colSpan={5} className="py-6 text-app-muted">
-                    {loading ? 'Loading…' : 'No outstanding invitations.'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+      <div className="ws-chips admin-invites-switch" role="group" aria-label={t('admin.invites.title')}>
+        <button type="button" className="ws-chip" aria-pressed={list === 'invite'} onClick={() => setList('invite')}>{t('admin.invites.toInvite')}{!loading && ` ${divers.filter(d => !d.bound_to_user).length}`}</button>
+        <button type="button" className="ws-chip" aria-pressed={list === 'sent'} onClick={() => setList('sent')}>{t('admin.invites.outstanding')}{!loading && ` ${total}`}</button>
+      </div>
+      <section className="admin-block admin-invites-todo" aria-labelledby="invites-todo">
+        <h2 id="invites-todo">{t('admin.invites.toInvite')}</h2>
+        <div className="ws-search">
+          <Search size={19} aria-hidden />
+          <input type="search" aria-label={t('admin.invites.find')} placeholder={t('admin.invites.findPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} />
+          {query && <button type="button" aria-label={t('community.clear')} onClick={() => setQuery('')}><X size={18} aria-hidden /></button>}
         </div>
-        {(total > INVITE_PAGE_SIZE || offset > 0) && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className={buttonCls}
-              disabled={offset === 0 || loading}
-              onClick={() => setOffset(Math.max(0, offset - INVITE_PAGE_SIZE))}
-            >
-              Previous
-            </button>
-            <span className="text-xs text-app-muted">
-              {offset + 1}–{Math.min(offset + INVITE_PAGE_SIZE, total)} of {total}
-            </span>
-            <button
-              type="button"
-              className={buttonCls}
-              disabled={offset + INVITE_PAGE_SIZE >= total || loading}
-              onClick={() => setOffset(offset + INVITE_PAGE_SIZE)}
-            >
-              Next
-            </button>
-          </div>
-        )}
+        {loading && !unclaimed.length ? <SkeletonRows count={4} height={64} avatar={0} />
+          : failed && !divers.length ? null
+          : !unclaimed.length ? <p className="ws-empty">{t(query ? 'admin.invites.noMatch' : 'admin.invites.allClaimed')}</p>
+          : <ul className="admin-list">
+            {unclaimed.map((diver) => (
+              <li key={diver.diver_id} className="account-row">
+                <div>
+                  <strong>{diver.display_name}</strong>
+                  <small>#{diver.diver_id} · {diver.canonical_name}{diver.has_live_invite ? ` · ${t('admin.invites.outstandingShort')}` : ''}{!diver.active ? ` · ${t('admin.invites.inactive')}` : ''}</small>
+                </div>
+                <button type="button" className="ws-btn" disabled={paging} onClick={() => { setError(null); setEmail(''); setTarget(diver) }}>
+                  {t(diver.has_live_invite ? 'admin.invites.replace' : 'admin.invites.invite')}
+                </button>
+              </li>
+            ))}
+          </ul>}
       </section>
+
+      {!(failed && !invites.length) && <section className="admin-block admin-invites-sent">
+        <h2>{t('admin.invites.outstanding')}{total > 0 && <span>{total}</span>}</h2>
+        {!invites.length ? loading ? <SkeletonRows count={2} height={64} avatar={0} /> : <p className="ws-empty">{t('admin.invites.none')}</p>
+          : <ul className="admin-list">
+            {invites.map((invite) => (
+              <li key={invite.invite_id} className="account-row">
+                <div>
+                  <strong>{invite.diver_name ?? `#${invite.diver_id}`}</strong>
+                  <small>
+                    <span className={invite.status === 'live' ? 'is-ok' : invite.status === 'used' ? undefined : 'is-warn'}>{t(`admin.invites.status.${invite.status}`, invite.status)}</span>
+                    {' · '}{t('admin.invites.expires', { date: stamp(invite.expires_at) })}
+                  </small>
+                  <small>{t('admin.invites.created', { date: stamp(invite.created_at) })}</small>
+                </div>
+                {invite.status === 'live' && <button type="button" className="ws-btn is-danger" disabled={paging} onClick={() => { setError(null); setRevoking(invite) }}>{t('admin.invites.revoke')}</button>}
+              </li>
+            ))}
+          </ul>}
+        {(total > INVITE_PAGE_SIZE || offset > 0) && (
+          <nav className="directory-pages" aria-label={t('admin.pages')}>
+            <span>{t('admin.range', { from: offset + 1, to: Math.min(offset + INVITE_PAGE_SIZE, total), total })}</span>
+            <button type="button" className="ws-btn" disabled={offset === 0 || paging} onClick={() => setOffset(Math.max(0, offset - INVITE_PAGE_SIZE))}>{t('admin.previous')}</button>
+            <button type="button" className="ws-btn" disabled={offset + INVITE_PAGE_SIZE >= total || paging} onClick={() => setOffset(offset + INVITE_PAGE_SIZE)}>{t('admin.next')}</button>
+          </nav>
+        )}
+      </section>}
+
+      {target && <ConfirmDialog form title={t('admin.invites.sheetTitle', { name: target.display_name })} busy={busyId !== null} onCancel={() => setTarget(null)}>
+        <form className="ws-form" onSubmit={event => { event.preventDefault(); void issue(target.diver_id) }}>
+          <p className="ws-lede">{t(target.has_live_invite ? 'admin.invites.sheetReplace' : 'admin.invites.sheetHint')}</p>
+          <label>{t('admin.invites.email')}
+            <input type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} disabled={busyId !== null} />
+          </label>
+          {error && <p role="alert" className="ws-notice is-error">{error}</p>}
+          <div className="ws-dialog-actions">
+            <button type="button" className="ws-btn" disabled={busyId !== null} onClick={() => setTarget(null)}>{t('common.cancel')}</button>
+            <button type="submit" className="ws-btn is-primary" disabled={busyId !== null}>{busyId !== null ? t('common.working') : t(email.trim() ? 'admin.invites.send' : 'admin.invites.createLink')}</button>
+          </div>
+        </form>
+      </ConfirmDialog>}
+      <Toast message={done} onDone={() => setDone('')} />
+      {revoking && <ConfirmDialog title={t('admin.invites.revokeTitle', { name: revoking.diver_name ?? `#${revoking.diver_id}` })} confirmLabel={t('admin.invites.revoke')} danger
+        busy={busyId !== null} onCancel={() => setRevoking(null)} onConfirm={() => void revoke(revoking.invite_id)}>
+        <p>{t('admin.invites.revokeBody')}</p>
+        {error && <p role="alert" className="ws-notice is-error">{error}</p>}
+      </ConfirmDialog>}
     </div>
   )
 }

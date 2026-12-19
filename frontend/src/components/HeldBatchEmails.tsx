@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2, Mail, Send, X } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import i18n from '../i18n'
+import { RefreshCw, Send } from 'lucide-react'
+import ConfirmDialog from './workspace/ConfirmDialog'
+import Toast from './workspace/Toast'
+import SkeletonRows from './workspace/SkeletonRows'
 import {
   discardHeldEmails,
   listHeldEmails,
@@ -8,7 +13,7 @@ import {
 } from '../services/depositsApi'
 
 function stamp(value?: string | null) {
-  return value ? new Date(`${value}Z`).toLocaleString() : '—'
+  return value ? new Date(`${value}Z`).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 }
 
 /**
@@ -19,7 +24,16 @@ function stamp(value?: string | null) {
  * Release schedules the email (the cron sends within ~15 minutes); Skip
  * drops it for good. Friends can still opt out in their profile.
  */
-export default function HeldBatchEmails() {
+export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: number) => void } = {}) {
+  const { t } = useTranslation()
+  const h = (key: string, options?: Record<string, unknown>) => t(`admin.emails.${key}`, options)
+  // What a confirmation covers is fixed when it opens: the rows on screen then.
+  const [asking, setAsking] = useState<{ kind: 'release' | 'discard'; targets: HeldEmailGroup[]; one: boolean; waiting: number } | null>(null)
+  // The queue could not be read again after an action: what is listed may be out of date.
+  const [stale, setStale] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [askError, setAskError] = useState(false)
+  const ask = (kind: 'release' | 'discard', targets: HeldEmailGroup[], one = false) => { setAskError(false); setAsking({ kind, targets, one, waiting: total }) }
   const [groups, setGroups] = useState<HeldEmailGroup[] | null>(null)
   const [total, setTotal] = useState(0)
   const [nextOffset, setNextOffset] = useState<number | null>(null)
@@ -28,144 +42,120 @@ export default function HeldBatchEmails() {
   const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const page = await listHeldEmails()
       setGroups(page.groups)
       setTotal(page.total)
       setNextOffset(page.nextOffset)
       setError(null)
+      setStale(false)
+      return true
     } catch {
-      setError('Unable to load the held emails.')
+      setError(t('admin.emails.loadError'))
+      return false
+    } finally {
+      setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     void load()
   }, [load])
+  // The section's badge follows what is left here.
+  useEffect(() => { if (groups) onCount?.(total) }, [groups, total, onCount])
 
   async function loadMore() {
-    if (nextOffset === null) return
+    if (nextOffset === null || stale || loading) return
     setBusy(true)
     try {
+      setError(null)
       const page = await listHeldEmails(nextOffset)
       setGroups((current) => [...(current ?? []), ...page.groups])
       setTotal(page.total)
       setNextOffset(page.nextOffset)
     } catch {
-      setError('Unable to load the held emails.')
+      setError(t('admin.emails.loadError'))
     } finally {
       setBusy(false)
     }
   }
 
-  async function act(kind: 'release' | 'discard', target?: HeldEmailGroup) {
-    if (!groups) return
+  async function act() {
+    if (!asking) return
+    const { kind, targets } = asking
     setBusy(true)
     setNotice(null)
+    setAskError(false)
     try {
-      const targets = target ? [target] : undefined
       await (kind === 'release' ? releaseHeldEmails(targets) : discardHeldEmails(targets))
-      const count = target ? 1 : total
-      setNotice(
-        kind === 'release'
-          ? `${count} email(s) confirmed — they go out within about 15 minutes.`
-          : `${count} email(s) skipped.`,
-      )
-      await load()
+      setNotice(t(kind === 'release' ? 'admin.emails.released' : 'admin.emails.skipped', { count: targets.length }))
+      setAsking(null)
+      // What was just handled leaves the list at once, whether or not the queue can be read again.
+      const key = (group: HeldEmailGroup) => `${group.diver_id}:${group.user_id}`
+      const handled = new Set(targets.map(key))
+      setGroups(current => current?.filter(group => !handled.has(key(group))) ?? current)
+      setTotal(current => Math.max(0, current - targets.length))
+      // The old page offset belongs to the old queue: paging comes back with the fresh first page.
+      setNextOffset(null)
+      if (!await load()) setStale(true)
     } catch {
-      setError('The action failed. Nothing was sent.')
+      // The sheet stays open with the failure, so nothing looks sent that was not.
+      setAskError(true)
     } finally {
       setBusy(false)
     }
   }
+  const name = (group: HeldEmailGroup) => group.diver_name ?? h('unknownDiver')
+  const more = nextOffset !== null
 
   return (
-    <section aria-label="Held batch emails" className="space-y-4">
-      <div className="sm:flex sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-xl font-semibold text-app-text">Emails awaiting confirmation</h2>
-          <p className="mt-1 max-w-2xl text-sm text-app-muted">
-            Each diver gets a single email covering all their sessions. Nothing is sent until you confirm.
-          </p>
-        </div>
-        {groups && groups.length > 0 && (
-          <div className="mt-4 flex gap-2 sm:mt-0">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void act('release')}
-              className="touch-target inline-flex items-center gap-2 bg-app-accent px-4 text-sm font-semibold text-white disabled:opacity-50"
-            >
-              <Send className="h-4 w-4" aria-hidden /> Send all ({total})
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void act('discard')}
-              className="touch-target inline-flex items-center gap-2 border border-app px-4 text-sm text-app-muted hover:text-app-text disabled:opacity-50"
-            >
-              <X className="h-4 w-4" aria-hidden /> Skip all
-            </button>
-          </div>
-        )}
+    <section aria-label={h('title')} className="admin-block">
+      <div className="admin-head is-repeat">
+        <div><h2>{h('title')}</h2><p className="ws-lede">{h('hint')}</p></div>
+        <button type="button" className="ws-btn is-icon" disabled={busy || loading} aria-label={t('admin.refresh')} title={t('admin.refresh')} onClick={() => void load()}>
+          <RefreshCw size={17} className={loading ? 'animate-spin' : ''} aria-hidden />
+        </button>
       </div>
+      {groups && groups.length > 0 && <div className="admin-actions">
+        <button type="button" className="ws-btn is-primary" disabled={busy || stale} onClick={() => ask('release', groups)}><Send size={16} aria-hidden />{h(more ? 'sendShown' : 'sendAll', { count: groups.length })}</button>
+        <button type="button" className="ws-btn is-danger" disabled={busy || stale} onClick={() => ask('discard', groups)}>{h(more ? 'skipShown' : 'skipAll', { count: groups.length })}</button>
+        {nextOffset !== null && <p className="ws-lede">{h('shownOf', { shown: groups.length, count: total })}</p>}
+      </div>}
 
-      {error && <div role="alert" className="border border-amber-700/60 bg-amber-950/20 p-4 text-sm text-amber-100">{error}</div>}
-      {notice && <div role="status" className="border border-app bg-app-panel p-3 text-sm text-app-text">{notice}</div>}
-      {groups === null && !error && (
-        <div className="flex items-center gap-2 p-6 text-sm text-app-muted"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…</div>
-      )}
-      {groups && groups.length === 0 && (
-        <div className="border border-app bg-app-panel p-8 text-center text-sm text-app-muted">No email is waiting for confirmation.</div>
-      )}
+      {error && <p role="alert" className="ws-notice is-error">{error} <button type="button" onClick={() => void load()}>{t('common.retry')}</button></p>}
+      <Toast message={notice ?? ''} onDone={() => setNotice(null)} />
+      {groups === null && !error && <SkeletonRows count={3} height={72} avatar={0} />}
+      {groups && groups.length === 0 && <p className="ws-empty">{h('empty')}</p>}
       {groups && groups.length > 0 && (
-        <ul className="divide-y divide-[var(--app-border)] border border-app bg-app-panel">
+        <ul className="admin-list">
           {groups.map((group) => (
-            <li key={`${group.diver_id}:${group.user_id}`} className="flex flex-wrap items-center justify-between gap-3 p-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <Mail className="h-5 w-5 shrink-0 text-app-accent" aria-hidden />
-                <div className="min-w-0">
-                  <div className="font-medium text-app-text">
-                    {group.diver_name ?? 'Unknown diver'} · {group.clips} clip{group.clips === 1 ? '' : 's'}
-                    {group.sessions > 1 && <span className="text-app-muted"> · {group.sessions} sessions</span>}
-                  </div>
-                  <div className="truncate text-xs text-app-muted">
-                    To {group.recipient_name ?? '—'} ({group.recipient_email ?? '—'}) · queued {stamp(group.queued_at)}
-                  </div>
-                </div>
+            <li key={`${group.diver_id}:${group.user_id}`} className="account-row is-actions">
+              <div>
+                <strong>{group.diver_name ?? h('unknownDiver')} · {h('clips', { count: group.clips })}{group.sessions > 1 && <> · {h('sessions', { count: group.sessions })}</>}</strong>
+                <small>{h('to', { name: group.recipient_name ?? '—', email: group.recipient_email ?? '—' })}</small>
+                <small>{h('queued', { date: stamp(group.queued_at) })}</small>
               </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void act('release', group)}
-                  className="touch-target inline-flex items-center gap-2 border border-app-strong bg-app-panel px-3 text-sm font-medium text-app-text disabled:opacity-50"
-                >
-                  <Send className="h-4 w-4" aria-hidden /> Send
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void act('discard', group)}
-                  className="touch-target inline-flex items-center gap-2 border border-app px-3 text-sm text-app-muted hover:text-app-text disabled:opacity-50"
-                >
-                  Skip
-                </button>
-              </div>
+              <button type="button" className="ws-btn is-danger" disabled={busy || stale} aria-label={h('skipFor', { name: name(group) })} onClick={() => ask('discard', [group], true)}>{h('skip')}</button>
+              <button type="button" className="ws-btn" disabled={busy || stale} aria-label={h('sendFor', { name: name(group) })} onClick={() => ask('release', [group], true)}>{h('send')}</button>
             </li>
           ))}
         </ul>
       )}
       {nextOffset !== null && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void loadMore()}
-          className="touch-target w-full border border-app px-4 text-sm text-app-muted hover:text-app-text disabled:opacity-50"
-        >
-          Show more ({total - (groups?.length ?? 0)} left)
-        </button>
+        <button type="button" className="ws-btn is-wide" disabled={busy || loading || stale} onClick={() => void loadMore()}>{h('more', { count: total - (groups?.length ?? 0) })}</button>
       )}
+      {asking && <ConfirmDialog danger={asking.kind === 'discard'} busy={busy} onCancel={() => setAsking(null)} onConfirm={() => void act()}
+        title={asking.one
+          ? h(asking.kind === 'release' ? 'sendOneTitle' : 'skipOneTitle', { name: name(asking.targets[0]) })
+          : h(asking.kind === 'release' ? 'sendAllTitle' : 'skipAllTitle', { count: asking.targets.length })}
+        confirmLabel={asking.one ? h(asking.kind === 'release' ? 'send' : 'skip') : h(asking.kind === 'release' ? (asking.waiting > asking.targets.length ? 'sendShown' : 'sendAll') : (asking.waiting > asking.targets.length ? 'skipShown' : 'skipAll'), { count: asking.targets.length })}>
+        <p>{asking.one
+          ? asking.kind === 'release' ? h('sendOneBody', { name: asking.targets[0].recipient_name ?? '—', email: asking.targets[0].recipient_email ?? '—' }) : h('skipOneBody')
+          : h(asking.kind === 'release' ? 'sendAllBody' : 'skipAllBody')}</p>
+        {!asking.one && asking.waiting > asking.targets.length && <p>{h('shownOf', { shown: asking.targets.length, count: asking.waiting })}</p>}
+        {askError && <p role="alert" className="ws-notice is-error">{h('actionError')}</p>}
+      </ConfirmDialog>}
     </section>
   )
 }

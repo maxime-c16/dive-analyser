@@ -16,39 +16,40 @@ function mockFetch({ stale = false, fail = false } = {}) {
   })
 }
 beforeEach(() => { vi.restoreAllMocks() })
-describe('Production Studio', () => {
-  it('resolves denied access through a real preview without mutating before confirmation', async () => {
+async function pick(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Link a diver' }))
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
+}
+describe('Dive access', () => {
+  it('resolves denied access with a counted confirmation and changes nothing before it', async () => {
     const fetch = mockFetch()
     render(<AccountStudio user={user} onRefresh={vi.fn().mockResolvedValue(undefined)}/>)
     fireEvent.change(screen.getByLabelText('Dive ID'), { target: { value: '700' } })
     fireEvent.click(screen.getByRole('button', { name: 'Run access check' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview ownership resolution' }))
-    expect(await screen.findByLabelText('Ownership change preview')).toHaveTextContent('24')
+    fireEvent.click(await screen.findByRole('button', { name: 'Link this diver' }))
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getByLabelText('Change preview')).toHaveTextContent('24')
     expect(fetch.mock.calls.some(([,init]) => init?.method === 'POST')).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Review & confirm' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Link' }))
     await waitFor(() => expect(fetch.mock.calls.some(([,init]) => init?.method === 'POST')).toBe(true))
-    expect(await screen.findByRole('status')).toHaveTextContent('Ownership updated')
+    expect(await screen.findByText('Link updated.')).toBeInTheDocument()
     expect(screen.getByLabelText('Dive ID')).toHaveValue(700)
   })
-  it('refreshes changed impact and requires a new confirmation', async () => {
+  it('shows figures that changed meanwhile and asks again before applying', async () => {
     const fetch = mockFetch({ stale: true })
     render(<AccountStudio user={user} onRefresh={vi.fn()}/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview grant' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Review & confirm' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Access changed since this preview')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await pick('Aqua')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: /Link Aqua/ })).getByRole('button', { name: 'Link' }))
+    expect(await screen.findByText(/Access changed since this preview/)).toBeInTheDocument()
     expect(fetch.mock.calls.some(([,init]) => init?.method === 'POST')).toBe(false)
-    expect(screen.getByLabelText('Ownership change preview')).toHaveTextContent('2 other account')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Other linked accounts: 2')
   })
-  it('keeps a failed change reviewable for retry', async () => {
+  it('keeps a failed change in front of you for retry', async () => {
     mockFetch({ fail: true })
     render(<AccountStudio user={user} onRefresh={vi.fn()}/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview grant' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Review & confirm' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    await pick('Aqua')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: /Link Aqua/ })).getByRole('button', { name: 'Link' }))
     await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Ownership could not be updated'))
-    expect(screen.getByLabelText('Ownership change preview')).toBeInTheDocument()
+    expect(screen.getByLabelText('Change preview')).toBeInTheDocument()
   })
 })

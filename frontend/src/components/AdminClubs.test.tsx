@@ -13,7 +13,7 @@ import {
 } from "../services/adminClubsApi";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ i18n: { resolvedLanguage: "en" } }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: "en" } }),
 }));
 const refresh = vi.fn();
 vi.mock("../contexts/AuthContext", () => ({ useAuth: () => ({ refresh }) }));
@@ -85,12 +85,12 @@ async function openClub() {
   fireEvent.click(
     await screen.findByRole("button", { name: /KCPM Montreuil/ }),
   );
-  await screen.findByRole("button", { name: "Calendar opening" });
+  await screen.findByRole("button", { name: "Opening" });
 }
 
 it("never offers opening without worker readiness, even after every manual check", async () => {
   await openClub();
-  fireEvent.click(screen.getByRole("button", { name: "Calendar opening" }));
+  fireEvent.click(screen.getByRole("button", { name: "Opening" }));
   for (const input of screen.getAllByRole("checkbox")) fireEvent.click(input);
   expect(screen.getByRole("button", { name: "Open calendar" })).toBeDisabled();
   expect(api.activate).not.toHaveBeenCalled();
@@ -104,7 +104,7 @@ it("requires explicit confirmation to open and refreshes authentication features
     .mockReturnValueOnce(false)
     .mockReturnValueOnce(true);
   await openClub();
-  fireEvent.click(screen.getByRole("button", { name: "Calendar opening" }));
+  fireEvent.click(screen.getByRole("button", { name: "Opening" }));
   const button = screen.getByRole("button", { name: "Open calendar" });
   expect(button).toBeDisabled();
   for (const input of screen.getAllByRole("checkbox")) fireEvent.click(input);
@@ -125,7 +125,7 @@ it("pauses an open calendar even when readiness has failed", async () => {
   detail.calendar_enabled = true;
   vi.spyOn(window, "confirm").mockReturnValue(true);
   await openClub();
-  fireEvent.click(screen.getByRole("button", { name: "Calendar opening" }));
+  fireEvent.click(screen.getByRole("button", { name: "Opening" }));
   fireEvent.click(screen.getByRole("button", { name: "Close calendar" }));
   await waitFor(() =>
     expect(api.activate).toHaveBeenCalledWith(1, false, expect.anything()),
@@ -172,7 +172,7 @@ it("clears the reviewed import when its target mapping changes", async () => {
   });
   await openClub();
   fireEvent.click(
-    screen.getByRole("button", { name: "Calendars and imports" }),
+    screen.getByRole("button", { name: "Imports" }),
   );
   await screen.findByRole("option", { name: "Season sources" });
   fireEvent.change(screen.getByLabelText("Prepared sources"), {
@@ -212,7 +212,7 @@ it("retains the import form after a failed preview and shows an actionable error
   );
   await openClub();
   fireEvent.click(
-    screen.getByRole("button", { name: "Calendars and imports" }),
+    screen.getByRole("button", { name: "Imports" }),
   );
   await screen.findByRole("option", { name: "Season sources" });
   fireEvent.change(screen.getByLabelText("Prepared sources"), {
@@ -236,13 +236,15 @@ it("applies one group action to the explicit page selection", async () => {
   detail.members = [1, 2].map(id => ({ display_name: `Member ${id}`, email: `${id}@example.test`, membership: { id, user_id: id, role: 'member', can_publish: false, can_assign_groups: false }, assignment: null }))
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   await openClub()
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select this page (2)' }))
-  const toolbar = screen.getByRole('form', { name: 'Apply to selection' })
-  fireEvent.change(within(toolbar).getByLabelText('Group'), { target: { value: '1' } })
-  fireEvent.click(within(toolbar).getByRole('button', { name: 'Apply to selection (2)' }))
+  // The actions wait in a bar; the chosen one is filled in and applied from its sheet.
+  fireEvent.click(within(screen.getByRole('region', { name: 'Apply to selection' })).getByRole('button', { name: 'Group' }))
+  const sheet = screen.getByRole('dialog', { name: /Assign a group/ })
+  fireEvent.change(within(sheet).getByLabelText('Group'), { target: { value: '1' } })
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Apply to selection' }))
   await waitFor(() => expect(api.bulk).toHaveBeenCalledWith(1, expect.objectContaining({ action: 'group', ids: [1, 2], group_id: 1 })))
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Beginners'))
-  await waitFor(() => expect(screen.queryByRole('form', { name: 'Apply to selection' })).not.toBeInTheDocument())
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Apply to selection' })).not.toBeInTheDocument())
 })
 
 it("keeps the selection after a refused batch so it can be corrected", async () => {
@@ -250,10 +252,9 @@ it("keeps the selection after a refused batch so it can be corrected", async () 
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   vi.mocked(api.bulk).mockRejectedValue(new Error('Appoint another manager first'))
   await openClub()
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select this page (1)' }))
-  const toolbar = screen.getByRole('form', { name: 'Apply to selection' })
-  fireEvent.change(within(toolbar).getByLabelText('Action'), { target: { value: 'remove' } })
-  fireEvent.click(within(toolbar).getByRole('button', { name: 'Apply to selection (1)' }))
+  fireEvent.click(within(screen.getByRole('region', { name: 'Apply to selection' })).getByRole('button', { name: 'Remove' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Appoint another manager')
   expect(screen.getByRole('checkbox', { name: 'Select this page (1)' })).toBeChecked()
 })
@@ -262,7 +263,7 @@ it('attaches accounts selected across multiple searches in one request', async (
   vi.mocked(api.candidates).mockImplementation(async (_id, q) => ({ items: [{ user_id: q === 'Morgan' ? 4 : 5, display_name: q, email: `${q}@example.test` }] }))
   vi.mocked(api.bulk).mockResolvedValue({ changed: 2 })
   await openClub()
-  fireEvent.click(screen.getByText('Add an existing account'))
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }))
   fireEvent.change(screen.getByLabelText('Search name or email'), { target: { value: 'Morgan' } })
   fireEvent.click(await screen.findByRole('checkbox', { name: /Morgan Morgan@example.test/ }))
   fireEvent.change(screen.getByLabelText('Search name or email'), { target: { value: 'Robin' } })

@@ -1,0 +1,10 @@
+{
+  "id": "community-and-account-navigation",
+  "date": "2026-12-19",
+  "title": "Find a diver and start a conversation",
+  "body": "Community opens on members, with a row of new dives first: tap one to watch it. Each member shows a small poster that plays their newest dive. Search by name or handle or message someone from their row. In Rankings, the podium shows the leaders' newest dives, tied divers share a place, and switching between week and month keeps the board on screen. Account groups your settings in one list, and each setting saves on its own.",
+  "audience": "all",
+  "components": [
+    "frontend"
+  ]
+}

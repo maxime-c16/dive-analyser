@@ -1,88 +1,152 @@
-import { useBottomAction } from '../navigation/useMobileNavigation'
+import { MobileShellActions } from '../navigation/mobileShellActions'
 import MemberAvatar from '../components/MemberAvatar'
-import { useContext, useEffect, useState, type ReactNode } from 'react'
-import { UNSAFE_DataRouterContext, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Check, Copy, ShieldCheck, UserRound, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Copy, History, KeyRound, Link2, UserRound } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import { getUser, roleTitle, updateUser, type AdminUser, type PublicRole } from '../services/adminUsersApi'
+import { adminError, getUser, updateUser, type AdminUser } from '../services/adminUsersApi'
 import AccountStudio from '../components/AccountStudio'
-import AccountSecurity, { AccountActionDialog } from '../components/AccountSecurity'
-import AccountNavigationGuard from '../components/AccountNavigationGuard'
-import PageLoading from '../components/PageLoading'
+import AccountSecurity from '../components/AccountSecurity'
+import Toast from '../components/workspace/Toast'
+import ConfirmDialog from '../components/workspace/ConfirmDialog'
+import WorkspaceTabs from '../components/workspace/WorkspaceTabs'
+import SkeletonRows from '../components/workspace/SkeletonRows'
 import './AdminAccount.css'
 
-export type AccountLayout = 'tabs' | 'sidebar' | 'cards'
-export type AccountSection = 'overview' | 'profile' | 'access'
-const sections: { id: AccountSection; label: string }[] = [{ id: 'overview', label: 'Studio' }, { id: 'profile', label: 'Identity' }]
-export const securitySections = [{ id: 'security', label: 'Security' }, { id: 'history', label: 'Audit trail' }, { id: 'lifecycle', label: 'Lifecycle' }]
-const date = (value: string | null) => value ? new Date(value.endsWith('Z') ? value : `${value}Z`).toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'Not recorded'
+const icons = { profile: UserRound, access: Link2, security: KeyRound, history: History } as const
+export type AccountSection = keyof typeof icons
+const sectionIds = Object.keys(icons) as AccountSection[]
+/** Older links named the sections differently. */
+export function accountSection(value: string | null): AccountSection {
+  if (value === 'overview' || value === 'support') return 'access'
+  if (value === 'lifecycle') return 'profile'
+  return sectionIds.find(id => id === value) ?? 'profile'
+}
+type Confirm = { title: string; body: string; label: string; danger?: boolean; action: () => Promise<void> }
 
-export function AccountWorkspace({ accountId, currentUserId, layout = 'tabs', onBack, section, onSection, extraSections = [], renderExtra }: {
-  accountId: number; currentUserId?: number; layout?: AccountLayout; onBack: () => void;
-  section: string; onSection: (section: string) => void; extraSections?: { id: string; label: string }[]; renderExtra?: (section: string, user: AdminUser, refresh: () => Promise<void>) => ReactNode;
+export function AccountWorkspace({ accountId, currentUserId, onBack, section: requested, onSection, renderExtra }: {
+  accountId: number; currentUserId?: number; onBack: () => void;
+  section: string; onSection: (section: string) => void; renderExtra?: (section: string, user: AdminUser, refresh: () => Promise<void>) => ReactNode;
 }) {
+  const { t, i18n } = useTranslation()
+  const section = accountSection(requested)
   const [user, setUser] = useState<AdminUser | null>(null)
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [role, setRole] = useState<PublicRole>('diver')
-  const [active, setActive] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [confirm, setConfirm] = useState<{ title: string; body: string; action: () => Promise<void> } | null>(null)
-  const dataRouter = useContext(UNSAFE_DataRouterContext)
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  // Name and email are edited in their own sheet, so the screen opens on the person, not on a form.
+  const [editing, setEditing] = useState<{ name: string; email: string } | null>(null)
+  // Arriving on an account puts focus on its name.
+  const title = useRef<HTMLHeadingElement>(null)
+  const loadedId = user?.user_id
+  useEffect(() => { if (loadedId) title.current?.focus({ preventScroll: true }) }, [loadedId])
   const self = accountId === currentUserId
-  const dirty = !!user && (name !== user.display_name || email !== user.email || role !== (user.is_admin ? 'administrator' : 'diver') || active !== user.is_active)
-  useBottomAction(dirty)
-  const draftKey = `admin-account-draft:${currentUserId ?? 'unknown'}:${accountId}`
-  const allSections = [...sections, ...extraSections]
-  function setForm(value: AdminUser) { setName(value.display_name); setEmail(value.email); setRole(value.is_admin ? 'administrator' : 'diver'); setActive(value.is_active) }
   async function refresh() { const value = await getUser(accountId); setUser(value) }
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
     setUser(null); setError(''); setNotice('')
-    getUser(accountId).then(value => { if (live) {
-      setUser(value); setForm(value)
-      try {
-        const draft = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null')
-        if (draft && typeof draft.name === 'string' && typeof draft.email === 'string' && ['administrator','diver'].includes(draft.role) && typeof draft.active === 'boolean') {
-          setName(draft.name); setEmail(draft.email); setRole(draft.role); setActive(draft.active); setNotice('Recovered unsaved profile edits from this browser session. Review or discard them.')
-        }
-      } catch { /* Editing remains available when browser storage is unavailable. */ }
-    } }).catch(reason => { if (live) setError(String(reason.message ?? reason)) })
+    getUser(accountId).then(value => { if (live) setUser(value) }).catch(reason => { if (live) setError(String(reason.message ?? reason)) })
     return () => { live = false }
-  }, [accountId, draftKey])
-  useEffect(() => {
-    if (!user) return
-    try { if (dirty) sessionStorage.setItem(draftKey, JSON.stringify({ name, email, role, active })); else sessionStorage.removeItem(draftKey) } catch { /* Best-effort draft recovery. */ }
-  }, [user, dirty, draftKey, name, email, role, active])
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = '' } }
-    window.addEventListener('beforeunload', warn)
-    return () => { window.removeEventListener('beforeunload', warn) }
-  }, [dirty])
+  }, [accountId, attempt])
   async function mutate(action: () => Promise<void>, success: string) {
     setBusy(true); setError(''); setNotice('')
-    try { await action(); setNotice(success); setConfirm(null) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Action failed. Please retry.') } finally { setBusy(false) }
+    try { await action(); setNotice(success); setConfirm(null); setEditing(null) } catch (reason) { setError(adminError(reason, t)) } finally { setBusy(false) }
   }
-  async function save() {
-    await mutate(async () => {
-      const value = await updateUser(accountId, { display_name: name.trim(), email: email.trim(), role, is_active: active })
-      setUser(value); setForm(value)
-    }, 'Account changes saved.')
-  }
-  async function copy(value: string) { try { await navigator.clipboard.writeText(value); setNotice('Copied to clipboard.') } catch { setNotice(`Copy: ${value}`) } }
-  if (!user) return <div className="account-workspace"><button className="account-button" onClick={onBack}><ArrowLeft size={16} /> Back to accounts</button>{error ? <div role="alert" className="account-alert">{error}<button onClick={() => { setError(''); void getUser(accountId).then(value => { setUser(value); setForm(value) }).catch(reason => setError(String(reason))) }}>Retry</button></div> : <PageLoading message="Loading account…" />}</div>
-  const content = section === 'overview' || section === 'access' || section === 'support' ? <AccountStudio user={user} onRefresh={refresh}/> : section === 'profile' ? <article className="account-panel"><div className="account-panel-heading"><UserRound size={18} /><h2>Profile & account status</h2></div><p className="account-muted">Review identity and access level. Changes are saved together.</p><form id="account-profile" onSubmit={event => { event.preventDefault(); if (role !== (user.is_admin ? 'administrator' : 'diver') || active !== user.is_active) setConfirm({ title: 'Change account access?', body: 'Changing the role or disabling this account signs out its sessions. Diver bindings are preserved.', action: save }); else void save() }}><fieldset disabled={busy} className="account-form-grid"><label>Display name<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} /></label><label>Email address<input type="email" required maxLength={255} value={email} onChange={event => setEmail(event.target.value)} /></label><label>Workspace role<select value={role} disabled={self} onChange={event => setRole(event.target.value as PublicRole)}><option value="diver">Diver</option><option value="administrator">Administrator</option></select></label><label>Account status<select value={active ? 'active' : 'disabled'} disabled={self} onChange={event => setActive(event.target.value === 'active')}><option value="active">Active</option><option value="disabled">Disabled</option></select></label></fieldset>{self && <p className="account-muted">You cannot disable yourself or remove your own administrator access.</p>}<div className="account-inline-save"><button type="submit" className="account-button primary" disabled={busy || !dirty}>Save changes</button><button type="button" className="account-button" disabled={busy || !dirty} onClick={() => setForm(user)}>Discard</button></div></form></article> : section === 'lifecycle' ? <article className="account-panel"><div className="account-panel-heading"><ShieldCheck size={18}/><h2>Account lifecycle</h2></div><p className="account-muted">Suspend sign-in immediately or restore this account. Ownership links and dive records are retained.</p><dl className="account-facts"><div><dt>Current status</dt><dd>{user.is_active ? 'Active' : 'Disabled'}</dd></div><div><dt>Live sessions affected</dt><dd>{user.live_sessions}</dd></div><div><dt>Ownership links preserved</dt><dd>{user.diver_binding_total ?? 0}</dd></div></dl>{self ? <p className="account-muted">You cannot disable your own administrator account.</p> : <button className="account-button primary" disabled={busy || dirty} onClick={() => setConfirm({ title: user.is_active ? 'Suspend this account?' : 'Restore this account?', body: user.is_active ? 'Sign-in and resource access will be blocked immediately. All live sessions are signed out. Bindings, dives and audit history are preserved.' : 'Sign-in is restored with the existing password and ownership bindings. Previously revoked sessions remain signed out.', action: () => mutate(async () => { const value = await updateUser(accountId, { is_active: !user.is_active }); setUser(value); setForm(value) }, user.is_active ? 'Account suspended.' : 'Account restored.') })}>{user.is_active ? 'Suspend account' : 'Restore account'}</button>}{dirty && <p className="account-warning">Save or discard your Identity edits before changing the account lifecycle.</p>}</article> : renderExtra?.(section, user, refresh)
-  return <div className={`account-workspace layout-${layout}`}>
-    {dataRouter && <AccountNavigationGuard dirty={dirty}/>}
-    <button className="account-back" onClick={() => { if (dataRouter || !dirty || window.confirm('Leave this account with unsaved changes?')) onBack() }}><ArrowLeft size={15} /> Accounts / Manage account</button>
-    <header className="account-header"><MemberAvatar member={user} size={64} /><div className="account-header-identity"><div className="account-eyebrow">ACCOUNT WORKSPACE · #{user.user_id}</div><h1>{user.display_name}</h1><div className="account-email">{user.email}<button aria-label="Copy email" onClick={() => void copy(user.email)}><Copy size={14}/></button></div></div><div className="account-header-badges"><span className={`account-badge ${user.is_active ? 'positive' : 'negative'}`}><span/> {user.is_active ? 'Active' : 'Disabled'}</span><span className="account-badge"><ShieldCheck size={13}/>{roleTitle(user)}</span>{self && <span className="account-badge">Your account</span>}</div></header>
-    {notice && <div role="status" className="account-success"><Check size={16}/>{notice}<button aria-label="Dismiss notification" onClick={() => setNotice('')}><X size={14}/></button></div>}
-    {error && <div role="alert" className="account-alert">{error}</div>}
-    <div className="account-body"><nav role="tablist" aria-label="Account sections" className="account-section-nav">{allSections.map(item => <button role="tab" id={`account-tab-${item.id}`} aria-controls="account-tab-panel" aria-selected={section === item.id} tabIndex={section === item.id ? 0 : -1} onKeyDown={event => { const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']; if (!keys.includes(event.key)) return; event.preventDefault(); const index = allSections.findIndex(s => s.id === item.id); const next = event.key === 'Home' ? 0 : event.key === 'End' ? allSections.length-1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + allSections.length) % allSections.length; onSection(allSections[next].id); document.getElementById(`account-tab-${allSections[next].id}`)?.focus() }} key={item.id} aria-current={section === item.id ? 'page' : undefined} onClick={() => onSection(item.id)}>{item.label}</button>)}</nav><section role="tabpanel" id="account-tab-panel" aria-labelledby={`account-tab-${section}`} className="account-content">{section === 'overview' || section === 'access' || section === 'support' ? content : <div className="studio-columns"><div>{content}</div><aside className="account-panel studio-context"><div className="account-eyebrow">ACCOUNT CONTEXT</div><h2>{user.display_name}</h2><dl className="account-facts"><div><dt>Account</dt><dd>#{user.user_id}</dd></div><div><dt>Role</dt><dd>{roleTitle(user)}</dd></div><div><dt>Ownership links</dt><dd>{user.diver_binding_total ?? 0}</dd></div><div><dt>Live sessions</dt><dd>{user.live_sessions}</dd></div><div><dt>Created</dt><dd>{date(user.created_at)}</dd></div></dl><p className="account-muted">Account changes are recorded in the audit trail.</p></aside></div>}</section></div>
-    {dirty && <div className="account-savebar"><div><strong>Unsaved changes</strong><small>Your edits are kept while switching sections.</small></div><button className="account-button" disabled={busy} onClick={() => setForm(user)}>Discard</button><button className="account-button primary" disabled={busy} onClick={() => { if (section === 'profile') (document.getElementById('account-profile') as HTMLFormElement | null)?.requestSubmit(); else onSection('profile') }}>Review & save</button></div>}
-    {confirm && <AccountActionDialog title={confirm.title} busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => void confirm.action()}><p>{confirm.body}</p>{error && <p role="alert" className="account-alert">{error}</p>}</AccountActionDialog>}
+  const change = (patch: Parameters<typeof updateUser>[1], success: string) => mutate(async () => { setUser(await updateUser(accountId, patch)) }, success)
+  async function copy(value: string) { try { await navigator.clipboard.writeText(value); setNotice(t('admin.copied')) } catch { setError(t('admin.copyFailed')) } }
+  const back = <button type="button" className="ws-round" aria-label={t('admin.account.backToUsers')} onClick={onBack}><ArrowLeft size={23} aria-hidden /></button>
+  if (!user) return <div className="account-workspace">
+    <div className="workspace-title">{back}<h1>{t('admin.tabs.users')}</h1><MobileShellActions /></div>
+    {error ? <p role="alert" className="ws-notice is-error">{t('admin.account.loadError')} <button type="button" onClick={() => setAttempt(value => value + 1)}>{t('common.retry')}</button></p>
+      : <SkeletonRows count={1} height={112} avatar={72} />}
+  </div>
+  const date = (value: string | null) => value ? new Date(value).toLocaleDateString(i18n.language, { dateStyle: 'medium' }) : t('admin.notRecorded')
+  const roleName = (admin: boolean) => t(admin ? 'roles.Administrator' : 'roles.Diver')
+  const sheetOpen = !!confirm || !!editing
+  const content = section === 'access' ? <AccountStudio user={user} onRefresh={refresh}/> : section === 'profile' ? <>
+    <div className="account-panel">
+      {/* The role first: it is what an administrator most often comes here to change. */}
+      <div className="account-row">
+        <div>
+          <strong>{t('admin.role')} · {roleName(user.is_admin)}</strong>
+          <small>{t(self ? 'admin.account.selfRole' : 'admin.account.roleHint')}</small>
+        </div>
+        {!self && <button type="button" className="ws-btn" disabled={busy}
+          onClick={() => { setError(''); setConfirm({
+            title: t('admin.account.roleConfirmTitle', { name: user.display_name, role: roleName(!user.is_admin).toLocaleLowerCase(i18n.language) }),
+            body: t('admin.account.roleConfirmBody'), label: t(user.is_admin ? 'admin.account.makeMember' : 'admin.account.makeAdmin'),
+            action: () => change({ role: user.is_admin ? 'diver' : 'administrator' }, t('admin.account.roleSaved')) }) }}>
+          {t(user.is_admin ? 'admin.account.makeMember' : 'admin.account.makeAdmin')}
+        </button>}
+      </div>
+      <div className="account-row">
+        <div>
+          <strong>{t('admin.account.status')} · <span className={user.is_active ? 'is-ok' : 'is-off'}>{t(user.is_active ? 'admin.active' : 'admin.disabled')}</span></strong>
+          <small>{t(self ? 'admin.account.selfStatus' : user.is_active ? 'admin.account.suspendHint' : 'admin.account.restoreHint')}</small>
+        </div>
+        {!self && <button type="button" className={`ws-btn${user.is_active ? ' is-danger' : ''}`} disabled={busy}
+          onClick={() => { setError(''); setConfirm(user.is_active
+            ? { title: t('admin.account.suspendTitle', { name: user.display_name }), body: t('admin.account.suspendBody', { count: user.live_sessions }), label: t('admin.account.suspend'), danger: true,
+              action: () => change({ is_active: false }, t('admin.account.suspended')) }
+            : { title: t('admin.account.restoreTitle', { name: user.display_name }), body: t('admin.account.restoreBody'), label: t('admin.account.restore'),
+              action: () => change({ is_active: true }, t('admin.account.restored')) }) }}>
+          {t(user.is_active ? 'admin.account.suspend' : 'admin.account.restore')}
+        </button>}
+      </div>
+      <div className="account-row">
+        <div>
+          <strong>{t('admin.account.identity')}</strong>
+          <small>{user.display_name} · {user.email}</small>
+        </div>
+        <button type="button" className="ws-btn" disabled={busy} onClick={() => { setError(''); setEditing({ name: user.display_name, email: user.email }) }}>{t('admin.account.editIdentity')}</button>
+      </div>
+    </div>
+    <dl className="account-facts">
+      <div><dt>{t('admin.account.linkedDivers')}</dt><dd>{user.diver_binding_total ?? 0}</dd></div>
+      <div><dt>{t('admin.account.liveSessions')}</dt><dd>{user.live_sessions}</dd></div>
+      <div><dt>{t('admin.account.created')}</dt><dd>{date(user.created_at)}</dd></div>
+    </dl>
+  </> : renderExtra?.(section, user, refresh)
+  return <div className="account-workspace" data-section={section}>
+    <div className="workspace-title">{back}<h1 ref={title} tabIndex={-1}>{user.display_name}</h1><MobileShellActions /></div>
+    <header className="account-header">
+      <MemberAvatar member={user} size={72} />
+      <div>
+        <div className="account-email">
+          <span title={user.email}>{user.email}</span><button type="button" aria-label={t('admin.account.copyEmail')} onClick={() => void copy(user.email)}><Copy size={16} aria-hidden /></button>
+        </div>
+        <div className="account-header-badges">
+          <span className={user.is_active ? 'is-ok' : 'is-off'}>{t(user.is_active ? 'admin.active' : 'admin.disabled')}</span>
+          <span>{roleName(user.is_admin)}</span>
+          <span>#{user.user_id}</span>
+          {self && <span>{t('admin.account.you')}</span>}
+        </div>
+      </div>
+    </header>
+    <WorkspaceTabs className="is-fit" label={t('admin.account.sections')} value={section} onChange={onSection}
+      items={sectionIds.map(id => ({ id, label: t(`admin.account.tab.${id}`), icon: icons[id] }))} />
+    <section aria-label={t(`admin.account.tab.${section}`)} className="account-content">
+      {error && !sheetOpen && <p role="alert" className="ws-notice is-error">{error}</p>}
+      {content}
+    </section>
+    <Toast message={notice} onDone={() => setNotice('')} />
+    {editing && <ConfirmDialog form title={t('admin.account.editIdentityTitle')} busy={busy} onCancel={() => { setEditing(null); setError('') }}>
+      <form className="ws-form" onSubmit={event => { event.preventDefault(); void change({ display_name: editing.name.trim(), email: editing.email.trim() }, t('admin.account.saved')) }}>
+        <label>{t('admin.account.name')}<input required maxLength={120} value={editing.name} disabled={busy} onChange={event => setEditing({ ...editing, name: event.target.value })} /></label>
+        <label>{t('admin.account.email')}<input type="email" required maxLength={255} value={editing.email} disabled={busy} onChange={event => setEditing({ ...editing, email: event.target.value })} /></label>
+        {error && <p role="alert" className="ws-notice is-error">{error}</p>}
+        <div className="ws-dialog-actions">
+          <button type="button" className="ws-btn" disabled={busy} onClick={() => { setEditing(null); setError('') }}>{t('common.cancel')}</button>
+          <button type="submit" className="ws-btn is-primary" disabled={busy || (editing.name.trim() === user.display_name && editing.email.trim() === user.email)}>{busy ? t('common.working') : t('admin.account.save')}</button>
+        </div>
+      </form>
+    </ConfirmDialog>}
+    {confirm && <ConfirmDialog title={confirm.title} confirmLabel={confirm.label} danger={confirm.danger} busy={busy} onCancel={() => { setConfirm(null); setError('') }} onConfirm={() => void confirm.action()}>
+      <p>{confirm.body}</p>{error && <p role="alert" className="ws-notice is-error">{error}</p>}
+    </ConfirmDialog>}
   </div>
 }
 
@@ -91,9 +155,12 @@ export default function AdminAccount() {
   const { userId } = useParams()
   const [search, setSearch] = useSearchParams()
   const navigate = useNavigate()
-  const requested = search.get('section') ?? 'overview'
-  const selected = requested === 'access' || requested === 'support' ? 'overview' : requested
-  const section = [...sections, ...securitySections].some(item => item.id === selected) ? selected : 'overview'
-  const destination = search.get('return') ?? '/admin'
-  return <AccountWorkspace key={userId} accountId={Number(userId)} currentUserId={user?.user_id} section={section} extraSections={securitySections} renderExtra={(value, account, refresh) => <AccountSecurity key={value} accountId={account.user_id} section={value} self={account.user_id === user?.user_id} onRefresh={refresh} />} onSection={value => setSearch(previous => { const next = new URLSearchParams(previous); next.set('section', value); return next })} onBack={() => navigate(destination === '/admin' || destination.startsWith('/admin?') ? destination : '/admin')} />
+  const location = useLocation()
+  useEffect(() => { window.scrollTo(0, 0) }, [userId])
+  const section = accountSection(search.get('section'))
+  return <AccountWorkspace key={userId} accountId={Number(userId)} currentUserId={user?.user_id} section={section}
+    renderExtra={(value, account, refresh) => <AccountSecurity key={value} accountId={account.user_id} section={value} self={account.user_id === user?.user_id} onRefresh={refresh} />}
+    // Sections replace each other, so Back always returns to the directory as it was left.
+    onSection={value => setSearch(previous => { const next = new URLSearchParams(previous); if (value === 'profile') next.delete('section'); else next.set('section', value); return next }, { replace: true, state: location.state })}
+    onBack={() => { if (location.state?.fromDirectory) navigate(-1); else navigate('/admin?tab=users') }} />
 }

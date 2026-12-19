@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import EvaluationStage from './evaluation/EvaluationStage'
-import { AccountActionDialog } from './AccountSecurity'
+import AccountActionDialog from './workspace/ConfirmDialog'
 
 it('isolates the body-portal jury stage and falls back to the new page action when its Start unmounts', async () => {
   function Page() {

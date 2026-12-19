@@ -94,9 +94,9 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
     </section>
     })}
     {loading && dives.length === 0 && <PageLoading />}
-    {loading && dives.length > 0 && <p role="status" className="cm-empty">{t('common.loading')}</p>}
-    {error && <p role="alert" className="cm-alert">{t('community.divesError')} <button type="button" onClick={() => { if (cursor) void more(); else setRetry(previous => previous + 1) }}>{t('common.retry')}</button></p>}
-    {!loading && !error && dives.length === 0 && <p className="cm-empty">{t('community.noDives')}</p>}
+    {loading && dives.length > 0 && <p role="status" className="ws-empty">{t('common.loading')}</p>}
+    {error && <p role="alert" className="ws-notice is-error">{t('community.divesError')} <button type="button" onClick={() => { if (cursor) void more(); else setRetry(previous => previous + 1) }}>{t('common.retry')}</button></p>}
+    {!loading && !error && dives.length === 0 && <p className="ws-empty">{t('community.noDives')}</p>}
     {cursor && <div style={{ display: 'grid', marginTop: 16 }}><button type="button" onClick={() => void more()} disabled={loading} className="ca-pill cm-more">{t('community.moreDives')}</button></div>}
   </section>
 }

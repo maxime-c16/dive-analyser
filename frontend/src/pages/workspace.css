@@ -1,0 +1,247 @@
+/* One set of page primitives for Account, Community, Admin and the member
+   profile: width, title row, tabs, chips, buttons, rows, notices, skeletons
+   and the confirmation sheet. */
+:root { --ws-width: 935px; --ws-danger: #ff8f9b; --ws-danger-bg: #c9353b; --ws-label: #93a1ab; --ws-h-pane: 20px; --ws-h-block: 17px; }
+
+.workspace-title {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 10px;
+}
+.workspace-title h1 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspace-title h1:focus { outline: none; }
+.ws-round { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin-left: -10px; border-radius: 50%; color: var(--app-text); }
+
+/* Tabs: the profile's short centred indicator, with a label under the icon. */
+.workspace-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--app-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workspace-tabs::-webkit-scrollbar { display: none; }
+.workspace-tabs[data-more=end] { mask-image: linear-gradient(to left, transparent, #000 44px); }
+.workspace-tabs[data-more=start] { mask-image: linear-gradient(to right, transparent, #000 44px); }
+.workspace-tabs[data-more=both] { mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
+/* A focus ring is never faded. */
+.workspace-tabs:has(:focus-visible) { mask-image: none; }
+.workspace-tabs :is(button, a) {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 76px;
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 0;
+  color: var(--ws-label);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.workspace-tabs :is(button, a)::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 50%;
+  width: min(64px, 70%);
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0;
+  transform: translateX(-50%) scaleX(.6);
+}
+.workspace-tabs [aria-current] { color: var(--app-text); font-weight: 650; }
+.workspace-tabs [aria-current]::after { opacity: 1; transform: translateX(-50%); }
+.workspace-tabs :is(button, a):focus-visible { outline: 2px solid var(--app-accent); outline-offset: -4px; }
+
+/* Chips: filters and categories. 36px tall with a 44px hit area. */
+.ws-chips { display: flex; gap: 8px; margin-block: -4px; padding-block: 4px; overflow-x: auto; scrollbar-width: none; }
+.ws-chips.is-wrap { flex-wrap: wrap; overflow: visible; }
+.ws-chips::-webkit-scrollbar { display: none; }
+.ws-chip {
+  position: relative;
+  flex: none;
+  height: 36px;
+  min-height: 36px !important;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--ig-btn);
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ws-chip::after { content: ''; position: absolute; inset: -4px 0; }
+.ws-chip:is([aria-pressed=true], [aria-checked=true]) { background: var(--app-text); color: #0b1215; }
+.ws-chip:focus-visible, .ws-btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+
+/* Buttons: secondary by default; one primary per view; red for destructive. */
+.ws-btn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px !important;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ig-btn);
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.ws-btn::after { content: ''; position: absolute; inset: -4px 0; }
+.ws-btn.is-primary { background: var(--app-accent); color: var(--app-accent-ink); }
+.ws-btn.is-danger { color: var(--ws-danger); }
+.ws-btn.is-danger.is-solid { background: var(--ws-danger-bg); color: #fff; }
+.ws-btn.is-icon { width: 36px; padding: 0; }
+.ws-btn.is-icon::after { inset: -4px; }
+/* Page-level actions keep the full 44px. */
+.ws-btn.is-wide { height: 44px; min-height: 44px !important; }
+.ws-btn.is-wide { width: 100%; }
+.ws-btn:disabled { opacity: .6; cursor: default; }
+.ws-btn.is-danger:not(.is-solid):disabled { color: var(--ws-label); }
+.ws-btn:active:not(:disabled), .ws-chip:active { filter: brightness(.9); }
+.ws-link { min-height: 44px; color: var(--app-accent); font-size: 14px; font-weight: 600; }
+
+/* Group label above a list of rows. */
+.ws-label { margin: 0 0 4px; color: var(--ws-label); font-size: 13px; font-weight: 600; line-height: 18px; }
+.ws-lede { margin: 0; max-width: 62ch; color: var(--ws-label); font-size: 14px; line-height: 1.5; }
+
+/* Search field shared by Community and the admin directory. */
+.ws-search { display: flex; align-items: center; gap: 10px; min-height: 44px; padding-left: 14px; border-radius: 10px; background: var(--ig-card); color: var(--ws-label); }
+.ws-search:focus-within { outline: 2px solid var(--app-accent); }
+.ws-search input { flex: 1; min-width: 0; height: 44px; border: 0; background: transparent; color: var(--app-text); font-size: 16px; outline: 0; }
+.ws-search input::-webkit-search-cancel-button { display: none; }
+.ws-search button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; color: var(--ws-label); }
+
+/* Form fields: label above a filled field. */
+.ws-form { display: grid; gap: 14px; margin-top: 16px; }
+.ws-form label { display: grid; gap: 7px; min-width: 0; font-size: 14px; font-weight: 500; }
+.ws-form :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 10px; background-color: var(--ig-card); color: var(--app-text); font-size: 16px; }
+.ws-form :is(input, select):focus-visible { outline: 2px solid var(--app-accent); }
+.ws-dialog .ws-form :is(input, select), .ws-dialog .ws-search { background-color: var(--app-bg); }
+
+/* Notices: one inline pattern, one toast for the result of an action. */
+.ws-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--ig-card); color: var(--app-text); font-size: 14px; line-height: 1.45; }
+.ws-notice.is-error { background: color-mix(in srgb, var(--ws-danger-bg) 16%, var(--ig-card)); }
+.ws-notice.is-warning { color: #ffce83; }
+.ws-notice button { min-height: 44px; margin-block: -10px; color: var(--app-accent); font-weight: 600; }
+.ws-toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom) + var(--mobile-nav-offset, 0px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #e9eef0;
+  color: #0b1215;
+  font-size: 14px;
+  font-weight: 550;
+  box-shadow: 0 8px 28px #0008;
+  transform: translateX(-50%);
+}
+.ws-empty { margin: 0; padding: 28px 8px; color: var(--ws-label); font-size: 14px; line-height: 1.5; text-align: center; }
+
+/* Loading rows at the real row height, so nothing jumps when data lands. */
+.ws-skel { display: grid; }
+.ws-skel > div { display: flex; align-items: center; gap: 12px; }
+.ws-skel > div + div { border-top: 1px solid var(--app-border); }
+.ws-skel i { display: block; border-radius: 6px; background: var(--ig-card); }
+.ws-skel i:first-child { flex: none; border-radius: 50%; }
+.ws-skel span { display: grid; flex: 1; gap: 8px; }
+.ws-skel span i:first-child { width: 38%; height: 13px; border-radius: 6px; }
+.ws-skel span i:last-child { width: 62%; height: 11px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-skel i { animation: ws-pulse 1.3s ease-in-out infinite alternate; }
+  .workspace-tabs :is(button, a)::after { transition: opacity .2s, transform .2s; }
+}
+@keyframes ws-pulse { to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .animate-spin { animation: none !important; } }
+
+/* Confirmation: a centred dialog on wide screens, a bottom sheet on phones. */
+.ws-dialog-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px; background: #000a; }
+.ws-dialog { width: min(440px, 100%); max-height: 90dvh; overflow: auto; padding: 22px; border-radius: 16px; background: var(--ig-card); color: var(--app-text); }
+.ws-dialog.is-form { width: min(520px, 100%); }
+.ws-dialog h2 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.3; letter-spacing: -.015em; }
+.ws-dialog-body { margin: 10px 0 20px; color: var(--ws-label); font-size: 14px; line-height: 1.55; }
+.ws-dialog-body > * + * { margin-top: 10px; }
+.ws-dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ws-dialog-actions .ws-btn { height: 44px; min-height: 44px !important; }
+.ws-dialog-actions .ws-btn:not(.is-primary, .is-solid) { background: var(--ig-btn); }
+
+@media (hover: hover) {
+  .workspace-tabs :is(button, a):hover { color: var(--app-text); }
+  .ws-btn:hover:not(:disabled), .ws-chip:hover { filter: brightness(1.14); }
+}
+@media (max-width: 767px) {
+  .workspace-title h1 { font-size: 23px; }
+  .workspace-tabs:not(.is-fit) { padding-inline: 4px; }
+  .workspace-tabs :is(button, a) { flex-direction: column; gap: 3px; min-height: 56px; padding: 6px 10px; font-size: 12px; }
+  .ws-chips:not(.is-wrap) { margin-inline: -16px; padding-inline: 16px; }
+  .ws-btn.is-primary { height: 44px; min-height: 44px !important; }
+  /* Actions inside a row stay at the row size; the hit area is still 44px. */
+  :is(.account-row, .pref-row, .pref-actions, .clubs-selection, .admin-head) .ws-btn { height: 36px; min-height: 36px !important; }
+  .ws-dialog-backdrop { place-items: end stretch; padding: 0; }
+  .ws-dialog { width: 100%; padding: 22px 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; }
+  .ws-dialog.is-form { width: 100%; }
+}
+@media (max-width: 639px) {
+  /* Only where the page gutter is 16px do the tabs run edge to edge. */
+  .workspace-tabs { margin-inline: -16px; }
+}
+@media (max-width: 479px) {
+  /* A short fixed set of tabs shows whole: equal columns, labels on two lines if needed. */
+  .workspace-tabs.is-fit { overflow: visible; mask-image: none; padding-inline: 0; }
+  .workspace-tabs.is-fit :is(button, a) { flex: 1 1 0; min-width: 0; padding-inline: 2px; font-size: 11.5px; line-height: 1.15; text-align: center; }
+}
+@media (max-width: 359px) {
+  .workspace-title h1 { font-size: 20px; }
+}
+
+.ws-lede + .ws-chips { margin-top: 12px; }
+/* Focus rings inside a scrolling row stay inside it, so its edge cannot clip them. */
+.ws-chips:not(.is-wrap) .ws-chip:focus-visible { outline-offset: -2px; }
+.ws-toast:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.workspace-tabs.is-fit :is(button, a) { white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-dialog-backdrop { animation: ws-fade .16s ease-out; }
+  .ws-dialog { animation: ws-rise .16s ease-out; }
+  .ws-toast { animation: ws-rise-toast .16s ease-out; }
+}
+@keyframes ws-fade { from { opacity: 0; } }
+@keyframes ws-rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes ws-rise-toast { from { opacity: 0; transform: translate(-50%, 8px); } }
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  @keyframes ws-rise { from { transform: translateY(100%); } }
+}
+
+/* A count of things waiting, beside a tab's label. */
+.ws-tab-badge { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--app-accent); color: var(--app-accent-ink); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+/* Asked before a sheet throws away what was typed. */
+.ws-dialog-leave { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--app-bg); }
+.ws-dialog-leave p { flex: 1 1 160px; margin: 0; font-size: 14px; font-weight: 600; }

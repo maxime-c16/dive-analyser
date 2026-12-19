@@ -7,7 +7,7 @@ it('confirms a single session revocation and keeps the session on failure', asyn
   render(<AccountSecurity accountId={2} section="security" self={false} onRefresh={vi.fn()} />)
   fireEvent.click(await screen.findByRole('button',{name:'Sign out'}))
   expect(fetch.mock.calls.some(([,init])=>init?.method==='DELETE')).toBe(false)
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Confirm'}))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Sign out'}))
   await waitFor(()=>expect(screen.getAllByRole('alert')[0]).toHaveTextContent('Unable to revoke session'))
   expect(screen.getByText('Session #7')).toBeInTheDocument()
   expect(screen.getByRole('dialog')).toBeInTheDocument()

@@ -1,20 +1,24 @@
 import React, { useEffect, useState } from 'react'
+import ConfirmDialog from '../workspace/ConfirmDialog'
+import Toast from '../workspace/Toast'
 import { useTranslation } from 'react-i18next'
 import { getFeedPreferences, resetFeedHistory, setFeedPreferences } from '../../services/reelsFeedApi'
 
 type Props = {
   /** Account's shared switch (see Account). */
-  Toggle: React.ComponentType<{ checked: boolean; onChange: () => void; label: string; disabled?: boolean }>
+  Toggle: React.ComponentType<{ checked: boolean; onChange: () => void; label: string; disabled?: boolean; busy?: boolean }>
 }
 
 /** Account → For You: keep my dives out of recommendations, and forget what the feed learned. */
 export default function ForYouSettings({ Toggle }: Props) {
   const { t } = useTranslation()
   const [recommendMine, setRecommendMine] = useState(true)
+  const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [resetting, setResetting] = useState(false)
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; row?: 'toggle' | 'reset' } | null>(null)
 
   useEffect(() => {
     let live = true
@@ -30,7 +34,7 @@ export default function ForYouSettings({ Toggle }: Props) {
     return () => {
       live = false
     }
-  }, [t])
+  }, [t, attempt])
 
   const toggle = async () => {
     const next = !recommendMine
@@ -41,63 +45,63 @@ export default function ForYouSettings({ Toggle }: Props) {
       setRecommendMine((await setFeedPreferences({ recommend_my_dives: next })).recommend_my_dives)
     } catch {
       setRecommendMine(!next)
-      setMessage({ kind: 'error', text: t('forYou.settings.saveError') })
+      setMessage({ kind: 'error', text: t('forYou.settings.saveError'), row: 'toggle' })
     } finally {
       setSaving(false)
     }
   }
 
   const reset = async () => {
-    if (!window.confirm(t('forYou.settings.resetConfirm'))) return
     setResetting(true)
     setMessage(null)
     try {
       await resetFeedHistory()
       setMessage({ kind: 'ok', text: t('forYou.settings.resetDone') })
     } catch {
-      setMessage({ kind: 'error', text: t('forYou.settings.saveError') })
+      setMessage({ kind: 'error', text: t('forYou.settings.saveError'), row: 'reset' })
     } finally {
       setResetting(false)
+      setConfirming(false)
     }
   }
 
   return (
-    <section aria-labelledby="for-you-settings" className="rounded-2xl border border-app bg-app-panel p-5 sm:p-6">
-      <h2 id="for-you-settings" className="text-base font-semibold text-app-text">{t('forYou.title')}</h2>
-      <p className="mt-1 text-sm text-app-muted">{t('forYou.settings.intro')}</p>
-      <div className="mt-3 divide-y divide-[var(--app-border)]">
-        <div className="flex items-center justify-between gap-4 py-3">
-          <div>
-            <div className="text-sm font-medium text-app-text">{t('forYou.settings.recommendMine')}</div>
-            <div className="text-xs text-app-muted">{t('forYou.settings.recommendMineDesc')}</div>
-          </div>
-          <Toggle
-            checked={recommendMine}
-            onChange={() => void toggle()}
-            label={t('forYou.settings.recommendMine')}
-            disabled={!loaded || saving}
-          />
+    <section aria-labelledby="for-you-settings" className="pref-group">
+      <h2 id="for-you-settings" className="pref-pane-title">{t('forYou.title')}</h2>
+      <p className="ws-lede">{t('forYou.settings.intro')}</p>
+      <div className="pref-row">
+        <div>
+          <b>{t('forYou.settings.recommendMine')}</b>
+          {message?.row === 'toggle' ? <small className="pref-row-error" role="alert">{message.text}</small> : <small>{t('forYou.settings.recommendMineDesc')}</small>}
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-4 py-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-app-text">{t('forYou.settings.reset')}</div>
-            <div className="text-xs text-app-muted">{t('forYou.settings.resetDesc')}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void reset()}
-            disabled={resetting}
-            className="touch-target shrink-0 rounded-xl border border-app bg-app-panel-elevated px-4 text-sm font-medium text-app-text hover:border-app-strong disabled:opacity-60"
-          >
-            {t('forYou.settings.reset')}
-          </button>
-        </div>
+        <Toggle
+          checked={recommendMine}
+          onChange={() => void toggle()}
+          label={t('forYou.settings.recommendMine')}
+          disabled={!loaded || resetting}
+          busy={saving}
+        />
       </div>
-      {message && (
-        <p role={message.kind === 'error' ? 'alert' : 'status'} className={`mt-2 text-sm ${message.kind === 'error' ? 'text-red-400' : 'text-app-muted'}`}>
+      <div className="pref-row">
+        <div>
+          <b>{t('forYou.settings.reset')}</b>
+          {message?.row === 'reset' ? <small className="pref-row-error" role="alert">{message.text}</small> : <small>{t('forYou.settings.resetDesc')}</small>}
+        </div>
+        <button type="button" onClick={() => setConfirming(true)} disabled={resetting || saving} className="ws-btn" aria-label={t('forYou.settings.reset')}>
+          {resetting ? t('common.working') : t('forYou.settings.resetAction')}
+        </button>
+      </div>
+      <Toast message={message?.kind === 'ok' ? message.text : ''} onDone={() => setMessage(null)} />
+      {message?.kind === 'error' && !message.row && (
+        <p role="alert" className="ws-notice is-error">
           {message.text}
+          {!loaded && <button type="button" onClick={() => { setMessage(null); setAttempt(n => n + 1) }}>{t('common.retry')}</button>}
         </p>
       )}
+      {confirming && <ConfirmDialog title={t('forYou.settings.reset')} confirmLabel={t('forYou.settings.resetAction')} danger busy={resetting}
+        onCancel={() => setConfirming(false)} onConfirm={() => void reset()}>
+        <p>{t('forYou.settings.resetConfirm')}</p>
+      </ConfirmDialog>}
     </section>
   )
 }

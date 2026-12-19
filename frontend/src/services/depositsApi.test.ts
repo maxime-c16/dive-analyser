@@ -96,9 +96,9 @@ describe('depositsApi', () => {
     await expect(discardHeldEmails()).resolves.toBe(4)
   })
 
-  it('defaults the batch email pref to on when the call fails', async () => {
+  it('reports an unavailable batch email preference when the call fails', async () => {
     const { getBatchEmailPref } = await import('./depositsApi')
     vi.mocked(fetch).mockResolvedValue({ ok: false, status: 500 } as Response)
-    await expect(getBatchEmailPref()).resolves.toBe(true)
+    await expect(getBatchEmailPref()).rejects.toThrow()
   })
 })
