@@ -55,6 +55,8 @@ def _curl_post(url: str, data: dict, api_key: str, timeout: float, ca_cert_path:
     lines = output.rsplit("\n", 1)
     if len(lines) == 2:
         body_str, status_str = lines
+    elif output.isdigit():  # empty body (204): only the status line is left
+        body_str, status_str = "", output
     else:
         body_str = output
         status_str = "0"
@@ -94,6 +96,8 @@ def _curl_multipart_post(url: str, fields: dict, file_path: str, api_key: str, t
     lines = output.rsplit("\n", 1)
     if len(lines) == 2:
         body_str, status_str = lines
+    elif output.isdigit():  # empty body (204): only the status line is left
+        body_str, status_str = "", output
     else:
         body_str = output
         status_str = "0"
@@ -1334,6 +1338,8 @@ def _curl_get(url: str, api_key: str, timeout: float, ca_cert_path: str = "") ->
     lines = output.rsplit("\n", 1)
     if len(lines) == 2:
         body_str, status_str = lines
+    elif output.isdigit():  # empty body (204): only the status line is left
+        body_str, status_str = "", output
     else:
         body_str = output
         status_str = "0"
