@@ -2058,6 +2058,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     entry: 'Entry',
   },
   attemptDetail: {
+    dive: 'Dive',
     score: 'Rating',
     diver: 'Diver',
     officialDD: 'Official DD',

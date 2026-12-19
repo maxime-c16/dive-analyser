@@ -3801,8 +3801,9 @@ body.reels-open .clip-share-sheet:focus { outline: none; }
   background: rgba(38, 38, 38, 0.72);
   color: #fff;
 }
-.reels-caption-sheet .reels-dive-line { display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; }
-.reels-caption-sheet .reels-dive-line span { overflow: hidden; text-overflow: ellipsis; }
+/* The sheet is where the whole caption reads: the dive name wraps, never cut. */
+.reels-caption-sheet .reels-dive-line { display: block; white-space: normal; overflow-wrap: anywhere; }
+.reels-caption-sheet .reels-dive-line svg { display: inline-block; margin-right: 4px; vertical-align: -1px; }
 
 /* Previous/Next stay reachable by keyboard and screen reader in Reels. */
 .clip-viewer.is-reels .clip-navigation.is-assistive {

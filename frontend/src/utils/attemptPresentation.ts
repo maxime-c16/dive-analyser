@@ -3,6 +3,7 @@ import i18n from "../i18n";
 import { appLocale } from "./dateLocale";
 import { performanceScore10 } from "./performanceScoring";
 import { divePositionName } from "./divePosition";
+import { diveCodeName } from "../i18n/diveNames";
 
 export type Attempt = {
   thumbhash?: string | null;
@@ -165,6 +166,9 @@ export function attemptDetailRows(attempt: Attempt): Array<[string, string]> {
   // Diver attribution is shown only when the data has a name: own-library
   // rows carry none, and nothing should ever infer the viewer from absence.
   if (attempt.person_name) rows.push([label("diver"), attempt.person_name]);
+  // The full dive name, which the Reels caption cuts to one line.
+  const name = diveCodeName(attempt.dive_code, i18n.language?.startsWith("fr") ? "fr" : "en");
+  rows.push([label("dive"), name === attempt.dive_code ? name : `${attempt.dive_code} · ${name}`]);
   rows.push(
     [label("score"), performanceLabel(attempt.performance)],
     [label("officialDD"), attempt.official_dd != null ? decimal(attempt.official_dd) : i18n.t("attemptDetail.notDefined")],

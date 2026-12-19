@@ -2060,6 +2060,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     entry: 'Entrée',
   },
   attemptDetail: {
+    dive: 'Plongeon',
     score: 'Note',
     diver: 'Plongeur',
     officialDD: 'Cotation officielle',
