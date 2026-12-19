@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import get_settings
 from app.models.session_clip_triage import SessionClipCandidate, SessionClipIdentity
@@ -516,6 +517,8 @@ def record_auto(db: Session, cand: SessionClipCandidate, now: datetime) -> None:
     row = db.get(SessionClipIdentity, cand.id)
     if row is None:
         return
+    # `updated_at` is the worker's last result: the retry delay and the pace are read from it.
+    flag_modified(row, "updated_at")
     if triage.candidate_auto_assigned(cand):
         row.auto_diver_id, row.auto_at = cand.diver_id, now
         row.auto_outcome, row.auto_resolved_at = None, None

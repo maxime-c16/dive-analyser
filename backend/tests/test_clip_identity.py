@@ -215,6 +215,8 @@ def test_what_reviewers_make_of_automatic_assignments_is_counted(clip_env):
         done = _write(alice, row, body)
         assert done.status_code == 200, done.text
 
+    db = clip_env["db"]
+    stored = {row.candidate_id: row.updated_at for row in db.query(SessionClipIdentity)}
     for row in rows:
         patch(row, {"triage_status": "kept", "diver_id": mine, "confirm_publish": False, "auto_assigned": True})
     stats = "/api/v1/clip-triage/identity/stats"
@@ -232,6 +234,9 @@ def test_what_reviewers_make_of_automatic_assignments_is_counted(clip_env):
     # The first verdict stands; a later edit does not rewrite it.
     patch(rows[1], {"diver_id": mine})
     assert alice.get(stats).json()["changed"] == 1
+    # Reviewing leaves the worker's own timestamps alone: its pace is read from them.
+    db.expire_all()
+    assert {row.candidate_id: row.updated_at for row in db.query(SessionClipIdentity)} == stored
     assert clip_env["as_user"]("bob").get(stats).status_code == 404
 
 
