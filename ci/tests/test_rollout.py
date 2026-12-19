@@ -28,7 +28,7 @@ exit 0
 
 
 class RolloutTests(unittest.TestCase):
-    def run_rollout(self, *args, probe_fail="", reload_fail=""):
+    def run_rollout(self, *args, probe_fail="", reload_fail="", min_avail_kb="0"):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
@@ -46,7 +46,7 @@ class RolloutTests(unittest.TestCase):
                 "DIVE_COMPOSE_CMD": "fake-compose",
                 "DIVE_PROXIES": "proxy-1",
                 "DIVE_ROLLOUT_TIMEOUT": "2",
-                "DIVE_ROLLOUT_MIN_AVAIL_KB": "0",
+                "DIVE_ROLLOUT_MIN_AVAIL_KB": min_avail_kb,
             }
             result = subprocess.run(
                 ["bash", str(ROOT / "ci/rollout.sh"), *args],
@@ -94,6 +94,17 @@ class RolloutTests(unittest.TestCase):
         removed = self.first(log, "docker rm -f dive-analyser-backend-bridge-")
         self.assertLess(restored, removed)
         self.assertNotIn("--force-recreate", "\n".join(log))
+
+    def test_low_memory_only_skips_the_backend_twin(self):
+        if not Path("/proc/meminfo").exists():
+            self.skipTest("needs /proc/meminfo")
+        huge = str(10**12)
+        result, log = self.run_rollout("backend", min_avail_kb=huge)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("compose run", "\n".join(log))
+        result, log = self.run_rollout("frontend", min_avail_kb=huge)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.first(log, "compose run -d --no-deps --name dive-analyser-frontend-bridge-")
 
     def test_frontend_probe_and_port(self):
         result, log = self.run_rollout("frontend")

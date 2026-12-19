@@ -33,8 +33,8 @@
 #   DIVE_COMPOSE_PROJECT     compose project (default dive-analyser)
 #   DIVE_PROXIES             proxy containers to route and reload
 #   DIVE_ROLLOUT_TIMEOUT     seconds to wait for a container to answer (180)
-#   DIVE_ROLLOUT_MIN_AVAIL_KB  below this much free memory, fall back to a
-#                            plain recreate (default 900000)
+#   DIVE_ROLLOUT_MIN_AVAIL_KB  below this much free memory, replace the
+#                            backend in place instead (default 900000)
 
 set -uo pipefail
 
@@ -199,8 +199,10 @@ rollout() {
     service_port "$service" >/dev/null || { ci_err "unknown service: $service"; return 1; }
     ci_step "rollout: $service"
 
+    # Only a second backend is heavy (~500 MB); a frontend twin is a few MB
+    # of nginx, so it always goes through the twin (and keeps old assets).
     avail="$(mem_available_kb)"
-    if [ -n "$avail" ] && [ "$avail" -lt "$MIN_AVAIL_KB" ]; then
+    if [ "$service" = backend ] && [ -n "$avail" ] && [ "$avail" -lt "$MIN_AVAIL_KB" ]; then
         ci_warn "only $(( avail / 1024 )) MB free — replacing $service in place (brief outage)"
         plain_recreate "$service"
         return

@@ -136,7 +136,7 @@ The front doors read their server lines from `/etc/nginx/upstreams/*.conf`.
 `nginx/upstreams-entrypoint.sh` resets those files to the service names at
 every proxy start, so a restarted proxy never points at a twin. A twin that
 never answers is removed, and the old container never stops. With less than
-~900 MB free memory, the script falls back to the old in-place recreate
+~900 MB free memory, the script replaces the backend in place, the old way
 (`DIVE_ROLLOUT_MIN_AVAIL_KB`). A deploy takes ~30 s longer, because the
 backend boots twice. Twins left behind by a killed deploy show up in
 `ci/ship.sh status`, and the next deploy removes them.
