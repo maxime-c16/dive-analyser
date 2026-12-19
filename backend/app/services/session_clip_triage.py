@@ -2675,8 +2675,10 @@ def update_candidate(
             raise HTTPException(422, "Choose two different divers for synchro")
         if user_owned_divers is not None and not user_owned_divers.issuperset(next_ids):
             raise HTTPException(403, "Choose divers you own")
-        if any(did not in locked_divers or not locked_divers[did].active for did in next_ids - current_ids):
-            raise HTTPException(404, "Diver not found")
+        gone = sorted(did for did in next_ids - current_ids if did not in locked_divers or not locked_divers[did].active)
+        if gone:
+            # The page forgets exactly these remembered divers.
+            raise HTTPException(404, "Diver not found", headers={"X-Missing-Divers": ",".join(map(str, gone))})
         if extra_divers:
             if (
                 next_triage != "kept" or next_diver is None or next_partner is not None
