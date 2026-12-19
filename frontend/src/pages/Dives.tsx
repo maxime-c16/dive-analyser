@@ -1,5 +1,5 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
-import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab, tabSlide, type PlayerTab } from "../utils/playerTabs";
+import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, playerDepth, playerExitSteps, rememberPlayerTab, tabSlide, type PlayerTab } from "../utils/playerTabs";
 import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
 import { canGoBackInApp } from "../utils/historyBack";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
@@ -930,7 +930,7 @@ function DiveLibrary() {
     if (tab === "mine") { rememberPlayerTab("mine"); return; }
     if (selected) keepMineClip(selected.id);
     rememberPlayerTab("forYou");
-    const state = { tab: "forYou", from: (location.state as { from?: string } | null)?.from };
+    const state = { tab: "forYou", from: (location.state as { from?: string } | null)?.from, playerDepth: playerDepth(location.state) + 1 };
     void tabSlide().then(() => { if (attempt === tabSwitchRef.current) navigate("/dives/for-you", { state }); });
   };
   const [lastTab] = useState(lastPlayerTab);
@@ -946,12 +946,14 @@ function DiveLibrary() {
   const viewerHasOrigin = Boolean(clipParam) && location.state?.libraryViewerOrigin == null && canGoBackInApp(location.state);
   const closeViewer = () => {
     tabSwitchRef.current++;
+    const playerSteps = playerExitSteps(location.state);
     const clean = new URLSearchParams(searchParams);
     clean.delete('clip');
     const libraryUrl = location.pathname + (clean.size ? `?${clean}` : '');
     if (location.state?.libraryViewerOrigin === libraryUrl) navigate(-1);
-    // The player's two feeds close to where For You was opened from.
+    // The player's two feeds close to the page that opened them.
     else if (playerTabs && playerOrigin) navigate(playerOrigin, { replace: true });
+    else if (playerTabs && playerSteps) navigate(-playerSteps);
     // Opened from another page (a profile, a message, Activity…): back to it.
     else if (!playerTabs && viewerHasOrigin) navigate(-1);
     else update({ clip: null }, { state: { ...location.state, libraryViewerOrigin: undefined } });

@@ -5,6 +5,7 @@
  * A clip opened from the library, a profile or a session has no tabs.
  */
 import { api } from "../services/api";
+import { canGoBackInApp } from "./historyBack";
 
 export type PlayerTab = "forYou" | "mine";
 const TAB_KEY = "player-tab";
@@ -44,4 +45,25 @@ export async function mineClip(): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * History entries the player's two feeds occupy above the page that opened
+ * them: one for the first feed, plus one per tab switch. Carried in the
+ * location state as `playerDepth`.
+ */
+export function playerDepth(state: unknown): number {
+  const depth = (state as { playerDepth?: unknown } | null)?.playerDepth;
+  return typeof depth === "number" && Number.isSafeInteger(depth) && depth > 0 ? depth : 1;
+}
+
+/**
+ * How far back closing the player goes to reach the page that opened it, or
+ * null when that page is not in this tab's history (deep link, tab-bar restore).
+ */
+export function playerExitSteps(state: unknown): number | null {
+  if (!canGoBackInApp(state)) return null;
+  const depth = playerDepth(state);
+  const index: unknown = window.history.state?.idx;
+  return typeof index === "number" && index >= depth ? depth : null;
 }

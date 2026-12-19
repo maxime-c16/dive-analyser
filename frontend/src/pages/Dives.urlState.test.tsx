@@ -335,6 +335,16 @@ it('a clip opened from another page keeps its way back after moving to the next 
   await waitFor(() => expect(window.location.pathname).toBe('/users/5'))
 })
 
+it('"My dives" reached from For You closes past both feeds to the page that opened the player', async () => {
+  window.history.replaceState({ usr: null, key: 'start', idx: 0 }, '', '/getting-started')
+  window.history.pushState({ usr: { tab: 'forYou' }, key: 'feed', idx: 1 }, '', '/dives/for-you')
+  window.history.pushState({ usr: { playerTabs: true, playerDepth: 2 }, key: 'mine', idx: 2 }, '', '/dives?scope=self&clip=2')
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/getting-started'))
+})
+
 it('a deep-linked clip with no page behind it closes into the Library', async () => {
   renderAt('/dives?scope=all&clip=2')
   await screen.findByRole('dialog')
