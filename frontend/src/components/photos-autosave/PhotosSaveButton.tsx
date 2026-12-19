@@ -71,7 +71,7 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
     <div className={className}>
       {phase === 'ready' || phase === 'sharing' ? (
         <button type="button" disabled={phase === 'sharing'} onClick={() => void share()}
-          className="touch-target inline-flex items-center gap-2 rounded-md border border-app-accent bg-app-accent px-3 text-sm font-semibold text-app-bg disabled:opacity-60">
+          className="touch-target inline-flex items-center gap-2 rounded-md border border-app-accent bg-app-accent px-3 text-sm font-semibold text-app-accent-ink disabled:opacity-60">
           <ImageDown className="h-4 w-4" aria-hidden />
           {t('photosAutosave.save', { count: batch?.files.length ?? 0 })}
         </button>
