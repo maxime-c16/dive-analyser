@@ -388,8 +388,10 @@ def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[di
             ).filter(ranked.c.video_id.in_(videos)).one()
             if ahead is None:
                 return None
+            # Results the worker reported; a clip with nothing to look at was settled without it.
             stamps = [stamp for (stamp,) in db.query(SessionClipIdentity.updated_at).filter(
-                SessionClipIdentity.done.is_(True), SessionClipIdentity.updated_at >= now - PACE_WINDOW,
+                SessionClipIdentity.done.is_(True), SessionClipIdentity.attempts > 0,
+                SessionClipIdentity.updated_at >= now - PACE_WINDOW,
             ).order_by(SessionClipIdentity.updated_at.desc()).limit(20)]
     except (OperationalError, ProgrammingError) as exc:
         if _missing_table(exc):

@@ -36,6 +36,9 @@ type Props = {
 
 // A new session or guest capability owns a new workspace. No pending response,
 // selection or download sequence can leak into its successor.
+const IDENTITY_POLL_MS = 15000
+const IDENTITY_IDLE_MS = 60000
+
 export default function SessionGallery(props: Props) {
   return <GalleryWorkspace key={`${props.session.session_id}:${props.guestBase ?? 'member'}`} {...props} />
 }
@@ -137,7 +140,9 @@ function GalleryWorkspace({
     return () => { controller.abort(); clearTimeout(timer) }
   }, [pollDetection, session])
   const identityValidUntil = useMemo(() => identityProgress ? performance.now() + 60_000 : null, [identityProgress])
-  const pollIdentity = !guest && !suspended && (Boolean(identityProgress) || scansFinished > 0)
+  // Scanned recordings keep a slow refresh armed: the worker may start later, or retry a clip a day on.
+  const scanned = scansFinished > 0 || videos.some(item => item.detection?.status === 'complete' && item.detection.count)
+  const pollIdentity = !guest && !suspended && (Boolean(identityProgress) || scanned)
   useEffect(() => {
     if (!pollIdentity) return
     const controller = new AbortController()
@@ -150,10 +155,10 @@ function GalleryWorkspace({
       } catch {
         // A dropped request leaves the previous progress visible until the next refresh.
       }
-      // One request for the whole session; it stops once nothing is left.
-      if (!controller.signal.aborted && found !== null) timer = setTimeout(refresh, 15000)
+      // One request for the whole session, slower while there is nothing to show.
+      if (!controller.signal.aborted) timer = setTimeout(refresh, found === null ? IDENTITY_IDLE_MS : IDENTITY_POLL_MS)
     }
-    timer = setTimeout(refresh, scansFinished > 0 && !identityProgress ? 0 : 15000)
+    timer = setTimeout(refresh, scansFinished > 0 && !identityProgress ? 0 : identityProgress ? IDENTITY_POLL_MS : IDENTITY_IDLE_MS)
     return () => { controller.abort(); clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the poll re-arms itself; progress values must not restart it
   }, [pollIdentity, scansFinished, session])
