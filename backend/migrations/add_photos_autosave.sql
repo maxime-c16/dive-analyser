@@ -1,4 +1,4 @@
--- Opt-in "save my dives to Photos": one settings row per account and the
+-- "Save my dives to Photos" (on by default): one settings row per account and the
 -- clips already saved (in the app or by the iPhone Shortcut). Additive.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -6,7 +6,7 @@ SET LOCAL statement_timeout = '30s';
 
 CREATE TABLE IF NOT EXISTS photos_autosave_settings (
     user_id integer PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE,
-    enabled boolean NOT NULL DEFAULT false,
+    enabled boolean NOT NULL DEFAULT true,
     since timestamp without time zone NOT NULL,
     token_hash varchar(64),
     token_created_at timestamp without time zone,
@@ -23,5 +23,12 @@ CREATE TABLE IF NOT EXISTS photos_autosave_saved (
     saved_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
     PRIMARY KEY (user_id, dive_id)
 );
+
+-- On by default (opt-out): existing accounts start with the clips that
+-- arrive from now on, never their whole library. Newer accounts without a
+-- row start from their creation (handled in the app).
+INSERT INTO photos_autosave_settings (user_id, enabled, since)
+SELECT id, true, (now() AT TIME ZONE 'utc') FROM app_users
+ON CONFLICT (user_id) DO NOTHING;
 
 COMMIT;

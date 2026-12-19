@@ -8,9 +8,11 @@ export type AutosaveState = {
 }
 export type PendingClip = { id: number; name: string; url: string }
 
-/** One share sheet: a few clips, and not more than the phone can hold in memory. */
-export const SHARE_MAX_FILES = 5
-export const SHARE_MAX_BYTES = 200 * 1024 * 1024
+/** One share sheet for a whole session, within what a phone holds in memory. */
+export const SHARE_MAX_FILES = 50
+export const SHARE_MAX_BYTES = 500 * 1024 * 1024
+/** Clips downloaded at once while preparing. */
+export const PREPARE_CONCURRENCY = 3
 /** A Shortcut that ran recently saves the clips itself: the app stops asking. */
 export const SHORTCUT_ACTIVE_MS = 48 * 60 * 60 * 1000
 
@@ -50,30 +52,49 @@ export function shortcutActive(state: AutosaveState | null, now = Date.now()): b
 export type PreparedBatch = { files: File[]; ids: number[]; skipped: number }
 
 /**
- * Fetch the next clips as files for one share sheet. Clips that cannot be
- * fetched yet (video still being prepared) are skipped and stay pending.
+ * Fetch the waiting clips as files for one share sheet, a few at a time.
+ * Clips that cannot be fetched yet (video still being prepared) are skipped
+ * and stay pending; the byte budget stops the batch, never the first clip.
  */
-export async function prepareBatch(clips: PendingClip[], fetcher: typeof fetch = fetch): Promise<PreparedBatch> {
+export async function prepareBatch(
+  clips: PendingClip[],
+  fetcher: typeof fetch = fetch,
+  onProgress?: (done: number, total: number) => void,
+): Promise<PreparedBatch> {
   const files: File[] = []
   const ids: number[] = []
   let bytes = 0
   let skipped = 0
-  for (const clip of clips) {
-    if (files.length >= SHARE_MAX_FILES) break
+  let done = 0
+  const wanted = clips.slice(0, SHARE_MAX_FILES)
+  const load = async (clip: PendingClip): Promise<File | null> => {
     try {
       const response = await fetcher(`${clip.url}?for_share=true`, { credentials: 'same-origin' })
-      if (!response.ok) { skipped += 1; continue }
+      if (!response.ok) return null
       const blob = await response.blob()
-      if (!blob.type.startsWith('video/')) { skipped += 1; continue }
-      if (files.length > 0 && bytes + blob.size > SHARE_MAX_BYTES) break
+      if (!blob.type.startsWith('video/')) return null
       const suffix = blob.type.includes('quicktime') ? 'mov' : blob.type.includes('webm') ? 'webm' : 'mp4'
       const name = /filename="(dive-[\w.-]+)"/.exec(response.headers.get('content-disposition') || '')?.[1]
         || clip.name.replace(/\.\w+$/, `.${suffix}`)
-      files.push(new File([blob], name, { type: blob.type }))
-      ids.push(clip.id)
-      bytes += blob.size
+      return new File([blob], name, { type: blob.type })
     } catch {
-      skipped += 1
+      return null
+    } finally {
+      done += 1
+      onProgress?.(done, wanted.length)
+    }
+  }
+  onProgress?.(0, wanted.length)
+  outer: for (let start = 0; start < wanted.length; start += PREPARE_CONCURRENCY) {
+    const chunk = wanted.slice(start, start + PREPARE_CONCURRENCY)
+    const loaded = await Promise.all(chunk.map(load))
+    for (let i = 0; i < chunk.length; i += 1) {
+      const file = loaded[i]
+      if (!file) { skipped += 1; continue }
+      if (files.length > 0 && bytes + file.size > SHARE_MAX_BYTES) break outer
+      files.push(file)
+      ids.push(chunk[i].id)
+      bytes += file.size
     }
   }
   if (files.length && !navigator.canShare({ files })) throw new Error('unsupported')

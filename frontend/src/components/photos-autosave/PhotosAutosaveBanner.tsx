@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { X } from 'lucide-react'
+import { ImageDown, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import PhotosSaveButton from './PhotosSaveButton'
 import { canShareFiles, getAutosave, shortcutActive, type AutosaveState } from '../../services/photosAutosave'
@@ -10,7 +10,7 @@ function hiddenForSession() {
   try { return sessionStorage.getItem(HIDDEN_KEY) === '1' } catch { return false }
 }
 
-/** Library banner while "save my dives to Photos" has clips waiting. */
+/** Library card while "save my dives to Photos" has clips waiting. */
 export default function PhotosAutosaveBanner() {
   const { t } = useTranslation()
   const [state, setState] = useState<AutosaveState | null>(null)
@@ -29,15 +29,23 @@ export default function PhotosAutosaveBanner() {
     setHidden(true)
   }
   return (
-    <section aria-label={t('photosAutosave.title')} className="mt-3 border border-app-accent bg-app-panel px-4 py-3">
+    <section aria-labelledby="photos-autosave-banner-title" className="mt-3 rounded-xl border border-app bg-app-panel p-4">
       <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1 text-sm font-medium text-app-text">{t('photosAutosave.banner', { count: state.pending })}</span>
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-app-accent-soft text-app-accent" aria-hidden>
+          <ImageDown className="h-5 w-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 id="photos-autosave-banner-title" className="text-sm font-semibold leading-5 text-app-text">
+            {t('photosAutosave.bannerTitle', { count: state.pending })}
+          </h2>
+          <p className="text-xs leading-5 text-app-muted">{t('photosAutosave.bannerHint')}</p>
+        </div>
         <button type="button" onClick={hide} aria-label={t('photosAutosave.later')}
-          className="touch-target -mr-2 inline-flex shrink-0 items-center justify-center rounded-md px-2 text-app-muted hover:text-app-text">
+          className="touch-target -mr-2 inline-flex shrink-0 items-center justify-center rounded-lg text-app-muted hover:text-app-text">
           <X className="h-4 w-4" aria-hidden />
         </button>
       </div>
-      <PhotosSaveButton className="mt-2" state={state} onState={setState} />
+      <PhotosSaveButton className="mt-3" state={state} onState={setState} />
     </section>
   )
 }

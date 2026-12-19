@@ -12,6 +12,9 @@ import {
 
 type Phase = 'idle' | 'preparing' | 'ready' | 'sharing'
 
+const base = 'inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 text-sm disabled:opacity-60 sm:w-auto'
+const primary = `app-btn-primary ${base}`
+
 /**
  * Two taps, like the single-clip download: preparing the files uses up the
  * tap's permission, so opening the share sheet needs its own tap.
@@ -24,14 +27,15 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   const { t } = useTranslation()
   const [phase, setPhase] = useState<Phase>('idle')
   const [batch, setBatch] = useState<PreparedBatch | null>(null)
-  const [error, setError] = useState<'none' | 'notReady' | 'share' | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [error, setError] = useState<'notReady' | 'share' | null>(null)
 
   const prepare = async () => {
     setError(null)
     setPhase('preparing')
     try {
       const { clips } = await listPending(SHARE_MAX_FILES)
-      const prepared = await prepareBatch(clips)
+      const prepared = await prepareBatch(clips, fetch, (done, total) => setProgress({ done, total }))
       if (!prepared.files.length) {
         setError('notReady')
         setPhase('idle')
@@ -42,6 +46,8 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
     } catch {
       setError('share')
       setPhase('idle')
+    } finally {
+      setProgress(null)
     }
   }
 
@@ -67,19 +73,20 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   }
 
   const count = Math.min(state.pending, SHARE_MAX_FILES)
+  const ready = phase === 'ready' || phase === 'sharing'
   return (
     <div className={className}>
-      {phase === 'ready' || phase === 'sharing' ? (
-        <button type="button" disabled={phase === 'sharing'} onClick={() => void share()}
-          className="touch-target inline-flex max-w-full items-center gap-2 rounded-md text-left border border-app-accent bg-app-accent px-3 text-sm font-semibold text-app-accent-ink disabled:opacity-60">
-          <ImageDown className="h-4 w-4" aria-hidden />
+      {ready ? (
+        <button type="button" className={primary} disabled={phase === 'sharing'} onClick={() => void share()}>
+          <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
           {t('photosAutosave.save', { count: batch?.files.length ?? 0 })}
         </button>
       ) : (
-        <button type="button" disabled={phase === 'preparing' || !count} onClick={() => void prepare()}
-          className="touch-target inline-flex max-w-full items-center gap-2 rounded-md text-left border border-app-accent bg-app-accent/10 px-3 text-sm font-semibold text-app-accent disabled:opacity-60">
-          <ImageDown className="h-4 w-4" aria-hidden />
-          {t(phase === 'preparing' ? 'photosAutosave.preparing' : 'photosAutosave.prepare', { count })}
+        <button type="button" className={primary} disabled={phase === 'preparing' || !count} onClick={() => void prepare()}>
+          <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
+          {phase === 'preparing'
+            ? (progress?.total ? t('photosAutosave.preparingProgress', { done: progress.done, total: progress.total }) : t('photosAutosave.preparing'))
+            : t('photosAutosave.prepare', { count })}
         </button>
       )}
       {error === 'notReady' && <p role="status" className="mt-2 text-xs text-app-muted">{t('photosAutosave.notReady')}</p>}

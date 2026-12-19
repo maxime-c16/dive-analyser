@@ -17,14 +17,17 @@ def _enable_with_backlog(db, login, name, users):
     return client
 
 
-def test_off_by_default_and_only_clips_after_turning_it_on(workspace):
+def test_on_by_default_and_turning_it_back_on_starts_from_then(workspace):
     db, login, dives, users, _ = workspace
     client = login('alice')
+    # No row yet: on, from the account's creation (the fixture's clips came after).
     state = client.get('/api/v1/photos-autosave').json()
-    assert state['available'] is True and state['enabled'] is False and state['pending'] == 0
+    assert state['available'] is True and state['enabled'] is True and state['pending'] == 2
+    assert client.put('/api/v1/photos-autosave', json={'enabled': False}).json() == {
+        **state, 'enabled': False, 'pending': 0}
     assert client.get('/api/v1/photos-autosave/pending').json() == {'pending': 0, 'clips': []}
     state = client.put('/api/v1/photos-autosave', json={'enabled': True}).json()
-    # Existing clips are not dumped into Photos.
+    # Turning it back on does not dump what arrived before into Photos.
     assert state['enabled'] is True and state['pending'] == 0
     dive = db.get(Dive, dives['alice-public'])
     dive.created_at = datetime.utcnow() + timedelta(seconds=5)
@@ -32,6 +35,15 @@ def test_off_by_default_and_only_clips_after_turning_it_on(workspace):
     clips = client.get('/api/v1/photos-autosave/pending').json()['clips']
     assert [clip['id'] for clip in clips] == [dives['alice-public']]
     assert clips[0]['url'] == f"/api/v1/dives/{dives['alice-public']}/download"
+
+
+def test_accounts_from_before_launch_start_from_the_migration(workspace):
+    db, login, _, users, _ = workspace
+    # What add_photos_autosave.sql inserts for every existing account.
+    db.add(PhotosAutosaveSettings(user_id=users['bob'].id, enabled=True, since=datetime.utcnow() + timedelta(seconds=5)))
+    db.commit()
+    state = login('bob').get('/api/v1/photos-autosave').json()
+    assert state['enabled'] is True and state['pending'] == 0
 
 
 def test_own_clips_only_offered_once_and_pending_deposits_wait(workspace):
@@ -51,8 +63,9 @@ def test_own_clips_only_offered_once_and_pending_deposits_wait(workspace):
     db.get(Dive, dives['alice-private']).accepted_at = datetime.utcnow()
     db.commit()
     assert [c['id'] for c in client.get('/api/v1/photos-autosave/pending').json()['clips']] == [dives['alice-private']]
-    # Bob sees none of this.
-    assert login('bob').get('/api/v1/photos-autosave').json()['pending'] == 0
+    # Bob only ever gets his own clips.
+    bob = login('bob').get('/api/v1/photos-autosave/pending').json()['clips']
+    assert {clip['id'] for clip in bob} == {dives['bob-public'], dives['bob-private']}
 
 
 def test_mutations_refuse_other_origins(workspace):

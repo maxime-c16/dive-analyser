@@ -1,4 +1,4 @@
-"""Opt-in copy of a member's own new clips into their phone's Photos app.
+"""Default-on (opt-out) copy of a member's own new clips into their phone's Photos app.
 
 A web app cannot write to Photos by itself: the app offers the clips through
 the share sheet, and an optional iPhone Shortcut fetches them with a personal
@@ -21,7 +21,7 @@ class PhotosAutosaveSettings(Base):
     )
 
     user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
-    enabled = Column(Boolean, nullable=False, default=False)
+    enabled = Column(Boolean, nullable=False, default=True)
     # Clips that reached the app before this moment are not offered.
     since = Column(DateTime, nullable=False, default=datetime.utcnow)
     # SHA-256 of the Shortcut link's secret; the raw value is shown once.

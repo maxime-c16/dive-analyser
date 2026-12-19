@@ -29,10 +29,11 @@ from app.services.dive_access import PHOTOS_SHORTCUT_PREFIX
 from app.services.offload import run_to_completion
 
 router = APIRouter()
-PENDING_PAGE = 20
+# One share sheet: a training session's clips at once.
+PENDING_PAGE = 50
 # One Shortcut run: enough for a training session, short enough to finish
 # while a personal automation runs.
-SHORTCUT_PAGE = 10
+SHORTCUT_PAGE = 25
 
 
 def _ready(db: Session) -> None:
@@ -49,10 +50,11 @@ def _base_url(request: Request) -> str:
 
 def _state(db: Session, user: AppUser) -> dict:
     row = photos_autosave.settings_for(db, user.id)
+    enabled, _ = photos_autosave.effective(db, user.id)
     _, count = photos_autosave.pending(db, user.id, limit=0)
     return {
         'available': True,
-        'enabled': bool(row and row.enabled),
+        'enabled': enabled,
         'pending': count,
         'shortcut': {
             'linked': bool(row and row.token_hash),

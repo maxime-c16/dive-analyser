@@ -1,7 +1,7 @@
 """Which of a member's own clips still have to reach their Photos app.
 
 Contract:
-- Only the member's own dives (stored under a diver they own, or a reviewed
+- On by default (opt-out). Only the member's own dives (stored under a diver they own, or a reviewed
   synchro dive with one) that reached the app after the setting was turned
   on, have a video, and are not deposits still awaiting acceptance.
 - A clip is offered until the app or the Shortcut reports it saved.
@@ -60,12 +60,34 @@ def settings_for(db: Session, user_id: int) -> Optional[PhotosAutosaveSettings]:
     return db.get(PhotosAutosaveSettings, user_id)
 
 
-def set_enabled(db: Session, user_id: int, enabled: bool) -> PhotosAutosaveSettings:
+def effective(db: Session, user_id: int) -> tuple[bool, Optional[datetime]]:
+    """On unless the member turned it off (opt-out).
+
+    Accounts that existed at launch got a row from the migration (clips from
+    then on); a newer account without a row gets clips from its creation.
+    """
     row = settings_for(db, user_id)
-    now = datetime.utcnow()
+    if row is not None:
+        return bool(row.enabled), row.since
+    user = db.get(AppUser, user_id)
+    if user is None:
+        return False, None
+    return True, user.created_at or datetime.utcnow()
+
+
+def ensure_row(db: Session, user_id: int) -> PhotosAutosaveSettings:
+    row = settings_for(db, user_id)
     if row is None:
-        row = PhotosAutosaveSettings(user_id=user_id, enabled=False, since=now)
+        enabled, since = effective(db, user_id)
+        row = PhotosAutosaveSettings(user_id=user_id, enabled=enabled, since=since or datetime.utcnow())
         db.add(row)
+        db.flush()
+    return row
+
+
+def set_enabled(db: Session, user_id: int, enabled: bool) -> PhotosAutosaveSettings:
+    row = ensure_row(db, user_id)
+    now = datetime.utcnow()
     if enabled and not row.enabled:
         # Turning it on offers the clips that arrive from now on, not the
         # whole library (nor what arrived while it was off).
@@ -96,29 +118,29 @@ def _pending_query(db: Session, user_id: int, since: datetime):
 
 def pending(db: Session, user_id: int, *, limit: int) -> tuple[list[Dive], int]:
     """Oldest first, so Photos receives them in the order they were filmed."""
-    row = settings_for(db, user_id)
-    if row is None or not row.enabled:
+    enabled, since = effective(db, user_id)
+    if not enabled:
         return [], 0
-    query = _pending_query(db, user_id, row.since)
+    query = _pending_query(db, user_id, since)
     return query.limit(limit).all(), query.order_by(None).count()
 
 
 def is_pending(db: Session, user_id: int, dive_id: int) -> bool:
-    row = settings_for(db, user_id)
-    if row is None or not row.enabled:
+    enabled, since = effective(db, user_id)
+    if not enabled:
         return False
-    return _pending_query(db, user_id, row.since).filter(Dive.id == dive_id).first() is not None
+    return _pending_query(db, user_id, since).filter(Dive.id == dive_id).first() is not None
 
 
 def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
     """Record the clips the device saved; ids that are not pending are ignored."""
     if via not in VIA:
         raise ValueError(f"Unknown source: {via!r}")
-    row = settings_for(db, user_id)
-    if row is None or not row.enabled or not dive_ids:
+    enabled, since = effective(db, user_id)
+    if not enabled or not dive_ids:
         return 0
     wanted = set(dive_ids)
-    found = [d.id for d in _pending_query(db, user_id, row.since).filter(Dive.id.in_(wanted)).all()]
+    found = [d.id for d in _pending_query(db, user_id, since).filter(Dive.id.in_(wanted)).all()]
     now = datetime.utcnow()
     for dive_id in found:
         db.add(PhotosAutosaveSaved(user_id=user_id, dive_id=dive_id, via=via, saved_at=now))
@@ -133,7 +155,7 @@ def mark_saved(db: Session, user_id: int, dive_ids: list[int], via: str) -> int:
 
 def create_link_token(db: Session, user_id: int) -> str:
     """Replace the account's Shortcut secret; the previous link stops working."""
-    row = settings_for(db, user_id) or set_enabled(db, user_id, False)
+    row = ensure_row(db, user_id)
     raw = TOKEN_PREFIX + secrets.token_urlsafe(TOKEN_BYTES)
     row.token_hash = hash_token(raw)
     row.token_created_at = datetime.utcnow()
