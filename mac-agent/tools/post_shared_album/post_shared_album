@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+work_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+umask 077
+exec "$work_dir/venv/bin/python" "$work_dir/post_shared_album.py" "$@"
