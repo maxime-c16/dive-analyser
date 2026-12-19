@@ -169,7 +169,7 @@ the running release's assets there before the twin takes traffic.
 | Changed path | Action needed after a server deploy |
 |---|---|
 | `backend/migrations/*.sql` | Apply by hand against Postgres. There's no migration runner. |
-| `docker-compose.yml`, `nginx/` | LAN front door: `docker-compose up -d nginx` (or `docker-compose exec nginx nginx -s reload`). The public proxy follows automatically (next row). |
+| `docker-compose.yml`, `nginx/` | LAN front door: `docker-compose up -d --force-recreate nginx`. A reload is not enough: its config files are single-file mounts, which keep the old file after `git checkout`. The public proxy follows automatically (next row). |
 | `ops/tailscale/`, `nginx/njs`, signing or upstream entrypoints | Nothing to do. The server deploy recreates the public proxy only when one of its mounted files or its signing key changed (a short cut on the public URL); otherwise it keeps running. For a separate recreation: `ci/ship.sh proxy --dry-run`, then `ci/ship.sh proxy`. |
 | `mac-agent/` | `ci/ship.sh mac` |
 | `ops/*.sh` | Nothing to do. Cron runs them from `~/dive-analyser`, so the server deploy updates them. |
