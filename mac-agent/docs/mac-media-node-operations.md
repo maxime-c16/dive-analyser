@@ -29,7 +29,7 @@ Installed paths:
 
 ## Diver identity vectors
 
-Optional, Apple Silicon only (no onnxruntime wheel for Intel macOS). The agent
+Optional. Intel Macs run it on onnxruntime 1.23.2, the last release with an Intel macOS wheel. The agent
 leases these jobs alongside review previews, after cuts and packages, and only when both model files
 exist in the agent user's `~/.diveanalyzer/diver-identity/`:
 
