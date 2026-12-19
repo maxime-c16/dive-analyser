@@ -483,10 +483,10 @@ def test_a_clip_out_of_attempts_is_tried_again_a_day_later(clip_env):
         db.query(SessionClipIdentity).update({SessionClipIdentity.claimed_until: datetime.utcnow() - timedelta(minutes=1)})
         db.commit()
     assert worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"] == []
-    assert clip_identity.progress(db, [clip_env["video_id"]]) == {}  # nothing is due: no bar
+    assert clip_identity.progress(db, [clip_env["video_id"]]) is None  # nothing is due: no bar
     db.query(SessionClipIdentity).update({SessionClipIdentity.updated_at: datetime.utcnow() - timedelta(days=2)})
     db.commit()
-    assert clip_identity.progress(db, [clip_env["video_id"]])[clip_env["video_id"]]["done"] == 0
+    assert clip_identity.progress(db, [clip_env["video_id"]])["done"] == 0
     (job,) = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"]
     assert job["candidate_id"] == clip
     db.expire_all()
@@ -546,29 +546,50 @@ def test_a_refused_assignment_names_the_diver_that_no_longer_exists(clip_env):
 def test_the_session_card_reads_how_far_the_worker_is(clip_env):
     from datetime import datetime
 
+
+def test_the_session_card_reads_how_far_the_worker_is(clip_env, monkeypatch):
+    from datetime import datetime, timedelta
+
     from app.models.session_clip_triage import SessionDetectionJob
     from app.services import session_detection
 
+    # Results stored within milliseconds say nothing about the worker's pace: keep the default.
+    monkeypatch.setattr(clip_identity, "PACE_WINDOW", timedelta(seconds=-1))
     db, worker = clip_env["db"], TestClient(app)
     _clips(clip_env, 4)
-    video_id = clip_env["video_id"]
-    video = db.get(clip_identity.SessionVideo, video_id)
+    video = db.get(clip_identity.SessionVideo, clip_env["video_id"])
     owner_id, session_id, now = video.owner_user_id, video.session_id, datetime.utcnow()
-    db.add(SessionDetectionJob(session_video_id=video_id, source_etag=video.etag, status="complete",
-                               proposal_count=4, queued_at=now, finished_at=now))
+    # An earlier recording of the same session: the worker reaches it last.
+    earlier = clip_identity.SessionVideo(
+        session_id=session_id, owner_user_id=owner_id, bucket=video.bucket, object_key="inbox/earlier.MOV", etag="etag-e",
+        status="ready", recorded_at=video.recorded_at - timedelta(hours=1), recorded_date=video.recorded_date,
+        duration_seconds=600.0, size_bytes=1)
+    db.add(earlier)
+    db.flush()
+    db.add_all([SessionClipCandidate(session_video_id=earlier.id, start_s=20.0 * i, end_s=20.0 * i + 6,
+                                     detector_meta={"t_s": 20.0 * i + 4}) for i in (1, 2)])
+    db.add_all([SessionDetectionJob(session_video_id=row.id, source_etag=row.etag, status="complete",
+                                    proposal_count=2, queued_at=now, finished_at=now) for row in (video, earlier)])
     db.commit()
 
     def card():
         db.expire_all()
         return session_detection.identity_progress(db, session_id, db.get(clip_identity.AppUser, owner_id))
 
-    assert card() is None  # no worker: nothing to wait for
-    job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]
-    assert card() == {"done": 0, "total": 4, "eta_seconds": 180}
-    assert worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER,
-                       json=_result(job, [1, 0, 0])).status_code == 204
-    assert card() == {"done": 1, "total": 4, "eta_seconds": 135}
-    for _ in range(3):
+    def settle(vector):
         job = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"][0]
-        worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER, json=_result(job, None))
+        assert worker.post(f"/api/v1/media/clip-identity/{job['candidate_id']}", headers=WORKER,
+                           json=_result(job, vector)).status_code == 204
+
+    assert card() is None  # no worker: nothing to wait for
+    worker.post(JOBS, headers=WORKER, json={**POLL, "model": "other"})
+    assert card() is None
+    settle([1, 0, 0])
+    assert card() == {"done": 1, "total": 6, "eta_seconds": 225}
+    for _ in range(3):
+        settle(None)
+    # The newer recording is finished: it stays in the count, the wait is the earlier one's.
+    assert card() == {"done": 4, "total": 6, "eta_seconds": 90}
+    settle(None)
+    settle(None)
     assert card() is None

@@ -9,7 +9,7 @@ from statistics import median
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, extract, func, or_
+from sqlalchemy import and_, case, extract, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -651,13 +651,9 @@ def identity_progress(db: Session, session_id: int, user: AppUser) -> dict | Non
     """DiverID over the session's scanned recordings: clips looked at, clips in all, seconds left."""
     from app.services import clip_identity
 
-    video_ids = [video_id for (video_id,) in _session_jobs(db, session_id, user, SessionDetectionJob.session_video_id).filter(
-        SessionDetectionJob.status == "complete", SessionDetectionJob.proposal_count > 0)]
-    found = clip_identity.progress(db, video_ids).values() if video_ids else ()
-    if not found:
-        return None
-    return {"done": sum(item["done"] for item in found), "total": sum(item["total"] for item in found),
-            "eta_seconds": max(item["eta_seconds"] for item in found)}
+    scanned = _session_jobs(db, session_id, user, SessionDetectionJob.session_video_id).filter(
+        SessionDetectionJob.status == "complete", SessionDetectionJob.proposal_count > 0).subquery()
+    return clip_identity.progress(db, select(scanned.c.session_video_id))
 
 
 def training_progress(db: Session, session_id: int, user: AppUser) -> dict | None:
