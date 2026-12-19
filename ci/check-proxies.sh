@@ -16,6 +16,7 @@ check_proxy() {
         -v "$ROOT/nginx/njs:/etc/nginx/njs:ro" \
         -v "$ROOT/nginx/media-signing.conf.template:/etc/nginx/templates/media-signing.conf.template:ro" \
         -v "$ROOT/nginx/signing-entrypoint.sh:/docker-entrypoint.d/19-media-signing.sh:ro" \
+        -v "$ROOT/nginx/upstreams-entrypoint.sh:/docker-entrypoint.d/18-upstreams.sh:ro" \
         -v "$scratch:/etc/nginx/ssl:ro" nginx:1.29.4-alpine nginx -t
 }
 check_proxy nginx/nginx.conf nginx/conf.d/default.conf
