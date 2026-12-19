@@ -15,7 +15,11 @@ case "$1" in
   exec)
     case "$3" in
       python|wget) case "$2" in *"$PROBE_FAIL"*) [ -n "$PROBE_FAIL" ] && exit 1 ;; esac ;;
-      nginx) [ "$4" = -s ] && [ -n "$RELOAD_FAIL" ] && exit 1 ;;
+      nginx)
+        if [ "$4" = -s ] && [ -n "$RELOAD_FAIL" ]; then
+          n=$(cat "$CALLS.reloads" 2>/dev/null || echo 0); echo $((n + 1)) > "$CALLS.reloads"
+          [ "$RELOAD_FAIL" = always ] || [ "$n" -lt "$RELOAD_FAIL" ] && exit 1
+        fi ;;
     esac ;;
 esac
 exit 0
@@ -105,6 +109,13 @@ class RolloutTests(unittest.TestCase):
         result, log = self.run_rollout("frontend", min_avail_kb=huge)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.first(log, "compose run -d --no-deps --name dive-analyser-frontend-bridge-")
+
+    def test_twin_stays_up_while_a_proxy_may_still_use_it(self):
+        result, log = self.run_rollout("backend", reload_fail="always")
+        self.assertNotEqual(result.returncode, 0)
+        joined = "\n".join(log)
+        self.assertNotIn("docker rm -f dive-analyser-backend-bridge-", joined)
+        self.assertNotIn("--force-recreate", joined)
 
     def test_frontend_probe_and_port(self):
         result, log = self.run_rollout("frontend")

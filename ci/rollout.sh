@@ -122,6 +122,8 @@ reload_proxies() {
 # Every proxy validates the change before any reloads. If one refuses it, or
 # a reload fails, all get their previous routes back and are reloaded again,
 # so no proxy is left pointing at a container the caller is about to remove.
+# Returns 1 when the previous routes are back in force, 2 when even that
+# reload failed (the caller must then keep the target running).
 # Sets ROUTED to the proxies that follow routes (the others are only reloaded).
 ROUTED=""
 route() {
@@ -146,7 +148,8 @@ route() {
     for c in $ROUTED; do
         docker exec "$c" sh -c '[ ! -f "$1.prev" ] || mv "$1.prev" "$1"' _ "$file" >/dev/null 2>&1
     done
-    reload_proxies
+    # 2 = a proxy may still send traffic to the new target: keep it alive.
+    reload_proxies || return 2
     return 1
 }
 
@@ -221,10 +224,14 @@ rollout() {
         return 1
     fi
     [ "$service" = frontend ] && seed_kept_assets "$current" "$bridge"
-    if ! route "$service" "$bridge:$(service_port "$service")"; then
-        docker rm -f "$bridge" >/dev/null 2>&1
-        return 1
-    fi
+    route "$service" "$bridge:$(service_port "$service")"
+    case $? in
+        0) ;;
+        2) ci_err "proxies may still use $bridge — kept running (ci/rollout.sh --default-routes)"
+           return 1 ;;
+        *) docker rm -f "$bridge" >/dev/null 2>&1
+           return 1 ;;
+    esac
     if [ -n "$ROUTED" ]; then
         ci_ok "traffic on $bridge via$ROUTED"
     else
