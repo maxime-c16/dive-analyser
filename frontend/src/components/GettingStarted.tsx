@@ -84,7 +84,7 @@ function Step({ done, icon, title, open, onToggle, children }: Fold & { done: bo
     <li className={`rounded-lg border ${open ? 'border-app-strong' : 'border-app'}`}>
       <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-h-12 w-full items-center gap-3 px-3 py-2 text-left">
         <span
-          className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${done ? 'bg-app-accent text-app-bg' : 'bg-[var(--app-hover)] text-app-accent'}`}
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${done ? 'bg-app-accent text-app-accent-ink' : 'bg-[var(--app-hover)] text-app-accent'}`}
           aria-hidden
         >
           {done ? <Check className="h-4 w-4" /> : icon}
@@ -97,7 +97,7 @@ function Step({ done, icon, title, open, onToggle, children }: Fold & { done: bo
   )
 }
 
-const actionClass = 'mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg bg-app-accent px-4 text-sm font-semibold text-app-bg hover:opacity-90 disabled:opacity-60 sm:min-h-9'
+const actionClass = 'mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg bg-app-accent px-4 text-sm font-semibold text-app-accent-ink hover:opacity-90 disabled:opacity-60 sm:min-h-9'
 const noteClass = 'text-sm leading-6 text-app-muted'
 
 function InstallStep({ route, onInstalled, ...fold }: Fold & { route: InstallRoute; onInstalled: () => void }) {

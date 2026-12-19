@@ -118,7 +118,7 @@ function AvoidedDives() {
             onClick={() => setSortBy('score')}
             className={`px-4 py-2 rounded text-sm font-medium transition-colors ${
               sortBy === 'score'
-                ? 'bg-app-accent text-app-bg'
+                ? 'bg-app-accent text-app-accent-ink'
                 : 'bg-app-panel-elevated text-app-muted hover:text-app-text'
             }`}
           >
@@ -128,7 +128,7 @@ function AvoidedDives() {
             onClick={() => setSortBy('days')}
             className={`px-4 py-2 rounded text-sm font-medium transition-colors ${
               sortBy === 'days'
-                ? 'bg-app-accent text-app-bg'
+                ? 'bg-app-accent text-app-accent-ink'
                 : 'bg-app-panel-elevated text-app-muted hover:text-app-text'
             }`}
           >
@@ -138,7 +138,7 @@ function AvoidedDives() {
             onClick={() => setSortBy('difficulty')}
             className={`px-4 py-2 rounded text-sm font-medium transition-colors ${
               sortBy === 'difficulty'
-                ? 'bg-app-accent text-app-bg'
+                ? 'bg-app-accent text-app-accent-ink'
                 : 'bg-app-panel-elevated text-app-muted hover:text-app-text'
             }`}
           >
