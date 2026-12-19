@@ -156,13 +156,27 @@ def test_shortcut_links_stay_out_of_the_access_log():
     assert '/shortcut/dph_[redacted]/clips/7?quality=original' in record.getMessage()
 
 
-def test_slow_requests_log_the_link_redacted(workspace, monkeypatch, caplog):
+def test_slow_requests_log_the_link_redacted(workspace, monkeypatch):
+    import logging
+    from app import main
     db, login, _, users, _ = workspace
-    monkeypatch.setattr(get_settings(), 'slow_request_log_ms', 0)
     path = urlparse(_enable_with_backlog(db, login, 'alice', users).post('/api/v1/photos-autosave/shortcut-link').json()['url']).path
-    with caplog.at_level('WARNING', logger='app.main'):
+    monkeypatch.setattr(main.settings, 'slow_request_log_ms', 0)
+    seen = []
+    handler = logging.Handler()
+    handler.emit = lambda record: seen.append(record.getMessage())
+    logger = logging.getLogger('app.main')
+    monkeypatch.setattr(logger, 'disabled', False)
+    monkeypatch.setattr(logger, 'level', logging.WARNING)
+    previous = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    logger.addHandler(handler)
+    try:
         login('bob').get(path)
-    logged = [r.getMessage() for r in caplog.records if r.name == 'app.main' and '/shortcut/' in r.getMessage()]
+    finally:
+        logger.removeHandler(handler)
+        logging.disable(previous)
+    logged = [m for m in seen if '/shortcut/' in m]
     assert logged and all('/shortcut/dph_[redacted]' in m and path not in m for m in logged)
 
 
