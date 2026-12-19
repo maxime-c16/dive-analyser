@@ -642,6 +642,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     detectionProgress: "Détection des plongeons",
     identityProgress: "DiverID · {{done}} sur {{total}} clips",
     identityLabel: "Tri des clips par plongeur",
+    identityLater_one: "{{count}} clip repris demain",
+    identityLater_other: "{{count}} clips repris demain",
     detectionSessionProgress: "Détection : {{done}} vidéo(s) sur {{total}}",
     detectionReview: "Vérifier {{count}} propositions",
     detectionEmpty: "Aucun plongeon détecté",

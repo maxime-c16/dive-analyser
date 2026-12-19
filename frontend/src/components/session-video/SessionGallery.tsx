@@ -392,6 +392,7 @@ function GalleryWorkspace({
           <ProgressMeter value={identityProgress.total ? identityProgress.done / identityProgress.total : null}
             etaSeconds={identityProgress.eta_seconds} etaValidUntil={identityValidUntil} showEnd
             staleStatus={t('sessionVideo.detectionAwaitingUpdate')}
+            status={identityProgress.later ? t('sessionVideo.identityLater', { count: identityProgress.later }) : undefined}
             announcementLabel={t('sessionVideo.identityLabel')}
             label={t('sessionVideo.identityProgress', { done: identityProgress.done, total: identityProgress.total })} />
         </div>}

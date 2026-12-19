@@ -11,7 +11,8 @@ export type SessionDetectionStatus = {
 }
 
 /** After the scans, while DiverID still looks at the session's clips. */
-export type SessionIdentityProgress = { done: number; total: number; eta_seconds: number }
+/** `later`: clips the worker gave up on for now and tries again a day on. */
+export type SessionIdentityProgress = { done: number; total: number; eta_seconds: number | null; later?: number }
 
 export async function getSessionIdentityProgress(sessionId: number, signal: AbortSignal): Promise<SessionIdentityProgress | null> {
   const { data } = await api.get<SessionIdentityProgress | null>(`/api/v1/shared-sessions/${sessionId}/identity-progress`, { signal })

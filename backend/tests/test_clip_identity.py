@@ -483,10 +483,11 @@ def test_a_clip_out_of_attempts_is_tried_again_a_day_later(clip_env):
         db.query(SessionClipIdentity).update({SessionClipIdentity.claimed_until: datetime.utcnow() - timedelta(minutes=1)})
         db.commit()
     assert worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"] == []
-    assert clip_identity.progress(db, [clip_env["video_id"]]) is None  # nothing is due: no bar
+    # Nothing is due now: the clip is not done, it waits for tomorrow.
+    assert clip_identity.progress(db, [clip_env["video_id"]]) == {"done": 0, "total": 1, "later": 1, "eta_seconds": None}
     db.query(SessionClipIdentity).update({SessionClipIdentity.updated_at: datetime.utcnow() - timedelta(days=2)})
     db.commit()
-    assert clip_identity.progress(db, [clip_env["video_id"]])["done"] == 0
+    assert clip_identity.progress(db, [clip_env["video_id"]])["later"] == 0  # due again
     (job,) = worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"]
     assert job["candidate_id"] == clip
     db.expire_all()
@@ -585,11 +586,11 @@ def test_the_session_card_reads_how_far_the_worker_is(clip_env, monkeypatch):
     worker.post(JOBS, headers=WORKER, json={**POLL, "model": "other"})
     assert card() is None
     settle([1, 0, 0])
-    assert card() == {"done": 1, "total": 6, "eta_seconds": 225}
+    assert card() == {"done": 1, "total": 6, "later": 0, "eta_seconds": 225}
     for _ in range(3):
         settle(None)
     # The newer recording is finished: it stays in the count, the wait is the earlier one's.
-    assert card() == {"done": 4, "total": 6, "eta_seconds": 90}
+    assert card() == {"done": 4, "total": 6, "later": 0, "eta_seconds": 90}
     settle(None)
     settle(None)
     assert card() is None

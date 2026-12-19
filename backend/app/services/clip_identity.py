@@ -335,21 +335,20 @@ PACE_WINDOW = timedelta(minutes=15)
 
 
 def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
-    """Over these recordings (ids, or a select of ids): clips settled, clips in all, seconds until the last one.
+    """Over these recordings (ids, or a select of ids): clips done, clips in all, seconds until the last one.
 
     None when nothing is left or no worker is polling. The worker takes the newest recording
-    first, so clips of newer recordings count as ahead. A clip out of attempts is settled until
-    it is due again, a day later.
+    first, so clips of newer recordings count as ahead. A clip out of attempts is not done: it
+    is counted as ``later`` and left out of the wait until it is due again, a day on.
     """
     if not enabled() or not _worker_polling():
         return None
     now = now or datetime.utcnow()
-    settled = and_(
-        SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
-        SessionClipIdentity.source_etag == SessionVideo.etag,
-        or_(SessionClipIdentity.done.is_(True),
-            and_(SessionClipIdentity.attempts >= MAX_ATTEMPTS, SessionClipIdentity.updated_at >= now - RETRY_AFTER)),
-    )
+    current = and_(SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
+                   SessionClipIdentity.source_etag == SessionVideo.etag)
+    settled = and_(current, SessionClipIdentity.done.is_(True))
+    deferred = and_(current, SessionClipIdentity.done.is_(False), SessionClipIdentity.attempts >= MAX_ATTEMPTS,
+                    SessionClipIdentity.updated_at >= now - RETRY_AFTER)
 
     def clips(*columns):
         return (
@@ -367,26 +366,29 @@ def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[di
         )
 
     done = func.sum(case((settled, 1), else_=0))
-    # One statement: these recordings and every other one with work left, in the worker's order,
-    # each with the clips left up to and including its own.
+    later = func.sum(case((deferred, 1), else_=0))
+    due = func.count(SessionClipCandidate.id) - done - later
+    # One statement: these recordings and every other one with work due, in the worker's order,
+    # each with the clips due up to and including its own.
     queue = (
         clips(SessionVideo.id.label("video_id"), SessionVideo.recorded_at.label("recorded_at"),
-              func.count(SessionClipCandidate.id).label("total"), done.label("done"))
+              func.count(SessionClipCandidate.id).label("total"), done.label("done"), later.label("later"),
+              due.label("due"))
         .group_by(SessionVideo.id, SessionVideo.recorded_at)
-        .having(or_(func.count(SessionClipCandidate.id) > done, SessionVideo.id.in_(videos)))
+        .having(or_(due > 0, SessionVideo.id.in_(videos)))
         .subquery()
     )
-    left = queue.c.total - queue.c.done
-    through = func.sum(left).over(
+    through = func.sum(queue.c.due).over(
         order_by=(queue.c.recorded_at.is_(None), queue.c.recorded_at.desc(), queue.c.video_id.desc()))
-    ranked = select(queue.c.video_id, queue.c.total, queue.c.done, through.label("through")).subquery()
+    ranked = select(queue.c.video_id, queue.c.total, queue.c.done, queue.c.later, queue.c.due,
+                    through.label("through")).subquery()
     try:
         with db.begin_nested():
-            total, found, ahead = db.query(
-                func.sum(ranked.c.total), func.sum(ranked.c.done),
-                func.max(case((ranked.c.total > ranked.c.done, ranked.c.through))),
+            total, found, waiting, ahead = db.query(
+                func.sum(ranked.c.total), func.sum(ranked.c.done), func.sum(ranked.c.later),
+                func.max(case((ranked.c.due > 0, ranked.c.through))),
             ).filter(ranked.c.video_id.in_(videos)).one()
-            if ahead is None:
+            if ahead is None and not waiting:
                 return None
             # Results the worker reported; a clip with nothing to look at was settled without it.
             stamps = [stamp for (stamp,) in db.query(SessionClipIdentity.updated_at).filter(
@@ -400,7 +402,8 @@ def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[di
     pace = DEFAULT_CLIP_S
     if len(stamps) >= 3:
         pace = min(300.0, max(5.0, (stamps[0] - stamps[-1]).total_seconds() / (len(stamps) - 1)))
-    return {"done": int(found), "total": int(total), "eta_seconds": int(round(int(ahead) * pace))}
+    return {"done": int(found), "total": int(total), "later": int(waiting),
+            "eta_seconds": None if ahead is None else int(round(int(ahead) * pace))}
 
 
 def review_counts(db: Session, video_ids) -> tuple[Optional[int], int]:

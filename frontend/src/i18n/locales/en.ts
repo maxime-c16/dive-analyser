@@ -642,6 +642,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     detectionProgress: "Detecting dives",
     identityProgress: "DiverID · {{done}} of {{total}} clips",
     identityLabel: "Sorting clips by diver",
+    identityLater_one: "{{count}} clip tried again tomorrow",
+    identityLater_other: "{{count}} clips tried again tomorrow",
     detectionSessionProgress: "Detection: {{done}} of {{total}} recordings",
     detectionReview: "Review {{count}} proposals",
     detectionEmpty: "No dives detected",
