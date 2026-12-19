@@ -60,6 +60,7 @@ export async function prepareBatch(
   clips: PendingClip[],
   fetcher: typeof fetch = fetch,
   onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<PreparedBatch> {
   const files: File[] = []
   const ids: number[] = []
@@ -69,7 +70,7 @@ export async function prepareBatch(
   const wanted = clips.slice(0, SHARE_MAX_FILES)
   const load = async (clip: PendingClip): Promise<File | null> => {
     try {
-      const response = await fetcher(`${clip.url}?for_share=true`, { credentials: 'same-origin' })
+      const response = await fetcher(`${clip.url}?for_share=true`, { credentials: 'same-origin', signal })
       if (!response.ok) return null
       const blob = await response.blob()
       if (!blob.type.startsWith('video/')) return null
@@ -84,10 +85,12 @@ export async function prepareBatch(
       onProgress?.(done, wanted.length)
     }
   }
+  signal?.throwIfAborted()
   onProgress?.(0, wanted.length)
   outer: for (let start = 0; start < wanted.length; start += PREPARE_CONCURRENCY) {
     const chunk = wanted.slice(start, start + PREPARE_CONCURRENCY)
     const loaded = await Promise.all(chunk.map(load))
+    signal?.throwIfAborted()
     for (let i = 0; i < chunk.length; i += 1) {
       const file = loaded[i]
       if (!file) { skipped += 1; continue }

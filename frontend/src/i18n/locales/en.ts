@@ -1707,6 +1707,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     prepare_other: 'Prepare {{count}} videos',
     preparing: 'Preparing…',
     preparingProgress: 'Preparing {{done}}/{{total}}…',
+    cancel: 'Cancel',
     save_one: 'Save to Photos',
     save_other: 'Save {{count}} videos to Photos',
     notReady: 'The videos are still being prepared. Try again in a few minutes.',

@@ -49,7 +49,7 @@ it('prepares the waiting clips, opens one share sheet, then reports them saved',
   expect(screen.getByText('To save to Photos')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Prepare 2 videos' }))
   const save = await screen.findByRole('button', { name: 'Save 2 videos to Photos' })
-  expect(fetch).toHaveBeenCalledWith('/api/v1/dives/7/download?for_share=true', { credentials: 'same-origin' })
+  expect(fetch).toHaveBeenCalledWith('/api/v1/dives/7/download?for_share=true', expect.objectContaining({ credentials: 'same-origin' }))
   await act(async () => { fireEvent.click(save) })
   const files = vi.mocked(navigator.share).mock.calls[0][0]!.files!
   expect(files).toHaveLength(2)
@@ -67,6 +67,30 @@ it('keeps the clips pending when the share sheet is closed', async () => {
   await act(async () => { fireEvent.click(save) })
   expect(service.reportSaved).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Save to Photos' })).toBeEnabled()
+})
+
+it('cancels while preparing and after, without saving anything', async () => {
+  vi.mocked(service.getAutosave).mockResolvedValue(state({ pending: 1 }))
+  vi.mocked(service.listPending).mockResolvedValue({ pending: 1, clips: [{ id: 7, name: 'dive-7.mp4', url: '/api/v1/dives/7/download' }] })
+  let signal: AbortSignal | undefined
+  vi.mocked(fetch).mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+    signal = init?.signal ?? undefined
+    signal?.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')))
+  }))
+  render(<PhotosAutosaveBanner />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Prepare the video' }))
+  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Cancel' })) })
+  expect(signal?.aborted).toBe(true)
+  expect(screen.getByRole('button', { name: 'Prepare the video' })).toBeEnabled()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare the video' }))
+  await screen.findByRole('button', { name: 'Save to Photos' })
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('button', { name: 'Prepare the video' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+  expect(navigator.share).not.toHaveBeenCalled()
+  expect(service.reportSaved).not.toHaveBeenCalled()
 })
 
 it('stays out of the way when off, when the Shortcut runs, or without file sharing', async () => {

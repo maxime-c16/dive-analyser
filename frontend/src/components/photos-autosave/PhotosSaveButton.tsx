@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ImageDown } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ImageDown, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
   SHARE_MAX_FILES,
@@ -14,6 +14,7 @@ type Phase = 'idle' | 'preparing' | 'ready' | 'sharing'
 
 const base = 'inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 text-sm disabled:opacity-60 sm:w-auto'
 const primary = `app-btn-primary ${base}`
+const secondary = `app-btn-secondary ${base}`
 
 /**
  * Two taps, like the single-clip download: preparing the files uses up the
@@ -29,13 +30,22 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   const [batch, setBatch] = useState<PreparedBatch | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [error, setError] = useState<'notReady' | 'share' | null>(null)
+  const aborter = useRef<AbortController | null>(null)
+
+  // Leaving the page stops any download still running.
+  useEffect(() => () => aborter.current?.abort(), [])
 
   const prepare = async () => {
+    const controller = new AbortController()
+    aborter.current = controller
     setError(null)
     setPhase('preparing')
     try {
       const { clips } = await listPending(SHARE_MAX_FILES)
-      const prepared = await prepareBatch(clips, fetch, (done, total) => setProgress({ done, total }))
+      const prepared = await prepareBatch(clips, fetch, (done, total) => {
+        if (!controller.signal.aborted) setProgress({ done, total })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       if (!prepared.files.length) {
         setError('notReady')
         setPhase('idle')
@@ -44,11 +54,23 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
       setBatch(prepared)
       setPhase('ready')
     } catch {
+      if (controller.signal.aborted) return
       setError('share')
       setPhase('idle')
     } finally {
-      setProgress(null)
+      if (aborter.current === controller) aborter.current = null
+      if (!controller.signal.aborted) setProgress(null)
     }
+  }
+
+  // Stops the downloads, or drops the prepared files; nothing is marked saved.
+  const cancel = () => {
+    aborter.current?.abort()
+    aborter.current = null
+    setBatch(null)
+    setProgress(null)
+    setError(null)
+    setPhase('idle')
   }
 
   const share = async () => {
@@ -76,19 +98,27 @@ export default function PhotosSaveButton({ state, onState, className = '' }: {
   const ready = phase === 'ready' || phase === 'sharing'
   return (
     <div className={className}>
-      {ready ? (
-        <button type="button" className={primary} disabled={phase === 'sharing'} onClick={() => void share()}>
-          <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
-          {t('photosAutosave.save', { count: batch?.files.length ?? 0 })}
-        </button>
-      ) : (
-        <button type="button" className={primary} disabled={phase === 'preparing' || !count} onClick={() => void prepare()}>
-          <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
-          {phase === 'preparing'
-            ? (progress?.total ? t('photosAutosave.preparingProgress', { done: progress.done, total: progress.total }) : t('photosAutosave.preparing'))
-            : t('photosAutosave.prepare', { count })}
-        </button>
-      )}
+      <div className="flex flex-col gap-2 sm:flex-row">
+        {ready ? (
+          <button type="button" className={primary} disabled={phase === 'sharing'} onClick={() => void share()}>
+            <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
+            {t('photosAutosave.save', { count: batch?.files.length ?? 0 })}
+          </button>
+        ) : (
+          <button type="button" className={primary} disabled={phase === 'preparing' || !count} onClick={() => void prepare()}>
+            <ImageDown className="h-4 w-4 shrink-0" aria-hidden />
+            {phase === 'preparing'
+              ? (progress?.total ? t('photosAutosave.preparingProgress', { done: progress.done, total: progress.total }) : t('photosAutosave.preparing'))
+              : t('photosAutosave.prepare', { count })}
+          </button>
+        )}
+        {(phase === 'preparing' || phase === 'ready') && (
+          <button type="button" className={secondary} onClick={cancel}>
+            <X className="h-4 w-4 shrink-0" aria-hidden />
+            {t('photosAutosave.cancel')}
+          </button>
+        )}
+      </div>
       {error === 'notReady' && <p role="status" className="mt-2 text-xs text-app-muted">{t('photosAutosave.notReady')}</p>}
       {error === 'share' && <p role="alert" className="mt-2 text-xs text-red-400">{t('photosAutosave.shareError')}</p>}
     </div>

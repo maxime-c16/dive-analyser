@@ -1709,6 +1709,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     prepare_other: 'Préparer {{count}} vidéos',
     preparing: 'Préparation…',
     preparingProgress: 'Préparation {{done}}/{{total}}…',
+    cancel: 'Annuler',
     save_one: 'Enregistrer dans Photos',
     save_other: 'Enregistrer {{count}} vidéos dans Photos',
     notReady: 'Les vidéos sont encore en préparation. Réessaie dans quelques minutes.',
