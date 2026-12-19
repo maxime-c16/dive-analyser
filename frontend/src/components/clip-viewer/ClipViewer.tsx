@@ -65,6 +65,7 @@ import { libraryKey } from "../../services/libraryCache";
 import { useAuth } from "../../contexts/AuthContext";
 import MomentBadge from "../MomentBadge";
 import "./clipViewer.css";
+import { PlayerFeedTabs, STUDIO_QUERY } from "./PlayerFeedTabs";
 
 /**
  * A recommendation feed playing through the viewer (For You). Everything is
@@ -112,10 +113,7 @@ export const FEED_COMMIT_FRACTION = 0.25;
 export const FEED_FLING_VELOCITY_PX_MS = 0.6;
 export const FEED_FLING_MIN_PX = 24;
 const MOBILE_PAGER_QUERY = "(max-width: 599px)";
-// Tablets and desktops: video, filmstrip and a permanent side panel. Phones
-// (and phones in landscape) keep the immersive overlay player.
-export const STUDIO_QUERY =
-  "(min-width: 1024px), (min-width: 600px) and (min-height: 600px)";
+export { STUDIO_QUERY };
 
 type PanelTab = "evaluation" | "comments" | "reactions" | "details";
 /** The emoji row Reels puts over the comment field. */
@@ -1084,7 +1082,7 @@ export default function ClipViewer({
     </span>
   );
   const captionLine = [
-    attemptDay(attempt, "d MMM", "HH:mm"),
+    attemptDay(attempt, "d MMM", "HH:mm", true),
     attempt.height,
     attempt.official_dd ? `DD ${scoreNumber(attempt.official_dd, i18n.language)}` : null,
     attempt.is_sync ? "SYNC" : null,
@@ -1217,14 +1215,7 @@ export default function ClipViewer({
           <div className="clip-header-end">
             {studio && speedSelect}
             {feedTabs ? (
-              <nav className="clip-feed-tabs" aria-label={t("forYou.tabs")}>
-                {(["forYou", "mine"] as const).map((tab) => (
-                  <button key={tab} type="button" aria-current={feedTabs.active === tab ? "page" : undefined}
-                    onClick={() => { if (feedTabs.active !== tab) feedTabs.onSelect(tab); }}>
-                    {t(tab === "forYou" ? "forYou.title" : "forYou.mine")}
-                  </button>
-                ))}
-              </nav>
+              <PlayerFeedTabs active={feedTabs.active} onSelect={feedTabs.onSelect} />
             ) : feed ? (
               <span className="clip-counter clip-feed-title">{feed.title}</span>
             ) : (
@@ -1336,7 +1327,7 @@ export default function ClipViewer({
               </div>
               <h2 id="clip-viewer-title">
                 {attempt.dive_code}
-                <span>{attemptDay(attempt, "d MMM", "HH:mm")}</span>
+                <span>{attemptDay(attempt, "d MMM", "HH:mm", true)}</span>
                 {attempt.person_name
                   ? <span title={attempt.person_name}>{attempt.person_name}</span>
                   : null}

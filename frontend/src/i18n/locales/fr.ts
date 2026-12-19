@@ -1496,6 +1496,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   videoPlayer: {
     loadingVideo: 'Chargement de la vidéo',
+    slowLoading: 'Connexion lente, la vidéo charge encore.',
     preparingTitle: 'Vidéo en préparation',
     preparingHint: 'Votre vidéo est en préparation, en général en moins d’une minute.',
     preparingSlow: 'Ça prend plus de temps que d’habitude.',

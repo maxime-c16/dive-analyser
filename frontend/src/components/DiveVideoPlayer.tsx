@@ -119,6 +119,7 @@ type FrameCallbackVideo = HTMLVideoElement & {
 }
 
 const MEDIA_ERR_NETWORK = 2
+const SLOW_LOAD_MS = 10_000
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4
 
 /** Start playback where policy allows; a refusal leaves the play button. */
@@ -1562,6 +1563,17 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
     !framePresented &&
     (phase.kind === 'checking' || phase.kind === 'preparing' || phase.kind === 'ready')
 
+  // The immersive loading layer; after SLOW_LOAD_MS it says so and offers a retry
+  // instead of spinning forever on a weak connection.
+  const loadingShown = immersive && !decodeError && (phase.kind === 'checking' || (phase.kind === 'ready' && (!framePresented || recovering)))
+  const [slowLoad, setSlowLoad] = useState(false)
+  useEffect(() => {
+    setSlowLoad(false)
+    if (!loadingShown) return
+    const timer = setTimeout(() => setSlowLoad(true), SLOW_LOAD_MS)
+    return () => clearTimeout(timer)
+  }, [loadingShown, videoEpoch, retryEpoch])
+
   return (
     <div className="relative isolate h-full w-full overflow-hidden bg-black">
       {/* Unauthenticated: session expired or never set — prompt to sign in. */}
@@ -1671,10 +1683,15 @@ function DiveVideoPlayer({ diveCode, height, videoUuid, playbackRate = 1, onPlay
 
       {/* Immersive viewer: one calm loading layer, from the status lookup until
           the first frame, shown only if loading is not instant. */}
-      {immersive && !decodeError && (phase.kind === 'checking' || (phase.kind === 'ready' && (!framePresented || recovering))) && (
+      {loadingShown && (
         <div className="clip-loading" role="status">
           <span className="clip-loading-ring" aria-hidden="true" />
-          <p>{t('videoPlayer.loadingVideo')}</p>
+          <p>{slowLoad ? t('videoPlayer.slowLoading') : t('videoPlayer.loadingVideo')}</p>
+          {slowLoad && (
+            <button type="button" className="clip-loading-retry" onClick={retryPlayback}>
+              {t('videoPlayer.tryAgain')}
+            </button>
+          )}
         </div>
       )}
 

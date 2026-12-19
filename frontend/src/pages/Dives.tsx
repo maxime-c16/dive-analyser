@@ -1,5 +1,6 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
-import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab } from "../utils/playerTabs";
+import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, rememberPlayerTab, tabSlide } from "../utils/playerTabs";
+import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { loadChunk } from "../utils/chunkLoad";
@@ -924,7 +925,8 @@ function DiveLibrary() {
   const showForYou = () => {
     if (selected) keepMineClip(selected.id);
     rememberPlayerTab("forYou");
-    navigate("/dives/for-you", { state: { tab: "forYou", from: (location.state as { from?: string } | null)?.from } });
+    const state = { tab: "forYou", from: (location.state as { from?: string } | null)?.from };
+    void tabSlide().then(() => navigate("/dives/for-you", { state }));
   };
   const [lastTab] = useState(lastPlayerTab);
   const [mineEntry, setMineEntry] = useState<number | null>(null);
@@ -1428,8 +1430,13 @@ function DiveLibrary() {
           {t(contentType === "sessions" ? "libraryUX.endSessions" : contentType === "dives" ? "libraryUX.endDives" : "libraryUX.endAll")}
         </p>
       )}
+      {/* "Mes plongeons" from the player: keep the player's frame up while the
+          clip resolves, instead of flashing the library behind it. */}
+      {playerTabs && !selected && clipParam && !error && resolvedClip !== clipParam && (
+        <PlayerShell active="mine" onSelect={showForYou} onClose={closeViewer} />
+      )}
       {selected && (
-        <Suspense fallback={<PageLoading message={t("dives.openingVideo")} />}>
+        <Suspense fallback={playerTabs ? <PlayerShell active="mine" onSelect={showForYou} onClose={closeViewer} /> : <PageLoading message={t("dives.openingVideo")} />}>
           <ClipViewer
           attempt={selected}
           attempts={filtered}

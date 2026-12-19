@@ -25,6 +25,13 @@ export const MINE_LIBRARY = "/dives?scope=self";
 export const mineClipUrl = (id: number) => `${MINE_LIBRARY}&clip=${id}`;
 export const MINE_STATE = { playerTabs: true } as const;
 
+/** How long the tab bar slides before the other feed opens, so the switch reads as one motion. */
+export const TAB_SLIDE_MS = 200;
+export function tabSlide(): Promise<void> {
+  const still = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  return new Promise((resolve) => setTimeout(resolve, still ? 0 : TAB_SLIDE_MS));
+}
+
 /** Where "Mes plongeons" resumes: the clip last watched there, else the newest own dive. */
 export async function mineClip(): Promise<number | null> {
   const kept = Number(read(MINE_KEY));

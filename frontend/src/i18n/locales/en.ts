@@ -1495,6 +1495,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   videoPlayer: {
     loadingVideo: 'Loading video',
+    slowLoading: 'Slow connection. The video is still loading.',
     preparingTitle: 'Video on its way',
     preparingHint: 'Your video is being prepared, usually in under a minute.',
     preparingSlow: 'This is taking longer than usual.',
