@@ -345,6 +345,19 @@ it('"My dives" reached from For You closes past both feeds to the page that open
   await waitFor(() => expect(window.location.pathname).toBe('/getting-started'))
 })
 
+it('"My dives" switched from a tab-bar-restored For You closes into the Library, not the previous tab', async () => {
+  window.history.replaceState({ usr: null, key: 'other-tab', idx: 0 }, '', '/messages')
+  window.history.pushState({ usr: null, key: 'some-page', idx: 1 }, '', '/community')
+  window.history.pushState({ usr: { mobileTabRestore: 0 }, key: 'feed', idx: 2 }, '', '/dives/for-you')
+  window.history.pushState({ usr: { playerTabs: true, playerDepth: 2, playerNoOrigin: true }, key: 'mine', idx: 3 }, '', '/dives?scope=self&clip=2')
+  render(<BrowserRouter><Dives /></BrowserRouter>)
+  await screen.findByRole('dialog')
+  await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(window.location.pathname).toBe('/dives')
+  expect(window.location.search).toBe('?scope=self')
+})
+
 it('a deep-linked clip with no page behind it closes into the Library', async () => {
   renderAt('/dives?scope=all&clip=2')
   await screen.findByRole('dialog')

@@ -378,6 +378,29 @@ it('pauses a long run of empty pages and resumes from the saved cursor', async (
 
 
 describe('the "My dives" tab', () => {
+  it('a For You restored by the mobile tab bar hands "My dives" no way back into the previous tab', async () => {
+    localStorage.setItem('player-tab-mine-clip', '42')
+    pages = [{ items: [1], next: null }]
+    let state: unknown
+    function Where() {
+      state = useLocation().state
+      return <p>Library</p>
+    }
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/dives/for-you', state: { mobileTabRestore: 0 } }]}>
+        <Routes>
+          <Route path="/dives/for-you" element={<ForYou />} />
+          <Route path="/dives" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('clip 1')
+    await act(async () => { viewer!.feedTabs!.onSelect('mine') })
+    await waitFor(() => expect(state).toMatchObject({ playerTabs: true, playerDepth: 2, playerNoOrigin: true }))
+    expect(state).not.toHaveProperty('mobileTabRestore')
+    localStorage.removeItem('player-tab-mine-clip')
+  })
+
   it('opens the newest own dive, and coming back resumes the same feed at the same clip', async () => {
     localStorage.removeItem('player-tab-mine-clip')
     pages = [{ items: [1, 2, 3], next: 'c'.repeat(32) + '.1' }]

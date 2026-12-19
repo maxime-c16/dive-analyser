@@ -1,5 +1,5 @@
 import {trainingSessions, formatDuration, type SharedTrainingSession} from "../services/sessionVideosApi";
-import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, playerDepth, playerExitSteps, rememberPlayerTab, tabSlide, type PlayerTab } from "../utils/playerTabs";
+import { keepMineClip, lastPlayerTab, mineClip, mineClipUrl, MINE_STATE, playerExitSteps, rememberPlayerTab, switchedFeedState, tabSlide, type PlayerTab } from "../utils/playerTabs";
 import { PlayerShell } from "../components/clip-viewer/PlayerFeedTabs";
 import { canGoBackInApp } from "../utils/historyBack";
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
@@ -930,7 +930,7 @@ function DiveLibrary() {
     if (tab === "mine") { rememberPlayerTab("mine"); return; }
     if (selected) keepMineClip(selected.id);
     rememberPlayerTab("forYou");
-    const state = { tab: "forYou", from: (location.state as { from?: string } | null)?.from, playerDepth: playerDepth(location.state) + 1 };
+    const state = { tab: "forYou", ...switchedFeedState(location.state) };
     void tabSlide().then(() => { if (attempt === tabSwitchRef.current) navigate("/dives/for-you", { state }); });
   };
   const [lastTab] = useState(lastPlayerTab);

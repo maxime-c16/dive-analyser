@@ -10,7 +10,7 @@ import { createFeedEvents, type FeedEvents } from '../services/reelsFeedEvents'
 import { createWatchTracker, type WatchTracker } from '../utils/reelsWatch'
 import type { Attempt } from '../utils/attemptPresentation'
 import type { ClipFeed } from '../components/clip-viewer/ClipViewer'
-import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, playerDepth, playerExitSteps, rememberPlayerTab, tabSlide, type PlayerTab } from '../utils/playerTabs'
+import { MINE_LIBRARY, MINE_STATE, mineClip, mineClipUrl, playerExitSteps, rememberPlayerTab, switchedFeedState, tabSlide, type PlayerTab } from '../utils/playerTabs'
 import { PlayerShell } from '../components/clip-viewer/PlayerFeedTabs'
 
 const ClipViewer = lazy(() => loadChunk(() => import('../components/clip-viewer/ClipViewer')))
@@ -341,7 +341,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
     setLeaving(true)
     const id = await pending
     if (attempt !== switchRef.current) return
-    navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, from: (location.state as { from?: string } | null)?.from, playerDepth: playerDepth(location.state) + 1 } })
+    navigate(id ? mineClipUrl(id) : MINE_LIBRARY, { state: { ...MINE_STATE, ...switchedFeedState(location.state) } })
   }, [account, cursor, location.state, navigate])
   // "Pour vous" tapped again before "Mes plongeons" opened: stay here.
   const stayForYou = useCallback(() => {

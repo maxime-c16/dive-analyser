@@ -62,8 +62,21 @@ export function playerDepth(state: unknown): number {
  * null when that page is not in this tab's history (deep link, tab-bar restore).
  */
 export function playerExitSteps(state: unknown): number | null {
-  if (!canGoBackInApp(state)) return null;
+  if ((state as { playerNoOrigin?: unknown } | null)?.playerNoOrigin === true || !canGoBackInApp(state)) return null;
   const depth = playerDepth(state);
   const index: unknown = window.history.state?.idx;
   return typeof index === "number" && index >= depth ? depth : null;
+}
+
+/**
+ * Location state for the other feed: keeps the player's return address and
+ * one more entry of depth. A feed with no reachable opener (restored by the
+ * mobile tab bar) passes that on, so closing the other feed never steps back
+ * into the previous tab.
+ */
+export function switchedFeedState(state: unknown) {
+  const from = (state as { from?: string } | null)?.from;
+  const noOrigin = (state as { playerNoOrigin?: unknown } | null)?.playerNoOrigin === true
+    || Boolean(state && typeof state === "object" && "mobileTabRestore" in state);
+  return { from, playerDepth: playerDepth(state) + 1, ...(noOrigin ? { playerNoOrigin: true } : {}) };
 }
