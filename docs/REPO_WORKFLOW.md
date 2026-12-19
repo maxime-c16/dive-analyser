@@ -146,7 +146,8 @@ previous code, since old and new versions overlap for a few seconds. Open
 WebSockets and single uploads longer than 20 s on the old backend get cut
 when it stops. Old tabs keep loading their lazy chunks, because each
 frontend container copies its hashed `assets/` into the `frontend_assets`
-volume (`frontend/keep-assets.sh`, 30-day retention).
+volume (`frontend/keep-assets.sh`, 30-day retention), and the rollout copies
+the running release's assets there before the twin takes traffic.
 6. Appends a line to `~/.cache/dive-ci/deploys.log`.
 
 **Mac deploy** (`ci/ship.sh mac`):

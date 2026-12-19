@@ -90,6 +90,10 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.first(log, "docker exec dive-analyser-frontend-bridge-", "wget")
         self.first(log, "docker exec proxy-1 sh -c", "frontend.conf frontend:80")
+        # The running release's assets reach the shared volume before the twin serves.
+        seeded = self.first(log, "docker exec dive-analyser-frontend-1 tar -cf - -C /usr/share/nginx/html assets")
+        routed = self.first(log, "docker exec proxy-1 sh -c", "frontend-bridge-")
+        self.assertLess(seeded, routed)
 
     def test_unknown_service_is_refused(self):
         result, log = self.run_rollout("postgres")

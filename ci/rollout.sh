@@ -163,6 +163,22 @@ remove_bridges() {
     docker rm -f $ids >/dev/null 2>&1
 }
 
+# Frontend only: add the running release's hashed assets to the shared
+# volume before the twin takes traffic (frontend/keep-assets.sh), so tabs
+# opened on it keep loading their lazy chunks. The running container may
+# predate the volume, so copy through the twin, which has it mounted.
+seed_kept_assets() {
+    local from="$1" to="$2"
+    docker exec "$to" test -d /usr/share/nginx/kept >/dev/null 2>&1 || return 0
+    docker exec "$from" test -d /usr/share/nginx/html/assets >/dev/null 2>&1 || return 0
+    if docker exec "$from" tar -cf - -C /usr/share/nginx/html assets 2>/dev/null \
+        | docker exec -i "$to" sh -c 'd=$(mktemp -d) && tar -xf - -C "$d" && mkdir -p /usr/share/nginx/kept/assets && cp -n "$d"/assets/* /usr/share/nginx/kept/assets/; rm -rf "$d"' >/dev/null 2>&1; then
+        ci_ok "kept the running release's assets"
+    else
+        ci_warn "could not keep the running release's assets — old tabs may reload once"
+    fi
+}
+
 mem_available_kb() {
     awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null
 }
@@ -199,6 +215,7 @@ rollout() {
         docker rm -f "$bridge" >/dev/null 2>&1
         return 1
     fi
+    [ "$service" = frontend ] && seed_kept_assets "$current" "$bridge"
     if ! route "$service" "$bridge:$(service_port "$service")"; then
         docker rm -f "$bridge" >/dev/null 2>&1
         return 1
