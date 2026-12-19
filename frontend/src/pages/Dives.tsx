@@ -944,6 +944,8 @@ function DiveLibrary() {
   // A clip reached from outside the Library (and not a deep link) has a page
   // behind it in this tab; closing returns there instead of to the Library.
   const viewerHasOrigin = Boolean(clipParam) && location.state?.libraryViewerOrigin == null && canGoBackInApp(location.state);
+  // "Back" whenever closing returns to another page rather than the Library.
+  const viewerBackLabel = (playerTabs ? !playerOrigin && playerExitSteps(location.state) : viewerHasOrigin) ? t("common.back") : undefined;
   const closeViewer = () => {
     tabSwitchRef.current++;
     const playerSteps = playerExitSteps(location.state);
@@ -1451,10 +1453,10 @@ function DiveLibrary() {
       {/* "Mes plongeons" from the player: keep the player's frame up while the
           clip resolves, instead of flashing the library behind it. */}
       {playerTabs && !selected && clipParam && !error && resolvedClip !== clipParam && (
-        <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} />
+        <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} backLabel={viewerBackLabel} />
       )}
       {selected && (
-        <Suspense fallback={playerTabs ? <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} /> : <PageLoading message={t("dives.openingVideo")} />}>
+        <Suspense fallback={playerTabs ? <PlayerShell active="mine" onSelect={selectTab} onClose={closeViewer} backLabel={viewerBackLabel} /> : <PageLoading message={t("dives.openingVideo")} />}>
           <ClipViewer
           attempt={selected}
           attempts={filtered}
@@ -1465,7 +1467,7 @@ function DiveLibrary() {
           onUpdate={updated => { clearLibraryCache(); setDives(current => current.map(dive => dive.id === updated.id ? updated as Dive : dive)); }}
           onDelete={() => { clearLibraryCache(); setDives(current => current.filter(dive => dive.id !== selected.id)); closeViewer(); }}
           feedTabs={playerTabs ? { active: "mine", onSelect: selectTab } : undefined}
-          backLabel={!playerTabs && viewerHasOrigin ? t("common.back") : undefined}
+          backLabel={viewerBackLabel}
           />
         </Suspense>
       )}

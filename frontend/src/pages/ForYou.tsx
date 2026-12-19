@@ -424,9 +424,11 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
 
   // Everything loaded was hidden, and more is on its way.
   const refilling = load === 'ready' && !current && Boolean(cursor) && !moreFailed && !scanPaused && online
-  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} />
+  // Closing steps back to the page that opened the player (no return address): say "Back".
+  const backLabel = !(location.state as { from?: string } | null)?.from && playerExitSteps(location.state) ? t('common.back') : undefined
+  if (leaving) return <PlayerShell active="mine" onSelect={stayForYou} onClose={close} backLabel={backLabel} />
   const selectTab = (tab: PlayerTab) => (tab === 'mine' ? void showMine() : stayForYou())
-  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} />
+  const shell = <PlayerShell active="forYou" onSelect={selectTab} onClose={close} message={t('forYou.loading')} backLabel={backLabel} />
   if (load === 'loading' || (refilling && !choiceStatus && !undoStatus)) return shell
   if (load !== 'ready' || !current || !feed) {
     const failed = load === 'error' || moreFailed
@@ -448,6 +450,7 @@ function ForYouFeed({ account, feedAccount }: { account: number; feedAccount: Re
         attempt={current.attempt}
         attempts={attempts}
         onClose={close}
+        backLabel={backLabel}
         onMove={moveTo}
         playbackRate={playbackRate}
         onPlaybackRateChange={setPlaybackRate}

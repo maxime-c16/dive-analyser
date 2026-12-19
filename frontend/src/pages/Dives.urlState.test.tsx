@@ -341,7 +341,7 @@ it('"My dives" reached from For You closes past both feeds to the page that open
   window.history.pushState({ usr: { playerTabs: true, playerDepth: 2 }, key: 'mine', idx: 2 }, '', '/dives?scope=self&clip=2')
   render(<BrowserRouter><Dives /></BrowserRouter>)
   await screen.findByRole('dialog')
-  await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
   await waitFor(() => expect(window.location.pathname).toBe('/getting-started'))
 })
 

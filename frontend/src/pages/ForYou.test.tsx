@@ -13,7 +13,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }))
 
 /** The viewer stand-in: shows the current clip and exposes the feed hooks. */
-let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed; feedTabs?: { onSelect: (tab: 'forYou' | 'mine') => void } } | null = null
+let viewer: { attempt: Attempt; attempts: Attempt[]; onMove: (a: Attempt) => void; onClose: () => void; feed: ClipFeed; feedTabs?: { onSelect: (tab: 'forYou' | 'mine') => void }; backLabel?: string } | null = null
 vi.mock('../components/clip-viewer/ClipViewer', () => ({
   default: (props: NonNullable<typeof viewer>) => {
     viewer = props
@@ -238,6 +238,7 @@ describe('For You feed', () => {
     pages = [{ items: [1], next: null }]
     open()
     await screen.findByText('clip 1')
+    expect(viewer!.backLabel).toBeUndefined()
     act(() => viewer!.onClose())
     expect(await screen.findByText('Library')).toBeInTheDocument()
   })
@@ -256,6 +257,7 @@ describe('For You feed', () => {
       </BrowserRouter>,
     )
     await screen.findByText('clip 1')
+    expect(viewer!.backLabel).toBe('Back')
     act(() => viewer!.onClose())
     expect(await screen.findByText('Getting started')).toBeInTheDocument()
     window.history.replaceState(null, '', '/')
