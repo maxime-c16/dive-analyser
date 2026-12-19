@@ -194,7 +194,10 @@ plain_recreate() {
     local service="$1"
     compose up -d --no-deps --force-recreate "$service" || return 1
     wait_ready "$PROJECT-$service-1" "$service" || return 1
-    route_default "$service" || reload_proxies
+    # Twins left by an interrupted deploy go once traffic is back on the
+    # service name; if routing fails they may still serve, so keep them.
+    route_default "$service" || { reload_proxies; return 1; }
+    remove_bridges "$service"
 }
 
 rollout() {

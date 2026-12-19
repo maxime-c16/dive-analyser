@@ -106,6 +106,7 @@ class RolloutTests(unittest.TestCase):
         result, log = self.run_rollout("backend", min_avail_kb=huge)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("compose run", "\n".join(log))
+        self.first(log, "docker stop -t 30 bridge-id")  # leftover twins go too
         result, log = self.run_rollout("frontend", min_avail_kb=huge)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.first(log, "compose run -d --no-deps --name dive-analyser-frontend-bridge-")
