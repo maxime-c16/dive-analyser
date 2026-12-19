@@ -347,8 +347,10 @@ def progress(db: Session, videos, now: Optional[datetime] = None) -> Optional[di
     current = and_(SessionClipIdentity.candidate_id.is_not(None), SessionClipIdentity.model == MODEL,
                    SessionClipIdentity.source_etag == SessionVideo.etag)
     settled = and_(current, SessionClipIdentity.done.is_(True))
+    # Out of attempts and no longer leased: the last attempt may still be running.
     deferred = and_(current, SessionClipIdentity.done.is_(False), SessionClipIdentity.attempts >= MAX_ATTEMPTS,
-                    SessionClipIdentity.updated_at >= now - RETRY_AFTER)
+                    SessionClipIdentity.updated_at >= now - RETRY_AFTER,
+                    or_(SessionClipIdentity.claimed_until.is_(None), SessionClipIdentity.claimed_until < now))
 
     def clips(*columns):
         return (

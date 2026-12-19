@@ -480,6 +480,8 @@ def test_a_clip_out_of_attempts_is_tried_again_a_day_later(clip_env):
     db = clip_env["db"]
     for _ in range(clip_identity.MAX_ATTEMPTS):
         assert len(worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"]) == 1
+        # Leased, the last attempt included: still being worked on.
+        assert clip_identity.progress(db, [clip_env["video_id"]])["later"] == 0
         db.query(SessionClipIdentity).update({SessionClipIdentity.claimed_until: datetime.utcnow() - timedelta(minutes=1)})
         db.commit()
     assert worker.post(JOBS, headers=WORKER, json=POLL).json()["jobs"] == []
