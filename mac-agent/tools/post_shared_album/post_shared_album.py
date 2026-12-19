@@ -185,8 +185,13 @@ def publish(page, frame, album_name, video, comment):
             deadline = time.monotonic() + 300
             heading = frame.get_by_role("heading", name=ITEM_COUNT, level=2)
             while time.monotonic() < deadline:
-                if heading.is_visible() and count_items(frame) > before:
-                    break
+                try:
+                    # While the upload sheet is open it shows its own item count, so two
+                    # headings match: wait until the album's own count is the only one.
+                    if heading.count() == 1 and heading.is_visible() and count_items(frame) > before:
+                        break
+                except BrowserError:
+                    pass
                 page.wait_for_timeout(1000)
             else:
                 raise PublishError("iCloud n’a pas confirmé le téléversement dans le délai imparti.")
