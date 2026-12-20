@@ -672,6 +672,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     delete: "Supprimer",
     destinationDate: "Date de destination",
     move: "Déplacer",
+    moveTo: "Déplacer vers le",
     loadMore: "Autres vidéos",
     downloadAll: "Tout télécharger",
     downloadRemaining_one: "Télécharger la vidéo restante",
@@ -823,6 +824,8 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
   },
   notifications: {
     generated: {
+      comment: 'Nouveau commentaire',
+      reply: 'Nouvelle réponse',
       videoSynced: 'Nouvelle vidéo synchronisée',
       videosSynced: 'Nouvelles vidéos synchronisées',
       clipsSynced_one: '{{count}} nouvel extrait synchronisé',
@@ -869,6 +872,7 @@ deletedPeriod:"Période supprimée",anchorUnavailable:"Plongeon source indisponi
     listAria: 'Notifications',
     unreadBadge: 'Non lue',
     types: {
+      dive_reaction: 'Réaction',
       new_video: 'Nouvelle vidéo',
       video_ready: 'Vidéo prête',
       new_comment: 'Nouveau commentaire',

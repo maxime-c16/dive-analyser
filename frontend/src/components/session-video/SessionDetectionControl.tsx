@@ -12,7 +12,7 @@ type Props = {
   onChange?: (videoId: number, status: SessionDetectionStatus) => void
 }
 
-const actionStyle = 'touch-target rounded border border-app bg-app-panel-elevated px-3 text-sm font-semibold text-app-text'
+const actionStyle = 'ws-btn'
 // Running scans report progress every ~20 s; queued ones change rarely.
 const POLL_RUNNING_MS = 8000
 const POLL_QUEUED_MS = 15000
@@ -60,7 +60,7 @@ export default function SessionDetectionControl({ videoId, sessionId, initial, o
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm text-app-muted">
+    <div className="session-detection">
       {(starting || active) && (
         <ProgressMeter
           value={detection.status === 'running' ? detection.progress ?? null : 0}

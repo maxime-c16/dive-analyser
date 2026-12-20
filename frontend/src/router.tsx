@@ -226,7 +226,7 @@ function NavigationDisclosure({ compact = false, review = false }: { compact?: b
         aria-controls={id}
         className={
           compact
-            ? "touch-target flex w-full items-center justify-between border border-app bg-app-panel-elevated px-4 text-base font-medium text-app-muted"
+            ? "mobile-sheet-group"
             : "flex w-full items-center justify-between px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-app-muted hover:text-app-text"
         }
       >
@@ -395,14 +395,14 @@ function MobileShell({ children }: { children: React.ReactNode }) {
           <div className="mb-4 flex items-center justify-between gap-3"><span className="truncate font-semibold">{user?.display_name}</span>
             <button type="button" className="touch-target inline-flex items-center justify-center" onClick={() => setOpen(false)} aria-label={t("nav.closeNavigation")}><X className="h-5 w-5" /></button>
           </div>
-          <nav aria-label={t("nav.accountNavigationAria")} className="grid gap-2">
-            <IntentNavLink to="/account" onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><UserRound className="h-5 w-5" />{t("nav.account")}</IntentNavLink>
-            {user && <IntentNavLink to={`/users/${user.user_id}`} onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><Users className="h-5 w-5" />{t("nav.myProfile")}</IntentNavLink>}
-            <IntentNavLink to="/dd" onClick={() => setOpen(false)} className="touch-target flex items-center gap-3 border border-app bg-app-panel-elevated px-4"><Calculator className="h-5 w-5" />{t("nav.ddTable")}</IntentNavLink>
+          <nav aria-label={t("nav.accountNavigationAria")} className="mobile-sheet-list">
+            <IntentNavLink to="/account" onClick={() => setOpen(false)} className="mobile-sheet-row"><UserRound className="h-5 w-5" />{t("nav.account")}</IntentNavLink>
+            {user && <IntentNavLink to={`/users/${user.user_id}`} onClick={() => setOpen(false)} className="mobile-sheet-row"><Users className="h-5 w-5" />{t("nav.myProfile")}</IntentNavLink>}
+            <IntentNavLink to="/dd" onClick={() => setOpen(false)} className="mobile-sheet-row"><Calculator className="h-5 w-5" />{t("nav.ddTable")}</IntentNavLink>
             <WhatsNewButton />
           </nav>
-          {!friend && <div className="mt-5"><NavigationDisclosure compact review /></div>}
-          {!friend && <div className="mt-5"><NavigationDisclosure compact /></div>}
+          {!friend && <div className="mt-4"><NavigationDisclosure compact review /></div>}
+          {!friend && <div className="mt-4"><NavigationDisclosure compact /></div>}
         </div>
       </div>}
       {children}

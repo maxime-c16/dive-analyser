@@ -1,0 +1,10 @@
+{
+  "id": "profile-and-recording-polish",
+  "date": "2026-12-20",
+  "title": "Tidier profiles, recordings and notifications",
+  "body": "Profiles open with their counts and training card already in place, with room between each block. A recording's settings group Hide and Delete on one row and label the move date. On phones, the Messages title no longer overlaps the team inbox button, and comment and reaction notifications read in your language.",
+  "audience": "all",
+  "components": [
+    "frontend"
+  ]
+}

@@ -672,6 +672,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     delete: "Delete",
     destinationDate: "Destination date",
     move: "Move",
+    moveTo: "Move to",
     loadMore: "Load more recordings",
     downloadAll: "Download all",
     downloadRemaining_one: "Download the remaining video",
@@ -823,6 +824,8 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
   },
   notifications: {
     generated: {
+      comment: 'New comment',
+      reply: 'New reply',
       videoSynced: 'New video synced',
       videosSynced: 'New videos synced',
       clipsSynced_one: '{{count}} new clip synced',
@@ -869,6 +872,7 @@ deletedPeriod:"Deleted episode",anchorUnavailable:"Source attempt unavailable",l
     listAria: 'Notifications',
     unreadBadge: 'Unread',
     types: {
+      dive_reaction: 'Reaction',
       new_video: 'New video',
       video_ready: 'Video ready',
       new_comment: 'New comment',

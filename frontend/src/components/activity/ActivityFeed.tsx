@@ -107,7 +107,7 @@ export function ActivityList({
           type="button"
           onClick={onLoadMore}
           disabled={loadingMore}
-          className="touch-target mt-3 border border-app bg-app-panel-elevated px-4 py-2 text-sm font-medium text-app-text disabled:opacity-60"
+          className="ws-btn is-wide mt-3"
         >
           {loadingMore ? t('account.activity.loading') : t('account.activity.loadOlder')}
         </button>

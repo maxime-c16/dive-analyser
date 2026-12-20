@@ -21,6 +21,9 @@ export function notificationText(
     if (batch) body = t('notifications.generated.clipsSynced', { count:Number(batch[1]) })
     else if (body?.endsWith(' synced')) body = t('notifications.generated.clipSynced', { label:body.slice(0, -7) })
   }
+  // The server stores these titles in English; show them in the app's language.
+  if (item.type === 'new_comment' && title === 'New comment') title = t('notifications.generated.comment')
+  if (item.type === 'comment_reply' && title === 'New reply') title = t('notifications.generated.reply')
   if (item.type === 'direct_message' && title === 'New message') {
     title = t('notifications.generated.message')
     const sender = body?.match(/^(.+) sent you a message\.$/)
