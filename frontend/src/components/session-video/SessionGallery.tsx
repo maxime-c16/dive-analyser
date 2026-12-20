@@ -355,7 +355,7 @@ function GalleryWorkspace({
             {singleVideo && videos[0] && (
               <button
                 type="button"
-                className="touch-target border border-app bg-app-panel-elevated px-3 text-xs font-semibold text-app-muted hover:text-app-text"
+                className="ws-btn"
                 onClick={() => void downloadVideoGroundTruth(videos[0].id, videos[0].filename).catch(() => setError(t('clipTriage.loadError')))}
               >
                 {t('clipTriage.exportGt')}
@@ -440,23 +440,30 @@ function GalleryWorkspace({
                 <SessionDetectionControl videoId={item.id} sessionId={session.session_id} initial={item.detection} onChange={trackDetection} />
               )}
               {settings && item.can_share && <div className="session-settings">
-                <button type="button" disabled={busy || !!download} onClick={() => edit(item.id, { hidden: !item.hidden })}>{t(item.hidden ? 'sessionVideo.show' : 'sessionVideo.hide')}</button>
                 {deleteCandidate === item.id ? <div className="session-delete-confirm" role="group" aria-label={t('sessionVideo.confirmDelete')}>
                   <p>{t('sessionVideo.confirmDelete')}</p>
-                  <button type="button" disabled={busy || !!download} onClick={() => { setDeleteCandidate(null); void edit(item.id, { delete: true }) }}>{t('sessionVideo.delete')}</button>
-                  <button type="button" onClick={() => setDeleteCandidate(null)}>{t('sessionVideo.cancel')}</button>
-                </div> : <button type="button" disabled={busy || !!download} onClick={() => setDeleteCandidate(item.id)}>{t('sessionVideo.delete')}</button>}
-                <input aria-label={t('sessionVideo.destinationDate')} type="date" value={moveDate} onChange={event => setMoveDate(event.target.value)} />
-                <button type="button" disabled={busy || !!download || !moveDate} onClick={() => edit(item.id, { date: moveDate })}>{t('sessionVideo.move')}</button>
-                {session.clip_triage && session.clip_triage.total > 0 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void downloadVideoGroundTruth(item.id, item.filename).catch(() => setError(t('clipTriage.loadError')))}
-                  >
-                    {t('clipTriage.exportGt')}
-                  </button>
-                )}
+                  <div className="session-settings-row">
+                    <button type="button" className="ws-btn" onClick={() => setDeleteCandidate(null)}>{t('sessionVideo.cancel')}</button>
+                    <button type="button" className="ws-btn is-danger is-solid" disabled={busy || !!download} onClick={() => { setDeleteCandidate(null); void edit(item.id, { delete: true }) }}>{t('sessionVideo.delete')}</button>
+                  </div>
+                </div> : <div className="session-settings-row">
+                  <button type="button" className="ws-btn" disabled={busy || !!download} onClick={() => edit(item.id, { hidden: !item.hidden })}>{t(item.hidden ? 'sessionVideo.show' : 'sessionVideo.hide')}</button>
+                  {/* A single recording already offers Export GT on the triage card above. */}
+                  {!singleVideo && session.clip_triage && session.clip_triage.total > 0 && (
+                    <button type="button" className="ws-btn" disabled={busy}
+                      onClick={() => void downloadVideoGroundTruth(item.id, item.filename).catch(() => setError(t('clipTriage.loadError')))}>
+                      {t('clipTriage.exportGt')}
+                    </button>
+                  )}
+                  <button type="button" className="ws-btn is-danger" disabled={busy || !!download} onClick={() => setDeleteCandidate(item.id)}>{t('sessionVideo.delete')}</button>
+                </div>}
+                <div className="session-settings-move">
+                  <label>
+                    <span>{t('sessionVideo.moveTo')}</span>
+                    <input aria-label={t('sessionVideo.destinationDate')} type="date" value={moveDate} onChange={event => setMoveDate(event.target.value)} />
+                  </label>
+                  <button type="button" className="ws-btn" disabled={busy || !!download || !moveDate} onClick={() => edit(item.id, { date: moveDate })}>{t('sessionVideo.move')}</button>
+                </div>
               </div>}
             </li>
           })}

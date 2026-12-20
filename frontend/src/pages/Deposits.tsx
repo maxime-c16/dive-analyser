@@ -112,10 +112,10 @@ function DiveRow({
                 <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="border border-app bg-app-panel-elevated p-2" />
               </label>
               <div className="flex gap-2">
-                <button type="button" onClick={save} disabled={busy} className="touch-target border border-app bg-app-panel-elevated px-3 py-2 text-sm disabled:opacity-60">
+                <button type="button" onClick={save} disabled={busy} className="ws-btn is-primary">
                   {t('deposits.save')}
                 </button>
-                <button type="button" onClick={() => setEditing(false)} className="touch-target px-3 py-2 text-sm text-app-muted">
+                <button type="button" onClick={() => setEditing(false)} className="ws-btn">
                   {t('deposits.cancel')}
                 </button>
               </div>
@@ -125,7 +125,7 @@ function DiveRow({
             <div className="mt-3 flex flex-wrap gap-2">
               <Link
                 to={`/dives?clip=${dive.id}`}
-                className="touch-target inline-flex items-center gap-2 border border-app bg-app-panel-elevated px-3 py-2 text-sm"
+                className="ws-btn"
               >
                 <Film className="h-4 w-4" aria-hidden />
                 {t('deposits.watch')}
@@ -138,7 +138,7 @@ function DiveRow({
                   setNotes(dive.notes ?? '')
                   setEditing(true)
                 }}
-                className="touch-target inline-flex items-center gap-2 border border-app px-3 py-2 text-sm text-app-muted"
+                className="ws-btn"
               >
                 <Pencil className="h-4 w-4" aria-hidden />
                 {t('deposits.edit')}
@@ -204,7 +204,7 @@ function BatchReview({ batchId, diverId }: { batchId: string; diverId: number | 
       <div className="app-panel mx-auto mt-10 max-w-lg p-8 text-center">
         <CheckCheck className="mx-auto h-8 w-8 text-app-accent" aria-hidden />
         <h1 className="mt-3 text-xl font-semibold">{t('deposits.allDone')}</h1>
-        <Link to="/dives" className="touch-target mt-4 inline-block border border-app px-4 py-2 text-sm">
+        <Link to="/dives" className="ws-btn mt-4">
           {t('deposits.backToLibrary')}
         </Link>
       </div>
@@ -231,7 +231,7 @@ function BatchReview({ batchId, diverId }: { batchId: string; diverId: number | 
           type="button"
           onClick={() => accept()}
           disabled={busy}
-          className="touch-target inline-flex items-center gap-2 bg-app-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+          className="ws-btn is-primary"
         >
           <CheckCheck className="h-4 w-4" aria-hidden />
           {t('deposits.acceptAll')}
@@ -240,7 +240,7 @@ function BatchReview({ batchId, diverId }: { batchId: string; diverId: number | 
           type="button"
           onClick={() => accept([...selected])}
           disabled={busy || selected.size === 0}
-          className="touch-target inline-flex items-center gap-2 border border-app bg-app-panel px-4 py-2 text-sm disabled:opacity-60"
+          className="ws-btn"
         >
           <Check className="h-4 w-4" aria-hidden />
           {t('deposits.acceptSelected', { count: selected.size })}
@@ -248,7 +248,7 @@ function BatchReview({ batchId, diverId }: { batchId: string; diverId: number | 
         <button
           type="button"
           onClick={() => setSelected(allSelected ? new Set() : new Set(allIds))}
-          className="touch-target px-3 py-2 text-sm text-app-muted"
+          className="ws-btn"
         >
           {allSelected ? t('deposits.unselectAll') : t('deposits.selectAll')}
         </button>

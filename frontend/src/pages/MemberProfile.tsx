@@ -118,9 +118,13 @@ export default function MemberProfile() {
   const [profile, setProfile] = useState<MemberProfileData | null>(null)
   const [codes, setCodes] = useState<MemberCodes | null>(null)
   const [codesFailed, setCodesFailed] = useState(false)
+  // First codes answer (or failure) for this member: the header waits for it.
+  const [codesSettled, setCodesSettled] = useState(false)
   const loadCodes = (id: number, alive: () => boolean) => {
     setCodesFailed(false)
-    getMemberCodes(id).then(result => { if (alive()) setCodes(result) }).catch(() => { if (alive()) setCodesFailed(true) })
+    getMemberCodes(id)
+      .then(result => { if (alive()) setCodes(result) }).catch(() => { if (alive()) setCodesFailed(true) })
+      .finally(() => { if (alive()) setCodesSettled(true) })
   }
   const [codeSort, setCodeSort] = useState<CodeSort>('recent')
   const [notFound, setNotFound] = useState(false)
@@ -133,13 +137,15 @@ export default function MemberProfile() {
   useEffect(() => {
     if (!userId) return
     let alive = true
-    setEditing(false); setProfile(null); setCodes(null); setCodesFailed(false); setNotFound(false); setError('')
+    setEditing(false); setProfile(null); setCodes(null); setCodesFailed(false); setCodesSettled(false); setNotFound(false); setError('')
     setItems([]); setCursor(null); setLoaded(false)
+    // Counts and the training card come from the codes: fetch them alongside
+    // the profile so the header appears whole instead of growing afterwards.
+    loadCodes(Number(userId), () => alive)
     getUserProfile(Number(userId))
       .then(data => {
         if (!alive) return
         setProfile(data)
-        loadCodes(Number(userId), () => alive)
         return getUserActivity(Number(userId), { limit: PAGE_SIZE })
       })
       .then(page => {
@@ -172,6 +178,9 @@ export default function MemberProfile() {
     if (error) return <p role="alert" className="ws-notice is-error">{error} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></p>
     return <PageLoading />
   }
+  // Wait for the codes too (a failure doesn't block): the counts and the
+  // training card would otherwise pop in and push the page down.
+  if (!codesSettled) return <PageLoading />
 
   // A diver binding that only repeats the member's own name adds nothing.
   const own = new Set([profile.display_name, profile.handle ?? ''].map(value => value.trim().toLowerCase()))

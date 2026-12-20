@@ -5,7 +5,7 @@
 /* Same frame as the Library: the layout provides the page padding. */
 .msg-page { --msg-r: 16px; --msg-spring: cubic-bezier(.3, 1.4, .5, 1); --msg-mine: color-mix(in srgb, var(--app-accent) 24%, var(--app-panel)); max-width: 1440px; margin: 0 auto; padding-bottom: 40px; color: var(--app-text); }
 .msg-head { position: relative; display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
-.msg-head h1 { flex: 1; min-width: 0; margin: 0; font-size: 30px; font-weight: 600; line-height: 36px; letter-spacing: -.025em; }
+.msg-head h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 30px; font-weight: 600; line-height: 36px; letter-spacing: -.025em; }
 @media (min-width: 640px) { .msg-head h1 { font-size: 32px; line-height: 38px; } }
 
 .msg-new-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 0 16px 0 12px; border: 0; border-radius: 999px; background: var(--app-accent); color: #06201b; font-size: 14px; font-weight: 650; transition: transform .18s, filter .2s; }
@@ -18,7 +18,9 @@
 .msg-alert { margin: 8px 0; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, #f87171 12%, transparent); color: var(--app-text); font-size: 14px; }
 .msg-alert button { margin-left: 6px; color: var(--app-accent); font-weight: 600; background: none; border: 0; }
 .msg-older { display: block; margin: 4px auto 10px; min-height: 34px; padding: 0 14px; border: 1px solid var(--app-border); border-radius: 999px; background: transparent; color: var(--app-muted); font-size: 13px; }
-.msg-mailbox { display: inline-flex; align-items: center; margin: 0; text-align: center; }
+.msg-mailbox { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 6px; min-height: 40px; margin: 0; text-align: center; white-space: nowrap; }
+/* Phones: the mailbox switch shrinks to its icon so the title keeps its room. */
+@media (max-width: 419px) { .msg-head > .msg-mailbox { width: 40px; padding: 0; } .msg-head > .msg-mailbox span { display: none; } }
 .msg-official { display: inline; vertical-align: text-bottom; color: var(--app-accent); }
 
 /* ---- Inbox ---- */

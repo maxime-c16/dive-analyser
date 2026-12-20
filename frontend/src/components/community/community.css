@@ -175,6 +175,9 @@
 .cm-weeks i { flex: 1; min-width: 3px; min-height: 2px; border-radius: 3px 3px 1px 1px; background: color-mix(in srgb, var(--app-accent) 55%, transparent); transform-origin: bottom; animation: ca-grow-y 220ms ease-out backwards; animation-delay: calc(min(var(--i, 0), 8) * 12ms); }
 .cm-weeks i.is-empty { background: var(--app-panel-elevated); }
 .cm-weeks-legend { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--app-muted); }
+/* The profile stacks its blocks with a gap (.cm-ig sets 14px). */
+.cm-profile { display: grid; gap: 16px; min-width: 0; max-width: 1440px; margin: 0; padding-bottom: 40px; }
+.cm-profile > * { min-width: 0; }
 .cm-profile > .ca-seg { display: flex; }
 .cm-profile > .ca-seg button { flex: 1 1 auto; }
 @media(max-width:380px) {

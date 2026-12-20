@@ -311,7 +311,11 @@ describe("MemberProfile", () => {
   });
 
   it("shows a recoverable error instead of loading forever", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => fetchJson({}, false, 500)).mockImplementation(input => String(input).endsWith("/users/9") ? fetchJson(profile) : fetchJson({ items: [], next_before: null }));
+    let profileCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(input => {
+      if (!String(input).endsWith("/users/9")) return fetchJson({ items: [], next_before: null });
+      return ++profileCalls === 1 ? fetchJson({}, false, 500) : fetchJson(profile);
+    });
     renderAt("/users/9");
     await screen.findByRole("alert");
     await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));

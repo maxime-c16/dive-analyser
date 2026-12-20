@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, BadgeCheck, Check, LogOut, Play, Plus, Send, Users, X } from 'lucide-react'
+import { ArrowLeft, BadgeCheck, Check, LogOut, Play, Plus, Send, UserRound, Users, X } from 'lucide-react'
 import ConversationAvatar from '../components/messages/ConversationAvatar'
 import type { MemberIdentity } from '../services/communityApi'
 import { format, isToday, isYesterday, differenceInCalendarDays } from 'date-fns'
@@ -381,8 +381,8 @@ function Mailbox({ official }: { official: boolean }) {
   return <div className={`messages-page msg-page ${id > 0 ? 'messages-page-thread' : ''}`}>
     <div className="messages-heading msg-head">
       <h1>{t(official ? 'messages.teamInbox' : 'messages.title')}</h1>
-      {user?.is_admin && <Link to={official ? '/messages' : '/messages?mailbox=team'} className="msg-older msg-mailbox">
-        {t(official ? 'messages.personalInbox' : 'messages.teamInbox')}
+      {user?.is_admin && <Link to={official ? '/messages' : '/messages?mailbox=team'} className="msg-older msg-mailbox" aria-label={t(official ? 'messages.personalInbox' : 'messages.teamInbox')}>
+        {official ? <UserRound size={17} aria-hidden /> : <Users size={17} aria-hidden />}<span>{t(official ? 'messages.personalInbox' : 'messages.teamInbox')}</span>
       </Link>}
       <button ref={newBtnRef} type="button" className="msg-new-btn" onClick={() => choose ? closeSheet(true) : setChoose(true)} aria-expanded={choose} aria-label={t('messages.new')}><Plus size={18} /><span>{t('messages.newShort')}</span></button>
       {(!(id > 0) || !phone) && <MobileShellActions />}
