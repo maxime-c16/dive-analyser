@@ -75,7 +75,7 @@ from app.models.user_auth import (
     UserSession,
 )
 from app.services import security_audit_log, sessions as sessions_authority
-from app.services import diver_invites, email_service
+from app.services import deposit_batches, diver_invites, email_service
 from app.services.dive_access import lock_diver_for_ownership_change
 from app.services.passwords import ALGORITHM_LABEL, hash_password
 
@@ -431,6 +431,10 @@ def create_user(
         db.add(
             UserDiverAccess(user_id=user.id, diver_id=diver.id, access_kind="OWNER")
         )
+        db.flush()
+        # Same follow-ups as binding an existing account (bind_diver).
+        diver_invites.revoke_live_invites_for_diver(db, diver.id)
+        deposit_batches.queue_open_batches_for_new_owner(db, diver_id=diver.id, user_id=user.id)
     db.commit()
     security_audit_log.record_event(
         db,
@@ -646,6 +650,13 @@ def bind_diver(
     # the binding scopes the account to this diver's dives only. Role is
     # not checked here — see the ownership model in the module docstring.
     db.add(UserDiverAccess(user_id=user.id, diver_id=diver.id, access_kind="OWNER"))
+    db.flush()
+    # The diver has an account now: an invitation link for it could only
+    # fail ("already claimed"), so it stops being offered.
+    revoked_invites = diver_invites.revoke_live_invites_for_diver(db, diver.id)
+    # Their clips of a session whose email has not gone out yet wait for
+    # this account, and the Emails page lists the email for it.
+    reopened = deposit_batches.queue_open_batches_for_new_owner(db, diver_id=diver.id, user_id=user.id)
     db.commit()
     security_audit_log.record_event(
         db,
@@ -653,8 +664,9 @@ def bind_diver(
         actor_context=_actor(admin),
         target_user_id=user.id,
         target_diver_id=diver.id,
+        metadata={"invites_revoked": revoked_invites, "clips_waiting": reopened} if revoked_invites or reopened else None,
     )
-    return {"ok": True, "bound": True, "noop": False}
+    return {"ok": True, "bound": True, "noop": False, "invites_revoked": revoked_invites, "clips_waiting": reopened}
 
 
 @router.delete("/users/{user_id}/divers/{diver_id}")

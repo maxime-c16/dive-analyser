@@ -130,7 +130,8 @@ export function revokeSessions(userId: number): Promise<{ ok: true; revoked_sess
   return request(`/api/v1/admin/users/${userId}/revoke-sessions`, { method: 'POST' })
 }
 
-export function bindDiver(userId: number, diverId: number): Promise<{ ok: true; bound: boolean; noop: boolean }> {
+/** `clips_waiting`: clips of a session whose email had not gone out, now held for this account. */
+export function bindDiver(userId: number, diverId: number): Promise<{ ok: true; bound: boolean; noop: boolean; invites_revoked?: number; clips_waiting?: number }> {
   return request(`/api/v1/admin/users/${userId}/divers`, {
     method: 'POST',
     body: JSON.stringify({ diver_id: diverId }),

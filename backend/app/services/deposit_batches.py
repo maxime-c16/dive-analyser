@@ -225,6 +225,89 @@ def queue_batch_email(
     return rows
 
 
+# A clip of an owner-less diver is accepted in the same transaction that
+# creates it; anything accepted later than this was accepted by a person.
+_AUTO_ACCEPT_WINDOW = timedelta(minutes=1)
+
+
+def open_email_batches():
+    """Batch ids whose email has not gone out yet (held or pending for someone).
+
+    A subquery for ``.in_()``: the database does the selection, nothing is
+    materialized however many sessions wait.
+    """
+    return (
+        select(BatchEmailOutbox.batch_id)
+        .where(
+            BatchEmailOutbox.status.in_(
+                (BatchEmailOutbox.STATUS_HELD, BatchEmailOutbox.STATUS_PENDING)
+            )
+        )
+        .distinct()
+    )
+
+
+def queue_open_batches_for_new_owner(db: Session, *, diver_id: int, user_id: int) -> int:
+    """Give a diver's first account the email of the session still waiting to go out.
+
+    Clips of a diver with no account are accepted on creation: nobody could
+    accept them and no email can be addressed. When that diver gets their
+    first account (admin binding or invitation link) while a batch's email
+    is still held or pending, their clips of that batch go back to pending
+    and a held email for the new owner joins the batch, so the admin Emails
+    page lists them next to everyone else from the session. Batches already
+    emailed are left alone: those clips simply stay in the new library.
+
+    Runs inside the caller's transaction, in a savepoint: a failure here is
+    logged and never undoes the binding. Returns the number of clips moved
+    back to pending.
+    """
+    from app.services.dive_access import unscoped_reads
+
+    try:
+        with unscoped_reads(db), db.begin_nested():
+            if diver_owner_ids(db, diver_id) != [user_id]:
+                return 0
+            dives = (
+                db.query(Dive)
+                .filter(
+                    Dive.diver_id == diver_id,
+                    Dive.batch_id.in_(open_email_batches()),
+                    Dive.accepted_at.isnot(None),
+                    or_(Dive.deposited_by_user_id.is_(None), Dive.deposited_by_user_id != user_id),
+                )
+                .all()
+            )
+            reopened: dict[str, Optional[int]] = {}
+            for dive in dives:
+                created = dive.created_at or dive.accepted_at
+                if dive.accepted_at - created > _AUTO_ACCEPT_WINDOW:
+                    continue
+                dive.accepted_at = None
+                dive.share_on_accept = False
+                reopened.setdefault(dive.batch_id, dive.deposited_by_user_id)
+            if not reopened:
+                return 0
+            db.flush()
+            for batch_id, depositor_id in reopened.items():
+                queue_batch_email(
+                    db,
+                    batch_id=batch_id,
+                    diver_id=diver_id,
+                    exclude_user_id=depositor_id,
+                    hold=True,
+                )
+            count = sum(1 for dive in dives if dive.accepted_at is None)
+        logger.info(
+            "new owner %s of diver %s: %s clip(s) of %s open batch(es) now wait for them",
+            user_id, diver_id, count, len(reopened),
+        )
+        return count
+    except Exception:
+        logger.exception("new owner %s of diver %s: open batch email not queued", user_id, diver_id)
+        return 0
+
+
 def user_can_review_dive(db: Session, user: AppUser, dive: Dive) -> bool:
     """View/manage a pending dive: owner, depositor (until accepted), admin."""
     if not user.is_active:

@@ -496,7 +496,7 @@ def test_held_emails_need_admin_confirmation_and_cron_ignores_them(workspace):
         BatchEmailOutbox.status == BatchEmailOutbox.STATUS_PENDING).count()
     assert due == 0
     released = login("maxime").post("/api/v1/deposits/outbox/release", json={"ids": [row_id]})
-    assert released.status_code == 200 and released.json() == {"released": 1}
+    assert released.status_code == 200 and released.json()["released"] == 1
     db.expire_all()
     fresh = db.get(BatchEmailOutbox, row_id)
     assert fresh.status == "pending" and fresh.scheduled_for <= datetime.utcnow()
@@ -513,7 +513,7 @@ def test_discarding_a_held_email_is_terminal(workspace):
     row = db.get(BatchEmailOutbox, row_id)
     assert row.status == "sent" and "discarded" in (row.error or "")
     # Releasing afterwards finds nothing held.
-    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json() == {"released": 0}
+    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json()["released"] == 0
 
 
 def test_admin_browser_deposit_is_not_held(workspace, monkeypatch, tmp_path):
@@ -859,7 +859,7 @@ def test_held_listing_groups_sessions_and_acts_on_the_whole_group(workspace):
     assert by_diver["alice"]["clips"] == MAX_GROUP_SESSIONS + 1
     released = login("maxime").post("/api/v1/deposits/outbox/release", json={
         "groups": [{"diver_id": divers["alice"].id, "user_id": users["alice"].id}]})
-    assert released.json() == {"released": MAX_GROUP_SESSIONS + 1}
+    assert released.json()["released"] == MAX_GROUP_SESSIONS + 1
     db.expire_all()
     assert db.query(BatchEmailOutbox).filter_by(status="held").count() == 206
     remaining = login("maxime").get("/api/v1/deposits/outbox/held").json()
@@ -941,7 +941,7 @@ def test_clips_added_after_an_email_get_a_new_email_that_claims_them(workspace, 
     assert row.status == "held"
     groups = login("maxime").get("/api/v1/deposits/outbox/held").json()["groups"]
     assert [(g["diver_name"], g["clips"]) for g in groups] == [("alice", 2)]
-    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json() == {"released": 1}
+    assert login("maxime").post("/api/v1/deposits/outbox/release", json={}).json()["released"] == 1
     settings = get_settings()
     prev_url = settings.app_public_url
     settings.app_public_url = "https://app.test"
@@ -959,3 +959,141 @@ def test_clips_added_after_an_email_get_a_new_email_that_claims_them(workspace, 
     raw = sent[0].get_body(("plain",)).get_content().split("#t=")[1].split()[0]
     redeem = TestClient(app).post("/api/v1/deposits/claim/redeem", json={"token": raw})
     assert redeem.status_code == 200 and redeem.json()["accepted"] == 2
+
+
+def _unowned_diver(db, name):
+    diver = Diver(display_name=name, canonical_name=name.lower())
+    db.add(diver)
+    db.commit()
+    return diver.id
+
+
+def _new_friend(db, email):
+    user = AppUser(email=email, display_name=email.split("@")[0], role="friend")
+    db.add(user)
+    db.commit()
+    return user.id
+
+
+def test_a_diver_bound_before_the_session_email_gets_it_too(workspace):
+    """Clips of a diver without an account are accepted on creation; binding
+    that diver while the session's email still waits brings them back as
+    pending and lists a held email for the new account next to the others."""
+    db, login, machine, users, divers = workspace
+    carol_id = _unowned_diver(db, "Carol")
+    _sync_batch(machine, [_video("bind-a1", "alice"), _video("bind-c1", "Carol"), _video("bind-c2", "Carol", code="201C")])
+    carol_dives = db.query(Dive).filter(Dive.diver_id == carol_id).all()
+    assert len(carol_dives) == 2 and all(d.accepted_at is not None for d in carol_dives)
+    batch_id = carol_dives[0].batch_id
+
+    listing = login("maxime").get("/api/v1/deposits/outbox/held").json()
+    assert [g["diver_name"] for g in listing["groups"]] == ["alice"]
+    assert listing["no_account"] == [{"diver_id": carol_id, "diver_name": "Carol", "clips": 2, "invited": False}]
+
+    carol_user = _new_friend(db, "carol@example.test")
+    bound = login("maxime").post(f"/api/v1/admin/users/{carol_user}/divers", json={"diver_id": carol_id})
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["clips_waiting"] == 2
+    db.expire_all()
+    assert all(d.accepted_at is None for d in db.query(Dive).filter(Dive.diver_id == carol_id))
+    row = db.query(BatchEmailOutbox).filter_by(diver_id=carol_id).one()
+    assert (row.batch_id, row.user_id, row.status) == (batch_id, carol_user, "held")
+
+    listing = login("maxime").get("/api/v1/deposits/outbox/held").json()
+    assert sorted((g["diver_name"], g["recipient_email"], g["clips"]) for g in listing["groups"]) == [
+        ("Carol", "carol@example.test", 2), ("alice", "alice@example.test", 1)]
+    assert listing["no_account"] == []
+
+
+def test_binding_after_the_session_email_went_out_changes_nothing(workspace):
+    db, login, machine, users, divers = workspace
+    carol_id = _unowned_diver(db, "Carol")
+    _sync_batch(machine, [_video("late-bind-a1", "alice"), _video("late-bind-c1", "Carol")])
+    db.query(BatchEmailOutbox).update({"status": "sent", "sent_at": datetime.utcnow()})
+    db.commit()
+    assert login("maxime").get("/api/v1/deposits/outbox/held").json()["no_account"] == []
+    carol_user = _new_friend(db, "carol@example.test")
+    bound = login("maxime").post(f"/api/v1/admin/users/{carol_user}/divers", json={"diver_id": carol_id})
+    assert bound.status_code == 200 and bound.json()["clips_waiting"] == 0
+    db.expire_all()
+    assert db.query(Dive).filter(Dive.diver_id == carol_id, Dive.accepted_at.is_(None)).count() == 0
+    assert db.query(BatchEmailOutbox).filter_by(diver_id=carol_id).count() == 0
+
+
+def test_a_second_owner_or_a_clip_accepted_by_hand_is_never_reopened(workspace):
+    db, login, machine, users, divers = workspace
+    from app.services import deposit_batches
+
+    carol_id = _unowned_diver(db, "Carol")
+    _sync_batch(machine, [_video("hand-a1", "alice"), _video("hand-c1", "Carol"), _video("hand-c2", "Carol", code="201C")])
+    first, second = db.query(Dive).filter(Dive.diver_id == carol_id).order_by(Dive.id).all()
+    # Accepted by a person long after it was created: theirs to keep.
+    second.accepted_at = second.created_at + timedelta(hours=2)
+    db.commit()
+    carol_user = _new_friend(db, "carol@example.test")
+    db.add(UserDiverAccess(user_id=carol_user, diver_id=carol_id, access_kind="OWNER"))
+    db.flush()
+    assert deposit_batches.queue_open_batches_for_new_owner(db, diver_id=carol_id, user_id=carol_user) == 1
+    db.commit()
+    db.expire_all()
+    assert db.get(Dive, first.id).accepted_at is None
+    assert db.get(Dive, second.id).accepted_at is not None
+    # A second account on the same diver: its clips already have someone.
+    other = _new_friend(db, "carol2@example.test")
+    db.add(UserDiverAccess(user_id=other, diver_id=carol_id, access_kind="OWNER"))
+    db.flush()
+    assert deposit_batches.queue_open_batches_for_new_owner(db, diver_id=carol_id, user_id=other) == 0
+
+
+def test_release_can_wait_for_a_later_time_and_be_taken_back(workspace):
+    db, login, machine, users, divers = workspace
+    _sync_batch(machine, [_video("later-a1", "alice")])
+    admin = login("maxime")
+    group = {"diver_id": divers["alice"].id, "user_id": users["alice"].id}
+    too_far = (datetime.utcnow() + timedelta(days=8)).isoformat() + "Z"
+    assert admin.post("/api/v1/deposits/outbox/release", json={"groups": [group], "send_at": too_far}).status_code == 422
+    morning = datetime.utcnow().replace(microsecond=0) + timedelta(hours=8)
+    released = admin.post("/api/v1/deposits/outbox/release",
+                          json={"groups": [group], "send_at": morning.isoformat() + "+00:00"})
+    assert released.status_code == 200 and released.json()["released"] == 1
+    db.expire_all()
+    row = db.query(BatchEmailOutbox).one()
+    assert (row.status, row.scheduled_for) == ("pending", morning)
+    listing = admin.get("/api/v1/deposits/outbox/held").json()
+    assert listing["groups"] == []
+    assert [(g["diver_name"], g["clips"], g["send_at"]) for g in listing["scheduled"]] == [
+        ("alice", 1, morning.isoformat())]
+    # The sender leaves it alone until then.
+    due = db.query(BatchEmailOutbox).filter(BatchEmailOutbox.scheduled_for <= datetime.utcnow()).count()
+    assert due == 0
+    # Taken back: waiting for a go-ahead again.
+    assert admin.post("/api/v1/deposits/outbox/unschedule", json={"groups": [group]}).json() == {"held": 1}
+    listing = admin.get("/api/v1/deposits/outbox/held").json()
+    assert [g["diver_name"] for g in listing["groups"]] == ["alice"] and listing["scheduled"] == []
+    # An email released for now is not "scheduled" and cannot be taken back.
+    admin.post("/api/v1/deposits/outbox/release", json={})
+    assert admin.post("/api/v1/deposits/outbox/unschedule", json={}).json() == {"held": 0}
+
+
+def test_scheduled_and_unreachable_lists_page_with_a_total(workspace, monkeypatch):
+    from app.api.v1 import deposits as deposits_api
+
+    monkeypatch.setattr(deposits_api, "SIDE_LIST_PAGE", 1)
+    db, login, machine, users, divers = workspace
+    for name in ("Carol", "Dan"):
+        _unowned_diver(db, name)
+    _sync_batch(machine, [_video("page-a1", "alice"), _video("page-b1", "bob"),
+                          _video("page-c1", "Carol"), _video("page-d1", "Dan")])
+    admin = login("maxime")
+    morning = (datetime.utcnow() + timedelta(hours=8)).isoformat() + "Z"
+    assert admin.post("/api/v1/deposits/outbox/release", json={"send_at": morning}).json()["released"] == 2
+    first = admin.get("/api/v1/deposits/outbox/held").json()
+    assert (len(first["scheduled"]), first["scheduled_total"]) == (1, 2)
+    assert ([d["diver_name"] for d in first["no_account"]], first["no_account_total"]) == (["Carol"], 2)
+    more = admin.get("/api/v1/deposits/outbox/scheduled", params={"offset": 1}).json()
+    assert (len(more["items"]), more["total"], more["next_offset"]) == (1, 2, None)
+    assert {more["items"][0]["diver_name"], first["scheduled"][0]["diver_name"]} == {"alice", "bob"}
+    rest = admin.get("/api/v1/deposits/outbox/no-account", params={"offset": 1}).json()
+    assert ([d["diver_name"] for d in rest["items"]], rest["next_offset"]) == (["Dan"], None)
+    assert login("alice").get("/api/v1/deposits/outbox/scheduled").status_code == 403
+    assert login("alice").get("/api/v1/deposits/outbox/no-account").status_code == 403

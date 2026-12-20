@@ -77,10 +77,10 @@ describe('depositsApi', () => {
   })
 
   it('lists, releases and discards held emails (admin confirm)', async () => {
-    const { discardHeldEmails, listHeldEmails, releaseHeldEmails } = await import('./depositsApi')
+    const { discardHeldEmails, listHeldEmails, releaseHeldEmails, unscheduleEmails } = await import('./depositsApi')
     const group = { diver_id: 7, diver_name: 'Alice', user_id: 2, recipient_name: 'Alice', recipient_email: 'a@example.test', sessions: 2, clips: 5, queued_at: null }
     mockFetch(() => ({ groups: [group], total: 1, next_offset: null }))
-    await expect(listHeldEmails()).resolves.toEqual({ groups: [group], total: 1, nextOffset: null })
+    await expect(listHeldEmails()).resolves.toEqual({ groups: [group], total: 1, nextOffset: null, scheduled: [], scheduledTotal: 0, noAccount: [], noAccountTotal: 0 })
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/deposits/outbox/held?offset=0')
     mockFetch((url, init) => {
       expect(url).toBe('/api/v1/deposits/outbox/release')
@@ -94,6 +94,18 @@ describe('depositsApi', () => {
       return { discarded: 4 }
     })
     await expect(discardHeldEmails()).resolves.toBe(4)
+    mockFetch((url, init) => {
+      expect(url).toBe('/api/v1/deposits/outbox/release')
+      expect(JSON.parse(init?.body as string)).toEqual({ groups: [{ diver_id: 7, user_id: 2 }], send_at: '2026-12-20T07:00:00.000Z' })
+      return { released: 1, send_at: '2026-12-20T07:00:00' }
+    })
+    await expect(releaseHeldEmails([group], new Date('2026-12-20T07:00:00Z'))).resolves.toBe(1)
+    mockFetch((url, init) => {
+      expect(url).toBe('/api/v1/deposits/outbox/unschedule')
+      expect(JSON.parse(init?.body as string)).toEqual({ groups: [{ diver_id: 7, user_id: 2 }] })
+      return { held: 1 }
+    })
+    await expect(unscheduleEmails([group])).resolves.toBe(1)
   })
 
   it('reports an unavailable batch email preference when the call fails', async () => {

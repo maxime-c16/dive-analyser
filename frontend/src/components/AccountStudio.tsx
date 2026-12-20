@@ -57,9 +57,9 @@ export default function AccountStudio({ user, onRefresh }: { user: AdminUser; on
       // Count again at the last moment: what is confirmed is what is applied.
       const latest = await previewBinding(user.user_id, staged.diver_id, staged.proposed_bound)
       if (JSON.stringify(latest) !== JSON.stringify(staged)) { setStaged(latest); setChanged(true); return }
-      if (staged.proposed_bound) await bindDiver(user.user_id, staged.diver_id)
-      else await unbindDiver(user.user_id, staged.diver_id)
-      setStaged(null); setChanged(false); setNotice(t('admin.studio.updated')); setReload(v => v + 1); setRevision(v => v + 1)
+      const waiting = staged.proposed_bound ? (await bindDiver(user.user_id, staged.diver_id)).clips_waiting ?? 0 : 0
+      if (!staged.proposed_bound) await unbindDiver(user.user_id, staged.diver_id)
+      setStaged(null); setChanged(false); setNotice(waiting ? t('admin.studio.updatedEmail', { count: waiting }) : t('admin.studio.updated')); setReload(v => v + 1); setRevision(v => v + 1)
       await onRefresh()
     } catch (reason) { setError(String((reason as Error).message)) } finally { setBusy(false) }
   }

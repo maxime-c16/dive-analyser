@@ -234,6 +234,12 @@ def redeem_invite(
         # here: the whole point of the link is that the clips already tied
         # to this diver name become the new account's.
         db.add(UserDiverAccess(user_id=user.id, diver_id=diver.id, access_kind="OWNER"))
+        db.flush()
+        # Clips of the session whose email has not gone out yet wait for the
+        # new account like everyone else's (savepoint: never blocks signup).
+        from app.services.deposit_batches import queue_open_batches_for_new_owner
+
+        queue_open_batches_for_new_owner(db, diver_id=diver.id, user_id=user.id)
         db.add(
             UserCredential(
                 user_id=user.id,
@@ -334,6 +340,23 @@ def live_invite_diver_ids(db: Session, diver_ids: List[int]) -> set[int]:
         .all()
     )
     return {row[0] for row in rows}
+
+
+def revoke_live_invites_for_diver(db: Session, diver_id: int) -> int:
+    """Revoke every live link of a diver that just got an account (no commit).
+
+    Redeeming would only answer "already claimed", so the link leaves the
+    outstanding list instead of waiting for its expiry.
+    """
+    return (
+        db.query(DiverInvite)
+        .filter(
+            DiverInvite.diver_id == diver_id,
+            DiverInvite.used_at.is_(None),
+            DiverInvite.revoked_at.is_(None),
+        )
+        .update({"revoked_at": datetime.utcnow()}, synchronize_session=False)
+    )
 
 
 def revoke_invite(

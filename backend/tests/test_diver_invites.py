@@ -1013,3 +1013,43 @@ def test_mint_survives_a_diver_hidden_by_the_member_scope(client, db):
     peeked = client.post("/api/v1/auth/invite/peek", json={"token": raw})
     assert peeked.status_code == 200
     assert peeked.json()["diver_name"] == "Nico"
+
+
+def _open_session_batch(db, batch_id="clip-sv-9"):
+    """Lea's clip belongs to a session whose email still waits for the admin."""
+    from app.models.deposit_batch import BatchEmailOutbox
+
+    lea = db.query(Dive).filter_by(diver_id=db.unclaimed_id).one()
+    lea.batch_id = batch_id
+    lea.accepted_at = lea.created_at
+    db.add(BatchEmailOutbox(batch_id=batch_id, diver_id=db.claimed_id, user_id=db.admin_id,
+                            status="held", scheduled_for=datetime.utcnow()))
+    db.commit()
+    return lea.id
+
+
+def test_redeeming_before_the_session_email_lists_the_new_account(client, db):
+    from app.models.deposit_batch import BatchEmailOutbox
+
+    dive_id = _open_session_batch(db)
+    raw = _mint(db, db.unclaimed_id, db.admin_id)
+    assert _register_invite(client, raw).status_code == 201
+    user = db.query(AppUser).filter_by(email="lea@example.test").one()
+    db.expire_all()
+    assert db.get(Dive, dive_id).accepted_at is None
+    row = db.query(BatchEmailOutbox).filter_by(diver_id=db.unclaimed_id).one()
+    assert (row.user_id, row.status) == (user.id, "held")
+
+
+def test_binding_a_diver_by_hand_revokes_its_live_link(client, db):
+    _mint(db, db.unclaimed_id, db.admin_id)
+    friend = AppUser(email="jo@example.test", display_name="Jo", role="friend")
+    db.add(friend)
+    db.commit()
+    assert _login(client, "admin@example.test", OWNER_PASSWORD).status_code == 200
+    r = client.post(f"/api/v1/admin/users/{friend.id}/divers", json={"diver_id": db.unclaimed_id})
+    assert r.status_code == 200, r.text
+    assert r.json()["invites_revoked"] == 1
+    db.expire_all()
+    assert db.query(DiverInvite).one().revoked_at is not None
+    assert client.get("/api/v1/admin/invites").json()["total"] == 0
