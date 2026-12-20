@@ -127,4 +127,18 @@ describe('HeldBatchEmails', () => {
     expect(nextMorning(new Date(2026, 11, 20, 0, 45)).getTime()).toBe(new Date(2026, 11, 20, 8, 0).getTime())
     expect(nextMorning(new Date(2026, 11, 20, 9, 0)).getTime()).toBe(new Date(2026, 11, 21, 8, 0).getTime())
   })
+
+  it('pages the divers without an account past the first page', async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/outbox/no-account?offset=1')) {
+        return { ok: true, json: async () => ({ items: [{ diver_id: 38, diver_name: 'Raph', clips: 2, invited: false }], total: 2, next_offset: null }) } as Response
+      }
+      return { ok: true, json: async () => ({ groups: [], no_account: [{ diver_id: 48, diver_name: 'Caro', clips: 1, invited: true }], no_account_total: 2 }) } as Response
+    })
+    renderEmails()
+    expect(await screen.findByText('Caro')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+    expect(await screen.findByText('Raph')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Show .* more/ })).toBeNull()
+  })
 })

@@ -80,7 +80,7 @@ describe('depositsApi', () => {
     const { discardHeldEmails, listHeldEmails, releaseHeldEmails, unscheduleEmails } = await import('./depositsApi')
     const group = { diver_id: 7, diver_name: 'Alice', user_id: 2, recipient_name: 'Alice', recipient_email: 'a@example.test', sessions: 2, clips: 5, queued_at: null }
     mockFetch(() => ({ groups: [group], total: 1, next_offset: null }))
-    await expect(listHeldEmails()).resolves.toEqual({ groups: [group], total: 1, nextOffset: null, scheduled: [], noAccount: [] })
+    await expect(listHeldEmails()).resolves.toEqual({ groups: [group], total: 1, nextOffset: null, scheduled: [], scheduledTotal: 0, noAccount: [], noAccountTotal: 0 })
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/deposits/outbox/held?offset=0')
     mockFetch((url, init) => {
       expect(url).toBe('/api/v1/deposits/outbox/release')

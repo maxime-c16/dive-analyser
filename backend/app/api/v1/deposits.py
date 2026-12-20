@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, false, func, or_
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import _origin_allowed, _set_session_cookie, get_current_user
@@ -410,8 +410,8 @@ def list_held_emails(
     groups = page[:HELD_GROUP_PAGE]
     next_offset = offset + HELD_GROUP_PAGE if len(page) > HELD_GROUP_PAGE else None
     # Only the first page carries them: short lists above and below the cards.
-    no_account = _divers_without_account(db) if offset == 0 else []
-    scheduled = _scheduled_groups(db) if offset == 0 else []
+    no_account, no_account_total = _divers_without_account(db) if offset == 0 else ([], 0)
+    scheduled, scheduled_total = _scheduled_groups(db) if offset == 0 else ([], 0)
     return {
         "groups": _describe_groups(db, held, [
             (diver_id, user_id, sessions, first_queued) for diver_id, user_id, sessions, first_queued in groups
@@ -419,7 +419,9 @@ def list_held_emails(
         "total": total_groups,
         "next_offset": next_offset,
         "no_account": no_account,
+        "no_account_total": no_account_total,
         "scheduled": scheduled,
+        "scheduled_total": scheduled_total,
     }
 
 
@@ -473,7 +475,8 @@ def _describe_groups(db: Session, rows_filter, groups: list[tuple]) -> list[dict
     ]
 
 
-SCHEDULED_GROUP_LIMIT = 50
+# Scheduled emails and divers without an account come in pages of this size.
+SIDE_LIST_PAGE = 50
 
 
 def _scheduled_filter(now: datetime):
@@ -483,10 +486,13 @@ def _scheduled_filter(now: datetime):
     )
 
 
-def _scheduled_groups(db: Session) -> list[dict]:
-    """Confirmed emails that wait for a later time; ``send_at`` is when the sender picks them up."""
+def _scheduled_groups(db: Session, offset: int = 0) -> tuple[list[dict], int]:
+    """Confirmed emails that wait for a later time (one page, and how many there are).
+
+    ``send_at`` is when the sender picks them up.
+    """
     scheduled = _scheduled_filter(datetime.utcnow())
-    rows = (
+    grouped = (
         db.query(
             BatchEmailOutbox.diver_id,
             BatchEmailOutbox.user_id,
@@ -495,46 +501,76 @@ def _scheduled_groups(db: Session) -> list[dict]:
         )
         .filter(scheduled)
         .group_by(BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
-        .order_by(func.min(BatchEmailOutbox.scheduled_for), BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
-        .limit(SCHEDULED_GROUP_LIMIT)
+    )
+    total = db.query(func.count()).select_from(grouped.order_by(None).subquery()).scalar() or 0
+    rows = (
+        grouped.order_by(func.min(BatchEmailOutbox.scheduled_for), BatchEmailOutbox.diver_id, BatchEmailOutbox.user_id)
+        .offset(offset)
+        .limit(SIDE_LIST_PAGE)
         .all()
     )
     cards = _describe_groups(db, scheduled, rows)
     for card in cards:
         card["send_at"] = card.pop("queued_at")
-    return cards
+    return cards, total
 
 
-def _divers_without_account(db: Session, limit: int = 50) -> list[dict]:
+def _divers_without_account(db: Session, offset: int = 0) -> tuple[list[dict], int]:
     """Divers filmed in a session whose email has not gone out, who have no account.
 
     No email can reach them. Binding an account (or an invitation link they
     redeem) before the session's email goes out puts them in the list with
     everyone else (deposit_batches.queue_open_batches_for_new_owner).
+    One page, and how many there are.
     """
     from app.models.user_auth import UserDiverAccess
     from app.services import diver_invites
-    from app.services.deposit_batches import open_email_batch_ids
+    from app.services.deposit_batches import open_email_batches
 
-    open_batches = open_email_batch_ids(db)
-    if not open_batches:
-        return []
-    owned = db.query(UserDiverAccess.diver_id).filter(UserDiverAccess.access_kind == "OWNER")
+    owned = select(UserDiverAccess.diver_id).where(UserDiverAccess.access_kind == "OWNER")
     with _unscoped(db):
-        rows = (
+        grouped = (
             db.query(Dive.diver_id, Diver.display_name, func.count(Dive.id))
             .join(Diver, Diver.id == Dive.diver_id)
-            .filter(Dive.batch_id.in_(open_batches), Dive.diver_id.notin_(owned))
+            .filter(Dive.batch_id.in_(open_email_batches()), Dive.diver_id.notin_(owned))
             .group_by(Dive.diver_id, Diver.display_name)
-            .order_by(Diver.display_name)
-            .limit(limit)
-            .all()
         )
+        total = db.query(func.count()).select_from(grouped.order_by(None).subquery()).scalar() or 0
+        rows = grouped.order_by(Diver.display_name, Dive.diver_id).offset(offset).limit(SIDE_LIST_PAGE).all()
     invited = diver_invites.live_invite_diver_ids(db, [diver_id for diver_id, _, _ in rows])
     return [
         {"diver_id": diver_id, "diver_name": name, "clips": int(clips), "invited": diver_id in invited}
         for diver_id, name, clips in rows
-    ]
+    ], total
+
+
+def _side_page(items: list[dict], total: int, offset: int) -> dict:
+    following = offset + SIDE_LIST_PAGE
+    return {"items": items, "total": total, "next_offset": following if following < total else None}
+
+
+@router.get("/outbox/scheduled")
+def list_scheduled_emails(
+    offset: int = Query(default=0, ge=0),
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Scheduled emails past the first page of the held listing."""
+    _require_admin(user)
+    items, total = _scheduled_groups(db, offset)
+    return _side_page(items, total, offset)
+
+
+@router.get("/outbox/no-account")
+def list_divers_without_account(
+    offset: int = Query(default=0, ge=0),
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Divers without an account past the first page of the held listing."""
+    _require_admin(user)
+    items, total = _divers_without_account(db, offset)
+    return _side_page(items, total, offset)
 
 
 class HeldEmailGroup(BaseModel):

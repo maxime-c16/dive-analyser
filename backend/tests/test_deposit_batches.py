@@ -1073,3 +1073,27 @@ def test_release_can_wait_for_a_later_time_and_be_taken_back(workspace):
     # An email released for now is not "scheduled" and cannot be taken back.
     admin.post("/api/v1/deposits/outbox/release", json={})
     assert admin.post("/api/v1/deposits/outbox/unschedule", json={}).json() == {"held": 0}
+
+
+def test_scheduled_and_unreachable_lists_page_with_a_total(workspace, monkeypatch):
+    from app.api.v1 import deposits as deposits_api
+
+    monkeypatch.setattr(deposits_api, "SIDE_LIST_PAGE", 1)
+    db, login, machine, users, divers = workspace
+    for name in ("Carol", "Dan"):
+        _unowned_diver(db, name)
+    _sync_batch(machine, [_video("page-a1", "alice"), _video("page-b1", "bob"),
+                          _video("page-c1", "Carol"), _video("page-d1", "Dan")])
+    admin = login("maxime")
+    morning = (datetime.utcnow() + timedelta(hours=8)).isoformat() + "Z"
+    assert admin.post("/api/v1/deposits/outbox/release", json={"send_at": morning}).json()["released"] == 2
+    first = admin.get("/api/v1/deposits/outbox/held").json()
+    assert (len(first["scheduled"]), first["scheduled_total"]) == (1, 2)
+    assert ([d["diver_name"] for d in first["no_account"]], first["no_account_total"]) == (["Carol"], 2)
+    more = admin.get("/api/v1/deposits/outbox/scheduled", params={"offset": 1}).json()
+    assert (len(more["items"]), more["total"], more["next_offset"]) == (1, 2, None)
+    assert {more["items"][0]["diver_name"], first["scheduled"][0]["diver_name"]} == {"alice", "bob"}
+    rest = admin.get("/api/v1/deposits/outbox/no-account", params={"offset": 1}).json()
+    assert ([d["diver_name"] for d in rest["items"]], rest["next_offset"]) == (["Dan"], None)
+    assert login("alice").get("/api/v1/deposits/outbox/scheduled").status_code == 403
+    assert login("alice").get("/api/v1/deposits/outbox/no-account").status_code == 403

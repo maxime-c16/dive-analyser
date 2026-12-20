@@ -8,7 +8,9 @@ import Toast from './workspace/Toast'
 import SkeletonRows from './workspace/SkeletonRows'
 import {
   discardHeldEmails,
+  listDiversWithoutAccount,
   listHeldEmails,
+  listScheduledEmails,
   releaseHeldEmails,
   unscheduleEmails,
   type DiverWithoutAccount,
@@ -71,6 +73,8 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
   const [groups, setGroups] = useState<HeldEmailGroup[] | null>(null)
   const [scheduled, setScheduled] = useState<ScheduledEmailGroup[]>([])
   const [noAccount, setNoAccount] = useState<DiverWithoutAccount[]>([])
+  const [scheduledTotal, setScheduledTotal] = useState(0)
+  const [noAccountTotal, setNoAccountTotal] = useState(0)
   const [total, setTotal] = useState(0)
   const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -90,7 +94,9 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
       const page = await listHeldEmails()
       setGroups(page.groups)
       setScheduled(page.scheduled)
+      setScheduledTotal(page.scheduledTotal)
       setNoAccount(page.noAccount)
+      setNoAccountTotal(page.noAccountTotal)
       setTotal(page.total)
       setNextOffset(page.nextOffset)
       setError(null)
@@ -119,6 +125,28 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
       setGroups((current) => [...(current ?? []), ...page.groups])
       setTotal(page.total)
       setNextOffset(page.nextOffset)
+    } catch {
+      setError(t('admin.emails.loadError'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // The side lists come one page at a time; their totals say what is left.
+  async function moreOf(list: 'scheduled' | 'noAccount') {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      if (list === 'scheduled') {
+        const page = await listScheduledEmails(scheduled.length)
+        setScheduled(current => [...current, ...page.items])
+        setScheduledTotal(page.total)
+      } else {
+        const page = await listDiversWithoutAccount(noAccount.length)
+        setNoAccount(current => [...current, ...page.items])
+        setNoAccountTotal(page.total)
+      }
     } catch {
       setError(t('admin.emails.loadError'))
     } finally {
@@ -161,6 +189,7 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
     try {
       await unscheduleEmails([group])
       setScheduled(current => current.filter(item => key(item) !== key(group)))
+      setScheduledTotal(current => Math.max(0, current - 1))
       setNotice(h('unscheduled', { name: name(group) }))
       if (!await load()) setStale(true)
     } catch {
@@ -222,7 +251,7 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
       </>}
 
       {scheduled.length > 0 && <div className="held-section">
-        <h3>{h('scheduledTitle')} <span>{scheduled.length}</span></h3>
+        <h3>{h('scheduledTitle')} <span>{scheduledTotal}</span></h3>
         <ul className="admin-list held-list">
           {scheduled.map((group) => (
             <li key={key(group)} className="held-row is-scheduled">
@@ -235,10 +264,11 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
             </li>
           ))}
         </ul>
+        {scheduledTotal > scheduled.length && <button type="button" className="ws-btn is-wide" disabled={busy || loading} onClick={() => void moreOf('scheduled')}>{h('more', { count: scheduledTotal - scheduled.length })}</button>}
       </div>}
 
       {noAccount.length > 0 && <div className="held-section">
-        <h3>{h('noAccountTitle')} <span>{noAccount.length}</span></h3>
+        <h3>{h('noAccountTitle')} <span>{noAccountTotal}</span></h3>
         <p className="ws-lede">{h('noAccountHint')}</p>
         <ul className="admin-list held-list">
           {noAccount.map((diver) => (
@@ -251,6 +281,7 @@ export default function HeldBatchEmails({ onCount }: { onCount?: (waiting: numbe
             </li>
           ))}
         </ul>
+        {noAccountTotal > noAccount.length && <button type="button" className="ws-btn is-wide" disabled={busy || loading} onClick={() => void moreOf('noAccount')}>{h('more', { count: noAccountTotal - noAccount.length })}</button>}
       </div>}
 
       {asking && <ConfirmDialog danger={asking.kind === 'discard'} busy={busy} onCancel={() => setAsking(null)} onConfirm={() => void act()}

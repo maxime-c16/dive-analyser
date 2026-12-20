@@ -207,24 +207,47 @@ export type HeldEmailPage = {
   groups: HeldEmailGroup[]
   total: number
   nextOffset: number | null
-  /** First page only. */
+  /** First page only; `scheduledTotal` counts them all (listScheduledEmails pages the rest). */
   scheduled: ScheduledEmailGroup[]
-  /** First page only. */
+  scheduledTotal: number
+  /** First page only; `noAccountTotal` counts them all (listDiversWithoutAccount pages the rest). */
   noAccount: DiverWithoutAccount[]
+  noAccountTotal: number
 }
+
+export type SidePage<T> = { items: T[]; total: number; nextOffset: number | null }
+
+async function sidePage<T>(path: string, offset: number): Promise<SidePage<T>> {
+  const data = (await readJson(
+    await fetch(`/api/v1/deposits/outbox/${path}?offset=${offset}`, { credentials: 'same-origin', cache: 'no-store' }),
+  )) as { items?: unknown; total?: unknown; next_offset?: unknown }
+  const items = Array.isArray(data.items) ? (data.items as T[]) : []
+  return {
+    items,
+    total: typeof data.total === 'number' ? data.total : items.length,
+    nextOffset: typeof data.next_offset === 'number' ? data.next_offset : null,
+  }
+}
+
+export const listScheduledEmails = (offset: number) => sidePage<ScheduledEmailGroup>('scheduled', offset)
+export const listDiversWithoutAccount = (offset: number) => sidePage<DiverWithoutAccount>('no-account', offset)
 
 /** Admin: batch emails parked until someone confirms them, one entry per diver + recipient (paged). */
 export async function listHeldEmails(offset = 0): Promise<HeldEmailPage> {
   const data = (await readJson(
     await fetch(`/api/v1/deposits/outbox/held?offset=${offset}`, { credentials: 'same-origin', cache: 'no-store' }),
-  )) as { groups?: unknown; total?: unknown; next_offset?: unknown; scheduled?: unknown; no_account?: unknown }
+  )) as { groups?: unknown; total?: unknown; next_offset?: unknown; scheduled?: unknown; scheduled_total?: unknown; no_account?: unknown; no_account_total?: unknown }
   const groups = Array.isArray(data.groups) ? (data.groups as HeldEmailGroup[]) : []
+  const scheduled = Array.isArray(data.scheduled) ? (data.scheduled as ScheduledEmailGroup[]) : []
+  const noAccount = Array.isArray(data.no_account) ? (data.no_account as DiverWithoutAccount[]) : []
   return {
     groups,
     total: typeof data.total === 'number' ? data.total : groups.length,
     nextOffset: typeof data.next_offset === 'number' ? data.next_offset : null,
-    scheduled: Array.isArray(data.scheduled) ? (data.scheduled as ScheduledEmailGroup[]) : [],
-    noAccount: Array.isArray(data.no_account) ? (data.no_account as DiverWithoutAccount[]) : [],
+    scheduled,
+    scheduledTotal: typeof data.scheduled_total === 'number' ? data.scheduled_total : scheduled.length,
+    noAccount,
+    noAccountTotal: typeof data.no_account_total === 'number' ? data.no_account_total : noAccount.length,
   }
 }
 

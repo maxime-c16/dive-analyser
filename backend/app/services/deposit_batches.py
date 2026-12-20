@@ -230,19 +230,21 @@ def queue_batch_email(
 _AUTO_ACCEPT_WINDOW = timedelta(minutes=1)
 
 
-def open_email_batch_ids(db: Session) -> list[str]:
-    """Batches whose email has not gone out yet (held or pending for someone)."""
-    rows = (
-        db.query(BatchEmailOutbox.batch_id)
-        .filter(
+def open_email_batches():
+    """Batch ids whose email has not gone out yet (held or pending for someone).
+
+    A subquery for ``.in_()``: the database does the selection, nothing is
+    materialized however many sessions wait.
+    """
+    return (
+        select(BatchEmailOutbox.batch_id)
+        .where(
             BatchEmailOutbox.status.in_(
                 (BatchEmailOutbox.STATUS_HELD, BatchEmailOutbox.STATUS_PENDING)
             )
         )
         .distinct()
-        .all()
     )
-    return [batch_id for (batch_id,) in rows]
 
 
 def queue_open_batches_for_new_owner(db: Session, *, diver_id: int, user_id: int) -> int:
@@ -266,14 +268,11 @@ def queue_open_batches_for_new_owner(db: Session, *, diver_id: int, user_id: int
         with unscoped_reads(db), db.begin_nested():
             if diver_owner_ids(db, diver_id) != [user_id]:
                 return 0
-            open_batches = open_email_batch_ids(db)
-            if not open_batches:
-                return 0
             dives = (
                 db.query(Dive)
                 .filter(
                     Dive.diver_id == diver_id,
-                    Dive.batch_id.in_(open_batches),
+                    Dive.batch_id.in_(open_email_batches()),
                     Dive.accepted_at.isnot(None),
                     or_(Dive.deposited_by_user_id.is_(None), Dive.deposited_by_user_id != user_id),
                 )
