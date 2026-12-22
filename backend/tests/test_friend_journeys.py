@@ -51,6 +51,7 @@ def test_every_link_of_the_email_opens_after_the_first_click(workspace):
     db, login, dives, users, _ = workspace
     dive = db.get(Dive, dives["bob-public"])
     dive.batch_id, dive.accepted_at = "batch-1", None
+    session_id, diver_id = dive.session_id, dive.diver_id
     db.commit()
     raw = claim_tokens.mint_claim_token(db, user_id=users["bob"].id, batch_id="batch-1", created_by_user_id=None, ttl_seconds=3600)
     phone, stranger = TestClient(app, base_url="https://testserver"), TestClient(app, base_url="https://testserver")
@@ -62,6 +63,13 @@ def test_every_link_of_the_email_opens_after_the_first_click(workspace):
     again = phone.post("/api/v1/deposits/claim/redeem", json={"token": raw})
     assert again.status_code == 200, again.text
     assert again.json() == {**first.json(), "reopened": True}
+
+    # Another email's clip accepted in the same seconds stays out of this link.
+    db.add(Dive(session_id=session_id, dive_code="101B", performance="P", performance_numeric=4, height="3m",
+                dive_datetime=datetime.now(), diver_id=diver_id, batch_id="batch-2",
+                accepted_at=db.query(ClaimToken.used_at).scalar()))
+    db.commit()
+    assert phone.post("/api/v1/deposits/claim/redeem", json={"token": raw}).json() == {**first.json(), "reopened": True}
     assert phone.cookies.get(_cookie_name()) == session, "no second session"
 
     # The link signs in once: a forwarded email, or another member, gets nothing.
