@@ -5,9 +5,12 @@ import re
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, func, or_, select
 
 from app.models.dive import Dive
+from app.models.diver import Diver
+from app.models.user_auth import AppUser, UserDiverAccess
+from app.services.dive_access import involving
 
 # Figure-name search (see the Library UI) derives exact candidate codes from
 # the dive-naming catalog before the request, so the API only needs to verify
@@ -65,12 +68,27 @@ def _searchable_context(db):
     )
 
 
+def _named(text):
+    """Dives under this name: the diver's record, the account that claimed it,
+    or a reviewed synchro partner's. The cards show these names already."""
+    named = or_(
+        func.upper(Diver.display_name).contains(text, autoescape=True),
+        Diver.id.in_(select(UserDiverAccess.diver_id).join(AppUser, AppUser.id == UserDiverAccess.user_id).where(
+            UserDiverAccess.access_kind == "OWNER", AppUser.is_active.is_(True),
+            func.upper(AppUser.display_name).contains(text, autoescape=True))),
+    )
+    return or_(func.upper(Dive.person_name).contains(text, autoescape=True),
+               involving(select(Diver.id).where(named)))
+
+
 def _text_filters(db, text, manageable):
-    """Code-prefix OR caption/notes phrase, never probing another owner's notes."""
+    """Code-prefix OR a diver's name OR caption/notes phrase, never probing another owner's notes."""
     searchable = func.upper(func.coalesce(Dive.raw_caption, '') + ' ' + func.coalesce(Dive.notes, ''))
     return [
         func.upper(Dive.dive_code).contains(text.upper(), autoescape=True),
         and_(manageable, searchable.contains(text.upper(), autoescape=True)),
+        # One letter names half the club.
+        *([_named(text.upper())] if len(text) > 1 else []),
     ]
 
 

@@ -435,11 +435,11 @@ def test_dives_name_who_is_in_them_with_picture_and_profile(workspace):
     client = login('bob')
     rows = {row['id']: row for row in client.get('/api/v1/dives?diver_scope=all').json()}
     assert rows[dives['alice-public']]['divers'] == [{
-        'diver_id': alice_diver, 'display_name': 'Alice Martin',
+        'diver_id': alice_diver, 'display_name': 'Alice Martin', 'diver_name': 'alice',
         'user_id': users['alice'].id, 'avatar_url': f"/api/v1/users/{users['alice'].id}/avatar?v=2026-12-01T09:30:00",
         'avatar_hud': 'reticle'}]
     gui = next(row for row in rows.values() if row['dive_code'] == '103B')
-    assert gui['divers'] == [{'diver_id': unclaimed_id, 'display_name': 'GUI', 'user_id': None,
+    assert gui['divers'] == [{'diver_id': unclaimed_id, 'display_name': 'GUI', 'diver_name': 'GUI', 'user_id': None,
                               'avatar_url': None, 'avatar_hud': 'reticle'}]
     # One dive answers the same as the list.
     single = client.get(f"/api/v1/dives/{dives['alice-public']}").json()

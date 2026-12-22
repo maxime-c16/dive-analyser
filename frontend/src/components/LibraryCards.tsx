@@ -7,6 +7,7 @@ import { batchDelayMs, clipDownloadUrl, startClipDownload } from "../services/cl
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { format, parseISO } from "date-fns";
+import { diveTime } from '../utils/diveTime';
 import { CalendarDays, Check, Download, Share2, X } from "lucide-react";
 import { appLocale } from "../utils/dateLocale";
 import DiveThumbnail from "./DiveThumbnail";
@@ -73,7 +74,7 @@ function LibraryCard({
       aria-label={[
         t("dives.openAttemptAria", {
           code: attempt.dive_code,
-          date: format(parseISO(attempt.dive_datetime), "d MMM yyyy", { locale: appLocale() }),
+          date: format(diveTime(attempt.dive_datetime), "d MMM yyyy", { locale: appLocale() }),
         }),
         showDiver && attempt.person_name,
       ]

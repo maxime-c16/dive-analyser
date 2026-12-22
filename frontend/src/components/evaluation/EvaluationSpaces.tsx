@@ -25,6 +25,7 @@ import {
   type MyRatingItem,
   type OwnerRequestSummary,
 } from '../../services/evaluationApi'
+import { diveTime } from '../../utils/diveTime'
 
 const PAGE = 10
 
@@ -127,7 +128,7 @@ export function OwnedRequests() {
                 {row.active ? t('evaluations.ownedActive') : t('evaluations.ownedClosed')}
               </span>
             </header>
-            {row.dive.dive_datetime && <time className="eval-request-date" dateTime={row.dive.dive_datetime}>{new Date(row.dive.dive_datetime).toLocaleString(i18n.language, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</time>}
+            {row.dive.dive_datetime && <time className="eval-request-date" dateTime={row.dive.dive_datetime}>{diveTime(row.dive.dive_datetime).toLocaleString(i18n.language, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</time>}
             {row.prompt && <p className="eval-owned-prompt">{row.prompt}</p>}
             <footer>
               <span className="eval-request-result" role="status" aria-label={t('evaluations.panelSummary', { count:row.rating_count, mean:scoreNumber(row.mean_score, i18n.language) })}>

@@ -24,6 +24,7 @@ import {
   Legend,
 } from "recharts";
 import { format, parseISO } from "date-fns";
+import { diveTime } from '../utils/diveTime';
 import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
 import { signalLabel } from "../utils/personalValue";
@@ -168,7 +169,7 @@ function Dashboard() {
     .filter((value) => value.value != null)
     .map((value) => ({
       ...value,
-      dateLabel: format(parseISO(value.dive_datetime), "d MMM", { locale: appLocale() }),
+      dateLabel: format(diveTime(value.dive_datetime), "d MMM", { locale: appLocale() }),
       personalValue: value.value,
     }));
 

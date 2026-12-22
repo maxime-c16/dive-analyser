@@ -21,7 +21,7 @@ from email.message import EmailMessage
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, extract, func, literal, or_, select, union_all
+from sqlalchemy import and_, case, extract, func, literal, select, union_all
 from sqlalchemy.orm import Session, aliased
 
 from app.models.calendar import CalendarEvent, EventOccurrence, OccurrenceInterest
@@ -34,6 +34,7 @@ from app.models.user_auth import AppUser, UserDiverAccess
 from app.services import (calendar_access, calendar_launch, club_emails, dive_moments, dive_reactions, email_service,
                           session_email)
 from app.services.dive_access import involving, owned_diver_ids, unscoped_reads, visible_dive_clause
+from app.services.test_accounts import is_test_account, test_account_ids
 
 logger = logging.getLogger(__name__)
 
@@ -110,32 +111,18 @@ def _session_label(db: Session, session_id: int) -> str:
 
 # --- reactions ---------------------------------------------------------------
 
-# The E2E suite signs in as e2e-regression@local (docs/audits/UI-U8…). Its
-# taps are tests: they never make anyone "react", and it gets no email.
-TEST_EMAIL_SUFFIXES = ("@local",)
-
-
-def _test_accounts():
-    return select(AppUser.id).where(or_(*[func.lower(AppUser.email).like(f"%{suffix}")
-                                          for suffix in TEST_EMAIL_SUFFIXES]))
-
-
-def is_test_account(user: AppUser) -> bool:
-    return (user.email or "").lower().endswith(TEST_EMAIL_SUFFIXES)
-
-
 def _taps(owned, user_id: int, since: datetime, until: datetime):
     """Likes and reactions on ``owned`` plongeons by other people in [since, until): at, dive_id, actor, kind."""
     likes = select(DiveLike.created_at.label("at"), DiveLike.dive_id.label("dive_id"),
                    DiveLike.user_id.label("actor"), literal(dive_reactions.LIKE).label("kind")).join(
         Dive, Dive.id == DiveLike.dive_id).where(
         involving(owned), DiveLike.user_id != user_id, DiveLike.created_at >= since, DiveLike.created_at < until,
-        DiveLike.user_id.notin_(_test_accounts()))
+        DiveLike.user_id.notin_(test_account_ids()))
     reacts = select(DiveReaction.created_at, DiveReaction.dive_id, DiveReaction.user_id, DiveReaction.kind).join(
         Dive, Dive.id == DiveReaction.dive_id).where(
         involving(owned), DiveReaction.user_id != user_id, DiveReaction.created_at >= since,
         DiveReaction.created_at < until,
-        DiveReaction.user_id.notin_(_test_accounts()))
+        DiveReaction.user_id.notin_(test_account_ids()))
     return union_all(likes, reacts).subquery("taps")
 
 # --- your week -----------------------------------------------------------------
@@ -186,11 +173,11 @@ def _week(db: Session, owned, user_id: int, start: datetime, end: datetime) -> _
     by_dive = dict(db.query(taps.c.dive_id, func.count()).group_by(taps.c.dive_id).all())
     comments = dict(db.query(DiveComment.user_id, func.count()).join(Dive, Dive.id == DiveComment.dive_id).filter(
         involving(owned), DiveComment.user_id.isnot(None), DiveComment.user_id != user_id,
-        DiveComment.user_id.notin_(_test_accounts()), DiveComment.created_at >= since,
+        DiveComment.user_id.notin_(test_account_ids()), DiveComment.created_at >= since,
         DiveComment.created_at < until).group_by(DiveComment.user_id).all())
     seen = db.query(ReelVisit.user_id.label("viewer"), ReelImpression.dive_id).join(
         ReelVisit, ReelVisit.id == ReelImpression.visit_id).join(Dive, Dive.id == ReelImpression.dive_id).filter(
-        involving(owned), ReelVisit.user_id != user_id, ReelVisit.user_id.notin_(_test_accounts()),
+        involving(owned), ReelVisit.user_id != user_id, ReelVisit.user_id.notin_(test_account_ids()),
         ReelImpression.first_view >= since, ReelImpression.first_view < until).distinct().subquery()
     views, viewers = db.query(func.count(), func.count(func.distinct(seen.c.viewer))).select_from(seen).one()
     return _Week(dives, dive_moments.moments(db, dives) if dives else {}, by_actor, by_dive, comments,

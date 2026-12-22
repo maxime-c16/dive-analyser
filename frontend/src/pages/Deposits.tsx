@@ -124,7 +124,7 @@ function DiveRow({
           ) : (
             <div className="mt-3 flex flex-wrap gap-2">
               <Link
-                to={`/dives?clip=${dive.id}`}
+                to={`/dives?clip=${dive.id}&scope=all`}
                 className="ws-btn"
               >
                 <Film className="h-4 w-4" aria-hidden />

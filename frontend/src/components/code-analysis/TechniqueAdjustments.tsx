@@ -14,6 +14,7 @@ import { appLocale } from '../../utils/dateLocale'
 import { attemptScore, type Attempt } from '../../utils/attemptPresentation'
 import { fmtScore, median, scoreBand } from '../../utils/codeStats'
 import { compareTechniqueHistoryOrder, techniqueHistoryOrder, techniqueTimestamp } from './techniqueDates'
+import { diveTime } from '../../utils/diveTime'
 
 type Context={code:string;apparatus:string;height:string;position:string;sync:boolean}
 type Adjustment=AdjustmentChoice & {track_revision:number;start_id:number;end_id:number|null;uncertain_until:string|null}
@@ -136,7 +137,7 @@ export default function TechniqueAdjustments({diver,context,viewer,scores,contex
   const from=median(before) as number,to=median(during) as number
   return {from,to,delta:to-from,before:before.length,during:during.length}
  }
- const short=(value:string)=>format(parseISO(value),parseISO(value).getFullYear()===new Date().getFullYear()?'d MMM':'d MMM yyyy',{locale:appLocale()})
+ const short=(value:string)=>format(diveTime(value),diveTime(value).getFullYear()===new Date().getFullYear()?'d MMM':'d MMM yyyy',{locale:appLocale()})
  const compactItem=(item:Adjustment)=>{const fx=effect(item);return <li key={item.id} className={`th-adj${active(item)?' is-on':''}${selected===item.id?' is-selected':''}`}>
   <button className="th-adj-row" aria-pressed={selected===item.id} onClick={()=>setSelected(selected===item.id?null:item.id)}>
    <span className="th-adj-dot" aria-hidden="true"/>

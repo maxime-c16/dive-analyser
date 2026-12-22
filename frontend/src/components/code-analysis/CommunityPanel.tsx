@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { format, formatDistanceToNowStrict, parseISO } from 'date-fns'
+import { format, formatDistanceToNowStrict } from 'date-fns'
+import { diveTime } from '../../utils/diveTime'
 import { ArrowLeft, Play } from 'lucide-react'
 import MemberAvatar, { type AvatarIdentity } from '../MemberAvatar'
 import DiveThumbnail from '../DiveThumbnail'
@@ -79,8 +80,8 @@ export default function CommunityPanel({ me, members, hidden, height, variants =
     })
   }
 
-  const date = (value: string, pattern: string) => format(parseISO(value), pattern, { locale: appLocale() })
-  const ago = (value: string) => formatDistanceToNowStrict(parseISO(value), { addSuffix: true, locale: appLocale() })
+  const date = (value: string, pattern: string) => format(diveTime(value), pattern, { locale: appLocale() })
+  const ago = (value: string) => formatDistanceToNowStrict(diveTime(value), { addSuffix: true, locale: appLocale() })
   const showRank = wide || !picked
   const showCompare = wide || Boolean(picked)
   const split = wide && others.length > 0

@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router-dom'
-import { format, parseISO } from 'date-fns'
+import { format } from 'date-fns'
+import { diveTime } from '../../utils/diveTime'
 import { ChevronRight } from 'lucide-react'
 import DiveThumbnail from '../DiveThumbnail'
 import { diveCodeName } from '../../i18n/diveNames'
@@ -39,7 +40,7 @@ export default function CodeCards({ codes, sort, onSort, onOpenClip, diverId }: 
   const codeTarget = (code: string) => diverId
     ? { to: `/dives/analysis/${encodeURIComponent(code)}?diver=${diverId}`, state: { codeDiverOpened: true, fromProfile: true } }
     : { to: `/dives/analysis/${encodeURIComponent(code)}`, state: { returnTo: `${location.pathname}${location.search}` } }
-  const date = (value: string, pattern: string) => format(parseISO(value), pattern, { locale: appLocale() })
+  const date = (value: string, pattern: string) => format(diveTime(value), pattern, { locale: appLocale() })
   return <div className="ca">
     <div className="ca-scroll" role="group" aria-label={t('codeAnalysis.sortAria')} style={{ marginBottom: 12 }}>
       {(['recent', 'volume', 'progress'] as const).map(option => <button key={option} type="button" className="ca-pill" aria-pressed={sort === option} onClick={() => onSort(option)}>{t(`codeAnalysis.sort.${option}`)}</button>)}

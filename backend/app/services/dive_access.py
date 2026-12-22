@@ -91,6 +91,19 @@ def involving(ids):
     return or_(Dive.diver_id.in_(ids), Dive.id.in_(synchro_dive_ids(ids)))
 
 
+def account_dives():
+    """Subquery of ``(user_id, dive_id)``, once per account and dive: what
+    `involving` says of one member, for counting many members at once."""
+    grants = UserDiverAccess.__table__.c
+    dives = Dive.__table__.c
+    owner = grants.access_kind == "OWNER"
+    return union(
+        select(grants.user_id.label("user_id"), dives.id.label("dive_id")).where(owner, dives.diver_id == grants.diver_id),
+        *[select(grants.user_id, _PAIRS.dive_id).where(owner, _reviewed_pairs(), partner == grants.diver_id)
+          for partner in (_PAIRS.first_diver_id, _PAIRS.second_diver_id)],
+    ).subquery("account_dives")
+
+
 def visible_dive_clause(ids: tuple[int, ...], is_admin: bool = False, depositor_user_id=None):
     clauses = [involving(ids),
                club_visible_clause(),

@@ -21,6 +21,13 @@ export function notificationText(
     if (batch) body = t('notifications.generated.clipsSynced', { count:Number(batch[1]) })
     else if (body?.endsWith(' synced')) body = t('notifications.generated.clipSynced', { label:body.slice(0, -7) })
   }
+  const uploader = item.type === 'new_video' && title.match(/^New video from (.+)$/)
+  if (uploader) title = t('notifications.generated.videoFrom', { name:uploader[1] })
+  if (item.type === 'milestone' && title === 'New milestone') {
+    title = t('notifications.generated.milestone')
+    const found = body?.match(/^(?:A new milestone was|(\d+) new milestones) detected$/)
+    if (found) body = t('notifications.generated.milestonesDetected', { count:Number(found[1] ?? 1) })
+  }
   // The server stores these titles in English; show them in the app's language.
   if (item.type === 'new_comment' && title === 'New comment') title = t('notifications.generated.comment')
   if (item.type === 'comment_reply' && title === 'New reply') title = t('notifications.generated.reply')

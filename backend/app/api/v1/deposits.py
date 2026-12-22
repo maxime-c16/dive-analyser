@@ -28,7 +28,7 @@ from app.database import get_db
 from app.models.deposit_batch import BatchEmailOutbox, EvaluatorNote
 from app.models.dive import Dive
 from app.models.diver import Diver
-from app.services import claim_tokens, deposit_batches, email_service
+from app.services import claim_tokens, deposit_batches, email_service, sessions
 from app.services.dive_access import unscoped_reads as _unscoped
 
 logger = logging.getLogger(__name__)
@@ -309,8 +309,13 @@ class ClaimTokenInput(BaseModel):
     token: str = Field(min_length=16, max_length=512)
 
 
+def _signed_in_user_id(request: Request, db: Session) -> Optional[int]:
+    resolved = sessions.resolve_session(db, request.cookies.get(get_settings().auth_cookie_name))
+    return resolved[1].id if resolved else None
+
+
 @router.post("/claim/peek")
-def peek_claim(payload: ClaimTokenInput, db: Session = Depends(get_db)):
+def peek_claim(payload: ClaimTokenInput, request: Request, db: Session = Depends(get_db)):
     """Preview a magic link without consuming it (safe for prefetchers).
 
     The token travels in the POST body and lives in the email URL fragment
@@ -319,7 +324,11 @@ def peek_claim(payload: ClaimTokenInput, db: Session = Depends(get_db)):
     """
     _require_claim_enabled()
     row = claim_tokens.peek_claim_token(db, payload.token)
-    if row is None or row.used_at is not None or row.expires_at <= datetime.utcnow():
+    if row is None or row.expires_at <= datetime.utcnow():
+        raise HTTPException(404, "Link not found")
+    # A used link opens again for its own signed-in member; for anyone else it
+    # is indistinguishable from an unknown one.
+    if row.used_at is not None and not claim_tokens.is_reopenable(row, _signed_in_user_id(request, db)):
         raise HTTPException(404, "Link not found")
     with _unscoped(db):
         pending = claim_tokens.pending_dives_query(db, row).count()
@@ -342,11 +351,22 @@ def redeem_claim(
     _require_claim_enabled()
     if not _origin_allowed(request):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Origin not allowed")
+    row = claim_tokens.peek_claim_token(db, payload.token)
+    if row is not None and row.used_at is not None and claim_tokens.is_reopenable(row, _signed_in_user_id(request, db)):
+        # Second link of the same email: same clips, and the session in place.
+        claimed_at, count = claim_tokens.reopen_claim_token(db, row)
+        return {
+            "batch_id": row.batch_id,
+            "diver_id": row.diver_id,
+            "accepted": count,
+            "claimed_at": claimed_at.isoformat() if claimed_at else None,
+            "reopened": True,
+        }
     redeemed = claim_tokens.redeem_claim_token(db, payload.token)
     if redeemed is None:
         raise HTTPException(404, "Link not found")
     raw_session, _user, claim, accepted_at, accepted = redeemed
-    _set_session_cookie(response, raw_session)
+    _set_session_cookie(response, raw_session, ttl_seconds=int(get_settings().auth_session_remember_ttl_seconds))
     return {
         "batch_id": claim.batch_id,
         "diver_id": claim.diver_id,

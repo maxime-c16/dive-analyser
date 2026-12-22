@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { format, parseISO } from 'date-fns'
+import { diveTime } from '../../utils/diveTime'
 import { diveCodeName } from '../../i18n/diveNames'
 import { appLocale } from '../../utils/dateLocale'
 import { DAY_MS, scoreBand, fmtScore } from '../../utils/codeStats'
@@ -30,7 +31,7 @@ export default function ProgressHub({ data }: { data: CodeSummaries }) {
   const ranked = useMemo(() => data.codes.filter(code => code.analytics && code.scored_count >= 6), [data.codes])
   const rising = ranked.filter(code => (code.trend?.delta ?? 0) >= 0.5).sort((a, b) => b.trend!.delta - a.trend!.delta).slice(0, 4)
   const falling = ranked.filter(code => (code.trend?.delta ?? 0) <= -0.5).sort((a, b) => a.trend!.delta - b.trend!.delta).slice(0, 4)
-  const stale = ranked.filter(code => code.attempt_count >= 15 && now - Date.parse(code.last_attempt_at) > STALE_DAYS * DAY_MS)
+  const stale = ranked.filter(code => code.attempt_count >= 15 && now - diveTime(code.last_attempt_at).getTime() > STALE_DAYS * DAY_MS)
     .sort((a, b) => b.attempt_count - a.attempt_count).slice(0, 4)
   const months = data.activity.months
   const heatCodes = useMemo(() => data.codes.filter(code => code.analytics)
@@ -64,7 +65,7 @@ export default function ProgressHub({ data }: { data: CodeSummaries }) {
       <section className="ca-panel"><div className="ca-panel-h"><h2>{t('codeAnalysis.falling')}</h2></div>
         {falling.length ? falling.map(code => mover(code, <TrendBadge delta={code.trend?.delta} />)) : <p className="ca-flat" style={{ margin: 0 }}>{t('codeAnalysis.nothingClear')}</p>}</section>
       <section className="ca-panel"><div className="ca-panel-h"><h2>{t('codeAnalysis.resume')}</h2><span>{t('codeAnalysis.resumeHint', { days: STALE_DAYS })}</span></div>
-        {stale.length ? stale.map(code => mover(code, <span className="ca-flat" style={{ fontSize: 12 }}>{format(parseISO(code.last_attempt_at), 'd MMM yy', { locale: appLocale() })}</span>)) : <p className="ca-flat" style={{ margin: 0 }}>{t('codeAnalysis.allCurrent')}</p>}</section>
+        {stale.length ? stale.map(code => mover(code, <span className="ca-flat" style={{ fontSize: 12 }}>{format(diveTime(code.last_attempt_at), 'd MMM yy', { locale: appLocale() })}</span>)) : <p className="ca-flat" style={{ margin: 0 }}>{t('codeAnalysis.allCurrent')}</p>}</section>
     </div>
     {heatCodes.length > 0 && <section className="ca-panel"><div className="ca-panel-h"><h2>{t('codeAnalysis.heatTitle')}</h2><span>{t('codeAnalysis.heatHint')}</span></div>
       <div className="ca-heat-wrap"><table className="ca-heat">

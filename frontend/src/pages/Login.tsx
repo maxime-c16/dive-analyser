@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '../contexts/AuthContext'
 import { runSessionMutation } from '../contexts/sessionMutex'
 import { replaceDocument } from '../utils/documentNavigation'
+import { signInDestination } from '../utils/signInDestination'
 
 export default function Login() {
   const [email, setEmail] = useState('')
@@ -15,8 +16,7 @@ export default function Login() {
   const { refresh } = useAuth()
   const location = useLocation()
   const { t } = useTranslation()
-  const requested = new URLSearchParams(location.search).get('next')
-  const from = requested?.startsWith('/') && !requested.startsWith('//') ? requested : (location.state as { from?: string })?.from ?? '/'
+  const from = signInDestination(location)
 
   useEffect(() => {
     fetch('/api/v1/auth/registration-status', { credentials: 'same-origin' })

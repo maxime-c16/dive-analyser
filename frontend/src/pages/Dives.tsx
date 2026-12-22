@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { appLocale } from "../utils/dateLocale";
 import { HelpCircle, ChevronRight, Hash, LayoutGrid, List, RefreshCw, Search, SlidersHorizontal, Sparkles, TrendingUp } from "lucide-react";
 import { format, parseISO } from "date-fns";
+import { diveTime } from '../utils/diveTime';
 import { api } from "../services/api";
 import { clearLibraryCache, libraryKey, loadLibraryCache, readLibraryCache } from "../services/libraryCache";
 import { useAuth } from "../contexts/AuthContext";
@@ -173,24 +174,32 @@ function AttemptRow({ dive, onOpen, showDiver = false }: { dive: Dive; onOpen: (
           {!showDiver && dive.person_name ? `${dive.person_name} · ` : ""}{attemptSummary(dive)}
         </p>
         <p className="mt-1 text-xs text-app-muted sm:hidden">
-          {format(parseISO(dive.dive_datetime), "d MMM yyyy · HH:mm", { locale: appLocale() })}
+          {format(diveTime(dive.dive_datetime), "d MMM yyyy · HH:mm", { locale: appLocale() })}
         </p>
       </div>
       <div className="hidden text-sm font-semibold text-app-text sm:block">
         {ratingPhases(dive) ?? performanceLabel(dive.performance)}
       </div>
       <div className="hidden text-right text-xs text-app-muted sm:block">
-        {format(parseISO(dive.dive_datetime), "d MMM yyyy", { locale: appLocale() })}
+        {format(diveTime(dive.dive_datetime), "d MMM yyyy", { locale: appLocale() })}
         <br />
-        {format(parseISO(dive.dive_datetime), "HH:mm", { locale: appLocale() })}
+        {format(diveTime(dive.dive_datetime), "HH:mm", { locale: appLocale() })}
       </div>
       <ChevronRight className="h-5 w-5 text-app-muted sm:hidden" />
     </button>
   );
 }
 
+// What members type, as the terms below: the app says "Synchro" and "Parfait",
+// the captions "SYNC" and "P". Accents are optional.
+const SEARCH_WORDS: Record<string, string> = {
+  SYNCHRO: "SYNC", SYNCHROS: "SYNC", SYNCHRONISE: "SYNC",
+  PARFAIT: "P", PERFECT: "P", BON: "G", GOOD: "G", MOYEN: "M", MEDIUM: "M", MANQUE: "F", FAILED: "F",
+};
+
 function parseSearch(value: string) {
-  const tokens = value.toUpperCase().trim().split(/\s+/).filter(Boolean);
+  const tokens = value.toUpperCase().trim().split(/\s+/).filter(Boolean)
+    .map((token) => SEARCH_WORDS[token.normalize("NFD").replace(/[\u0300-\u036f]/g, "")] ?? token);
   const code = tokens.find((token) => /^\d{3,4}[ABCD]?$/.test(token)) || "";
   const height = tokens.find((token) => /^\d{1,2}(?:\.5)?M$/.test(token)) || "";
   const sync = tokens.includes("SYNC")
@@ -729,6 +738,7 @@ function DiveLibrary() {
   }, [clipParam, loading, cacheKey]);
 
   const primaryId = divers.find((diver) => diver.is_primary_user)?.id;
+  const scopeChosen = searchParams.has("scope");
   const filtered = useMemo(
     () =>
       dives.filter((dive) => {
@@ -736,8 +746,13 @@ function DiveLibrary() {
         // composition — the other filters keep applying to what remains).
         if (contentType === "sessions" || dive.is_lineup) return false;
         if (sessionId && dive.session_id !== sessionId) return false;
-        if (scope === "self") {
-          if (user && !user.divers.some(binding => binding.access_kind === 'OWNER' && binding.diver_id === dive.diver_id)) return false;
+        // A link to one dive opens it, whoever dived: only an explicit
+        // "My dives" may leave it out.
+        const linked = String(dive.id) === clipParam && !scopeChosen;
+        if (scope === "self" && !linked) {
+          // A synchro belongs to both partners, whoever it is stored under.
+          const mine = (id: number | null | undefined) => id != null && user?.divers.some(binding => binding.access_kind === 'OWNER' && binding.diver_id === id);
+          if (user && !mine(dive.diver_id) && !dive.divers?.some(person => mine(person.diver_id))) return false;
           if (!user && primaryId && dive.diver_id !== primaryId) return false;
         }
         if (
@@ -791,10 +806,12 @@ function DiveLibrary() {
           const phrase = `${dive.dive_code} ${dive.raw_caption || ""} ${
             dive.notes || ""
           }`.toUpperCase();
+          const names = [dive.person_name, ...(dive.divers ?? []).flatMap((person) => [person.display_name, person.diver_name])];
+          const byDiver = parsed.text.length > 1 && names.some((name) => name?.toUpperCase().includes(parsed.text));
           const byName =
             nameMatch.status === "match" &&
             nameMatch.codes.includes(dive.dive_code.toUpperCase());
-          if (!phrase.includes(parsed.text) && !byName) return false;
+          if (!phrase.includes(parsed.text) && !byName && !byDiver) return false;
         }
         return true;
       }),
@@ -812,6 +829,8 @@ function DiveLibrary() {
       nameMatch,
       periodFrom,
       contentType,
+      clipParam,
+      scopeChosen,
     ],
   );
   useEffect(() => {

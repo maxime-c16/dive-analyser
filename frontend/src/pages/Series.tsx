@@ -17,6 +17,7 @@ import SeriesPlayer, { type SeriesPlaybackEntry } from '../components/series/Ser
 import { diveCodeName } from '../i18n/diveNames'
 import { api } from '../services/api'
 import PageLoading from '../components/PageLoading'
+import { diveTime } from '../utils/diveTime'
 import './series.css'
 
 const heights = ['1m', '3m', '5m', '7.5m', '10m']
@@ -257,7 +258,7 @@ function SeriesWorkspace() {
     const c = resolved(choice)
     return c.clip ? <div className="series-clip">
       {previews[c.clip.video_uuid] && <Link to={c.clip.url} target="_blank" className="series-thumb" aria-label={text('Voir le clip', 'View clip')}><MediaThumbnail posterUrl={previews[c.clip.video_uuid].poster_url} playbackUrl={previews[c.clip.video_uuid].playback_url} /></Link>}
-      <Link to={c.clip.url} target="_blank" rel="noreferrer">{text('Voir le clip', 'View clip')} · {new Date(c.clip.date + (c.clip.date.endsWith('Z') ? '' : 'Z')).toLocaleDateString(fr ? 'fr' : 'en')}</Link>
+      <Link to={c.clip.url} target="_blank" rel="noreferrer">{text('Voir le clip', 'View clip')} · {diveTime(c.clip.date).toLocaleDateString(fr ? 'fr' : 'en')}</Link>
       <span>{seriesClipScore(c.clip) !== null ? `${seriesClipScore(c.clip)}/10${c.clip.rating_count ? ` · ${c.clip.rating_count} ${text('avis', 'ratings')}` : ''}` : c.clip_id ? text('Choix manuel', 'Manual selection') : text('Le plus récent', 'Most recent')}</span>
     </div> : <p className="series-muted">{text('Aucun clip associé.', 'No linked clip.')}</p>
   }
@@ -362,7 +363,7 @@ function SeriesWorkspace() {
       {picker && <SeriesPanel className="series-picker" layer={65} label={text('Choisir un clip', 'Choose a clip')} onClose={() => setPicker(null)}><div className="series-panel-heading"><h2>{text('Clips', 'Clips')} · {(picker.alternative === null ? sheet.slots[picker.index] : sheet.slots[picker.index].alternatives[picker.alternative]).code} · {sheet.height}</h2><button onClick={() => setPicker(null)}>{text('Fermer', 'Close')}</button></div>
         <button onClick={() => { const s = sheet.slots[picker.index]; if (picker.alternative === null) change(picker.index, { clip_id: null, clip: null }); else change(picker.index, { alternatives: s.alternatives.map((a, i) => i === picker.alternative ? { ...a, clip_id: null, clip: null } : a) }) }}>{text('Choix automatique', 'Automatic selection')}</button>
         {!picker.clips.length && <p>{text('Aucun clip disponible.', 'No clips available.')}</p>}
-        {picker.clips.map(c => <div className="series-picker-row" key={c.id}><a href={c.url} target="_blank" rel="noreferrer">{text('Voir', 'View')} #{c.id}</a><span>{new Date(c.date).toLocaleDateString(i18n.language)} · {seriesClipScore(c) === null ? text('Sans note', 'Unrated') : `${seriesClipScore(c)}/10${c.rating_count ? ` (${c.rating_count})` : ''}`}</span><button onClick={() => { const s = sheet.slots[picker.index]; if (picker.alternative === null) change(picker.index, { clip_id: c.id, clip: c }); else change(picker.index, { alternatives: s.alternatives.map((a, i) => i === picker.alternative ? { ...a, clip_id: c.id, clip: c } : a) }) }}>{text('Choisir', 'Choose')}</button></div>)}
+        {picker.clips.map(c => <div className="series-picker-row" key={c.id}><a href={c.url} target="_blank" rel="noreferrer">{text('Voir', 'View')} #{c.id}</a><span>{diveTime(c.date).toLocaleDateString(i18n.language)} · {seriesClipScore(c) === null ? text('Sans note', 'Unrated') : `${seriesClipScore(c)}/10${c.rating_count ? ` (${c.rating_count})` : ''}`}</span><button onClick={() => { const s = sheet.slots[picker.index]; if (picker.alternative === null) change(picker.index, { clip_id: c.id, clip: c }); else change(picker.index, { alternatives: s.alternatives.map((a, i) => i === picker.alternative ? { ...a, clip_id: c.id, clip: c } : a) }) }}>{text('Choisir', 'Choose')}</button></div>)}
       </SeriesPanel>}
       {panel === 'sharing' && sheet.can_edit && <SeriesPanel className="series-sharing" label={text('Partager ma série', 'Share my series')} onClose={() => setPanel(null)}><div className="series-panel-heading"><h2>{text('Partager ma série', 'Share my series')}</h2><button onClick={() => setPanel(null)}>{text('Fermer', 'Close')}</button></div><p>{text('Lecture seule. Les vidéos privées restent privées.', 'Read only. Private videos remain private.')}</p>
         {sheet.shared_with.map(m => <div className="series-picker-row" key={m.id}><span>{m.name}</span><button disabled={busy || dirty} onClick={() => share(sheet.shared_with.filter(u => u.id !== m.id).map(u => u.id))}>{text('Retirer l’accès', 'Remove access')}</button></div>)}

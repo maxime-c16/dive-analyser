@@ -11,6 +11,8 @@ const account = vi.hoisted(() => ({ user_id: 1, is_admin: false }))
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: account }) }))
 vi.mock('../services/messagesApi', () => ({ getConversation: vi.fn(), listConversations: vi.fn(), getMessages: vi.fn(), acknowledgeMessages: vi.fn(), sendMessage: vi.fn(), reactToMessage: vi.fn(), startConversation: vi.fn(), startGroup: vi.fn(), leaveConversation: vi.fn() }))
 vi.mock('../services/communityApi', () => ({ searchMembers: vi.fn() }))
+const refreshBell = vi.hoisted(() => vi.fn())
+vi.mock('../components/Notifications', () => ({ useNotifications: () => ({ refresh: refreshBell }) }))
 const message: Message = { id: 7, conversation_id: 3, sender_id: 2, client_id: 'x', body: 'Hello from Fouiny', mentions: [], created_at: '2026-10-08T12:00:00Z', dive: null, receipts: [], reactions: [] }
 let visible: (entries: { intersectionRatio: number }[]) => void
 function show() { render(<MemoryRouter initialEntries={['/messages/3']}><Routes><Route path="/messages/:conversationId" element={<Messages />} /></Routes></MemoryRouter>) }
@@ -88,9 +90,12 @@ it('acknowledges delivery after receiving, and reading only while visible and fo
   await waitFor(() => expect(api.acknowledgeMessages).toHaveBeenCalledWith(3, [7], false))
   await act(async () => visible([{ intersectionRatio: 1 }]))
   expect(api.acknowledgeMessages).not.toHaveBeenCalledWith(3, [7], true)
+  expect(refreshBell).not.toHaveBeenCalled()
   focus.mockReturnValue(true)
   await act(async () => fireEvent(window, new Event('focus')))
   await waitFor(() => expect(api.acknowledgeMessages).toHaveBeenCalledWith(3, [7], true))
+  // The bell announced the same message: it recounts too.
+  await waitFor(() => expect(refreshBell).toHaveBeenCalled())
   focus.mockRestore()
 })
 it('keeps the draft and reuses its retry key after a failed send', async () => {

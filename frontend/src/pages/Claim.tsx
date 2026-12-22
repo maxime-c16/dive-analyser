@@ -34,7 +34,8 @@ type ClaimState =
 
 function ClaimLink({ token, download }: { token: string; download: boolean }) {
   const { t } = useTranslation()
-  const { refresh } = useAuth()
+  const { user, refresh } = useAuth()
+  const location = useLocation()
   const started = useRef(false)
   const [state, setState] = useState<ClaimState>(() => (token ? { step: 'loading' } : { step: 'invalid' }))
 
@@ -106,9 +107,15 @@ function ClaimLink({ token, download }: { token: string; download: boolean }) {
         {state.step === 'loading' && <PageLoading message={t('common.loading')} />}
         {state.step === 'invalid' && (
           <>
-            <p className="mt-2 text-sm leading-6 text-app-muted">{t('claim.invalid')}</p>
-            <Link to="/login" className="app-btn-secondary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">
-              {t('claim.backToLogin')}
+            <p className="mt-2 text-sm leading-6 text-app-muted">{t(user ? 'claim.invalid' : 'claim.invalidSignedOut')}</p>
+            {/* A used link still opens for its own member: signing in comes back to
+                it. Router state, so the token never reaches a query string. */}
+            <Link
+              to={user ? '/dives' : '/login'}
+              state={user || !token ? undefined : { from: location.pathname + location.hash }}
+              className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm"
+            >
+              {t(user ? 'claim.openLibrary' : 'claim.signIn')}
             </Link>
           </>
         )}
@@ -116,7 +123,7 @@ function ClaimLink({ token, download }: { token: string; download: boolean }) {
           <>
             <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-app-text" role="status">
               <CheckCheck className="mt-0.5 h-5 w-5 shrink-0 text-app-accent" aria-hidden />
-              {state.result.accepted > 0 ? t('claim.claimed', { count: state.result.accepted }) : t('claim.nothingLeft')}
+              {state.result.accepted > 0 ? t(state.result.reopened ? 'claim.reopened' : 'claim.claimed', { count: state.result.accepted }) : t('claim.nothingLeft')}
             </p>
             {state.diverName && <p className="mt-2 text-base font-semibold text-app-text">{state.diverName}</p>}
             <Link to="/dives" className="app-btn-primary touch-target mt-6 inline-flex w-full items-center justify-center px-4 py-2.5 text-sm">

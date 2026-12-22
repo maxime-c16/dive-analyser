@@ -1,0 +1,11 @@
+{
+  "id": "links-sessions-and-search",
+  "date": "2026-12-22",
+  "title": "Links, sign-in and search do what you expect",
+  "body": "Every button of a session email keeps working after the first click, and a shared link still opens its dive after you sign in. You stay signed in on all your devices as long as you use the app. Synchros show up in the library of both partners. Dive times are shown in your local time. The library search finds a diver by name, and words like synchro or perfect. Reading a message or opening a notification clears it from the bell, and phone alerts are in French. Community and profile pages count the same number of dives.",
+  "audience": "all",
+  "components": [
+    "frontend",
+    "backend"
+  ]
+}

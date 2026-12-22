@@ -4,7 +4,7 @@ each figure next to the month before.
 Sent on the 1st after 08:00 Paris time by scripts/send_admin_recap.py (cron),
 recorded in sent_emails (kind "admin_recap", already mirrored) so it goes out
 once a month. The Admin page shows the same figures (GET /admin/recap).
-Test accounts (club_followups.TEST_EMAIL_SUFFIXES) never count.
+Test accounts (test_accounts.TEST_EMAIL_SUFFIXES) never count.
 """
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
@@ -26,7 +26,7 @@ from app.models.session_clip_triage import ClipTriageEvent
 from app.models.user_auth import AppUser, UserSession
 from app.services import club_emails
 from app.services import email_art as art
-from app.services.club_followups import TEST_EMAIL_SUFFIXES
+from app.services.test_accounts import TEST_EMAIL_SUFFIXES
 from app.services.dive_access import unscoped_reads
 
 PARIS = ZoneInfo("Europe/Paris")

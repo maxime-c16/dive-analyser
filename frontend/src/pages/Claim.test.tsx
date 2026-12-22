@@ -1,12 +1,13 @@
 import React from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Claim from './Claim'
 import { peekClaim, redeemClaim } from '../services/depositsApi'
 
 const refresh = vi.fn().mockResolvedValue(undefined)
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ refresh }) }))
+const session = vi.hoisted(() => ({ user: null as { user_id: number } | null }))
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: session.user, refresh }) }))
 vi.mock('../services/depositsApi', async original => ({
   ...await original<typeof import('../services/depositsApi')>(),
   peekClaim: vi.fn(), redeemClaim: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock('../components/BatchDownload', () => ({
 }))
 beforeEach(() => {
   vi.clearAllMocks()
+  session.user = null
   vi.mocked(peekClaim).mockResolvedValue({ valid: true, batch_id: '*', diver_id: 7, diver_name: 'Alice', pending: 2 })
   vi.mocked(redeemClaim).mockResolvedValue({ batch_id: '*', diver_id: 7, accepted: 2, claimed_at: '2026-12-11T20:00:00.123456' })
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
@@ -84,4 +86,30 @@ it('keeps the button to retry when the claim fails', async () => {
   act(() => screen.getByRole('button', { name: 'Claim my dives' }).click())
   expect(await screen.findByText('2 dives added to your library.')).toBeInTheDocument()
   expect(redeemClaim).toHaveBeenCalledTimes(2)
+})
+it('opens again from another link of the same email', async () => {
+  vi.mocked(redeemClaim).mockResolvedValue({ batch_id: '*', diver_id: 7, accepted: 2, claimed_at: '2026-12-11T20:00:00.123456', reopened: true })
+  renderClaim()
+  expect(await screen.findByText('The 2 dives from this email are in your library.')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Open my library' })).toHaveAttribute('href', '/dives')
+})
+it('sends a used link through sign-in and back, without the token in the address', async () => {
+  vi.mocked(peekClaim).mockRejectedValue(new Error('404'))
+  function SignIn() {
+    const location = useLocation()
+    return <p>from {(location.state as { from: string }).from} at {location.pathname + location.search}</p>
+  }
+  render(<MemoryRouter initialEntries={['/claim#t=token&action=download']}><Routes>
+    <Route path="/claim" element={<Claim />} />
+    <Route path="/login" element={<SignIn />} />
+  </Routes></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('link', { name: 'Sign in' }))
+  expect(screen.getByText('from /claim#t=token&action=download at /login')).toBeInTheDocument()
+})
+it('points a signed-in member at their library when the link is over', async () => {
+  session.user = { user_id: 7 }
+  vi.mocked(peekClaim).mockRejectedValue(new Error('404'))
+  renderClaim()
+  expect(await screen.findByRole('link', { name: 'Open my library' })).toHaveAttribute('href', '/dives')
+  expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull()
 })

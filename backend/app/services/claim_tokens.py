@@ -3,7 +3,7 @@
 Security contract (mirrors user_sessions):
 - The raw token is CSPRNG 256-bit, URL-safe, returned exactly once (inside
   the email link). The DB stores ONLY its SHA-256 hex.
-- One token = one user + one diver, single-use (used_at), short expiry
+- One token = one user + one diver, signs in once (used_at), short expiry
   (CLAIM_TOKEN_TTL_SECONDS, default 7 days). The batch email groups every
   session of a diver, so its token covers that diver's pending clips in
   exactly the batches of that email (``batch_id == ALL_BATCHES``, matched by
@@ -14,6 +14,9 @@ Security contract (mirrors user_sessions):
   covered clips when the recipient owns the diver (clicking the link is the
   claim). The GET claim page only displays; consumption happens on the POST
   (email prefetchers must not burn the link).
+- Every link of an email carries the same token, so a used one still opens
+  its clips until it expires, but only for its own member, already signed in
+  (``reopen_claim_token``): it never signs anyone in twice.
 """
 
 import logging
@@ -21,7 +24,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -173,9 +176,46 @@ def redeem_claim_token(
     raw_session, _ = sessions.create_session(
         db,
         user_id=user.id,
-        ttl_seconds=get_settings().auth_session_ttl_seconds,
+        ttl_seconds=get_settings().auth_session_remember_ttl_seconds,
         revoke_existing=False,
     )
     db.commit()
     db.refresh(row)
     return raw_session, user, row, accepted_at, accepted
+
+
+# The clips are stamped in the transaction that consumes the token, right after it.
+CLAIM_STAMP_WINDOW = timedelta(seconds=5)
+
+
+def is_reopenable(row: Optional[ClaimToken], user_id: Optional[int]) -> bool:
+    """A used, unexpired link in the hands of its own signed-in member."""
+    return (
+        row is not None and user_id is not None and row.user_id == user_id
+        and row.used_at is not None and row.expires_at > datetime.utcnow()
+    )
+
+
+def reopen_claim_token(db: Session, row: ClaimToken) -> tuple[Optional[datetime], int]:
+    """The ``accepted_at`` stamp and number of the clips this link claimed.
+
+    ``(None, 0)`` when it claimed none, or none is left.
+    """
+    owned = select(UserDiverAccess.diver_id).where(
+        UserDiverAccess.user_id == row.user_id, UserDiverAccess.access_kind == "OWNER"
+    )
+    with unscoped_reads(db):
+        found = (
+            db.query(Dive.accepted_at, func.count(Dive.id))
+            .filter(
+                Dive.diver_id.in_(owned),
+                Dive.batch_id.is_not(None),
+                Dive.accepted_at >= row.used_at,
+                Dive.accepted_at < row.used_at + CLAIM_STAMP_WINDOW,
+                *([Dive.diver_id == row.diver_id] if row.diver_id is not None else []),
+            )
+            .group_by(Dive.accepted_at)
+            .order_by(Dive.accepted_at)
+            .first()
+        )
+    return (found[0], int(found[1])) if found else (None, 0)

@@ -7,7 +7,7 @@ from app.models.dive import Dive
 from app.models.diver import Diver
 from app.models.dive_social import ClubEmailLog, DiveLike, DiveReaction, SessionVote
 from app.models.user_auth import AppUser
-from app.services import club_followups, dive_reactions
+from app.services import club_followups, dive_reactions, test_accounts
 from app.services.dive_access import unscoped_reads
 from tests.test_dive_reactions import _photo
 from tests.test_member_dive_visibility import workspace
@@ -120,7 +120,7 @@ def test_the_e2e_test_account_never_reacts_in_an_email_nor_receives_one(workspac
     db.commit()
     due = club_followups.due_for(db, alice, MONDAY, APP)
     assert 'réaction' not in due.message['Subject'] and 'e2e-regression' not in _html(due)
-    assert club_followups.is_test_account(robot) and not club_followups.is_test_account(users['bob'])
+    assert test_accounts.is_test_account(robot) and not test_accounts.is_test_account(users['bob'])
     assert club_followups.due_for(db, robot, MONDAY, APP) is None
 
 

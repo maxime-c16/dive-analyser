@@ -1,6 +1,7 @@
 import { fmtNum } from '../utils/formatNumber'
 import React from 'react'
-import { format, parseISO } from 'date-fns'
+import { format } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { BarChart3, TrendingUp } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
@@ -96,7 +97,7 @@ function JourneyNarrative({ data }: JourneyNarrativeProps) {
         <h3 className="text-lg font-bold mb-6">{i18n.t('journey.timeline')}</h3>
         <div className="grid md:grid-cols-3 gap-6">
           <div>
-            <div className="text-app-muted text-sm mb-2">{i18n.t('journey.trainingSpan')}</div>
+            <div className="text-app-muted text-sm mb-2">{i18n.t('journey.trainingDays')}</div>
             <div className="text-2xl font-bold text-app-accent">
               {data.overview.days_of_training}
               <span className="text-lg text-app-muted font-normal ml-1">{i18n.t("journey.days")}</span>
@@ -105,13 +106,13 @@ function JourneyNarrative({ data }: JourneyNarrativeProps) {
           <div>
             <div className="text-app-muted text-sm mb-2">{i18n.t('journey.started')}</div>
             <div className="text-sm font-mono text-app-text">
-              {format(parseISO(data.overview.first_dive_date), 'MMM d, yyyy', { locale: appLocale() })}
+              {format(diveTime(data.overview.first_dive_date), 'MMM d, yyyy', { locale: appLocale() })}
             </div>
           </div>
           <div>
             <div className="text-app-muted text-sm mb-2">{i18n.t('journey.latest')}</div>
             <div className="text-sm font-mono text-app-text">
-              {format(parseISO(data.overview.latest_dive_date), 'MMM d, yyyy', { locale: appLocale() })}
+              {format(diveTime(data.overview.latest_dive_date), 'MMM d, yyyy', { locale: appLocale() })}
             </div>
           </div>
         </div>

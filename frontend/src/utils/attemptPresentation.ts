@@ -1,4 +1,5 @@
-import { format, isThisYear, parseISO } from "date-fns";
+import { format, isThisYear } from "date-fns";
+import { diveTime } from "./diveTime";
 import i18n from "../i18n";
 import { appLocale } from "./dateLocale";
 import { performanceScore10 } from "./performanceScoring";
@@ -53,6 +54,8 @@ export type DiveMoment = {
 export type DivePerson = {
   diver_id: number | null;
   display_name: string | null;
+  /** The diver's record, when the account shown goes by a nickname. */
+  diver_name?: string | null;
   user_id: number | null;
   avatar_url: string | null;
   avatar_hud?: import("../components/MemberAvatar").AvatarHud;
@@ -121,7 +124,7 @@ export function attemptScore(attempt: Attempt) {
 }
 
 export function attemptDate(attempt: Attempt, pattern = "d MMM yyyy") {
-  return format(parseISO(attempt.dive_datetime), pattern, { locale: appLocale() });
+  return format(diveTime(attempt.dive_datetime), pattern, { locale: appLocale() });
 }
 
 /**
@@ -130,7 +133,7 @@ export function attemptDate(attempt: Attempt, pattern = "d MMM yyyy") {
  */
 /** The dive's day; the year shows when it is not this year, or always with `alwaysYear`. */
 export function attemptDay(attempt: Attempt, day = "d MMM", time = "", alwaysYear = false) {
-  const at = parseISO(attempt.dive_datetime);
+  const at = diveTime(attempt.dive_datetime);
   const pattern = `${isThisYear(at) && !alwaysYear ? day : `${day} yyyy`}${time ? ` · ${time}` : ""}`;
   return format(at, pattern, { locale: appLocale() });
 }

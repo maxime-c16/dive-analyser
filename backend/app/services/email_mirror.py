@@ -87,7 +87,7 @@ def record(kind: str, user_id: Optional[int], to_name: str, message: EmailMessag
 
 
 def _admins(db: Session) -> list[AppUser]:
-    from app.services.club_followups import is_test_account
+    from app.services.test_accounts import is_test_account
 
     return [admin for admin in db.execute(select(AppUser).where(
         AppUser.is_admin.is_(True), AppUser.is_active.is_(True), AppUser.email.isnot(None))).scalars()
