@@ -205,7 +205,7 @@ def test_fanout_sends_and_prunes_dead_endpoint(workspace, monkeypatch):
     assert len(calls) == 1
     assert calls[0]["endpoint"] == SUB["endpoint"]
     payload = __import__("json").loads(calls[0]["payload"])
-    assert payload["title"] == "t" and payload["url"] == "/dives?clip=7"
+    assert payload["title"] == "t" and payload["url"] == "/dives?clip=7&scope=all"
     # 410/404 endpoints are pruned; inbox row survives.
     assert db.query(PushSubscription).filter_by(user_id=users["alice"].id).count() == 0
 

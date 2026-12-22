@@ -12,6 +12,7 @@ from app.models.user_auth import AppUser, UserDiverAccess
 from app.services.code_summaries import _round
 from app.services.member_avatar import avatar_identity
 from app.services.performance_scoring import ATHLETE_SCORE_10, PHASE1_WEIGHT, PHASE2_WEIGHT
+from app.services.test_accounts import listed_clause
 
 PERIOD_DAYS = {"week": 7, "month": 30}
 STREAK_WEEKS = 26
@@ -86,7 +87,7 @@ def _ranking_statement(visible_clause, period, now, viewer_id):
         UserDiverAccess.diver_id == Dive.diver_id, UserDiverAccess.access_kind == "OWNER",
     )).join(AppUser, and_(AppUser.id == owner, AppUser.is_active.is_(True))).where(
         Dive.is_lineup.is_(False), visible_clause,
-        Dive.dive_datetime >= min(previous, streak_start),
+        Dive.dive_datetime >= min(previous, streak_start), listed_clause(viewer_id, owner),
     )
     if viewer_id is not None:
         own = select(UserDiverAccess.diver_id).where(

@@ -118,8 +118,8 @@ this proxy adds a login gate, not per-user filtering to analytics.
 ## Verification and shutdown
 
 Public HTTPS login page was checked in the collaborative browser.
-Anonymous data requests return 401, unauthenticated navigation redirects
-to `/login`, foreign-origin login returns 403, and Adminer/docs return 404.
+Anonymous data requests return 401, unauthenticated navigation loads the app
+shell, whose router asks to sign in and then opens the requested page, foreign-origin login returns 403, and Adminer/docs return 404.
 Authenticated identity, library and analytics requests were checked using
 a short-lived verification session, revoked afterward without invalidating
 existing sessions.

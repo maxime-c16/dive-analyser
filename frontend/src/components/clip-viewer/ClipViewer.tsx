@@ -7,6 +7,7 @@ import ReactionTicker from "./ReactionTicker";
 import ReactionPeople from "./ReactionPeople";
 import ClipMoreSheet from "./ClipMoreSheet";
 import { format, formatDistanceToNow } from "date-fns";
+import { diveTime } from '../../utils/diveTime';
 import { appLocale } from "../../utils/dateLocale";
 import MemberAvatar from "../MemberAvatar";
 import { REACTION_BY_KIND, REACTIONS, rememberReaction, type ReactionKind } from "./reactionCatalog";
@@ -1807,7 +1808,7 @@ function DiveGlyph() {
 
 /** Instagram's caption time: "il y a 3 heures" for a recent dive, the date after a week. */
 function diveWhen(iso: string): string {
-  const at = Date.parse(iso);
+  const at = diveTime(iso).getTime();
   if (!Number.isFinite(at)) return "";
   const now = Date.now();
   if (now - at < 7 * 24 * 3600 * 1000) {

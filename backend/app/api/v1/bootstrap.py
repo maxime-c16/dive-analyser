@@ -16,8 +16,10 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.v1 import achievements, auth, messages, notifications, updates
+from app.config import get_settings
 from app.database import get_db
 from app.models.user_auth import AppUser
+from app.services import sessions
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -35,11 +37,18 @@ def _session_user(request: Request, db: Session = Depends(get_db)) -> AppUser:
 
 @router.get("/bootstrap")
 def bootstrap(
+    request: Request,
     response: Response,
     user: AppUser = Depends(_session_user),
     db: Session = Depends(get_db),
 ):
     payload = {"me": auth.me(response, user, db)}
+    # Opening the app is what keeps a member signed in. Here rather than in
+    # /auth/me, whose public-proxy subrequest never forwards a cookie.
+    cookie = request.cookies.get(get_settings().auth_cookie_name)
+    lifetime = sessions.renew_session(db, cookie)
+    if lifetime:
+        auth._set_session_cookie(response, cookie, ttl_seconds=lifetime)
     sections = {
         "messages_unread": lambda: messages.unread_count(user=user, db=db),
         "notifications": lambda: notifications.list_notifications(

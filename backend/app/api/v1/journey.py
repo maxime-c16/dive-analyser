@@ -165,7 +165,7 @@ def get_journey_summary(db: Session = Depends(get_db)):
     # Basic stats
     total_dives = len(attempts)
     unique_dives = len(set((a.dive_code, a.height) for a in attempts))
-    date_range = (attempts[-1].date - attempts[0].date).days
+    training_days = len({a.date.date() for a in attempts})
 
     # Performance trajectory
     first_month = [a for a in attempts if a.date < attempts[0].date + timedelta(days=30)]
@@ -189,7 +189,7 @@ def get_journey_summary(db: Session = Depends(get_db)):
         "overview": {
             "total_dives": total_dives,
             "unique_dive_combinations": unique_dives,
-            "days_of_training": date_range,
+            "days_of_training": training_days,
             "first_dive_date": attempts[0].date.isoformat(),
             "latest_dive_date": attempts[-1].date.isoformat(),
         },

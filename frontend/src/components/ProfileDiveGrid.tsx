@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { format, parseISO } from 'date-fns'
+import { format } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { Lock, Play } from 'lucide-react'
 import { getProfileDives, type ProfileDive } from '../services/communityApi'
 import { DateGroupActions, RATING_BADGE, groupByDay } from './LibraryCards'
@@ -78,7 +79,7 @@ export default function ProfileDiveGrid({ userId }: { userId: number }) {
             onClick={() => navigate(`/dives?clip=${attempt.id}&scope=all`)}
             // Distinct per dive (time of day) and saying what the tile shows.
             aria-label={[
-              t('dives.openAttemptAria', { code: attempt.dive_code, date: format(parseISO(attempt.dive_datetime), 'd MMM yyyy · HH:mm', { locale: appLocale() }) }),
+              t('dives.openAttemptAria', { code: attempt.dive_code, date: format(diveTime(attempt.dive_datetime), 'd MMM yyyy · HH:mm', { locale: appLocale() }) }),
               attempt.height,
               attempt.performance ? ratingText(attempt) : null,
               dive?.visibility === 'private' ? t('community.privateDive') : null,

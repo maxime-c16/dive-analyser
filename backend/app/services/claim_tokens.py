@@ -3,7 +3,7 @@
 Security contract (mirrors user_sessions):
 - The raw token is CSPRNG 256-bit, URL-safe, returned exactly once (inside
   the email link). The DB stores ONLY its SHA-256 hex.
-- One token = one user + one diver, single-use (used_at), short expiry
+- One token = one user + one diver, signs in once (used_at), short expiry
   (CLAIM_TOKEN_TTL_SECONDS, default 7 days). The batch email groups every
   session of a diver, so its token covers that diver's pending clips in
   exactly the batches of that email (``batch_id == ALL_BATCHES``, matched by
@@ -14,6 +14,9 @@ Security contract (mirrors user_sessions):
   covered clips when the recipient owns the diver (clicking the link is the
   claim). The GET claim page only displays; consumption happens on the POST
   (email prefetchers must not burn the link).
+- Every link of an email carries the same token, so a used one still opens
+  its clips until it expires, but only for its own member, already signed in
+  (``reopen_claim_token``): it never signs anyone in twice.
 """
 
 import logging
@@ -21,7 +24,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -119,13 +122,12 @@ def pending_dives_query(db: Session, row: ClaimToken):
     return query
 
 
-def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[datetime, int]:
+def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken, now: datetime) -> int:
     """Accept every covered clip of divers this user owns (never anyone else's).
 
-    One set-based UPDATE (no cap, nothing materialized). All clips share the
-    returned ``accepted_at`` stamp, which pages the download manifest.
+    One set-based UPDATE (no cap, nothing materialized). All clips share
+    ``now`` as ``accepted_at``, which pages the download manifest.
     """
-    now = datetime.utcnow()
     owned = select(UserDiverAccess.diver_id).where(
         UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
     )
@@ -137,7 +139,7 @@ def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[
             .scalar_subquery()
         )
         accepted = deposit_batches.accept_pending(db.query(Dive).filter(Dive.id.in_(covered)), now)
-    return now, int(accepted or 0)
+    return int(accepted or 0)
 
 
 def redeem_claim_token(
@@ -160,22 +162,53 @@ def redeem_claim_token(
     user = db.get(AppUser, row.user_id)
     if user is None or not user.is_active:
         return None
+    # One stamp for the link and its clips: a reopened link finds them by it.
+    now = datetime.utcnow()
     consumed = (
         db.query(ClaimToken)
         .filter(ClaimToken.id == row.id, ClaimToken.used_at.is_(None))
-        .update({"used_at": datetime.utcnow()}, synchronize_session=False)
+        .update({"used_at": now}, synchronize_session=False)
     )
     if consumed != 1:
         db.rollback()
         return None
     # Accepted in the same transaction as the consume: create_session commits.
-    accepted_at, accepted = _accept_claimed_dives(db, user, row)
+    accepted = _accept_claimed_dives(db, user, row, now)
     raw_session, _ = sessions.create_session(
         db,
         user_id=user.id,
-        ttl_seconds=get_settings().auth_session_ttl_seconds,
+        ttl_seconds=get_settings().auth_session_remember_ttl_seconds,
         revoke_existing=False,
     )
     db.commit()
     db.refresh(row)
-    return raw_session, user, row, accepted_at, accepted
+    return raw_session, user, row, now, accepted
+
+
+def is_reopenable(row: Optional[ClaimToken], user_id: Optional[int]) -> bool:
+    """A used, unexpired link in the hands of its own signed-in member."""
+    return (
+        row is not None and user_id is not None and row.user_id == user_id
+        and row.used_at is not None and row.expires_at > datetime.utcnow()
+    )
+
+
+def reopen_claim_token(db: Session, row: ClaimToken) -> tuple[Optional[datetime], int]:
+    """The ``accepted_at`` stamp and number of the clips this link claimed.
+
+    ``(None, 0)`` when it claimed none, or none is left.
+    """
+    owned = select(UserDiverAccess.diver_id).where(
+        UserDiverAccess.user_id == row.user_id, UserDiverAccess.access_kind == "OWNER"
+    )
+    with unscoped_reads(db):
+        count = (
+            db.query(func.count(Dive.id))
+            .filter(
+                Dive.diver_id.in_(owned),
+                Dive.accepted_at == row.used_at,
+                *([Dive.diver_id == row.diver_id] if row.diver_id is not None else []),
+            )
+            .scalar()
+        )
+    return (row.used_at, int(count)) if count else (None, 0)

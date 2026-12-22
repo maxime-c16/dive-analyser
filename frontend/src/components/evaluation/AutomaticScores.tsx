@@ -7,6 +7,7 @@ import DiveThumbnail from '../DiveThumbnail'
 import { OwnedPanelLink } from './EvaluationSpaces'
 import { scoreNumber } from './scoreFormatting'
 import { getAutomaticScores, setAutomaticExclusion, type AutomaticScore, type AutomaticScoreFilters } from '../../services/evaluationApi'
+import { diveTime } from '../../utils/diveTime'
 
 export default function AutomaticScores() {
   const { t, i18n } = useTranslation()
@@ -106,7 +107,7 @@ export default function AutomaticScores() {
         <Link ref={index === 0 ? firstLink : undefined} data-dive-id={item.dive_id} className="eval-library-dive" to={`/dives?clip=${item.dive_id}&scope=all`} onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) setParams(previous => { const next = new URLSearchParams(previous); next.set('diveFocus',String(item.dive_id)); return next }, { replace:true }) }}>
           {item.video_uuid && <div className="eval-library-thumb" aria-hidden="true"><DiveThumbnail dive={item} compact /></div>}
           <div className="eval-library-identity"><strong>{item.dive_code}<span>{item.height}</span></strong>
-            {item.dive_datetime ? <time dateTime={item.dive_datetime}>{new Date(item.dive_datetime).toLocaleString(i18n.language, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</time> : <small>{t('evaluations.attemptId', { id:item.dive_id })}</small>}
+            {item.dive_datetime ? <time dateTime={item.dive_datetime}>{diveTime(item.dive_datetime).toLocaleString(i18n.language, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</time> : <small>{t('evaluations.attemptId', { id:item.dive_id })}</small>}
           </div>
         </Link>
         <div className="eval-library-result">{item.mean_score == null ? <span className="eval-score-empty">{t('evaluations.awaitingScores')}</span> : <strong>{scoreNumber(item.mean_score, i18n.language)}<small> / 10 · {t('evaluations.requestVotes', { count:item.rating_count })}</small></strong>}

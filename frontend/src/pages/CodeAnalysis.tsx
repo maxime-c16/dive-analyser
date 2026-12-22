@@ -5,6 +5,7 @@ import { loadChunk } from '../utils/chunkLoad'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, formatDistanceToNowStrict, parseISO } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { ArrowLeft, Play } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import DiveThumbnail from '../components/DiveThumbnail'
@@ -29,7 +30,7 @@ const PERIODS = [['1m', 30], ['3m', 91], ['1y', 365], ['all', Infinity]] as cons
 type Period = (typeof PERIODS)[number][0]
 type Mode = 'attempts' | 'sessions' | 'corrections'
 const isAnalyticsCode = (code: string) => !/^[1-4]00/.test(code)
-const ts = (attempt: Attempt) => Date.parse(attempt.dive_datetime)
+const ts = (attempt: Attempt) => diveTime(attempt.dive_datetime).getTime()
 
 function groupSessions(items: Attempt[]) {
   const groups = new Map<number, Attempt[]>()
@@ -252,7 +253,7 @@ export default function CodeAnalysis() {
   }, [selectedIndex, extreme, items, sessions, mode, smoothing])
 
   const focus = focusId ? all.find(item => item.id === focusId) ?? null : null
-  const date = (value: string, pattern = 'd MMM yyyy') => format(parseISO(value), pattern, { locale: appLocale() })
+  const date = (value: string, pattern = 'd MMM yyyy') => format(diveTime(value), pattern, { locale: appLocale() })
   const rank = (attempt: Attempt, pool: Attempt[]) => 1 + pool.filter(item => attemptScore(item) > attemptScore(attempt)).length
   const rankText = (value: number, total: number) => value === 1 ? t('codeAnalysis.rankFirst', { total }) : t('codeAnalysis.rankOf', { rank: value, total })
   const openClip = (id: number) => update({ clip: String(id) }, true)
@@ -373,7 +374,7 @@ export default function CodeAnalysis() {
           <div className="ca-panel-h"><h2>{t('codeAnalysis.representatives')}</h2></div>
           <div className="ca-reps">{reps.map(([roles, attempt]) => <button key={roles[0]} type="button" className="ca-rep" onClick={() => openClip(attempt.id)}>
             <span className="ca-thumb" style={{ display: 'block' }}><DiveThumbnail dive={attempt} compact />{analytics && <span className={`ca-rep-badge ca-r-${attempt.performance}`}>{fmtScore(attemptScore(attempt))}</span>}</span>
-            <span className="ca-rep-cap"><b>{roles.map(role => t(`codeAnalysis.rep.${role}`)).join(' · ')}</b><span>{date(attempt.dive_datetime, parseISO(attempt.dive_datetime).getFullYear() === new Date().getFullYear() ? 'd MMM' : 'd MMM yyyy')}</span></span>
+            <span className="ca-rep-cap"><b>{roles.map(role => t(`codeAnalysis.rep.${role}`)).join(' · ')}</b><span>{date(attempt.dive_datetime, diveTime(attempt.dive_datetime).getFullYear() === new Date().getFullYear() ? 'd MMM' : 'd MMM yyyy')}</span></span>
           </button>)}</div>
         </section>
 

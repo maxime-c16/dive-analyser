@@ -32,6 +32,10 @@ function localProxy(target: string) {
   }
 }
 
+// Tests read the clock like the club does: a dive shown one hour off must fail
+// on a UTC runner too.
+if (process.env.VITEST) process.env.TZ = 'Europe/Paris'
+
 export default defineConfig({
   plugins: [
     react(),

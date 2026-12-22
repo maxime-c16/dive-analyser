@@ -37,8 +37,10 @@ def main():
         ('/api/v1/photos-autosave/shortcut/dph_not-a-link', 404),
         ('/api/v1/photos-autosave/pending', 401),
         ('/shortcuts/Dive%20Analyser%20Photos.shortcut', 200),
-        ('/', 302),
-        ('/share-not-public/0', 302),
+        # Any other page: the app shell, whose router asks to sign in.
+        ('/', 200),
+        ('/share-not-public/0', 200),
+        ('/dives?clip=0&scope=all', 200),
         ('/api/v1/dives', 401),
         ('/api/v1/shared-dives-not-public/0', 401),
         ('/docs', 404),
@@ -51,10 +53,8 @@ def main():
             response = error
         with response:
             assert response.code == expected, (path, response.code, expected)
-            if expected == 302:
-                assert response.headers.get('Location') == '/login', path
-            if path in ('/share/0', '/invite', '/react'):
-                assert b'<html' in response.read().lower(), 'Guest page must load the SPA'
+            if path in ('/share/0', '/invite', '/react', '/', '/share-not-public/0', '/dives?clip=0&scope=all'):
+                assert b'<html' in response.read().lower(), path + ' must load the SPA'
         print(f'{path}: {expected}')
 
 

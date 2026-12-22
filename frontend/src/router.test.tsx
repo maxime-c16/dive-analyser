@@ -422,3 +422,10 @@ it('offers session recovery on a protected URL while the API is unavailable', as
   expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
 })
+
+it('opens the requested page when the session starts on the sign-in page', async () => {
+  // The login form also navigates: going home first cancelled that in WebKit.
+  function Address() { const { pathname, search } = useLocation(); return <p>at {pathname + search}</p> }
+  render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/dives?scope=all&q=7' } }]}><Router /><Address /></MemoryRouter>)
+  expect(await screen.findByText('at /dives?scope=all&q=7')).toBeInTheDocument()
+})

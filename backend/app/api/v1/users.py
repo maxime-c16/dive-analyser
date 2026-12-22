@@ -43,9 +43,10 @@ from app.models.photos_asset import PhotosAsset
 from app.models.dive_share import DiveGuest, DiveGuestLike
 from app.models.dive_social import DiveComment, DiveCommentLike, DiveGuestCommentLike, DiveLike
 from app.models.user_auth import AppUser, UserDiverAccess
-from app.services.dive_access import involving, owned_diver_ids, visible_dive_clause
+from app.services.dive_access import account_dives, involving, owned_diver_ids, visible_dive_clause
 from app.services import achievements
 from app.services.member_avatar import avatar_identity
+from app.services.test_accounts import listed_clause
 
 # The profile's Moments row: the latest firsts among the newest dives.
 # The profile shows the latest PROFILE_MOMENTS firsts, reading the history
@@ -98,11 +99,26 @@ class ProfileUpdate(BaseModel):
         return value
 
 
+def _dive_stats(db, user, own, user_ids):
+    """``{user_id: (dives, latest)}`` for one page of members: the dives their
+    profile shows this viewer, synchros with a partner included."""
+    if not user_ids:
+        return {}
+    theirs = account_dives()
+    return {uid: (count, latest) for uid, count, latest in db.query(
+        theirs.c.user_id, func.count(Dive.id),
+        func.max(func.coalesce(Dive.dive_datetime, Dive.created_at)),
+    ).join(Dive, Dive.id == theirs.c.dive_id).filter(
+        theirs.c.user_id.in_(user_ids), Dive.is_lineup.is_(False),
+        visible_dive_clause(own, bool(user.is_admin)),
+    ).group_by(theirs.c.user_id).all()}
+
+
 @router.get("")
 def search_members(q: str = Query("", max_length=120), after: int = Query(0, ge=0),
                    limit: int = Query(24, ge=1, le=50),
                    user: AppUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    query = db.query(AppUser).filter(AppUser.is_active.is_(True), AppUser.id > after)
+    query = db.query(AppUser).filter(AppUser.is_active.is_(True), AppUser.id > after, listed_clause(user.id))
     term = q.strip().removeprefix("@")
     if term:
         escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -120,18 +136,10 @@ def search_members(q: str = Query("", max_length=120), after: int = Query(0, ge=
                                  AppUser.handle.contains(term.lower(), autoescape=True),
                                  AppUser.id.in_(linked_accounts)))
     rows = query.order_by(AppUser.id).limit(limit + 1).all()
-    # One aggregate for this page, using exactly the profile grid visibility.
-    stats = {uid: (count, latest) for uid, count, latest in db.query(
-        UserDiverAccess.user_id, func.count(Dive.id),
-        func.max(func.coalesce(Dive.dive_datetime, Dive.created_at)),
-    ).join(Dive, Dive.diver_id == UserDiverAccess.diver_id).filter(
-        UserDiverAccess.user_id.in_([row.id for row in rows[:limit]]),
-        UserDiverAccess.access_kind == "OWNER",
-        visible_dive_clause(owned_diver_ids(db, user.id), bool(user.is_admin)),
-    ).group_by(UserDiverAccess.user_id).all()}
     # Accounts bound to one of my own divers (a second login, a test account)
     # are "linked": Community sets them apart instead of listing them as peers.
     own = owned_diver_ids(db, user.id)
+    stats = _dive_stats(db, user, own, [row.id for row in rows[:limit]])
     linked = {uid for (uid,) in db.query(UserDiverAccess.user_id).filter(
         UserDiverAccess.user_id.in_([row.id for row in rows[:limit]]),
         UserDiverAccess.access_kind == "OWNER", UserDiverAccess.diver_id.in_(own),
@@ -167,15 +175,16 @@ def _community_totals(db: Session, user: AppUser, now: datetime) -> dict | None:
     )) if own else false()
     horizon = now - timedelta(days=30)
 
-    peers = (AppUser.is_active.is_(True), AppUser.id != user.id, ~linked)
+    peers = (AppUser.is_active.is_(True), AppUser.id != user.id, ~linked, listed_clause())
     try:
-        divers = db.query(func.count(func.distinct(UserDiverAccess.user_id))).join(
-            Dive, Dive.diver_id == UserDiverAccess.diver_id,
+        theirs = account_dives()
+        divers = db.query(func.count(func.distinct(theirs.c.user_id))).join(
+            Dive, Dive.id == theirs.c.dive_id,
         ).join(
-            AppUser, AppUser.id == UserDiverAccess.user_id,
+            AppUser, AppUser.id == theirs.c.user_id,
         ).filter(
             *peers,
-            UserDiverAccess.access_kind == "OWNER",
+            Dive.is_lineup.is_(False),
             visible_dive_clause(own, bool(user.is_admin)),
         ).scalar()
         member_total, recent = db.query(
@@ -203,7 +212,7 @@ def member_directory(after: int = Query(0, ge=0), limit: int = Query(200, ge=1, 
     """
     now = datetime.utcnow()
     search_query = db.query(AppUser).filter(
-        AppUser.is_active.is_(True), AppUser.id > after)
+        AppUser.is_active.is_(True), AppUser.id > after, listed_clause(user.id))
     rows = search_query.order_by(AppUser.id).limit(limit + 1).all()
     has_more = len(rows) > limit
     rows = rows[:limit]
@@ -214,14 +223,7 @@ def member_directory(after: int = Query(0, ge=0), limit: int = Query(200, ge=1, 
     linked = {uid for (uid,) in db.query(UserDiverAccess.user_id).filter(
         UserDiverAccess.user_id.in_([row.id for row in rows]),
         UserDiverAccess.access_kind == "OWNER", UserDiverAccess.diver_id.in_(own)).all()} if rows and own else set()
-    stats = {uid: (count, latest) for uid, count, latest in db.query(
-        UserDiverAccess.user_id, func.count(Dive.id),
-        func.max(func.coalesce(Dive.dive_datetime, Dive.created_at)),
-    ).join(Dive, Dive.diver_id == UserDiverAccess.diver_id).filter(
-        UserDiverAccess.user_id.in_([row.id for row in rows]),
-        UserDiverAccess.access_kind == "OWNER",
-        visible_dive_clause(own, bool(user.is_admin)),
-    ).group_by(UserDiverAccess.user_id).all()} if rows else {}
+    stats = _dive_stats(db, user, own, [row.id for row in rows])
     items = []
     for row in rows:
         count, latest = stats.get(row.id, (0, None))

@@ -18,6 +18,7 @@ import { readMessageDraft, saveMessageDraft, readPendingSend, savePendingSend, c
 import PageLoading from '../components/PageLoading'
 import { useMobileViewport, useBottomAction } from '../navigation/useMobileNavigation'
 import { useMessagesUnread } from '../components/MessagesUnread'
+import { useNotifications } from '../components/Notifications'
 import '../navigation/messagesMobile.css'
 import { emptyMentionValue, mentionPayload } from '../components/mentions/mentionValue'
 import { MobileShellActions } from '../navigation/mobileShellActions'
@@ -115,17 +116,18 @@ function Thread({ id, onLeave, inboxHref }: { id: number; onLeave: (id: number) 
   }, [id, user?.user_id])
   const end = useRef<HTMLDivElement>(null)
   const { refresh: refreshUnread } = useMessagesUnread()
+  const { refresh: refreshBell } = useNotifications()
   const markVisibleRead = useCallback(async () => {
     if (!alive.current || pendingRead.current || document.visibilityState !== 'visible' || !document.hasFocus()) return
     const ids = [...visible.current].filter(i => !read.current.has(i)).slice(0, 50)
     if (!ids.length) return
     pendingRead.current = true
-    try { await api.acknowledgeMessages(id, ids, true); ids.forEach(i => read.current.add(i)); refreshUnread() }
+    try { await api.acknowledgeMessages(id, ids, true); ids.forEach(i => read.current.add(i)); refreshUnread(); refreshBell() }
     catch { /* Retry on visibility, focus or next poll; never fabricate a receipt. */ }
     finally { pendingRead.current = false }
     // An observer may discover another visible message while this batch is in flight.
     if (alive.current && ids.every(i => read.current.has(i))) queueMicrotask(() => { void markVisibleRead() })
-  }, [id, refreshUnread])
+  }, [id, refreshUnread, refreshBell])
   const onVisible = useCallback((message: number, show: boolean) => {
     if (show) visible.current.add(message); else visible.current.delete(message)
     void markVisibleRead()

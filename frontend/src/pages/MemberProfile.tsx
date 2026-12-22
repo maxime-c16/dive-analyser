@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { format, parseISO } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { Activity, ArrowLeft, BadgeCheck, Grid3x3, Hash, Heart, Layers, MessageCircle, Settings, TrendingUp } from 'lucide-react'
 import {
   getUserProfile,
@@ -31,7 +32,7 @@ const PAGE_SIZE = 30
 /** Compact age for a stat tile: "3 h", "18 j", "2 mois", "1 an". */
 /** Time since `iso` as a number and a short unit, so the number lines up with the other KPIs. */
 function shortAgo(iso: string, t: (key: string, options?: Record<string, unknown>) => string) {
-  const hours = (Date.now() - Date.parse(iso)) / 3_600_000
+  const hours = (Date.now() - diveTime(iso).getTime()) / 3_600_000
   const days = Math.round(hours / 24)
   const [count, unit] = hours < 24 ? [Math.max(1, Math.round(hours)), 'hours'] : days < 45 ? [days, 'days'] : days < 365 ? [Math.round(days / 30), 'months'] : [Math.round(days / 365), 'years']
   return { count, unit: t(`profile.ago.${unit}`, { count }) }

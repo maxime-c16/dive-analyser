@@ -201,8 +201,10 @@ def test_claim_link_signs_in_once(workspace):
     assert redeem.json()["batch_id"] == batch_id
     # The redeemed session works like a normal login.
     assert anon.get("/api/v1/deposits/pending").status_code == 200
-    # Single-use: second redeem and unknown tokens read as missing.
-    assert anon.post("/api/v1/deposits/claim/redeem", json={"token": raw}).status_code == 404
+    # It signs in once: for any other browser, a used link reads like an unknown one.
+    other = TestClient(app)
+    assert other.post("/api/v1/deposits/claim/redeem", json={"token": raw}).status_code == 404
+    other.close()
     assert anon.post("/api/v1/deposits/claim/redeem", json={"token": "nope-nope-nope-nope"}).status_code == 404
     anon.close()
 

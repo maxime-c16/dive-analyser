@@ -7,6 +7,7 @@ import { diveCodeName } from '../../i18n/diveNames'
 import { useModalOverlay } from '../../utils/overlays'
 import { useSeriesMobileLayout } from './SeriesPanel'
 import { useSeriesMedia } from './useSeriesMedia'
+import { diveTime } from '../../utils/diveTime'
 
 type Preview = { poster_url?: string; playback_url?: string }
 export default function SeriesComparison({ main, alternative, height, policy, previews, onClose, onUse }: {
@@ -113,7 +114,7 @@ export default function SeriesComparison({ main, alternative, height, policy, pr
           </div>
           <div className="series-compare-caption"><span>{diveCodeName(choice.code, fr ? 'fr' : 'en', { extended: true })}</span>
             {choice.clip && <select aria-label={text(`Clip ${choice.code}`, `${choice.code} clip`)} value={choice.clip.id} onChange={e => select(side, Number(e.target.value))}>
-              {[choice.clip, ...candidates[side].filter(c => c.id !== choice.clip!.id)].map(clip => <option key={clip.id} value={clip.id}>{new Date(clip.date).toLocaleDateString(fr ? 'fr' : 'en')} · {seriesClipScore(clip) == null ? text('Sans note', 'Unrated') : `${number(seriesClipScore(clip), 2)}/10`}</option>)}
+              {[choice.clip, ...candidates[side].filter(c => c.id !== choice.clip!.id)].map(clip => <option key={clip.id} value={clip.id}>{diveTime(clip.date).toLocaleDateString(fr ? 'fr' : 'en')} · {seriesClipScore(clip) == null ? text('Sans note', 'Unrated') : `${number(seriesClipScore(clip), 2)}/10`}</option>)}
             </select>}
           </div>
         </section>

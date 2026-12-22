@@ -27,6 +27,7 @@ send) — never an inline total cap that would starve later rows.
 """
 import json
 import logging
+import re
 from typing import List, Sequence
 from urllib.parse import urlparse
 
@@ -153,9 +154,47 @@ def push_url(dive_id) -> str:
     if dive_id is None:
         return "/notifications"
     try:
-        return f"/dives?clip={int(dive_id)}"
+        # Every dive, not "mine": a comment reply can point at someone else's.
+        return f"/dives?clip={int(dive_id)}&scope=all"
     except (TypeError, ValueError):
         return "/notifications"
+
+
+# The inbox stores these producers' texts in English and the app translates
+# them (frontend/src/utils/notificationText.ts). A push has no app to do it,
+# and no member language is stored: say it in the club's language, like every
+# other push and email.
+_FRENCH = [(re.compile(pattern), french) for pattern, french in (
+    (r"New comment", "Nouveau commentaire"),
+    (r"New reply", "Nouvelle réponse"),
+    (r"New message", "Nouveau message"),
+    (r"New video synced", "Nouvelle vidéo synchronisée"),
+    (r"New videos synced", "Nouvelles vidéos synchronisées"),
+    (r"New video from (.+)", r"Nouvelle vidéo de \1"),
+    (r"New milestone", "Nouvelle étape"),
+)]
+_FRENCH_BODY = {
+    "direct_message": [(re.compile(r"(.+) sent you a message\."), r"\1 vous a envoyé un message.")],
+    "new_video": [(re.compile(r"(\d+) new clips synced"), r"\1 nouveaux extraits synchronisés"),
+                  (re.compile(r"(.+) synced"), r"\1 synchronisé")],
+    "milestone": [(re.compile(r"A new milestone was detected"), "Une nouvelle étape a été détectée"),
+                  (re.compile(r"(\d+) new milestones detected"), r"\1 nouvelles étapes détectées")],
+}
+
+
+def _in_french(row: Notification) -> tuple[str, str]:
+    """Title and body for the phone. Only our own templates change: comment
+    text, names and custom titles go out as written."""
+    def translate(text, rules):
+        for pattern, french in rules:
+            match = pattern.fullmatch(text)
+            if match:
+                return match.expand(french)
+        return text
+
+    known = row.type in ("new_comment", "comment_reply", *_FRENCH_BODY)
+    return (translate(row.title or "Dive Analyser", _FRENCH if known else ()),
+            translate(row.body or "", _FRENCH_BODY.get(row.type, ())))
 
 
 def _payload_for(row: Notification) -> str:
@@ -173,8 +212,7 @@ def _payload_for(row: Notification) -> str:
         url = f"/sessions/shared/{int(row.session_id)}"
     else:
         url = push_url(row.dive_id)
-    title = row.title or "Dive Analyser"
-    body = row.body or ""
+    title, body = _in_french(row)
     if row.type == "session_detection":
         from app.services import notification_service
         rendered_title, rendered_body, meta = notification_service.render_detection_notification(row)

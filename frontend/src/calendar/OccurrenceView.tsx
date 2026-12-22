@@ -16,6 +16,7 @@ import PageLoading from "../components/PageLoading";
 import MemberAvatar from "../components/MemberAvatar";
 import { attemptScore, ratingShort, type Attempt } from "../utils/attemptPresentation";
 import { fmtScore, scoreBand } from "../utils/codeStats";
+import { diveTime } from "../utils/diveTime";
 
 function FilmedSession({ date, id }: { date: string; id: number }) {
   const { t } = useCalendarStrings();
@@ -499,7 +500,7 @@ function DiveLinks({ occurrenceId }: { occurrenceId: number }) {
     });
   };
   if (!items?.length && !error) return null;
-  const time = (d: LinkableDive) => new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(new Date(d.dive_datetime + "Z"));
+  const time = (d: LinkableDive) => new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit" }).format(diveTime(d.dive_datetime));
   return (
     <section className="ca-panel">
       <div className="ca-panel-h"><h2>{t.myDives}</h2>{items && <span>{t.linkedCount(items.filter((d) => d.linked).length, items.length)}</span>}</div>

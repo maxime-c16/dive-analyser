@@ -142,7 +142,9 @@ export async function peekClaim(
 }
 
 /** `claimed_at` stamps every clip this link accepted: it pages their downloads. */
-export type RedeemedClaim = { batch_id: string; diver_id: number | null; accepted: number; claimed_at: string | null }
+export type RedeemedClaim = { batch_id: string; diver_id: number | null; accepted: number; claimed_at: string | null
+  /** The link had already been used, by this signed-in member: nothing new was accepted. */
+  reopened?: boolean }
 
 /** Signs the recipient in and accepts the clips the link covers (the link is the claim). */
 export async function redeemClaim(token: string): Promise<RedeemedClaim> {
@@ -160,6 +162,7 @@ export async function redeemClaim(token: string): Promise<RedeemedClaim> {
     diver_id: data.diver_id ?? null,
     accepted: typeof data.accepted === 'number' ? data.accepted : 0,
     claimed_at: data.claimed_at ?? null,
+    ...(data.reopened ? { reopened: true } : {}),
   }
 }
 

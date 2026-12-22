@@ -112,10 +112,12 @@ function calendarLines(t: Translate, view: Extract<CalendarNotificationView, { r
 function NotificationRow({
   item,
   onMarkRead,
+  onOpen,
   busy,
 }: {
   item: AppNotification
   onMarkRead: () => void
+  onOpen: () => void
   busy: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -202,6 +204,7 @@ function NotificationRow({
       <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
         {calendarView && calendarView.url.startsWith('/calendar') && (
           <Link
+            onClick={onOpen}
             to={calendarView.url}
             className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
@@ -211,6 +214,7 @@ function NotificationRow({
         )}
         {item.conversation_id != null && (
           <Link
+            onClick={onOpen}
             to={`/messages/${item.conversation_id}`}
             className="inline-flex min-h-11 items-center text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
@@ -219,6 +223,7 @@ function NotificationRow({
         )}
         {item.type === 'session_video' && (
           <Link
+            onClick={onOpen}
             to={item.session_id ? `/sessions/shared/${item.session_id}` : "/dives"}
             className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
@@ -228,6 +233,7 @@ function NotificationRow({
         )}
         {item.type === 'session_detection' && (
           <Link
+            onClick={onOpen}
             to={detectionOpensSession ? `/sessions/shared/${item.session_id}` : item.session_id
               // Nothing left to assign: open what DiverID sorted.
               ? `/triage?${item.detection?.count === 0 && item.detection.sorted ? 'tab=incomplete&' : ''}session=${item.session_id}` : '/triage'}
@@ -239,7 +245,8 @@ function NotificationRow({
         )}
         {item.dive_id != null && (
           <Link
-            to={`/dives?clip=${item.dive_id}`}
+            onClick={onOpen}
+            to={`/dives?clip=${item.dive_id}&scope=all`}
             className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-app-accent hover:underline sm:min-h-9"
           >
             <Film className="h-4 w-4" aria-hidden />
@@ -544,7 +551,8 @@ function AccountNotificationsPage() {
         <div className="divide-y divide-[var(--app-border)] overflow-hidden rounded-2xl border border-app bg-app-panel" role="list" aria-label={t('notifications.listAria')}>
           {visible.map(item => (
             <div key={item.id} role="listitem">
-              <NotificationRow item={item} onMarkRead={() => void handleMarkRead(item.id)} busy={busyId === item.id} />
+              <NotificationRow item={item} onMarkRead={() => void handleMarkRead(item.id)}
+                onOpen={() => { if (!item.read_at) void markRead(item.id).catch(() => {}) }} busy={busyId === item.id} />
             </div>
           ))}
         </div>

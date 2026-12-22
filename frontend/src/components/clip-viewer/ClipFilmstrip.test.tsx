@@ -9,7 +9,7 @@ it('browses clips across sessions in technique history and exposes the remaining
  render(<ClipFilmstrip attempt={attempts[0]} attempts={attempts} onSelect={select} history={{total:107,previous:false,next:true,loading:false,onPrevious:vi.fn(),onNext:next}} />)
  expect(screen.getAllByText('Thumbnail')).toHaveLength(4)
  expect(screen.getByText('4 / 107 clips loaded')).toBeInTheDocument()
- fireEvent.click(screen.getByRole('button',{name:'28 Apr 2026 · 10:04'}));expect(select).toHaveBeenCalledWith(attempts[3])
+ fireEvent.click(screen.getByRole('button',{name:'28 Apr 2026 · 12:04'}));expect(select).toHaveBeenCalledWith(attempts[3])
  fireEvent.click(screen.getByRole('button',{name:'Load more clips'}));expect(next).toHaveBeenCalledOnce()
 })
 it('keeps the ordinary Library filmstrip scoped to the same day',()=>{
@@ -20,5 +20,5 @@ it('distinguishes same-time clips by their ordinal in a selected session',()=>{
  render(<ClipFilmstrip attempt={attempts[0]} attempts={attempts.slice(0,2)} onSelect={vi.fn()} history={{sessionLabel:'21 Apr 2026',total:2,previous:false,next:false,loading:false,onPrevious:vi.fn(),onNext:vi.fn()}} />)
  expect(screen.getByText('Dive 1')).toBeInTheDocument()
  expect(screen.getByText('Dive 2')).toBeInTheDocument()
- expect(screen.getByRole('button',{name:/Dive 2/})).toHaveAccessibleName('21 Apr 2026 · 10:02 · Dive 2')
+ expect(screen.getByRole('button',{name:/Dive 2/})).toHaveAccessibleName('21 Apr 2026 · 12:02 · Dive 2')
 })

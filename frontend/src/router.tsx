@@ -24,6 +24,7 @@ import Register from "./pages/Register";
 import Dives from "./pages/Dives";
 import { useNavigationIntent } from "./hooks/useNavigationIntent";
 import { loadChunk, loadChunkPrefetch } from "./utils/chunkLoad";
+import { signInDestination } from "./utils/signInDestination";
 import RouteErrorBoundary from "./components/RouteErrorBoundary";
 
 import { useAuth } from "./contexts/AuthContext";
@@ -653,14 +654,19 @@ function OwnerGuard({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-/** Logged-in visitors never need the auth pages. */
+/**
+ * Logged-in visitors never need the auth pages. Signing in lands here before
+ * the login form's own navigation: going home would cancel it (WebKit) and
+ * lose the page they asked for.
+ */
 function AnonymousOnly({ children }: { children: React.ReactNode }) {
   const { user, checking, unavailable } = useAuth();
+  const location = useLocation();
   if (checking) {
     return <PageLoading fullscreen />;
   }
   if (user) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={signInDestination(location)} replace />;
   }
   if (unavailable) return <SessionRecovery />;
   return <>{children}</>;

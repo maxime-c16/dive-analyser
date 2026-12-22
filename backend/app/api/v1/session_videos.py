@@ -655,8 +655,9 @@ def signup(share_id: int, payload: SessionSignup, request: Request, response: Re
         title='Inscription par lien séance', body=f'{name} · {email}' + (' · Profil à rattacher' if candidate else ''), defer_push=True)
     if telegram.configured():
         background.add_task(telegram.send, f'Inscription séance : {name} · {email}' + (' · Profil à rattacher' if candidate else ''))
-    token, _ = sessions.create_session(db, user_id=user.id, ttl_seconds=get_settings().auth_session_ttl_seconds)
-    auth._set_session_cookie(response, token)
+    lifetime = int(get_settings().auth_session_remember_ttl_seconds)
+    token, _ = sessions.create_session(db, user_id=user.id, ttl_seconds=lifetime)
+    auth._set_session_cookie(response, token, ttl_seconds=lifetime)
     secure_headers(response)
     # The Telegram line above already covers this path (with review context).
     auth._member_joined(db, user, via='session', club=club, request=request, background_tasks=background, telegram=False)

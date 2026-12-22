@@ -6,8 +6,11 @@ Contract:
 - The database stores ONLY the SHA-256 hex of the raw token. Plaintext or
   bearer tokens are NEVER persisted server-side.
 - Resolution is by token hash; expired or revoked sessions are unusable.
-- Every successful login issues a FRESH token (session fixation avoided);
-  old sessions are revoked at login by design of per-user revocation below.
+- Every successful login issues a FRESH token (session fixation avoided) and
+  retires the token that browser held before. Other devices stay signed in;
+  a password change or reset revokes them all.
+- A "stay signed in" session slides: opening the app extends it, so only
+  30 days without a visit signs a member out.
 """
 
 import hashlib
@@ -18,6 +21,7 @@ from typing import Optional, Tuple
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.user_auth import AppUser, UserSession
 
 SESSION_TOKEN_BYTES = 32  # 256-bit raw token
@@ -27,6 +31,8 @@ SESSION_TOKEN_BYTES = 32  # 256-bit raw token
 # UPDATE + transaction commit. One write per interval is ample precision
 # for "when was this session last used".
 LAST_USED_WRITE_SECONDS = 60
+# A sliding session is extended at most once per day of use.
+RENEW_AFTER_SECONDS = 86400
 
 
 def generate_session_token() -> str:
@@ -53,13 +59,12 @@ def create_session(
     *,
     user_id: int,
     ttl_seconds: int,
-    revoke_existing: bool = True,
+    revoke_existing: bool = False,
 ) -> Tuple[str, UserSession]:
     """Issue a fresh session. Returns (raw_token, session_row).
 
-    revoke_existing=True enforces one live browser session per user at the
-    P5 canary stage and guarantees login rotation: a stolen/previous token
-    cannot survive a new login (fixation + replay shrink).
+    revoke_existing=True signs every other device out: a changed password
+    must lock out whoever else holds a session.
     """
     if ttl_seconds <= 0:
         raise ValueError("session ttl must be positive")
@@ -120,6 +125,37 @@ def resolve_session(
         session.last_used_at = now
         db.commit()
     return session, user
+
+
+def renew_session(db: Session, raw_token: Optional[str]) -> Optional[int]:
+    """Extend a live "stay signed in" session; returns the new cookie lifetime.
+
+    Returns None when there is nothing to send: unknown or dead session, one
+    issued for the short lifetime (the member unticked "stay signed in"), or
+    one already extended within the last day.
+    """
+    if not raw_token or len(raw_token) > 512:
+        return None
+    settings = get_settings()
+    lifetime = timedelta(seconds=int(settings.auth_session_remember_ttl_seconds))
+    now = datetime.utcnow()
+    session = db.query(UserSession).filter_by(token_hash=hash_session_token(raw_token)).one_or_none()
+    if (
+        session is None
+        or session.revoked_at is not None
+        or session.expires_at <= now
+        or session.expires_at - session.created_at <= timedelta(seconds=int(settings.auth_session_ttl_seconds))
+        or session.expires_at > now + lifetime - timedelta(seconds=RENEW_AFTER_SECONDS)
+    ):
+        return None
+    # Never revive a session revoked since the read above.
+    renewed = (
+        db.query(UserSession)
+        .filter(UserSession.id == session.id, UserSession.revoked_at.is_(None))
+        .update({"expires_at": now + lifetime}, synchronize_session=False)
+    )
+    db.commit()
+    return int(lifetime.total_seconds()) if renewed else None
 
 
 def revoke_session_by_raw_token(db: Session, raw_token: Optional[str]) -> bool:

@@ -473,10 +473,9 @@ def register(
     raw_token, _session = sessions.create_session(
         db,
         user_id=user.id,
-        ttl_seconds=int(settings.auth_session_ttl_seconds),
-        revoke_existing=True,
+        ttl_seconds=int(settings.auth_session_remember_ttl_seconds),
     )
-    _set_session_cookie(response, raw_token)
+    _set_session_cookie(response, raw_token, ttl_seconds=int(settings.auth_session_remember_ttl_seconds))
     _secure_headers(response)
     _member_joined(db, user, via="code", club=club, request=request, background_tasks=background_tasks)
     return {"user_id": user.id, "email": email, "role": ROLE_FRIEND}
@@ -640,10 +639,9 @@ def register_invite(
     raw_token, _session = sessions.create_session(
         db,
         user_id=user.id,
-        ttl_seconds=int(settings.auth_session_ttl_seconds),
-        revoke_existing=True,
+        ttl_seconds=int(settings.auth_session_remember_ttl_seconds),
     )
-    _set_session_cookie(response, raw_token)
+    _set_session_cookie(response, raw_token, ttl_seconds=int(settings.auth_session_remember_ttl_seconds))
     _secure_headers(response)
     _member_joined(db, user, via="invite", club=club, request=request, background_tasks=background_tasks)
     return {
@@ -695,10 +693,10 @@ def change_password(
     raw_token, _session = sessions.create_session(
         db,
         user_id=user.id,
-        ttl_seconds=int(settings.auth_session_ttl_seconds),
+        ttl_seconds=int(settings.auth_session_remember_ttl_seconds),
         revoke_existing=True,
     )
-    _set_session_cookie(response, raw_token)
+    _set_session_cookie(response, raw_token, ttl_seconds=int(settings.auth_session_remember_ttl_seconds))
     _secure_headers(response)
     security_audit_log.record_event(
         db,
@@ -777,12 +775,9 @@ def login(
         if request_body.remember_me
         else int(settings.auth_session_ttl_seconds)
     )
-    raw_token, _session = sessions.create_session(
-        db,
-        user_id=user.id,
-        ttl_seconds=session_ttl,
-        revoke_existing=True,
-    )
+    # This browser's previous session ends here; other devices stay signed in.
+    sessions.revoke_session_by_raw_token(db, request.cookies.get(settings.auth_cookie_name))
+    raw_token, _session = sessions.create_session(db, user_id=user.id, ttl_seconds=session_ttl)
     _set_session_cookie(response, raw_token, ttl_seconds=session_ttl)
     _secure_headers(response)
     return {"user_id": user.id, "email": email}

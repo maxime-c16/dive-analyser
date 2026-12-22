@@ -20,7 +20,11 @@ from app.services.member_avatar import avatar_identity
 
 
 def people(db: Session, diver_ids: Iterable[Optional[int]]) -> dict[int, dict]:
-    """``{diver_id: {diver_id, display_name, user_id, avatar_url, avatar_hud}}``."""
+    """``{diver_id: {diver_id, display_name, diver_name, user_id, avatar_url, avatar_hud}}``.
+
+    ``diver_name`` is the diver's record, for a search by real name when the
+    account goes by a nickname.
+    """
     ids = sorted({diver_id for diver_id in diver_ids if diver_id})
     if not ids:
         return {}
@@ -42,14 +46,15 @@ def people(db: Session, diver_ids: Iterable[Optional[int]]) -> dict[int, dict]:
         user = owners.get(diver_id)
         if user is not None:
             out[diver_id] = {"diver_id": diver_id, "display_name": user.display_name or names[diver_id],
+                             "diver_name": names[diver_id],
                              "user_id": user.id, **avatar_identity(user)}
         else:
-            out[diver_id] = {"diver_id": diver_id, "display_name": names[diver_id],
+            out[diver_id] = {"diver_id": diver_id, "display_name": names[diver_id], "diver_name": names[diver_id],
                              "user_id": None, "avatar_url": None, "avatar_hud": "reticle"}
     return out
 
 
-PARTNER_UNKNOWN = {"diver_id": None, "display_name": None, "user_id": None, "avatar_url": None,
+PARTNER_UNKNOWN = {"diver_id": None, "display_name": None, "diver_name": None, "user_id": None, "avatar_url": None,
                    "avatar_hud": "reticle"}
 
 

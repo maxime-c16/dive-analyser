@@ -140,7 +140,25 @@ describe('Notifications page', () => {
     expect(await screen.findByText('New comment on 103B')).toBeInTheDocument()
     expect(screen.getByText('Personal best: 103B')).toBeInTheDocument()
     const diveLink = screen.getByRole('link', { name: 'Open dive' })
-    expect(diveLink).toHaveAttribute('href', '/dives?clip=7')
+    // Every dive, not "my dives": a reply can sit under someone else's.
+    expect(diveLink).toHaveAttribute('href', '/dives?clip=7&scope=all')
+  })
+
+  it('opening a notification lowers the bell', async () => {
+    render(
+      <I18nProvider>
+        <MemoryRouter>
+          <NotificationsProvider>
+            <NotificationsButton />
+            <NotificationsPage />
+          </NotificationsProvider>
+        </MemoryRouter>
+      </I18nProvider>,
+    )
+    expect(await screen.findByTestId('notifications-badge')).toHaveTextContent('1')
+    fireEvent.click(await screen.findByRole('link', { name: 'Open dive' }))
+    await waitFor(() => expect(screen.queryByTestId('notifications-badge')).toBeNull())
+    expect(rows.find(row => row.id === unreadRow.id)?.read_at).toBeTruthy()
   })
 
   it('states the real session date on a late-synced video row only', async () => {

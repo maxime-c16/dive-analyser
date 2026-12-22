@@ -22,6 +22,7 @@ import { usePreservedSearchParams } from '../hooks/usePreservedSearchParams'
 import { useAuth } from '../contexts/AuthContext'
 import PageLoading from '../components/PageLoading'
 import { mediaStatusLabel, photosAccessLabel } from '../utils/mediaStatus'
+import { diveTime } from '../utils/diveTime'
 
 const ROLE_ORDER: RepresentativeRole[] = ['low', 'median', 'high']
 const VIABILITY_KEYS = new Set([
@@ -34,7 +35,7 @@ const VIABILITY_KEYS = new Set([
 ])
 
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat(appLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value))
+  return new Intl.DateTimeFormat(appLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }).format(diveTime(value))
 }
 
 function stateClass(state: string) {

@@ -2,6 +2,7 @@ import { fmtNum } from '../utils/formatNumber'
 import { ChevronDown, History } from 'lucide-react'
 import { appLocale } from '../utils/dateLocale'
 import { format, parseISO } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
@@ -28,7 +29,7 @@ function confidenceText(value: PersonalDiveValue['confidence']) {
 
 function PatternList({ matches, onOpenAttempt }: { matches: HistoricalPattern[]; onOpenAttempt?: (id: number) => void }) {
   if (!matches.length) return <p className="mt-3 text-xs leading-5 text-app-muted">{i18n.t('pdv.noPatterns')}</p>
-  return <ol className="mt-3 space-y-2" aria-label={i18n.t('pdv.patternsAria')}>{matches.map((match, index) => <li key={match.attempt_id} className="rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium text-app-text">{index === 0 ? i18n.t('pdv.closestPattern') : i18n.t('pdv.historicalMatch')}</span>{onOpenAttempt && <button type="button" onClick={() => onOpenAttempt(match.attempt_id)} className="min-h-0 border-0 bg-transparent p-0 text-xs text-app-accent">{i18n.t('analysis.openAttempt')}</button>}</div><p className="mt-1 text-app-muted">{format(parseISO(match.dive_datetime), 'd MMM yyyy', { locale: appLocale() })} · {match.height} · {match.is_sync ? 'SYNC' : i18n.t('analysis.individual')} · {match.modifiers.join(', ') || i18n.t('analysis.noModifiers')}</p><p className="mt-1 tabular-nums text-app-text">{i18n.t('pdv.earlier')} {match.trailing_scores.join(' · ')} <span className="text-app-muted">{i18n.t('pdv.vsCurrent')} {match.current_trailing_scores.join(' · ')}</span></p><p className="mt-1 text-app-muted">{match.evidence}</p></li>)}</ol>
+  return <ol className="mt-3 space-y-2" aria-label={i18n.t('pdv.patternsAria')}>{matches.map((match, index) => <li key={match.attempt_id} className="rounded-lg border border-app bg-app-panel-elevated px-3 py-2 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium text-app-text">{index === 0 ? i18n.t('pdv.closestPattern') : i18n.t('pdv.historicalMatch')}</span>{onOpenAttempt && <button type="button" onClick={() => onOpenAttempt(match.attempt_id)} className="min-h-0 border-0 bg-transparent p-0 text-xs text-app-accent">{i18n.t('analysis.openAttempt')}</button>}</div><p className="mt-1 text-app-muted">{format(diveTime(match.dive_datetime), 'd MMM yyyy', { locale: appLocale() })} · {match.height} · {match.is_sync ? 'SYNC' : i18n.t('analysis.individual')} · {match.modifiers.join(', ') || i18n.t('analysis.noModifiers')}</p><p className="mt-1 tabular-nums text-app-text">{i18n.t('pdv.earlier')} {match.trailing_scores.join(' · ')} <span className="text-app-muted">{i18n.t('pdv.vsCurrent')} {match.current_trailing_scores.join(' · ')}</span></p><p className="mt-1 text-app-muted">{match.evidence}</p></li>)}</ol>
 }
 
 export default function PersonalDiveValuePanel({ attemptId, onOpenAttempt }: { attemptId: number; onOpenAttempt?: (id: number) => void }) {

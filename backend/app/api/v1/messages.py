@@ -19,6 +19,7 @@ from app.database import get_db
 from app.models.user_auth import AppUser
 from app.models.dive import Dive
 from app.models.media import MediaCacheEntry
+from app.models.notification import Notification
 from app.models.direct_message import Conversation, ConversationParticipant, ConversationTitle, DirectMessage, MessageReceipt, MessageReaction, TeamReplyReceipt
 from app.services.mentions import MentionInput, validate_mentions
 from app.services.user_access import _dive_access
@@ -451,7 +452,24 @@ def acknowledge(id: int, payload: ReceiptInput, user=Depends(writer), db: Sessio
             row.delivered_at = now
         if payload.read and row.read_at is None:
             row.read_at = now
+    if payload.read:
+        _clear_bell(db, user, id, receipt, now)
     db.commit()
+
+
+def _clear_bell(db, user, conversation_id, receipt, now):
+    """A conversation read to the end leaves the bell too: its notifications
+    announce the same messages the Messages badge just stopped counting."""
+    db.flush()
+    unread = db.query(receipt).join(DirectMessage).filter(
+        DirectMessage.conversation_id == conversation_id, receipt.read_at.is_(None))
+    if receipt is MessageReceipt:
+        unread = unread.filter(MessageReceipt.user_id == user.id)
+    if unread.first() is None:
+        db.query(Notification).filter(
+            Notification.user_id == user.id, Notification.type == 'direct_message',
+            Notification.conversation_id == conversation_id, Notification.read_at.is_(None),
+        ).update({'read_at': now}, synchronize_session=False)
 
 
 class ReactionInput(BaseModel):

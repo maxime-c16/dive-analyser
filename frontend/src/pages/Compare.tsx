@@ -5,6 +5,7 @@ import { api } from '../services/api'
 import DiveVideoPlayer, { type UserPlaybackIntent } from '../components/DiveVideoPlayer'
 import PageLoading from '../components/PageLoading'
 import { performanceLabel } from '../utils/attemptPresentation'
+import { diveTime } from '../utils/diveTime'
 
 type Side = { id: number; dive_code: string; height: string; video_uuid: string; dive_datetime: string | null; performance: string | null }
 
@@ -29,7 +30,7 @@ export default function Compare() {
   if (sides === undefined) return <PageLoading />
   if (sides === null) return <p className="p-6 text-sm text-app-muted">{t('compare.missing')}</p>
   const when = (side: Side) => side.dive_datetime
-    ? new Date(side.dive_datetime).toLocaleDateString(i18n.language, { day: 'numeric', month: 'long', year: 'numeric' }) : ''
+    ? diveTime(side.dive_datetime).toLocaleDateString(i18n.language, { day: 'numeric', month: 'long', year: 'numeric' }) : ''
   return (
     <div className="mx-auto max-w-5xl px-3 py-5 sm:px-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -49,7 +50,7 @@ export default function Compare() {
                 intentRef={index === 0 ? first : second} />
             </div>
             <p className="mt-2 text-sm font-semibold text-app-text">{side.performance ? performanceLabel(side.performance) : ''}</p>
-            <Link to={`/dives?clip=${side.id}`} className="text-sm text-app-muted underline">{when(side)}</Link>
+            <Link to={`/dives?clip=${side.id}&scope=all`} className="text-sm text-app-muted underline">{when(side)}</Link>
           </section>
         ))}
       </div>

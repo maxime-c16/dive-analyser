@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { format, parseISO } from 'date-fns'
+import { format } from 'date-fns'
+import { diveTime } from '../utils/diveTime'
 import { getProfileMoments, type ProfileMoment } from '../services/communityApi'
 import { appLocale } from '../utils/dateLocale'
 import MomentBadge from './MomentBadge'
@@ -25,7 +26,7 @@ export default function ProfileMoments({ userId }: { userId: number }) {
       {items.map(moment => <li key={moment.dive_id}>
         <button type="button" onClick={() => navigate(`/dives?clip=${moment.dive_id}&scope=all`)}>
           <MomentBadge moment={moment} />
-          <time dateTime={moment.dive_datetime}>{format(parseISO(moment.dive_datetime), 'd MMM', { locale: appLocale() })}</time>
+          <time dateTime={moment.dive_datetime}>{format(diveTime(moment.dive_datetime), 'd MMM', { locale: appLocale() })}</time>
         </button>
       </li>)}
     </ul>
