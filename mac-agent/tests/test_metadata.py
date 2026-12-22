@@ -1,5 +1,7 @@
 """Tests for Photos caption metadata parsing."""
 
+import pytest
+
 from src.metadata import parse_dive_caption, parse_video_label
 
 
@@ -170,3 +172,37 @@ def test_sync_names_are_not_single_owner_metadata():
                     '103B G 3m SYNC MAT+SARA', '103B G 3m SYNC']:
         metadata = parse_dive_caption(caption)
         assert metadata and metadata.is_sync and metadata.person_name is None
+
+
+@pytest.mark.parametrize("caption, grade, height, name", [
+    ("201C M F", "M", "1m", "FANNY"),
+    ("201C M 3m F", "M", "3m", "FANNY"),
+    ("201C M F 3m", "M", "3m", "FANNY"),
+    ("201C F F", "F", "1m", "FANNY"),
+    ("201C G J", "G", "1m", "JUJU"),
+    ("100C G S 3m", "G", "3m", "SARA"),
+])
+def test_initial_after_the_grade_is_the_diver(caption, grade, height, name):
+    metadata = parse_dive_caption(caption)
+
+    assert (metadata.performance, metadata.height, metadata.person_name) == (grade, height, name)
+
+
+def test_initial_after_a_two_phase_grade_is_the_diver():
+    metadata = parse_dive_caption("101B G/P F")
+
+    assert (metadata.phase1_performance, metadata.phase2_performance) == ("G", "P")
+    assert (metadata.performance, metadata.person_name) == (None, "FANNY")
+
+
+def test_initial_in_a_synchro_keeps_the_grade():
+    metadata = parse_dive_caption("401C B F SYNC")
+
+    assert (metadata.performance, metadata.is_sync, metadata.person_name) == ("B", True, None)
+
+
+@pytest.mark.parametrize("caption", ["201C F", "201C F 3m", "201C F SMACK", "101C M - 101C F 3mP"])
+def test_lone_grade_is_not_an_initial(caption):
+    metadata = parse_dive_caption(caption)
+
+    assert (metadata.performance, metadata.person_name) == ("F", None)
