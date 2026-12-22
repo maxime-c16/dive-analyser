@@ -89,33 +89,29 @@ def peek_claim_token(db: Session, raw_token: Optional[str]) -> Optional[ClaimTok
     )
 
 
-def _emailed_batches(db: Session, row: ClaimToken):
-    """The batches of the email that carried this ``ALL_BATCHES`` token."""
-    # Exactly the sessions of this email: the sender stamps their outbox
-    # rows' sent_at with the token's created_at before delivery. 'pending'
-    # counts so a link opened between SMTP delivery and the sender's
-    # commit still claims its clips. Held, skipped, failed and
-    # not-yet-due sessions carry no such stamp; clips deposited after the
-    # email get their own email.
-    return db.query(BatchEmailOutbox.batch_id).filter(
-        BatchEmailOutbox.user_id == row.user_id,
-        BatchEmailOutbox.diver_id == row.diver_id,
-        BatchEmailOutbox.sent_at == row.created_at,
-        BatchEmailOutbox.status.in_(
-            (BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.STATUS_SENT)
-        ),
-        BatchEmailOutbox.error.is_(None),
-    )
-
-
 def pending_dives_query(db: Session, row: ClaimToken):
     """Pending clips a claim token covers (callers add ordering/limits)."""
     query = db.query(Dive).filter(Dive.accepted_at.is_(None), Dive.batch_id.is_not(None))
     if row.batch_id == ALL_BATCHES:
+        # Exactly the sessions of this email: the sender stamps their outbox
+        # rows' sent_at with the token's created_at before delivery. 'pending'
+        # counts so a link opened between SMTP delivery and the sender's
+        # commit still claims its clips. Held, skipped, failed and
+        # not-yet-due sessions carry no such stamp; clips deposited after the
+        # email get their own email.
+        emailed = db.query(BatchEmailOutbox.batch_id).filter(
+            BatchEmailOutbox.user_id == row.user_id,
+            BatchEmailOutbox.diver_id == row.diver_id,
+            BatchEmailOutbox.sent_at == row.created_at,
+            BatchEmailOutbox.status.in_(
+                (BatchEmailOutbox.STATUS_PENDING, BatchEmailOutbox.STATUS_SENT)
+            ),
+            BatchEmailOutbox.error.is_(None),
+        )
         return query.filter(
             Dive.diver_id == row.diver_id,
             Dive.created_at <= row.created_at,
-            Dive.batch_id.in_(_emailed_batches(db, row)),
+            Dive.batch_id.in_(emailed),
         )
     query = query.filter(
         Dive.batch_id == row.batch_id,
@@ -126,13 +122,12 @@ def pending_dives_query(db: Session, row: ClaimToken):
     return query
 
 
-def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[datetime, int]:
+def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken, now: datetime) -> int:
     """Accept every covered clip of divers this user owns (never anyone else's).
 
-    One set-based UPDATE (no cap, nothing materialized). All clips share the
-    returned ``accepted_at`` stamp, which pages the download manifest.
+    One set-based UPDATE (no cap, nothing materialized). All clips share
+    ``now`` as ``accepted_at``, which pages the download manifest.
     """
-    now = datetime.utcnow()
     owned = select(UserDiverAccess.diver_id).where(
         UserDiverAccess.user_id == user.id, UserDiverAccess.access_kind == "OWNER"
     )
@@ -144,7 +139,7 @@ def _accept_claimed_dives(db: Session, user: AppUser, row: ClaimToken) -> tuple[
             .scalar_subquery()
         )
         accepted = deposit_batches.accept_pending(db.query(Dive).filter(Dive.id.in_(covered)), now)
-    return now, int(accepted or 0)
+    return int(accepted or 0)
 
 
 def redeem_claim_token(
@@ -167,16 +162,18 @@ def redeem_claim_token(
     user = db.get(AppUser, row.user_id)
     if user is None or not user.is_active:
         return None
+    # One stamp for the link and its clips: a reopened link finds them by it.
+    now = datetime.utcnow()
     consumed = (
         db.query(ClaimToken)
         .filter(ClaimToken.id == row.id, ClaimToken.used_at.is_(None))
-        .update({"used_at": datetime.utcnow()}, synchronize_session=False)
+        .update({"used_at": now}, synchronize_session=False)
     )
     if consumed != 1:
         db.rollback()
         return None
     # Accepted in the same transaction as the consume: create_session commits.
-    accepted_at, accepted = _accept_claimed_dives(db, user, row)
+    accepted = _accept_claimed_dives(db, user, row, now)
     raw_session, _ = sessions.create_session(
         db,
         user_id=user.id,
@@ -185,11 +182,7 @@ def redeem_claim_token(
     )
     db.commit()
     db.refresh(row)
-    return raw_session, user, row, accepted_at, accepted
-
-
-# The clips are stamped in the transaction that consumes the token, right after it.
-CLAIM_STAMP_WINDOW = timedelta(seconds=5)
+    return raw_session, user, row, now, accepted
 
 
 def is_reopenable(row: Optional[ClaimToken], user_id: Optional[int]) -> bool:
@@ -208,19 +201,14 @@ def reopen_claim_token(db: Session, row: ClaimToken) -> tuple[Optional[datetime]
     owned = select(UserDiverAccess.diver_id).where(
         UserDiverAccess.user_id == row.user_id, UserDiverAccess.access_kind == "OWNER"
     )
-    batches = _emailed_batches(db, row) if row.batch_id == ALL_BATCHES else [row.batch_id]
     with unscoped_reads(db):
-        found = (
-            db.query(Dive.accepted_at, func.count(Dive.id))
+        count = (
+            db.query(func.count(Dive.id))
             .filter(
                 Dive.diver_id.in_(owned),
-                Dive.batch_id.in_(batches),
-                Dive.accepted_at >= row.used_at,
-                Dive.accepted_at < row.used_at + CLAIM_STAMP_WINDOW,
+                Dive.accepted_at == row.used_at,
                 *([Dive.diver_id == row.diver_id] if row.diver_id is not None else []),
             )
-            .group_by(Dive.accepted_at)
-            .order_by(Dive.accepted_at)
-            .first()
+            .scalar()
         )
-    return (found[0], int(found[1])) if found else (None, 0)
+    return (row.used_at, int(count)) if count else (None, 0)

@@ -67,7 +67,7 @@ def test_every_link_of_the_email_opens_after_the_first_click(workspace):
     # Another email's clip accepted in the same seconds stays out of this link.
     db.add(Dive(session_id=session_id, dive_code="101B", performance="P", performance_numeric=4, height="3m",
                 dive_datetime=datetime.now(), diver_id=diver_id, batch_id="batch-2",
-                accepted_at=db.query(ClaimToken.used_at).scalar()))
+                accepted_at=db.query(ClaimToken.used_at).scalar() + timedelta(milliseconds=5)))
     db.commit()
     assert phone.post("/api/v1/deposits/claim/redeem", json={"token": raw}).json() == {**first.json(), "reopened": True}
     assert phone.cookies.get(_cookie_name()) == session, "no second session"
