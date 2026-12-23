@@ -18,7 +18,8 @@ not that the comment verdict is APPROVE; findings remain reviewable.
 
 Local/deployment gates stay sequential and use a shared lock: they can run on
 the small server alongside production. Per-tier logs and Python JUnit
-reports are retained as Actions artifacts for seven days.
+reports are retained as Actions artifacts for seven days, for failures and for
+every run on master.
 
 ```bash
 ci/install-hooks.sh      # install/update the shared Git pre-push hook
@@ -42,8 +43,8 @@ player also wait for hosted Macs, whose start-up GitHub does not guarantee.
   from a cache, the Macs' whole tool set from one cached disk image.
 - **Suites are split by measured time** (`ci/shard.py`, `ci/timings.json`).
   `DIVE_CI_PART=2/5` runs one part. A file without a timing gets a guess, so new
-  tests always run. After adding slow tests, download the logs of a green run
-  and refresh: `gh run download <id> -D logs && ci/shard.py --learn logs`.
+  tests always run. After adding slow tests, download the logs of a green
+  master run and refresh: `gh run download <id> -D logs && ci/shard.py --learn logs`.
 - **Backend tests share one import** (`ci/pytest_fork.py`): the app is imported
   once, then forked workers (`DIVE_CI_WORKERS`) take test files from a queue. A
   worker that dies fails the run. `DIVE_CI_FRESH=1` gives every test its own

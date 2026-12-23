@@ -89,8 +89,9 @@ jobs:
           NODE_OPTIONS: ${{ steps.select.outputs.tools == 'node' && '--no-experimental-webstorage' || '' }}
         run: ci/gate.sh --tier ${{ steps.select.outputs.run }}
 
+      # Master's also hold the timings (ci/shard.py --learn).
       - uses: actions/upload-artifact@v4
-        if: "!cancelled() && steps.select.outputs.run"
+        if: "!cancelled() && steps.select.outputs.run && (failure() || github.event_name == 'push')"
         with:
           name: ci-logs-${{ strategy.job-index }}
           path: ~/.cache/dive-ci/logs/
@@ -156,7 +157,7 @@ jobs:
           echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"
       - run: ci/gate.sh --tier playback
       - uses: actions/upload-artifact@v4
-        if: "!cancelled()"
+        if: "!cancelled() && (failure() || github.event_name == 'push')"
         with:
           name: ci-logs-playback-${{ strategy.job-index }}
           path: ~/.cache/dive-ci/logs/
