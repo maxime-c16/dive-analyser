@@ -36,10 +36,9 @@ jobs:
           - {tier: backend, part: 3/5}
           - {tier: backend, part: 4/5}
           - {tier: backend, part: 5/5}
-          - {tier: frontend, part: 1/4}
-          - {tier: frontend, part: 2/4}
-          - {tier: frontend, part: 3/4}
-          - {tier: frontend, part: 4/4}
+          - {tier: frontend, part: 1/3}
+          - {tier: frontend, part: 2/3}
+          - {tier: frontend, part: 3/3}
           - tier: bundle
           - {tier: postgres, part: 1/2}
           - {tier: postgres, part: 2/2}
@@ -123,13 +122,13 @@ jobs:
       matrix:
         # GitHub runs five macOS jobs at once.
         include:
-          - {part: 1/4, os: macos-15}
-          - {part: 2/4, os: macos-15}
-          - {part: 3/4, os: macos-26}
-          - {part: 4/4, os: macos-26}
+          - {part: 1/5, os: macos-15}
+          - {part: 2/5, os: macos-15}
+          - {part: 3/5, os: macos-15}
+          - {part: 4/5, os: macos-26}
+          - {part: 5/5, os: macos-26}
     env:
       DIVE_CI_PART: ${{ matrix.part }}
-      DIVE_CI_WORKERS: 2
       DIVE_CI_DEPS_IMAGE: /Users/runner/dive-ci-deps.dmg
       DIVE_CI_PLAYER_PAGE: player-page
       GH_TOKEN: ${{ github.token }}
