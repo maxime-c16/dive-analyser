@@ -278,9 +278,9 @@ tier_agent() {
     ci_record agent PASS "agent tests clean with isolated native boundaries"
 }
 
-# Hosted Macs keep node_modules, WebKit and the clips as one disk image
-# (DIVE_CI_DEPS_IMAGE): mounting it takes a second, unpacking its 30,000 files
-# ten. Without it, or if it does not mount, the tier installs them.
+# Hosted Macs keep Playwright, WebKit and the clips as one disk image
+# (DIVE_CI_DEPS_IMAGE): mounting it takes a second, unpacking its files ten.
+# Without it, or if it does not mount, the tier installs them.
 deps_attach() {
     [ -f "$DIVE_CI_DEPS_IMAGE" ] || return 0
     local mount
@@ -307,6 +307,51 @@ deps_save() {
         || ci_warn "cannot save the dependencies; the next run installs them again"
 }
 
+# Only Playwright, at the locked version: all a runner needs that gets the page
+# from another job.
+playwright_install() {
+    ci_log "installing Playwright"
+    local folder version
+    folder="$(mktemp -d)"
+    version="$(node -p 'require(process.argv[1]).packages["node_modules/@playwright/test"].version' "$ROOT/frontend/package-lock.json")" \
+        && npm install --prefix "$folder" --no-audit --no-fund "@playwright/test@$version" \
+        && mv "$folder/node_modules" "$ROOT/frontend/node_modules" || ci_die "cannot install Playwright"
+}
+
+player_page_build() { node node_modules/vite/bin/vite.js build --config vite.playback.config.ts; }
+
+# The page the specs open, on port 5175. DIVE_CI_PLAYER_PAGE names the artifact
+# of this workflow run that holds it; otherwise it is built here.
+player_page_serve() {
+    if [ -z "${DIVE_CI_PLAYER_PAGE:-}" ]; then
+        player_page_build && exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \
+            --host 127.0.0.1 --port 5175 --strictPort
+        return 1
+    fi
+    local tries=0
+    until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$DIVE_CI_PLAYER_PAGE" \
+        --dir test-results/playback-page; do
+        tries=$((tries+1))
+        [ "$tries" -lt 60 ] || return 1
+        sleep 1
+    done
+    exec python3 -m http.server 5175 --bind 127.0.0.1 --directory test-results/playback-page
+}
+
+# ===========================================================================
+# Tier: page — build that page for the runners of the playback tier.
+# ===========================================================================
+tier_page() {
+    ci_step "page: what the player specs open"
+    ci_frontend_ready || ci_frontend_install
+    cd "$ROOT/frontend" || return 1
+    ci_run player-page player_page_build || { ci_record page FAIL "cannot build the player's page"; return 1; }
+    # These runners split the specs without asking Playwright.
+    npx playwright test --config playwright.playback.config.ts --list | python3 "$SCRIPT_DIR/shard.py" --listed \
+        || { ci_record page FAIL "ci/shard.py and Playwright disagree on the player specs"; return 1; }
+    ci_record page PASS "player page built"
+}
+
 # ===========================================================================
 # Tier: playback — the clip player in real WebKit (desktop + iPhone), on media
 # synthesized by e2e/fixtures/playbackMedia.ts and a mocked API. ~2 min.
@@ -319,29 +364,30 @@ tier_playback() {
         ci_record playback FAIL "ffmpeg not installed (it synthesizes the test clips)"; return 1
     fi
 
-    ci_frontend_ready || ci_frontend_install
+    if [ -n "${DIVE_CI_PLAYER_PAGE:-}" ]; then
+        [ -d "$ROOT/frontend/node_modules" ] || playwright_install
+    else
+        ci_frontend_ready || ci_frontend_install
+    fi
     cd "$ROOT/frontend" || return 1
     node -e 'process.exit(require("fs").existsSync(require("@playwright/test").webkit.executablePath()) ? 0 : 1)' \
         || ci_run playback-webkit npx playwright install webkit \
         || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
-    # Building the page overlaps with Playwright and WebKit starting.
+    # The page gets ready while Playwright and WebKit start.
     local server
     mkdir -p "$(ci_cache_dir)/logs"
-    (
-        node node_modules/vite/bin/vite.js build --config vite.playback.config.ts || exit
-        exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \
-            --host 127.0.0.1 --port 5175 --strictPort
-    ) >"$(ci_cache_dir)/logs/playback-page.log" 2>&1 &
+    player_page_serve >"$(ci_cache_dir)/logs/playback-page.log" 2>&1 &
     server=$!
 
-    # One test at a time: WebKit decodes in software here, and the specs time
-    # what a viewer waits for. Splitting means more machines, not more workers.
+    # WebKit decodes in software here, and the specs time what a viewer waits
+    # for: DIVE_CI_WORKERS is for machines with nothing else to do.
     local report list
     report="$(ci_cache_dir)/logs/playback-junit.xml"
-    set -- npx playwright test --config playwright.playback.config.ts
+    set -- node node_modules/@playwright/test/cli.js test --config playwright.playback.config.ts \
+        --workers "${DIVE_CI_WORKERS:-1}"
     if [ -n "${DIVE_CI_PART:-}" ]; then
         list="$(ci_cache_dir)/playback-tests.txt"
-        "$@" --list >"$list.all" && python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" <"$list.all" >"$list" \
+        python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" >"$list" \
             || { ci_record playback FAIL "cannot split the suite"; return 1; }
         set -- "$@" --test-list "$list"
     fi
@@ -351,13 +397,13 @@ tier_playback() {
     # Still ours at the end: not some other server on that port.
     if ! kill "$server" 2>/dev/null; then
         tail -20 "$(ci_cache_dir)/logs/playback-page.log"
-        ci_record playback FAIL "cannot build or serve the player's page"; return 1
+        ci_record playback FAIL "cannot get or serve the player's page"; return 1
     fi
     if [ "$rc" -ne 0 ]; then
         ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1
     fi
     if [ -n "${DIVE_CI_PART:-}" ]; then
-        python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" --check "$report" <"$list.all" \
+        python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" --check "$report" \
             || { ci_record playback FAIL "some player specs did not run"; return 1; }
     fi
     if [ -n "${DIVE_CI_DEPS_IMAGE:-}" ] && [ ! -f "$DIVE_CI_DEPS_IMAGE" ]; then deps_save; fi
@@ -440,7 +486,7 @@ main() {
     if [ "${1:-}" = --tier ]; then
         # Exactly these tiers, without the static guards: on GitHub those run
         # in a job of their own, which the required check covers too.
-        [ "$#" -ge 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|bundle|playback|backend|agent|postgres|images..."
+        [ "$#" -ge 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|bundle|page|playback|backend|agent|postgres|images..."
         spec="${*:2}"
     else
         spec="${*:-default}"
@@ -462,7 +508,7 @@ main() {
     local t
     for t in $spec; do
         case "$t" in
-            fast|frontend|bundle|playback|backend|agent|postgres|images) ;;
+            fast|frontend|bundle|page|playback|backend|agent|postgres|images) ;;
             *) ci_die "unknown tier: '$t' in '$spec' (use fast|frontend|playback|backend|agent|postgres|images|all|tiers)" ;;
         esac
     done
@@ -483,6 +529,7 @@ main() {
             fast)     tier_fast     || rc_any=1 ;;
             frontend) tier_frontend || rc_any=1 ;;
             bundle)   tier_bundle   || rc_any=1 ;;
+            page)     tier_page     || rc_any=1 ;;
             playback) tier_playback || rc_any=1 ;;
             backend)  tier_backend  || rc_any=1 ;;
             agent)    tier_agent    || rc_any=1 ;;

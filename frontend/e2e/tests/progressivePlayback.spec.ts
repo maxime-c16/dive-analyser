@@ -6,6 +6,13 @@ let mediaServer: http.Server
 let mediaBase = ''
 // Only the warmed-proxy measurement test slows the proxy down (ms per file).
 let proxyPaceMs = 0
+// How long storage takes to grant an original or HQ file.
+const GRANT_MS = 1000
+// While a spec times the first picture, a grant takes so long that a player
+// waiting for one cannot pass, even though GitHub's slowest Macs need twice the
+// time of a normal one: the limits stay well under it.
+const SLOW_GRANT_MS = 4000
+let grantMs = GRANT_MS
 // Storage that lets the page read files (B2 with CORS): the viewer keeps the
 // next clips on the phone. Off by default, as storage answers today.
 let storageCors = false
@@ -22,7 +29,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   mediaServer = http.createServer((request, response) => {
     if (storageCors) response.setHeader('Access-Control-Allow-Origin', '*')
     if (request.url?.includes('/media/revisions/')) {
-      setTimeout(() => { response.writeHead(302, { Location: '/original.mov', 'Cache-Control': 'private, no-store' }); response.end() }, 1000)
+      setTimeout(() => { response.writeHead(302, { Location: '/original.mov', 'Cache-Control': 'private, no-store' }); response.end() }, grantMs)
       return
     }
     const bytes = fs.readFileSync(request.url === '/original.mov' ? originalPath : previewPath)
@@ -68,6 +75,7 @@ const status = (uuid: string) => ({
 test.beforeEach(async ({ page }) => {
   proxyPaceMs = 0
   storageCors = false
+  grantMs = GRANT_MS
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const pathname = url.pathname
@@ -172,9 +180,11 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   await page.getByRole('button', { name: 'Open dive' }).focus()
   await page.waitForTimeout(700)
   await armFrameTimer(page, ['click'], 0.15)
+  grantMs = SLOW_GRANT_MS
   await page.getByRole('button', { name: 'Open dive' }).click()
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
-  expect(await measuredFrame(page)).toBeLessThan(1500)
+  expect(await measuredFrame(page)).toBeLessThan(2500)
+  grantMs = GRANT_MS
   await poll(() => playingWithAudio(page)).toBe(true)
   // Auto climbs from the prepared proxy to HQ at a natural boundary.
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(1080)
@@ -217,11 +227,12 @@ test('prepared next and previous dives start without waiting for the original re
   await page.getByRole('button', { name: 'Open dive' }).click()
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2)
   await page.waitForTimeout(1000)
+  grantMs = SLOW_GRANT_MS
   for (const direction of ['Next', 'Previous'] as const) {
     await armFrameTimer(page, [mobile ? 'pointerup' : 'click'], -1)
     await navigate(page, mobile, direction)
     await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
-    expect(await measuredFrame(page)).toBeLessThan(1000)
+    expect(await measuredFrame(page)).toBeLessThan(2000)
     await poll(() => playingWithAudio(page)).toBe(true)
     await expect(page.getByTestId('clip-cover')).toHaveCount(0)
   }
@@ -233,12 +244,13 @@ test('with storage open to the page, the next dives play from the phone at once'
   await recordGoodNetwork(page)
   await page.getByRole('button', { name: 'Open dive' }).click()
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2)
-  // Let the next clips arrive whole (each grant waits 1 s here).
+  // Let the next clips arrive whole (each grant takes a second).
   await page.waitForTimeout(4000)
+  grantMs = SLOW_GRANT_MS
   for (const direction of ['Next', 'Next', 'Previous'] as const) {
     await armFrameTimer(page, [mobile ? 'pointerup' : 'click'], -1)
     await navigate(page, mobile, direction)
-    expect(await measuredFrame(page)).toBeLessThan(800)
+    expect(await measuredFrame(page)).toBeLessThan(2000)
     await expect(page.locator(visibleVideo)).toHaveAttribute('src', /^blob:/)
     await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.15)
     await expect(page.getByTestId('clip-cover')).toHaveCount(0)

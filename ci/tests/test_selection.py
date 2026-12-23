@@ -1,6 +1,5 @@
 """Regression checks for skipped coverage and a falsely green aggregate gate."""
 import importlib.util
-import itertools
 import os
 from pathlib import Path
 import shutil
@@ -89,7 +88,8 @@ class SelectionTests(unittest.TestCase):
                      'backend/app/main.py', 'docs/README.md']:
             self.assertFalse(needed(path), path)
         self.assertTrue(needed('frontend/src/pages/ClipTriage.tsx', 'frontend/src/index.css'))
-        # New strings change nothing the specs see; reworded ones might.
+        # Only a string the specs look for matters, and they run in English.
+        self.assertFalse(needed('frontend/src/i18n/locales/fr.ts'))
         words = 'frontend/src/i18n/locales/en.ts'
         self.assertTrue(needed(words))
         self.assertTrue(needed(words, reworded=lambda path: True))
@@ -181,16 +181,19 @@ class HostedJobTests(unittest.TestCase):
     def test_only_the_jobs_the_branch_concerns_run(self):
         # Every commit of the branch counts, and nothing that master gained.
         self.merge('frontend/app.ts', 'docs/tip.md')
-        self.assertEqual(self.running(), {'fast', 'frontend', 'bundle', 'playback'})
+        self.assertEqual(self.running(), {'fast', 'frontend', 'bundle', 'page', 'playback'})
 
     def test_only_reworded_strings_need_the_player_specs(self):
         shutil.copytree(CI, self.repo.root / 'ci', ignore=shutil.ignore_patterns('__pycache__'))
         words = 'frontend/src/i18n/locales/en.ts'
         self.repo.write(selection.PLAYER_PAGE, "import '../../src/i18n/locales/en'\n")
-        self.repo.write(words, 'one\ntwo\n')
+        self.repo.write(words, "mute: 'Mute video'\nother: 'Other'\n")
+        self.repo.write(selection.PLAYER_SPECS[0], "getByRole('button', { name: 'Mute video' })\n")
+        self.repo.write(selection.PLAYER_SPECS[1], '')
         self.repo.commit('strings')
         script = str(self.repo.root / 'ci/select-tiers.py')
-        for text, expected in [('one\nnew\ntwo\n', 'fast frontend'), ('one\nnew\n2\n', 'fast frontend playback')]:
+        for text, expected in [("mute: 'Mute video'\nother: 'Reworded'\n", 'fast frontend'),
+                               ("mute: 'Silence'\nother: 'Reworded'\n", 'fast frontend playback')]:
             self.repo.write(words, text)
             self.repo.commit(text)
             tiers = subprocess.check_output(['python3', script, '--base', 'HEAD^', '--head', 'HEAD'],
@@ -222,8 +225,9 @@ class WorkflowTests(unittest.TestCase):
         return [{'tier': job, **entry} for entry in self.jobs[job]['strategy']['matrix']['include']]
 
     def test_every_tier_has_all_its_parts(self):
-        self.assertEqual({tier for entry in self.matrix for tier in entry['tier'].split()}, set(selection.TOOLS))
-        for tier in selection.TOOLS:
+        tiers = {tier for entry in self.matrix for tier in entry['tier'].split()}
+        self.assertEqual(tiers, set(selection.TOOLS) - {'page'})
+        for tier in tiers:
             parts = [entry.get('part') for entry in self.matrix if tier in entry['tier'].split()]
             if tier == 'images':
                 self.assertEqual(sorted(parts), ['backend', 'frontend'])
@@ -233,34 +237,30 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(parts, [f'{n}/{len(parts)}' for n in range(1, len(parts) + 1)], tier)
 
     def test_all_jobs_fit_in_the_runners_github_gives_at_once(self):
-        self.assertLessEqual(len(self.matrix), 20)
+        self.assertLessEqual(len(self.matrix) + 1, 20)
         self.assertLessEqual(sum('macos' in entry.get('os', '') for entry in self.matrix), 5)
 
     def test_only_an_unneeded_job_may_skip_its_tier(self):
-        ways = {job: [step.get('if') for step in self.jobs[job]['steps'] if 'ci/gate.sh' in step.get('run', '')]
-                for job in ('tests', 'playback')}
-        self.assertEqual(ways, {'tests': ['steps.select.outputs.run'], 'playback': [None]})
-        self.assertNotIn('if', self.jobs['tests'])
-        self.assertNotIn('if', self.jobs['player'])
-        self.assertEqual(self.jobs['playback']['if'], "needs.player.outputs.changed == 'true'")
-        for job in self.jobs.values():
-            self.assertNotIn('continue-on-error', job)
+        ways = {(job, step['run'].split('--tier ')[1]): step.get('if')
+                for job in ('tests', 'playback') for step in self.jobs[job]['steps'] if 'ci/gate.sh' in step.get('run', '')}
+        self.assertEqual(ways, {('tests', '${{ steps.select.outputs.run }}'): 'steps.select.outputs.run',
+                                ('tests', 'page'): 'steps.page.outputs.run',
+                                ('playback', 'playback'): 'steps.select.outputs.run'})
+        for name, job in self.jobs.items():
+            for key in ('if', 'needs', 'continue-on-error'):  # each would let a job go missing or start late
+                self.assertNotIn(key, job, name)
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step)
 
-    def test_gate_accepts_nothing_but_success(self):
-        # Exercise the shell shipped in the workflow, including skipped-job handling.
-        job = self.jobs['gate']
-        self.assertEqual(job['if'], 'always()')
-        self.assertEqual(set(job['needs']), set(self.jobs) - {'gate'})
-        script = job['steps'][0]['run']
-        for tests, player, playback in itertools.product(['success', 'failure', 'cancelled', 'skipped'], repeat=3):
-            for changed in ('true', 'false', ''):
-                run = subprocess.run(['bash', '-e', '-c', script], capture_output=True, env=dict(
-                    os.environ, TESTS=tests, PLAYER=player, PLAYBACK=playback, PLAYER_CHANGED=changed))
-                expected = (tests == player == 'success'
-                            and playback == {'true': 'success', 'false': 'skipped'}.get(changed))
-                self.assertEqual(run.returncode == 0, expected, (tests, player, playback, changed))
+    def test_the_gate_watches_every_job(self):
+        self.assertEqual(set(self.jobs), {'tests', 'playback', 'gate'})
+        watch = self.jobs['gate']['steps'][-1]
+        self.assertEqual(watch['run'], 'python3 ci/watch-jobs.py')
+        self.assertEqual(watch['env']['JOBS'], len(self.matrix) + 1)
+        # The names it tells apart.
+        self.assertTrue(self.jobs['playback']['name'].startswith('playback ${{'))
+        self.assertNotIn('name', self.jobs['gate'])
+        self.assertFalse([entry for entry in self.entries('tests') if entry['tier'].startswith('playback')])
 
 
 class TierInvocationTests(unittest.TestCase):

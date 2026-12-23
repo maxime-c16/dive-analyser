@@ -4,7 +4,8 @@ const baseURL = process.env.PLAYBACK_BASE_URL || 'http://127.0.0.1:5175'
 export default defineConfig({
   testDir: './e2e/tests', testMatch: ['progressivePlayback.spec.ts', 'playButtonStates.spec.ts'],
   globalSetup: './e2e/fixtures/playbackMedia.ts',
-  workers: 1, timeout: 45_000, expect: { timeout: 15_000 },
+  // --workers=2 then also splits a file.
+  fullyParallel: true, workers: 1, timeout: 45_000, expect: { timeout: 15_000 },
   // About 1 run in 400 is too slow on GitHub's shared Macs, and the specs time
   // the player. A spec that needed its second try is listed as "flaky".
   retries: process.env.GITHUB_ACTIONS ? 1 : 0,

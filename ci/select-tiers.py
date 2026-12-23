@@ -16,6 +16,7 @@ PLAYER_PAGE = 'frontend/e2e/fixtures/playback-regression.tsx'
 IMPORT = re.compile(r'''(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']''')
 CSS_IMPORT = re.compile(r'''@import\s+(?:url\(\s*)?["']?(\.[^"')\s]+)''')
 LOCALES = 'frontend/src/i18n/locales/'
+PLAYER_SPECS = ('frontend/e2e/tests/progressivePlayback.spec.ts', 'frontend/e2e/tests/playButtonStates.spec.ts')
 
 
 def player_sources(root):
@@ -49,7 +50,8 @@ def player_needs(paths, root=ROOT, reworded=lambda path: True):
     They run on hosted Macs, which can take minutes to start. A source file
     outside the player's page, or a unit test, cannot change their result. Every
     other frontend file (build configuration, dependencies, specs, assets) can.
-    New strings cannot either; `reworded` tells whether existing ones changed.
+    Nor can strings the specs do not look for (they run in English): `reworded`
+    tells whether one of those changed.
     """
     sources = player_sources(root) if (root / PLAYER_PAGE).is_file() else None
     for path in paths:
@@ -59,7 +61,7 @@ def player_needs(paths, root=ROOT, reworded=lambda path: True):
             return True
         if '.test.' in path or path not in sources:
             continue
-        if not path.startswith(LOCALES) or reworded(path):
+        if not path.startswith(LOCALES) or path == LOCALES + 'en.ts' and reworded(path):
             return True
     return False
 
@@ -98,8 +100,10 @@ def select(paths, **player):
 
 
 # What a hosted runner has to install for each job. `bundle` is the half of the
-# frontend tier that has its own runner (ci/gate.sh).
-TOOLS = {'fast': 'python', 'frontend': 'node', 'bundle': 'node', 'playback': 'node', 'backend': 'python',
+# frontend tier that has its own runner, `page` builds what the player specs open
+# (ci/gate.sh).
+PART_OF = {'bundle': 'frontend', 'page': 'playback'}
+TOOLS = {'fast': 'python', 'frontend': 'node', 'bundle': 'node', 'playback': 'node', 'page': 'node', 'backend': 'python',
          'agent': 'python', 'postgres': 'python', 'images': 'docker'}
 
 
@@ -110,12 +114,13 @@ def changed(base, head):
     return [path for path in paths if path]
 
 
-def rewords(base, head):
-    """Whether a file lost or changed a line between two commits."""
+def rewords(base, head, root=ROOT):
+    """Whether a file lost or changed a line with a text the player specs look for."""
     def check(path):
-        counts = subprocess.check_output(['git', 'diff', '--no-renames', '--numstat', base, head, '--', path],
-                                         text=True).split()
-        return counts[1:2] != ['0']
+        diff = subprocess.check_output(['git', 'diff', '--no-renames', '-U0', base, head, '--', path], text=True)
+        gone = '\n'.join(line[1:] for line in diff.splitlines() if line.startswith('-') and not line.startswith('---'))
+        wanted = {text for spec in PLAYER_SPECS for text in re.findall(r"'([^'\n]{2,})'", (root / spec).read_text())}
+        return any(text in gone for text in wanted)
     return check
 
 
@@ -131,7 +136,7 @@ def hosted():
     try:
         subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'], stderr=subprocess.DEVNULL)
         return select(changed('HEAD^1', 'HEAD'), reworded=rewords('HEAD^1', 'HEAD'))
-    except (subprocess.CalledProcessError, UnicodeError):
+    except (subprocess.CalledProcessError, UnicodeError, OSError):
         return list(ALL)
 
 
@@ -147,7 +152,7 @@ def main():
         parser.error('--base and --head must be supplied together')
     if args.job:
         tiers = hosted()
-        needed = [tier for tier in args.job if {'bundle': 'frontend'}.get(tier, tier) in tiers]
+        needed = [tier for tier in args.job if PART_OF.get(tier, tier) in tiers]
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             out.write(f'run={" ".join(needed)}\n')
             out.write(f'tools={" ".join(sorted({TOOLS[tier] for tier in needed}))}\n')
@@ -156,7 +161,7 @@ def main():
     if args.base:
         try:
             tiers = select(changed(args.base, args.head), reworded=rewords(args.base, args.head))
-        except (subprocess.CalledProcessError, UnicodeError):
+        except (subprocess.CalledProcessError, UnicodeError, OSError):
             tiers = list(ALL)
     else:
         tiers = select(args.paths)

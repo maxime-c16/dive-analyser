@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
@@ -81,6 +82,20 @@ jobs:
         with:
           path: frontend/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
+      # First, because the Macs below are waiting for it.
+      - name: Does this diff need the player specs?
+        id: page
+        if: matrix.tier == 'bundle'
+        run: python3 ci/select-tiers.py --job page
+      - if: steps.page.outputs.run
+        run: ci/gate.sh --tier page
+      - if: steps.page.outputs.run
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-page
+          path: frontend/test-results/playback-page/
+          overwrite: true
+          retention-days: 1
       - name: Run it
         if: steps.select.outputs.run
         env:
@@ -99,13 +114,26 @@ jobs:
 
   # The player specs model Safari, so they run on macOS WebKit. Linux WebKit
   # plays media through GStreamer, which re-requests and rewinds differently
-  # after a stall (2 of the 5 specs failed there on #293). GitHub's Macs can take
-  # minutes to start, so they are asked for only when the player changed.
-  player:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 2
-    outputs:
-      changed: ${{ steps.select.outputs.run != '' }}
+  # after a stall (2 of the 5 specs failed there on #293).
+  playback:
+    name: playback ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub runs five macOS jobs at once.
+        include:
+          - {part: 1/4, os: macos-15}
+          - {part: 2/4, os: macos-15}
+          - {part: 3/4, os: macos-26}
+          - {part: 4/4, os: macos-26}
+    env:
+      DIVE_CI_PART: ${{ matrix.part }}
+      DIVE_CI_WORKERS: 2
+      DIVE_CI_DEPS_IMAGE: /Users/runner/dive-ci-deps.dmg
+      DIVE_CI_PLAYER_PAGE: player-page
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -113,51 +141,26 @@ jobs:
           sparse-checkout: |
             frontend
             ci
-      - id: select
+      - name: Does this diff need this job?
+        id: select
         run: python3 ci/select-tiers.py --job playback
-
-  playback:
-    name: playback ${{ matrix.part }}
-    needs: player
-    if: needs.player.outputs.changed == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        # Five is GitHub's limit of macOS jobs at once.
-        include:
-          - {part: 1/5, os: macos-15}
-          - {part: 2/5, os: macos-15}
-          - {part: 3/5, os: macos-15}
-          - {part: 4/5, os: macos-26}
-          - {part: 5/5, os: macos-26}
-    env:
-      DIVE_CI_PART: ${{ matrix.part }}
-      DIVE_CI_DEPS_IMAGE: /Users/runner/dive-ci-deps.dmg
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          sparse-checkout: |
-            frontend
-            ci
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
       - uses: actions/cache@v4
         id: deps
+        if: steps.select.outputs.run
         with:
           path: ${{ env.DIVE_CI_DEPS_IMAGE }}
-          key: player-${{ matrix.os }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
+          key: playwright-${{ matrix.os }}-${{ hashFiles('frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
       - name: Get ffmpeg to make the test clips
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: steps.select.outputs.run && steps.deps.outputs.cache-hit != 'true'
         run: |
           npm install --prefix "$RUNNER_TEMP/ffmpeg" --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5
           chmod +x "$RUNNER_TEMP"/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
           echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"
-      - run: ci/gate.sh --tier playback
+      - name: Run it
+        if: steps.select.outputs.run
+        run: ci/gate.sh --tier playback
       - uses: actions/upload-artifact@v4
-        if: "!cancelled() && (failure() || github.event_name == 'push')"
+        if: "!cancelled() && steps.select.outputs.run && (failure() || github.event_name == 'push')"
         with:
           name: ci-logs-playback-${{ strategy.job-index }}
           path: ~/.cache/dive-ci/logs/
@@ -170,24 +173,19 @@ jobs:
           retention-days: 7
 
   # Keep this stable name as the single required branch-protection context.
-  # A job that failed, was cancelled or never ran is not success.
+  # It runs beside the others and watches them (ci/watch-jobs.py).
   gate:
-    if: always()
-    needs: [tests, player, playback]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 2
+    timeout-minutes: 15
     steps:
-      - name: Require every check to pass
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            frontend
+            ci
+      - run: python3 ci/watch-jobs.py
         env:
-          TESTS: ${{ needs.tests.result }}
-          PLAYER: ${{ needs.player.result }}
-          PLAYER_CHANGED: ${{ needs.player.outputs.changed }}
-          PLAYBACK: ${{ needs.playback.result }}
-        run: |
-          test "$TESTS" = success
-          test "$PLAYER" = success
-          case "$PLAYER_CHANGED" in
-            true)  test "$PLAYBACK" = success ;;
-            false) test "$PLAYBACK" = skipped ;;
-            *)     echo "Missing player selection" >&2; exit 1 ;;
-          esac
+          GH_TOKEN: ${{ github.token }}
+          # Every job of this workflow, this one included.
+          JOBS: 20

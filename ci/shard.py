@@ -10,8 +10,8 @@ runner computes the same split from the same checkout, so the parts are disjoint
 and together hold every item. ci/timings.json only balances them: an item
 missing from it counts as an average one, and is never left out.
 
-Items are test files. Two suites give theirs on stdin: postgres (the list in
-ci/postgres.sh) and playback, split by test (`npx playwright test --list`).
+Items are test files, or single tests for the player specs. PostgreSQL's come on
+stdin (the list in ci/postgres.sh).
 """
 import argparse
 import json
@@ -39,8 +39,21 @@ def files(suite, root=ROOT):
     return sorted({path.relative_to(base).as_posix() for pattern in patterns for path in base.glob(pattern)})
 
 
+def specs(root=ROOT):
+    """The player specs, as --test-list takes them.
+
+    Read from the sources: a hosted Mac needs seconds to have Playwright list
+    them. The page job compares the two (--listed).
+    """
+    config = (root / 'frontend/playwright.playback.config.ts').read_text()
+    projects = re.findall(r"name: '([^']+)'", config)
+    names = re.findall(r"'([^']+\.spec\.ts)'", config)
+    return sorted(f'[{project}] › {name} › {title}' for project in projects for name in names
+                  for title in re.findall(r"^test\('([^']+)'", (root / 'frontend/e2e/tests' / name).read_text(), re.M))
+
+
 def listed(lines):
-    """The tests of `playwright test --list`, as --test-list takes them."""
+    """The tests of `playwright test --list`, in the same form."""
     lines = [line.strip() for line in lines]
     tests = [line for line in lines if line.startswith('[')]
     if f'Total: {len(tests)} test' not in '\n'.join(lines):
@@ -49,7 +62,7 @@ def listed(lines):
     return sorted(re.sub(r'(\.spec\.tsx?):\d+:\d+ ', r'\1 ', test) for test in tests)
 
 
-STDIN = {'postgres': given, 'playback': listed}
+STDIN = {'postgres': given}
 
 
 def project(name):
@@ -105,7 +118,7 @@ def learn(directory):
     learned = {}
     for report in sorted(Path(directory).rglob('*-junit.xml')):
         suite = report.name.split('-')[0]
-        if suite in SUITES or suite in STDIN:
+        if suite in (*SUITES, *STDIN, 'playback'):
             # vitest reports a file's tests, not the time to import it.
             extra = 1.2 if suite == 'frontend' else 0
             learned.setdefault(suite, {}).update({name: spent + extra for name, spent in seconds(report).items()})
@@ -116,9 +129,10 @@ def learn(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('suite', nargs='?', choices=sorted([*SUITES, *STDIN]))
+    parser.add_argument('suite', nargs='?', choices=sorted([*SUITES, *STDIN, 'playback']))
     parser.add_argument('part', nargs='?', help='<number>/<count>')
     parser.add_argument('--check', metavar='JUNIT')
+    parser.add_argument('--listed', action='store_true', help='compare the player specs with a Playwright list on stdin')
     parser.add_argument('--learn', metavar='DIRECTORY')
     args = parser.parse_args()
     timings = json.loads(TIMINGS.read_text()) if TIMINGS.exists() else {}
@@ -127,12 +141,20 @@ def main():
             timings[suite] = {name: round(spent, 1) for name, spent in sorted(found.items())}
         TIMINGS.write_text(json.dumps(timings, indent=1, sort_keys=True, ensure_ascii=False) + '\n')
         return 0
+    if args.listed:
+        differ = sorted(set(specs()) ^ set(listed(sys.stdin)))
+        if differ:
+            print('ci/shard.py reads the player specs wrong:\n  ' + '\n  '.join(differ))
+        return bool(differ)
     if not args.suite or not args.part:
         parser.error('a suite and a part are required')
     number, count = (int(value) for value in args.part.split('/'))
     if not 1 <= number <= count:
         parser.error(f'no part {args.part}')
-    names = STDIN[args.suite](sys.stdin) if args.suite in STDIN else files(args.suite)
+    if args.suite in STDIN:
+        names = STDIN[args.suite](sys.stdin)
+    else:
+        names = specs() if args.suite == 'playback' else files(args.suite)
     chosen = split(names, count, timings.get(args.suite, {}))[number - 1]
     if not chosen:
         parser.error(f'{args.suite} has fewer items than parts')

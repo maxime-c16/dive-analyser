@@ -50,6 +50,15 @@ class ShardTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             shard.listed(LISTED.splitlines()[:2])
 
+    def test_player_specs_are_found_in_their_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / 'frontend/e2e/tests'
+            tests.mkdir(parents=True)
+            (Path(tmp) / 'frontend/playwright.playback.config.ts').write_text(
+                "testMatch: ['player.spec.ts'], projects: [{ name: 'webkit-desktop' }, { name: 'webkit-mobile' }]")
+            (tests / 'player.spec.ts').write_text("test.beforeEach(() => {})\ntest('a stall shows a ring', async () => {})\n")
+            self.assertEqual(shard.specs(Path(tmp)), shard.listed(LISTED.splitlines()))
+
     def test_reports_name_what_the_split_named(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / 'backend-junit.xml'
