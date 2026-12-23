@@ -4,7 +4,7 @@ import path from 'node:path'
 
 /**
  * Playwright global setup for the playback specs: synthesize the two clips
- * they stream, so the suite runs from a fresh clone. Both are 3 s with
+ * they stream, so the suite runs from a fresh clone. Both are 5 s with
  * picture and sound, portrait like phone footage of a dive (Auto climbs to HQ
  * when a clip loops, so a longer one only makes the specs wait):
  * - preview.mp4: 720×1280 H.264 at ~1.1 Mbps + AAC, the proxy rendition;
@@ -13,7 +13,7 @@ import path from 'node:path'
  *
  * PLAYBACK_PREVIEW_FILE / PLAYBACK_ORIGINAL_FILE still select real footage.
  */
-const SECONDS = 3
+const SECONDS = 5
 const DIR = path.resolve('test-results/playback-media')
 
 const CLIPS = {
