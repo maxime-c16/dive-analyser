@@ -414,7 +414,7 @@ exit "$rc"
 
 # Skip the server gate when GitHub already passed its required gate on this
 # exact tree. Any doubt (API down, different tree, red or missing check) runs
-# the server gate as before.
+# the server gate as before. A CI run still under way on this commit is waited for.
 github_gate_proof() {
     local flag proof
     for flag in "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}"; do
@@ -424,7 +424,7 @@ github_gate_proof() {
         ci_log "server gate requested (--server-gate)"
         return 0
     fi
-    if proof="$(python3 "$SCRIPT_DIR/gate-proof.py" "$SHA" --root "$ROOT" --repo "$GITHUB_SLUG")"; then
+    if proof="$(python3 "$SCRIPT_DIR/gate-proof.py" "$SHA" --root "$ROOT" --repo "$GITHUB_SLUG" --wait 180)"; then
         ci_log "gate: $proof — the server will not re-run it"
         DIVE_GATE_PROOF="$proof"
         export DIVE_GATE_PROOF

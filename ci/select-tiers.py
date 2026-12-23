@@ -14,6 +14,7 @@ ALL = ('fast', 'frontend', 'playback', 'backend', 'agent', 'postgres', 'images')
 # The page the player specs open; it imports the real player.
 PLAYER_PAGE = 'frontend/e2e/fixtures/playback-regression.tsx'
 IMPORT = re.compile(r'''(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']''')
+CSS_IMPORT = re.compile(r'''@import\s+(?:url\(\s*)?["']?(\.[^"')\s]+)''')
 LOCALES = 'frontend/src/i18n/locales/'
 
 
@@ -28,9 +29,10 @@ def player_sources(root):
         if name in found:
             continue
         found.add(name)
-        if not name.endswith(('.ts', '.tsx')):
+        if not name.endswith(('.ts', '.tsx', '.css')):
             continue
-        for target in IMPORT.findall((root / name).read_text()):
+        imports = CSS_IMPORT if name.endswith('.css') else IMPORT
+        for target in imports.findall((root / name).read_text()):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
             for candidate in (base, *(base + end for end in ('.ts', '.tsx', '.json', '/index.ts', '/index.tsx'))):
                 if (root / candidate).is_file():

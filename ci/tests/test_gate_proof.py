@@ -59,6 +59,31 @@ class GateProofTests(unittest.TestCase):
         with self.assertRaises(gate_proof.NoProof):
             gate_proof.find_proof(down, MERGE, TREE)
 
+    def wait(self, ci_states, gate_after=True, limit=60):
+        """Run with a CI run on the merge commit that goes through these states."""
+        states, slept = list(ci_states), []
+
+        def fetch(path):
+            if path.startswith(f'actions/runs?head_sha={MERGE}'):
+                return {'workflow_runs': [{'head_sha': MERGE, 'path': gate_proof.CI_WORKFLOW,
+                                           'status': states.pop(0) if len(states) > 1 else states[0]}]}
+            done = gate_after and len(slept) >= len(ci_states) - 1
+            return fake_github(head_tree='x' * 40, merge_runs=[run(MERGE)] if done else [])(path)
+        try:
+            return gate_proof.wait_for_proof(fetch, MERGE, TREE, limit, sleep=slept.append), slept
+        except gate_proof.NoProof:
+            return None, slept
+
+    def test_a_running_ci_is_waited_for(self):
+        proof, slept = self.wait(['queued', 'in_progress', 'completed'])
+        self.assertIn('commit', proof)
+        self.assertEqual(len(slept), 2)
+
+    def test_waiting_ends_with_the_run_or_at_the_limit_and_never_proves_anything(self):
+        self.assertEqual(self.wait(['in_progress', 'completed'], gate_after=False), (None, [gate_proof.POLL]))
+        self.assertEqual(self.wait(['in_progress'], gate_after=False), (None, [gate_proof.POLL] * 4))
+        self.assertEqual(self.wait(['in_progress'], gate_after=False, limit=0), (None, []))
+
 
 if __name__ == '__main__':
     unittest.main()

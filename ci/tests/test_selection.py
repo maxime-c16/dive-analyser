@@ -105,13 +105,15 @@ class SelectionTests(unittest.TestCase):
             page.write_text("import { a } from '../../src/a'\nconst b = import('../../src/b')\nimport React from 'react'\n")
             (root / 'frontend/src').mkdir()
             (root / 'frontend/src/a.ts').write_text("export { c } from './c'\nimport './a.css'\n")
-            (root / 'frontend/src/a.css').write_text('')
+            (root / 'frontend/src/a.css').write_text("@import './d.css';\n@import url(\"./e.css\");\n")
+            (root / 'frontend/src/d.css').write_text('')
+            (root / 'frontend/src/e.css').write_text('')
             (root / 'frontend/src/b.tsx').write_text('')
             self.assertTrue(selection.player_needs(elsewhere, root))  # c is missing
             (root / 'frontend/src/c').mkdir()
             (root / 'frontend/src/c/index.ts').write_text('')
             self.assertFalse(selection.player_needs(elsewhere, root))
-            for name in ('a.ts', 'a.css', 'b.tsx', 'c/index.ts'):
+            for name in ('a.ts', 'a.css', 'b.tsx', 'c/index.ts', 'd.css', 'e.css'):
                 self.assertTrue(selection.player_needs([f'frontend/src/{name}'], root), name)
 
 

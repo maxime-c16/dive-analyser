@@ -53,13 +53,16 @@ class ConstrainedBoxOpsTest(unittest.TestCase):
     def test_release_workflow_pushes_ghcr_before_tagging(self):
         wf = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("packages: write", wf)
-        self.assertIn("dive-analyser-frontend:sha-${{ github.sha }}", wf)
-        self.assertIn("dive-analyser-backend:sha-${{ github.sha }}", wf)
-        self.assertLess(
-            wf.index("Build and push backend image"),
-            wf.index("Tag and publish release"),
-            "GHCR images must be pushed before the release tag triggers auto-deploy",
-        )
+        images, release = wf.split("\n  release:\n")
+        for image, dockerfile in (("frontend", "Dockerfile.deploy"), ("backend", "Dockerfile")):
+            self.assertIn(f"- {{ image: {image}, dockerfile: {dockerfile} }}", images)
+            self.assertTrue((ROOT / image / dockerfile).is_file())
+        self.assertIn("dive-analyser-${{ matrix.image }}:sha-${{ github.sha }}", images)
+        self.assertIn("push: true", images)
+        # GHCR images must be pushed before the release tag triggers auto-deploy.
+        self.assertTrue(release.startswith("    needs: images\n"), release[:80])
+        self.assertIn("git push origin", release)
+        self.assertNotIn("git push origin", images)
 
     def test_deploy_dry_run_mentions_ghcr_pull_and_local_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
