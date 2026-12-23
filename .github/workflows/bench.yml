@@ -8,9 +8,58 @@ concurrency:
   group: bench
   cancel-in-progress: true
 jobs:
+  backend:
+    strategy: {fail-fast: false, matrix: {part: [1/5, 3/5]}}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q uv; uv venv -q /tmp/v; uv pip install -q --python /tmp/v/bin/python -r backend/requirements.txt
+      - working-directory: backend
+        env: {AUTO_IMPORT: 'false', DB_TEST: '0', DATABASE_URL: 'sqlite:///:memory:', OMP_NUM_THREADS: '1', DIVE_CI_WORKERS: '4', DIVE_CI_RESULT_FILE: /tmp/r.json}
+        run: |
+          export PYTHONPATH="$PWD/..:$PWD"
+          time /tmp/v/bin/python -m pytest $(python3 ../ci/shard.py backend ${{ matrix.part }}) --collect-only -q | tail -1
+          time /tmp/v/bin/python -m pytest $(python3 ../ci/shard.py backend ${{ matrix.part }}) -p ci.pytest_fork -p ci.pytest_results -m "not performance" -q --tb=short --strict-markers --asyncio-mode=auto -W error::pytest.PytestUnhandledCoroutineWarning -p no:warnings --durations=12 | tail -30
+          python3 ../ci/check-results.py /tmp/r.json 0
+  frontend:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {node: '20', mode: base}
+          - {node: '24', mode: base}
+          - {node: '24', mode: compile}
+          - {node: '20', mode: optimize}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@v4
+        with: {node-version: '${{ matrix.node }}'}
+      - run: npm ci --no-audit --no-fund >/dev/null
+      - env: {MODE: '${{ matrix.mode }}'}
+        run: |
+          [ "$MODE" = compile ] && export NODE_COMPILE_CACHE=/tmp/ncc
+          if [ "$MODE" = optimize ]; then sed -i "s#restoreMocks: true,#restoreMocks: true, deps: { optimizer: { web: { enabled: true, include: ['react','react-dom','react-dom/client','react-dom/test-utils','react-router-dom','react-i18next','i18next','lucide-react','@testing-library/react','@testing-library/user-event','axios','date-fns','recharts'] } } },#" vite.config.ts; fi
+          export NODE_OPTIONS="$([ ${{ matrix.node }} = 24 ] && echo --no-experimental-webstorage)"
+          files=$(python3 ../ci/shard.py frontend 1/4)
+          for i in 1 2; do time npx vitest run $files --maxWorkers=4 --minWorkers=4 > /tmp/t.log 2>&1; tail -6 /tmp/t.log; grep -E "FAIL|Error:" /tmp/t.log | head; done
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm ci --no-audit --no-fund >/dev/null; cat tsconfig.json
+      - run: time (npx tsc & npx vite build >/dev/null & wait); time npx tsc --extendedDiagnostics | grep -E "time|Files"; time npx tsc --incremental --tsBuildInfoFile /tmp/tsb; time npx tsc --incremental --tsBuildInfoFile /tmp/tsb
   postgres:
-    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04-arm]}}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       CALENDAR_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
@@ -18,22 +67,29 @@ jobs:
       TECHNIQUE_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
       AUTO_IMPORT: 'false'
       DB_TEST: '0'
+      DIVE_CI_WORKERS: '4'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: which ffmpeg psql || true; time docker run -d --name pg --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=calendar_test_ci -p 5432:5432 postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
-      - run: pip install -q uv; uv venv -q /tmp/v; uv pip install -q --python /tmp/v/bin/python -r backend/requirements.txt pytest-xdist==3.5.0
-      - run: time (sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg) >/dev/null 2>&1
+      - run: |
+          (time docker run -d --name pg --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=calendar_test_ci -p 5432:5432 postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300 -c shared_buffers=512MB -c jit=off -c max_wal_size=4GB) &
+          (time npm i --prefix /tmp/ff --no-audit --no-fund @ffmpeg-installer/linux-arm64@4.1.4 @ffprobe-installer/linux-arm64@5.2.0) &
+          pip install -q uv; uv venv -q /tmp/v; uv pip install -q --python /tmp/v/bin/python -r backend/requirements.txt
+          wait
+          chmod +x /tmp/ff/node_modules/@ff*/linux-arm64/ff*; sudo ln -s /tmp/ff/node_modules/@ff*/linux-arm64/ff{mpeg,probe} /usr/local/bin/; ffmpeg -hide_banner -encoders | grep -E "webp|x264"; ffprobe -version | head -1
       - working-directory: backend
         run: |
           export PYTHONPATH="$PWD/..:$PWD"
           files=$(grep -oE 'tests/test_[a-z0-9_:]+(\.py)?(::[a-z0-9_]+)?' ../ci/postgres.sh)
-          time /tmp/v/bin/python -m pytest $files -n 4 --dist worksteal -q --tb=short --strict-markers --asyncio-mode=auto --junitxml=/tmp/out/junit.xml -p no:warnings --durations=25 | tail -70
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: 'postgres-${{ matrix.os }}', path: /tmp/out}
+          for i in 1 2; do time /tmp/v/bin/python -m pytest $files -p ci.pytest_fork -q --tb=short --strict-markers --asyncio-mode=auto -p no:warnings --durations=25 | tail -40; done
   playback:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {workers: 1, name: steps}
+          - {workers: 2, name: two}
     runs-on: macos-15
     timeout-minutes: 20
     defaults: {run: {working-directory: frontend}}
@@ -41,10 +97,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: actions/setup-node@v4
         with: {node-version: '20'}
-      - run: sysctl -n hw.ncpu hw.memsize; which ffmpeg flock gtimeout || true; time npm ci --no-audit --no-fund >/dev/null; time npx playwright install webkit >/dev/null; du -sh ~/Library/Caches/ms-playwright/*
-      - run: time brew install ffmpeg >/dev/null 2>&1
-      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=1 2>&1 | grep -v WebServer | tail -30
-      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=3 --fully-parallel 2>&1 | grep -v WebServer | tail -60
-        if: always()
-      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=6 --fully-parallel 2>&1 | grep -v WebServer | tail -60
-        if: always()
+      - run: |
+          npm ci --no-audit --no-fund >/dev/null; npx playwright install webkit >/dev/null
+          time npm i --prefix /tmp/ff --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5; chmod +x /tmp/ff/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg; mkdir -p /tmp/bin; ln -s /tmp/ff/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg /tmp/bin/; echo /tmp/bin >> $GITHUB_PATH
+          sed -i '' "s/\['list'\]/['list', { printSteps: true }]/; s/workers: 1, timeout/fullyParallel: true, workers: ${{ matrix.workers }}, timeout/" playwright.playback.config.ts; grep -n "workers\|list" playwright.playback.config.ts
+      - run: time CI=true FORCE_COLOR=0 npx playwright test --config playwright.playback.config.ts 2>&1 | grep -v WebServer | tail -400

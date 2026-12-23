@@ -1,0 +1,174 @@
+"""Run one pytest session's tests in forked workers (loaded with ``-p ci.pytest_fork``).
+
+    DIVE_CI_WORKERS=4 python -m pytest ... -p ci.pytest_fork
+
+Importing the application and collecting takes longer than many whole test
+files. pytest-xdist repeats both in every worker; here the session does them
+once, then forks. Workers take the next test from a shared counter, and the
+parent replays their reports, so JUnit, the terminal, the exit code and
+ci/pytest_results.py work as in a serial run.
+
+Each worker is a separate process: in-memory databases, module state and
+environment changes never cross workers. PostgreSQL is the one shared service,
+so a worker's connections to the disposable ``calendar_test_*`` database go to
+its own copy, ``<name>_w<n>``.
+
+A worker that dies fails the test it was running, and its remaining tests go to
+the others. If no worker is left, the missing outcomes fail check-results.py.
+"""
+import multiprocessing
+import os
+import pickle
+import selectors
+import struct
+import sys
+import traceback
+
+import pytest
+
+POSTGRES_URL = "CALENDAR_TEST_DATABASE_URL"
+
+
+def _workers() -> int:
+    return int(os.environ.get("DIVE_CI_WORKERS") or 1)
+
+
+def _own_postgres_database(number: int) -> None:
+    given = os.environ.get(POSTGRES_URL)
+    if not given:
+        return
+    import psycopg2
+    from psycopg2.extensions import make_dsn, parse_dsn
+    from sqlalchemy.engine import make_url
+
+    shared = make_url(given).database or ""
+    assert shared.startswith("calendar_test_"), "Disposable calendar_test_* PostgreSQL database required"
+    own = f"{shared}_w{number}"
+    connect = psycopg2.connect
+    admin = connect(make_url(given).set(drivername="postgresql").render_as_string(hide_password=False))
+    try:
+        admin.autocommit = True
+        with admin.cursor() as cursor:
+            cursor.execute(f'DROP DATABASE IF EXISTS "{own}" WITH (FORCE)')
+            cursor.execute(f'CREATE DATABASE "{own}"')
+    finally:
+        admin.close()
+
+    def connect_to_own(dsn=None, connection_factory=None, cursor_factory=None, **kwargs):
+        options = parse_dsn(make_dsn(dsn, **kwargs))
+        if options.get("dbname") == shared:
+            options["dbname"] = own
+        return connect(connection_factory=connection_factory, cursor_factory=cursor_factory, **options)
+
+    # Test modules read the URL when imported, before the fork: redirect the
+    # connection itself. SQLAlchemy calls this same module attribute.
+    psycopg2.connect = connect_to_own
+
+
+def _send(pipe: int, message) -> None:
+    data = pickle.dumps(message)
+    data = struct.pack("!I", len(data)) + data
+    while data:
+        data = data[os.write(pipe, data):]
+
+
+def _work(session, number: int, counter, pipe: int) -> None:
+    config = session.config
+    # The capture files were opened before the fork: siblings would share one offset.
+    capture = config.pluginmanager.getplugin("capturemanager")
+    if capture is not None:
+        capture.stop_global_capturing()
+        capture.start_global_capturing()
+
+    class Forward:
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_runtest_logreport(self, report):
+            _send(pipe, ("report", config.hook.pytest_report_to_serializable(config=config, report=report)))
+
+    # Only the parent reports: drop every other listener of the replayed hooks.
+    for plugin in list(config.pluginmanager.get_plugins()):
+        if plugin is not session and any(
+                hasattr(plugin, hook) for hook in ("pytest_runtest_logreport", "pytest_runtest_logstart")):
+            config.pluginmanager.unregister(plugin)
+    config.pluginmanager.register(Forward())
+    _own_postgres_database(number)
+    while True:
+        with counter.get_lock():
+            index = counter.value
+            counter.value += 1
+        if index >= len(session.items):
+            break
+        _send(pipe, ("start", index))
+        item = session.items[index]
+        config.hook.pytest_runtest_protocol(item=item, nextitem=None)
+    _send(pipe, ("done", None))
+
+
+def _crashed(item, why: str):
+    return pytest.TestReport(nodeid=item.nodeid, location=item.location, keywords={}, outcome="failed",
+                             longrepr=why, when="call", sections=[], duration=0, start=0, stop=0)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session):
+    count = min(_workers(), len(session.items))
+    if count <= 1 or session.config.option.collectonly:
+        return None
+    if session.testsfailed and not session.config.option.continue_on_collection_errors:
+        return None  # pytest's own loop reports the collection errors
+    counter = multiprocessing.get_context("fork").Value("l", 0)
+    selector = selectors.DefaultSelector()
+    children = {}
+    sys.stdout.flush()
+    sys.stderr.flush()
+    for number in range(count):
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                os.close(read)
+                _work(session, number, counter, write)
+                status = 0
+            except BaseException:
+                os.write(2, traceback.format_exc().encode())
+            finally:
+                os._exit(status)  # never run the parent's exit handlers twice
+        os.close(write)
+        children[read] = {"pid": pid, "buffer": b"", "current": None, "done": False}
+        selector.register(read, selectors.EVENT_READ)
+
+    hook = session.config.hook
+    while children:
+        for key, _ in selector.select():
+            child = children[key.fd]
+            data = os.read(key.fd, 1 << 20)
+            if not data:
+                selector.unregister(key.fd)
+                os.close(key.fd)
+                del children[key.fd]
+                _, status = os.waitpid(child["pid"], 0)
+                if not child["done"]:
+                    why = f"test worker died (wait status {status})"
+                    if child["current"] is None:
+                        raise pytest.UsageError(f"{why} before its first test")
+                    item = session.items[child["current"]]
+                    hook.pytest_runtest_logreport(report=_crashed(item, why))
+                continue
+            child["buffer"] += data
+            while len(child["buffer"]) >= 4:
+                size = struct.unpack("!I", child["buffer"][:4])[0]
+                if len(child["buffer"]) < 4 + size:
+                    break
+                kind, value = pickle.loads(child["buffer"][4:4 + size])
+                child["buffer"] = child["buffer"][4 + size:]
+                if kind == "start":
+                    child["current"] = value
+                elif kind == "done":
+                    child["done"] = True
+                else:
+                    report = hook.pytest_report_from_serializable(config=session.config, data=value)
+                    hook.pytest_runtest_logreport(report=report)
+    if session.testsfailed:
+        raise session.Failed(f"{session.testsfailed} failed")
+    return True

@@ -29,39 +29,6 @@ os.environ["MAC_AGENT_API_KEYS"] = ",".join([
     "k" * 48,
 ])
 
-
-
-def _own_postgres_database():
-    """Parallel workers (pytest-xdist) each get their own disposable database.
-
-    The PostgreSQL tests reset whole schemas, so two workers must never share
-    one. Runs before any test module reads the URL.
-    """
-    worker, given = os.environ.get("PYTEST_XDIST_WORKER"), os.environ.get("CALENDAR_TEST_DATABASE_URL")
-    if not worker or not given:
-        return
-    import psycopg2
-    from sqlalchemy.engine import make_url
-
-    url = make_url(given)
-    assert url.get_backend_name() == "postgresql" and (url.database or "").startswith("calendar_test_"), \
-        "Disposable calendar_test_* PostgreSQL database required"
-    own = f"{url.database}_{worker}"
-    admin = psycopg2.connect(url.set(drivername="postgresql").render_as_string(hide_password=False))
-    try:
-        admin.autocommit = True
-        with admin.cursor() as cursor:
-            cursor.execute(f'DROP DATABASE IF EXISTS "{own}" WITH (FORCE)')
-            cursor.execute(f'CREATE DATABASE "{own}"')
-    finally:
-        admin.close()
-    for name in ("CALENDAR_TEST_DATABASE_URL", "MEDIA_STARTUP_TEST_DATABASE_URL", "TECHNIQUE_TEST_DATABASE_URL"):
-        if os.environ.get(name):
-            os.environ[name] = url.set(database=own).render_as_string(hide_password=False)
-
-
-_own_postgres_database()
-
 from app.main import app
 from app.database import Base, get_db
 from app.models.session import Session as SessionModel
@@ -130,8 +97,10 @@ def test_db() -> Generator[Session, None, None]:
         echo=False,
     )
 
-    # Create all tables
-    Base.metadata.create_all(bind=engine)
+    # Tables plus the reference rows below, copied from the first database built
+    seeded = fast_setup.restore(engine, "test_db")
+    if not seeded:
+        Base.metadata.create_all(bind=engine)
 
     # Create session factory
     TestingSessionLocal = sessionmaker(
@@ -144,20 +113,14 @@ def test_db() -> Generator[Session, None, None]:
     # Create session instance
     db = TestingSessionLocal()
 
-    # Seed FINA dive codes
-    try:
-        seed_fina_dive_codes(db)
-    except Exception:
-        # If seeding fails (e.g., JSON file not found), continue anyway
-        # Tests that don't need FINA codes will pass, others will fail appropriately
-        pass
-
-    # Seed DD lookups for common test dives
-    try:
-        _seed_test_dd_lookups(db)
-    except Exception:
-        # If seeding fails, continue anyway
-        pass
+    if not seeded:
+        # Tests that need missing reference rows fail on their own.
+        for seed in (seed_fina_dive_codes, _seed_test_dd_lookups):
+            try:
+                seed(db)
+            except Exception:
+                pass
+        fast_setup.save(engine, "test_db")
 
     # Override dependency in FastAPI app
     def override_get_db():

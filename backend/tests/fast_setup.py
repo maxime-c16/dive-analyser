@@ -8,6 +8,8 @@ paid the production Argon2id price (64 MiB, 3 passes).
   set of tables, then later databases receive a byte copy of that schema.
   PostgreSQL, SQLite files, non-empty databases and open connections always
   take the real path.
+* The ``test_db`` fixture also copies its reference rows (FINA codes, DD
+  lookups) instead of inserting them again for each test.
 * Passwords stay real Argon2id hashes, with the smallest legal parameters.
 
 tests/test_fast_setup.py checks both, and the production parameters.
@@ -19,7 +21,7 @@ from sqlalchemy import MetaData
 from sqlalchemy.engine import Engine
 
 real_create_all = MetaData.create_all
-_snapshots: dict[tuple, sqlite3.Connection] = {}
+_snapshots: dict[object, sqlite3.Connection] = {}
 
 
 def _shape(metadata: MetaData, tables) -> tuple:
@@ -54,6 +56,22 @@ def create_all(self, bind, tables=None, checkfirst=True):
                 source.backup(snapshot)
                 _snapshots[key] = snapshot
     return None
+
+
+def restore(engine, name: str) -> bool:
+    """Fill an empty in-memory database with the copy saved under ``name``, if any."""
+    if name not in _snapshots:
+        return False
+    with engine.connect() as connection:
+        _snapshots[name].backup(connection.connection.driver_connection)
+    return True
+
+
+def save(engine, name: str) -> None:
+    snapshot = sqlite3.connect(":memory:", check_same_thread=False)
+    with engine.connect() as connection:
+        connection.connection.driver_connection.backup(snapshot)
+    _snapshots[name] = snapshot
 
 
 def install() -> None:

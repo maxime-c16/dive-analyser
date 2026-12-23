@@ -1,6 +1,9 @@
 """Verify migration replay, cross-tab reset exclusion and bounded For You
 reads in disposable schemas (synthetic data only)."""
+import atexit
+import fcntl
 import os
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +14,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from app.models.dive import Dive
 from app.models.reels import ReelVisit
@@ -94,8 +98,53 @@ def _repeat(conn, table, first, varying):
     assert inserted.rowcount == N - 1
 
 
+# Building the catalogue takes seconds and every test starts from the same one:
+# build it once, then hand each test its own copy of the whole database (tables,
+# indexes and planner statistics). The name is chosen at import, so the forked
+# workers of ci/pytest_fork.py share one template.
+TEMPLATE = "calendar_test_reels_" + uuid4().hex
+SCHEMA = "test_reels_scan"
+
+
+def _admin():
+    return create_engine(_url(), isolation_level="AUTOCOMMIT", poolclass=NullPool)
+
+
+def _drop_template():
+    if TEMPLATE_READY.exists():
+        TEMPLATE_READY.unlink()
+        TEMPLATE_READY.with_suffix(".lock").unlink(missing_ok=True)
+        with _admin().connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)"))
+
+
+TEMPLATE_READY = Path(tempfile.gettempdir()) / f"{TEMPLATE}.ready"
+atexit.register(_drop_template)  # workers leave through os._exit: only the parent runs it
+
+
 @pytest.fixture
 def catalogue():
+    own = f"{TEMPLATE}_{uuid4().hex[:8]}"
+    with open(TEMPLATE_READY.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not TEMPLATE_READY.exists():
+            with _admin().connect() as conn:
+                conn.execute(text(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)"))
+                conn.execute(text(f"CREATE DATABASE {TEMPLATE}"))
+            _build_catalogue()
+            TEMPLATE_READY.touch()
+    with _admin().connect() as conn:
+        conn.execute(text(f"CREATE DATABASE {own} TEMPLATE {TEMPLATE}"))
+    engine = create_engine(_url().set(database=own), connect_args={"options": f"-csearch_path={SCHEMA}"})
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with _admin().connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {own} WITH (FORCE)"))
+
+
+def _build_catalogue():
     from app.database import Base
     import app.models  # registers every mapped table
     from app.models.dive import Dive
@@ -105,13 +154,10 @@ def catalogue():
     from app.models.session import Session as TrainingSession
     from app.models.user_auth import AppUser
 
-    url = _url()
-    schema = "test_reels_scan_" + uuid4().hex
-    admin = create_engine(url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f"CREATE SCHEMA {schema}"))
-    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    engine = create_engine(_url().set(database=TEMPLATE), connect_args={"options": f"-csearch_path={SCHEMA}"})
     try:
+        with engine.begin() as conn:
+            conn.execute(text(f"CREATE SCHEMA {SCHEMA}"))
         tables = {Base.metadata.tables[t] for t in ("dives", "media_cache_entries", "media_revisions",
                                                     "dive_sync_pairs", "dive_likes", "dive_comments", "dive_reactions",
                                                     "session_votes", "user_diver_access")}
@@ -187,12 +233,8 @@ def catalogue():
             db.commit()
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.exec_driver_sql("VACUUM ANALYZE")
-        yield engine
     finally:
         engine.dispose()
-        with admin.connect() as conn:
-            conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        admin.dispose()
 
 
 def _page(engine, db, cursor, limit, explain=False):
@@ -245,8 +287,13 @@ def _copy_all(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_I
 
 
 def _record_backfill(engine):
+    """The finished copy, as a starting point. The tests of the copy itself use
+    the production batch sizes; here larger batches and fresh statistics only
+    make the same rows arrive sooner."""
     _redeploy(engine)
-    _copy_all(engine)
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("ANALYZE")
+    _copy_all(engine, 20 * reels.BACKFILL_VISITS, 20 * reels.BACKFILL_IMPRESSIONS)
 
 
 def _nodes(plan):
