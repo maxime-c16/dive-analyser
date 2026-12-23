@@ -5,6 +5,9 @@ export default defineConfig({
   testDir: './e2e/tests', testMatch: ['progressivePlayback.spec.ts', 'playButtonStates.spec.ts'],
   globalSetup: './e2e/fixtures/playbackMedia.ts',
   workers: 1, timeout: 45_000, expect: { timeout: 15_000 },
+  // About 1 run in 400 is too slow on GitHub's shared Macs, and the specs time
+  // the player. A spec that needed its second try is listed as "flaky".
+  retries: process.env.GITHUB_ACTIONS ? 1 : 0,
   webServer: process.env.PLAYBACK_BASE_URL ? undefined
     : { command: 'npx vite build --config vite.playback.config.ts && npx vite preview --config vite.playback.config.ts --host 127.0.0.1 --port 5175 --strictPort', url: `${baseURL}/e2e/fixtures/playback-regression.html`, reuseExistingServer: false },
   use: {
