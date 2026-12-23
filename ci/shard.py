@@ -52,14 +52,21 @@ def listed(lines):
 STDIN = {'postgres': given, 'playback': listed}
 
 
-def split(names, count, timings):
+def project(name):
+    """Playwright restarts its worker and browser between projects."""
+    return name.split(']')[0] if name.startswith('[') else ''
+
+
+def split(names, count, timings, switch=5.0):
     known = [timings[name] for name in names if name in timings]
     average = sum(known) / len(known) if known else 1.0
-    parts, loads = [[] for _ in range(count)], [0.0] * count
+    parts, loads, projects = [[] for _ in range(count)], [0.0] * count, [set() for _ in range(count)]
     for name in sorted(names, key=lambda name: (-timings.get(name, average), name)):
-        part = loads.index(min(loads))
+        after = [load + (switch if used - {project(name)} else 0) for load, used in zip(loads, projects)]
+        part = after.index(min(after))
         parts[part].append(name)
-        loads[part] += timings.get(name, average)
+        projects[part].add(project(name))
+        loads[part] = after[part] + timings.get(name, average)
     return parts
 
 

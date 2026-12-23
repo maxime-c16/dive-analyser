@@ -324,9 +324,14 @@ tier_playback() {
     node -e 'process.exit(require("fs").existsSync(require("@playwright/test").webkit.executablePath()) ? 0 : 1)' \
         || ci_run playback-webkit npx playwright install webkit \
         || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
-    local page
-    ci_run playback-page npx vite build --config vite.playback.config.ts &
-    page=$!
+    # Building the page overlaps with Playwright and WebKit starting.
+    local server
+    (
+        node node_modules/vite/bin/vite.js build --config vite.playback.config.ts || exit
+        exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \
+            --host 127.0.0.1 --port 5175 --strictPort
+    ) >"$(ci_cache_dir)/logs/playback-page.log" 2>&1 &
+    server=$!
 
     # One test at a time: WebKit decodes in software here, and the specs time
     # what a viewer waits for. Splitting means more machines, not more workers.
@@ -340,9 +345,16 @@ tier_playback() {
         set -- "$@" --test-list "$list"
     fi
     rm -f "$report"
-    wait "$page" || { ci_record playback FAIL "cannot build the player's page"; return 1; }
-    PLAYBACK_PAGE_BUILT=1 PLAYBACK_JUNIT="$report" ci_run playback-specs "$@" \
-        || { ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1; }
+    local rc=0
+    PLAYBACK_BASE_URL=http://127.0.0.1:5175 PLAYBACK_JUNIT="$report" ci_run playback-specs "$@" || rc=1
+    # Still ours at the end: not some other server on that port.
+    if ! kill "$server" 2>/dev/null; then
+        tail -20 "$(ci_cache_dir)/logs/playback-page.log"
+        ci_record playback FAIL "cannot build or serve the player's page"; return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1
+    fi
     if [ -n "${DIVE_CI_PART:-}" ]; then
         python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" --check "$report" <"$list.all" \
             || { ci_record playback FAIL "some player specs did not run"; return 1; }

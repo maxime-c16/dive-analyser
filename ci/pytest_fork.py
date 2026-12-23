@@ -27,6 +27,7 @@ import selectors
 import struct
 import sys
 import tempfile
+import time
 import traceback
 
 import pytest
@@ -40,6 +41,27 @@ POSTGRES_URL = "CALENDAR_TEST_DATABASE_URL"
 
 def _workers() -> int:
     return int(os.environ.get("DIVE_CI_WORKERS") or 1)
+
+
+def _wait_for_postgres() -> None:
+    """ci/postgres.sh starts its server and this session together: importing
+    the tests takes as long as pulling the image."""
+    seconds = float(os.environ.get("DIVE_CI_POSTGRES_WAIT") or 0)
+    if not seconds:
+        return
+    import psycopg2
+    from sqlalchemy.engine import make_url
+
+    url = make_url(os.environ[POSTGRES_URL]).set(drivername="postgresql").render_as_string(hide_password=False)
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            psycopg2.connect(url, connect_timeout=5).close()
+            return
+        except psycopg2.OperationalError as error:
+            if time.monotonic() > deadline:
+                raise pytest.UsageError(f"PostgreSQL did not start: {error}")
+            time.sleep(0.1)
 
 
 def _own_postgres_database(number: int) -> None:
@@ -141,8 +163,11 @@ def _crashed(item, why: str):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtestloop(session):
+    if session.config.option.collectonly:
+        return None
+    _wait_for_postgres()
     count = min(_workers(), len(session.items))
-    if count <= 1 or session.config.option.collectonly:
+    if count <= 1:
         return None
     if session.testsfailed and not session.config.option.continue_on_collection_errors:
         return None  # pytest's own loop reports the collection errors

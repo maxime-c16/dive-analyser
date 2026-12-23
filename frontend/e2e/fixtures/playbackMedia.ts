@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { webkit } from '@playwright/test'
 
 /**
  * Playwright global setup for the playback specs: synthesize the two clips
@@ -35,25 +34,7 @@ function synthesize(target: string, size: string, video: readonly string[]) {
   fs.renameSync(partial, target)
 }
 
-/**
- * Play each clip once before the first spec: on a fresh machine the first
- * video WebKit decodes starts late, and the specs time what a viewer waits for.
- */
-async function warmUp(clips: string[]) {
-  const browser = await webkit.launch()
-  const page = await browser.newPage()
-  for (const clip of clips) {
-    await page.goto(`file://${clip}`)
-    await page.waitForFunction(() => {
-      const video = document.querySelector('video')!
-      if (video.paused) { video.muted = true; void video.play() }
-      return video.currentTime > 0.2
-    }, undefined, { polling: 50 })
-  }
-  await browser.close()
-}
-
-export default async function playbackMedia(): Promise<void> {
+export default function playbackMedia(): void {
   fs.mkdirSync(DIR, { recursive: true })
   for (const [variable, clip] of Object.entries(CLIPS)) {
     if (process.env[variable]) continue
@@ -61,5 +42,4 @@ export default async function playbackMedia(): Promise<void> {
     if (!fs.existsSync(target)) synthesize(target, clip.size, clip.video)
     process.env[variable] = target
   }
-  await warmUp(Object.keys(CLIPS).map(variable => process.env[variable]!))
 }

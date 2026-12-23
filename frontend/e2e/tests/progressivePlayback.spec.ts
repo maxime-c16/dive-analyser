@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import http from 'node:http'
-import { poll } from '../fixtures/poll'
+import { pageServed, poll } from '../fixtures/poll'
 let mediaServer: http.Server
 let mediaBase = ''
 // Only the warmed-proxy measurement test slows the proxy down (ms per file).
@@ -16,7 +16,11 @@ let storageCors = false
 // screen.
 const previewPath = process.env.PLAYBACK_PREVIEW_FILE!
 const originalPath = process.env.PLAYBACK_ORIGINAL_FILE!
-test.beforeAll(async () => {
+const PAGE = '/e2e/fixtures/playback-regression.html'
+// Asking for the browser starts it now, not in the first test.
+test.beforeAll(async ({ browser: _browser, baseURL }) => {
+  test.setTimeout(90_000)
+  await pageServed(baseURL + PAGE)
   mediaServer = http.createServer((request, response) => {
     if (storageCors) response.setHeader('Access-Control-Allow-Origin', '*')
     if (request.url?.includes('/media/revisions/')) {
@@ -78,7 +82,7 @@ test.beforeEach(async ({ page }) => {
     if (url.origin === mediaBase) return route.continue()
     return route.fulfill({ json: { liked: false, like_count: 0, comment_count: 0, items: [], active_count: 0 } })
   })
-  await page.goto('/e2e/fixtures/playback-regression.html')
+  await page.goto(PAGE)
 })
 // Reads (or calls) an export of the playback policy module instance the player
 // itself uses, which the fixture page publishes: its state is the player's.

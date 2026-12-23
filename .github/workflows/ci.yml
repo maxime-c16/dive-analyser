@@ -71,7 +71,15 @@ jobs:
         run: python3 ci/select-tiers.py --job $TIER
 
       - if: steps.select.outputs.tools == 'python'
-        run: python3 -m pip install --quiet --user --break-system-packages uv==0.14.0 pyyaml
+        # uv installs the Python dependencies in a second or two (ci/lib.sh).
+        run: |
+          mkdir -p ~/.local/bin && cd ~/.local/bin
+          curl -fsSL --retry 3 -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz
+          echo "$UV_SHA256  uv.tar.gz" | sha256sum --check --quiet
+          tar -xzf uv.tar.gz --strip-components=1
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+        env:
+          UV_SHA256: 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 
       - if: steps.select.outputs.tools == 'node'
         uses: actions/setup-node@v4

@@ -12,37 +12,28 @@ ROOT="$(ci_repo_root)"
 
 # The server the deployment runs, on memory and without durability: nothing in
 # it outlives this script. No JIT, whose compile time on tiny queries only adds
-# noise. The same step fetches ffmpeg where a Linux host has none (one test
-# encodes a real animation).
+# noise. It starts in the background, and the tests wait for it once imported
+# (ci/pytest_fork.py). One test encodes a real animation: fetch ffmpeg where a
+# Linux host has none.
 disposable() {
     local image name port ffmpeg_dir
     image="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["services"]["postgres"]["image"])' \
         "$ROOT/docker-compose.yml")"
+    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     name="dive-ci-postgres-$$"
     trap 'docker rm -fv "'"$name"'" >/dev/null 2>&1 || true' EXIT
-    docker run -d --name "$name" --tmpfs /var/lib/postgresql/data -p 127.0.0.1::5432 \
+    docker run -d --quiet --name "$name" --tmpfs /var/lib/postgresql/data -p "127.0.0.1:$port:5432" \
         -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=calendar_test_ci "$image" \
         -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off \
         -c shared_buffers=512MB -c max_wal_size=4GB -c max_connections=300 >/dev/null &
-    local server=$!
+    export CALENDAR_TEST_DATABASE_URL="postgresql://ci:ci@127.0.0.1:$port/calendar_test_ci" DIVE_CI_POSTGRES_WAIT=90
     if ! ci_have ffmpeg && [ "$(uname -s)" = Linux ]; then
         ffmpeg_dir="$(mktemp -d)"
-        docker create --name "$name-ffmpeg" mwader/static-ffmpeg:7.1 >/dev/null
+        docker create --quiet --name "$name-ffmpeg" mwader/static-ffmpeg:7.1 >/dev/null
         docker cp -q "$name-ffmpeg:/ffmpeg" "$ffmpeg_dir/" && docker cp -q "$name-ffmpeg:/ffprobe" "$ffmpeg_dir/"
         docker rm "$name-ffmpeg" >/dev/null
         export PATH="$ffmpeg_dir:$PATH"
     fi
-    ci_backend_python
-    wait "$server" || ci_die "cannot start $image"
-    port="$(docker port "$name" 5432/tcp | head -1 | sed 's/.*://')"
-    export CALENDAR_TEST_DATABASE_URL="postgresql://ci:ci@127.0.0.1:$port/calendar_test_ci"
-    # The image starts a private server first to create the database: only the
-    # final one answers over TCP.
-    local tries=0
-    until docker exec "$name" pg_isready -q -h 127.0.0.1 -U ci -d calendar_test_ci; do
-        tries=$((tries + 1)); [ "$tries" -lt 150 ] || ci_die "PostgreSQL did not start"
-        sleep 0.2
-    done
 }
 if [ "${1:-}" = --disposable ]; then disposable; fi
 
