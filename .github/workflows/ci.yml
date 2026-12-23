@@ -72,17 +72,13 @@ jobs:
         env:
           UV_SHA256: 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 
-      - if: steps.select.outputs.tools == 'node'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
       # Optional: without it the tier installs and builds the same things.
       - if: steps.select.outputs.tools == 'node'
         uses: actions/cache@v4
         with:
           path: frontend/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
-      # First, because the Macs below are waiting for it.
+      # First, and with the runner's own Node: the Macs below are waiting for it.
       - name: Does this diff need the player specs?
         id: page
         if: matrix.tier == 'bundle'
@@ -96,6 +92,10 @@ jobs:
           path: frontend/test-results/playback-page/
           overwrite: true
           retention-days: 1
+      - if: steps.select.outputs.tools == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Run it
         if: steps.select.outputs.run
         env:

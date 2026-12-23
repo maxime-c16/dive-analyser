@@ -232,7 +232,10 @@ tier_bundle() {
     types=$!
     ci_run frontend-bundle npx vite build || { rc=1; ci_err "production bundle failed"; }
     wait "$types" || { rc=1; ci_err "TypeScript failed"; }
-    if [ "$rc" -ne 0 ]; then ci_record bundle FAIL "TypeScript or production bundle failed"; return 1; fi
+    # Hosted Macs split the player specs without asking Playwright.
+    npx playwright test --config playwright.playback.config.ts --list | python3 "$SCRIPT_DIR/shard.py" --listed \
+        || { rc=1; ci_err "ci/shard.py and Playwright disagree on the player specs"; }
+    if [ "$rc" -ne 0 ]; then ci_record bundle FAIL "TypeScript, production bundle or player spec list failed"; return 1; fi
     ci_record bundle PASS "TypeScript + production bundle clean"
 }
 
@@ -346,9 +349,6 @@ tier_page() {
     ci_frontend_ready || ci_frontend_install
     cd "$ROOT/frontend" || return 1
     ci_run player-page "${PLAYER_PAGE_BUILD[@]}" || { ci_record page FAIL "cannot build the player's page"; return 1; }
-    # These runners split the specs without asking Playwright.
-    npx playwright test --config playwright.playback.config.ts --list | python3 "$SCRIPT_DIR/shard.py" --listed \
-        || { ci_record page FAIL "ci/shard.py and Playwright disagree on the player specs"; return 1; }
     ci_record page PASS "player page built"
 }
 
