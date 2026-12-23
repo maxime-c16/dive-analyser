@@ -83,6 +83,17 @@ def _apply(engine, name, passes=2):
                     conn.exec_driver_sql(statement)
 
 
+def _repeat(conn, table, first, varying):
+    """Insert ``first``, then N - 1 copies of it with the ``varying`` SQL expressions of i."""
+    conn.execute(table.insert(), [first])
+    columns = [c.name for c in table.columns if c.name != "id" or "id" in varying]
+    values = ", ".join(f"{varying[c]}" if c in varying else f't."{c}"' for c in columns)
+    sql = (f"INSERT INTO {table.name} ({', '.join(chr(34) + c + chr(34) for c in columns)}) "
+           f"SELECT {values} FROM {table.name} t, generate_series(2, {N}) i ORDER BY i")
+    inserted = conn.execute(text(sql), {"now": NOW} if ":now" in sql else {})
+    assert inserted.rowcount == N - 1
+
+
 @pytest.fixture
 def catalogue():
     from app.database import Base
@@ -150,21 +161,29 @@ def catalogue():
             db.add_all(TrainingSession(id=g, date=(NOW - timedelta(days=g)).date()) for g in range(1, 401))
             db.flush()
             conn = db.connection()
-            for start in range(1, N + 1, 10_000):
-                span = range(start, start + 10_000)
-                conn.execute(PhotosAsset.__table__.insert(), [dict(id=i, video_uuid=f"v{i}") for i in span])
-                # IDs run against time; a few private and lineup clips are never listed.
-                conn.execute(Dive.__table__.insert(), [dict(
-                    id=(i * 7919) % N + 1, session_id=1 + i % 400, diver_id=1 + i % 200, dive_code="101B",
-                    height="3m", performance="G", performance_numeric=3,
-                    dive_datetime=NOW - (N - i) * timedelta(minutes=5),
-                    history_occurred_at=NOW - (N - i) * timedelta(minutes=5),
-                    visibility="private" if i % 13 == 0 else "public", is_lineup=i % 17 == 0,
-                    video_uuid=f"v{i}", photos_asset_id=i, synced_at=NOW - (N - i) * timedelta(minutes=4),
-                ) for i in span])
-                conn.execute(MediaCacheEntry.__table__.insert(), [dict(
-                    photos_asset_id=i, media_key=f"k{i}", rendition="proxy_720p", storage_path="/dev/null",
-                    size_bytes=17, content_type="video/mp4", status="ready") for i in span])
+            # Row 1 goes through the models; PostgreSQL then repeats it for i = 2..N
+            # with the per-clip expressions, so every other column keeps its default.
+            _repeat(conn, PhotosAsset.__table__, dict(id=1, video_uuid="v1"), dict(id="i", video_uuid="'v' || i"))
+            # IDs run against time; a few private and lineup clips are never listed.
+            _repeat(conn, Dive.__table__, dict(
+                id=7919 % N + 1, session_id=2, diver_id=2, dive_code="101B",
+                height="3m", performance="G", performance_numeric=3,
+                dive_datetime=NOW - (N - 1) * timedelta(minutes=5),
+                history_occurred_at=NOW - (N - 1) * timedelta(minutes=5),
+                visibility="public", is_lineup=False,
+                video_uuid="v1", photos_asset_id=1, synced_at=NOW - (N - 1) * timedelta(minutes=4),
+            ), dict(
+                id=f"(i::bigint * 7919) % {N} + 1", session_id="1 + i % 400", diver_id="1 + i % 200",
+                dive_datetime=f"CAST(:now AS timestamp) - ({N} - i) * interval '5 minutes'",
+                history_occurred_at=f"CAST(:now AS timestamp) - ({N} - i) * interval '5 minutes'",
+                visibility="CASE WHEN i % 13 = 0 THEN 'private' ELSE 'public' END", is_lineup="i % 17 = 0",
+                video_uuid="'v' || i", photos_asset_id="i",
+                synced_at=f"CAST(:now AS timestamp) - ({N} - i) * interval '4 minutes'",
+            ))
+            _repeat(conn, MediaCacheEntry.__table__, dict(
+                photos_asset_id=1, media_key="k1", rendition="proxy_720p", storage_path="/dev/null",
+                size_bytes=17, content_type="video/mp4", status="ready"),
+                dict(photos_asset_id="i", media_key="'k' || i"))
             db.commit()
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.exec_driver_sql("VACUUM ANALYZE")

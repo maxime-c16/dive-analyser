@@ -29,6 +29,39 @@ os.environ["MAC_AGENT_API_KEYS"] = ",".join([
     "k" * 48,
 ])
 
+
+
+def _own_postgres_database():
+    """Parallel workers (pytest-xdist) each get their own disposable database.
+
+    The PostgreSQL tests reset whole schemas, so two workers must never share
+    one. Runs before any test module reads the URL.
+    """
+    worker, given = os.environ.get("PYTEST_XDIST_WORKER"), os.environ.get("CALENDAR_TEST_DATABASE_URL")
+    if not worker or not given:
+        return
+    import psycopg2
+    from sqlalchemy.engine import make_url
+
+    url = make_url(given)
+    assert url.get_backend_name() == "postgresql" and (url.database or "").startswith("calendar_test_"), \
+        "Disposable calendar_test_* PostgreSQL database required"
+    own = f"{url.database}_{worker}"
+    admin = psycopg2.connect(url.set(drivername="postgresql").render_as_string(hide_password=False))
+    try:
+        admin.autocommit = True
+        with admin.cursor() as cursor:
+            cursor.execute(f'DROP DATABASE IF EXISTS "{own}" WITH (FORCE)')
+            cursor.execute(f'CREATE DATABASE "{own}"')
+    finally:
+        admin.close()
+    for name in ("CALENDAR_TEST_DATABASE_URL", "MEDIA_STARTUP_TEST_DATABASE_URL", "TECHNIQUE_TEST_DATABASE_URL"):
+        if os.environ.get(name):
+            os.environ[name] = url.set(database=own).render_as_string(hide_password=False)
+
+
+_own_postgres_database()
+
 from app.main import app
 from app.database import Base, get_db
 from app.models.session import Session as SessionModel
@@ -37,6 +70,9 @@ from app.models import DDLookup
 from decimal import Decimal
 from tests.mock_server import MockHTTPClient, MockSyncServer
 from tests.fixtures import seed_test_database, clear_test_database, seed_fina_dive_codes
+from tests import fast_setup
+
+fast_setup.install()
 
 
 # Helper function to seed DD lookups for tests
@@ -142,10 +178,8 @@ def test_db() -> Generator[Session, None, None]:
         db.close()
     except Exception:
         pass
-    try:
-        Base.metadata.drop_all(bind=engine)
-    except Exception:
-        pass
+    # The in-memory database goes away with its only connection.
+    engine.dispose()
     app.dependency_overrides.clear()
 
 

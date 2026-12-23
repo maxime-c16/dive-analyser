@@ -1,0 +1,89 @@
+name: Bench (temporary)
+on:
+  push:
+    branches: [t3/faster-ci-cd-iterations]
+permissions:
+  contents: read
+concurrency:
+  group: bench
+  cancel-in-progress: true
+jobs:
+  backend:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04-arm]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: lscpu | head -20; pip install -q uv; time uv venv /tmp/v; time uv pip install -q --python /tmp/v/bin/python -r backend/requirements.txt pytest-xdist==3.5.0; du -sh /tmp/v
+      - working-directory: backend
+        env: {AUTO_IMPORT: 'false', DB_TEST: '0', DATABASE_URL: 'sqlite:///:memory:', OMP_NUM_THREADS: '1'}
+        run: |
+          export PYTHONPATH="$PWD/..:$PWD"
+          time /tmp/v/bin/python -c "import app.main"
+          time /tmp/v/bin/python -c "import app.main"
+          time /tmp/v/bin/python -m pytest tests/ -n 4 --dist worksteal -m "not performance" -q --tb=short --strict-markers --asyncio-mode=auto -W error::pytest.PytestUnhandledCoroutineWarning --junitxml=/tmp/out/junit.xml -p no:warnings --durations=15 | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'backend-${{ matrix.os }}', path: /tmp/out}
+  frontend:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04-arm]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: time npm ci --no-audit --no-fund >/dev/null; du -sh node_modules; time tar cf - node_modules | zstd -T0 -3 | wc -c
+      - run: |
+          time npx vitest run --maxWorkers=4 --minWorkers=4 --reporter=json --outputFile=/tmp/out/vitest.json > /tmp/out-forks.log 2>&1; tail -5 /tmp/out-forks.log
+      - run: |
+          time npx vitest run --pool=threads --poolOptions.threads.maxThreads=4 --poolOptions.threads.minThreads=4 > /tmp/t.log 2>&1; tail -8 /tmp/t.log
+        if: always()
+      - run: time npx tsc; time npx vite build | tail -3
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'frontend-${{ matrix.os }}', path: /tmp/out}
+  postgres:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04-arm]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CALENDAR_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
+      MEDIA_STARTUP_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
+      TECHNIQUE_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
+      AUTO_IMPORT: 'false'
+      DB_TEST: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: which ffmpeg psql; time docker run -d --name pg --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=calendar_test_ci -p 5432:5432 postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
+      - run: pip install -q uv; uv venv -q /tmp/v; uv pip install -q --python /tmp/v/bin/python -r backend/requirements.txt pytest-xdist==3.5.0
+      - run: time (sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg) >/dev/null 2>&1
+      - working-directory: backend
+        run: |
+          export PYTHONPATH="$PWD/..:$PWD"
+          files=$(grep -oE 'tests/test_[a-z0-9_:]+(\.py)?(::[a-z0-9_]+)?' ../ci/postgres.sh)
+          time /tmp/v/bin/python -m pytest $files -n 4 --dist worksteal -q --tb=short --strict-markers --asyncio-mode=auto --junitxml=/tmp/out/junit.xml -p no:warnings --durations=25 | tail -70
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'postgres-${{ matrix.os }}', path: /tmp/out}
+  playback:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: sysctl -n hw.ncpu hw.memsize; which ffmpeg flock gtimeout; time npm ci --no-audit --no-fund >/dev/null; time npx playwright install webkit >/dev/null; du -sh ~/Library/Caches/ms-playwright/*
+      - run: time brew install ffmpeg >/dev/null 2>&1
+      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=1 2>&1 | grep -v WebServer | tail -30
+      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=3 --fully-parallel 2>&1 | grep -v WebServer | tail -60
+        if: always()
+      - run: time CI=true npx playwright test --config playwright.playback.config.ts --workers=6 --fully-parallel 2>&1 | grep -v WebServer | tail -60
+        if: always()
