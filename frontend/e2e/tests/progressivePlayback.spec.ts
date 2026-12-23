@@ -58,7 +58,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   await new Promise<void>(resolve => mediaServer.listen(0, '127.0.0.1', resolve))
   mediaBase = `http://127.0.0.1:${(mediaServer.address() as { port: number }).port}`
 })
-test.afterAll(async () => { mediaServer.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
+test.afterAll(async () => { mediaServer?.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
 // A 720p proxy (the preview Auto may climb from to HQ; a 360p proxy counts
 // too little to ever justify HQ) and a ready HQ derivative behind the same
 // delayed redirect, as the status API reports them.

@@ -318,13 +318,13 @@ playwright_install() {
         && mv "$folder/node_modules" "$ROOT/frontend/node_modules" || ci_die "cannot install Playwright"
 }
 
-player_page_build() { node node_modules/vite/bin/vite.js build --config vite.playback.config.ts; }
+PLAYER_PAGE_BUILD=(node node_modules/vite/bin/vite.js build --config vite.playback.config.ts)
 
 # The page the specs open, on port 5175. DIVE_CI_PLAYER_PAGE names the artifact
 # of this workflow run that holds it; otherwise it is built here.
 player_page_serve() {
     if [ -z "${DIVE_CI_PLAYER_PAGE:-}" ]; then
-        player_page_build && exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \
+        "${PLAYER_PAGE_BUILD[@]}" && exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \
             --host 127.0.0.1 --port 5175 --strictPort
         return 1
     fi
@@ -345,7 +345,7 @@ tier_page() {
     ci_step "page: what the player specs open"
     ci_frontend_ready || ci_frontend_install
     cd "$ROOT/frontend" || return 1
-    ci_run player-page player_page_build || { ci_record page FAIL "cannot build the player's page"; return 1; }
+    ci_run player-page "${PLAYER_PAGE_BUILD[@]}" || { ci_record page FAIL "cannot build the player's page"; return 1; }
     # These runners split the specs without asking Playwright.
     npx playwright test --config playwright.playback.config.ts --list | python3 "$SCRIPT_DIR/shard.py" --listed \
         || { ci_record page FAIL "ci/shard.py and Playwright disagree on the player specs"; return 1; }

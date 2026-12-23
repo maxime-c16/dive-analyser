@@ -57,7 +57,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   mediaBase = `http://127.0.0.1:${(mediaServer.address() as { port: number }).port}`
 })
 test.afterEach(() => { held = []; openResponses.forEach(response => response.destroy()); openResponses.clear() })
-test.afterAll(async () => { mediaServer.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
+test.afterAll(async () => { mediaServer?.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
 
 const status = (uuid: string) => ({
   video_uuid: uuid, status: 'ready', can_request: false, available_renditions: ['proxy_360p'],
