@@ -277,14 +277,22 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_gate_watches_every_job(self):
         self.assertEqual(set(self.jobs), {'tests', 'playback', 'gate'})
-        watch, *after = self.jobs['gate']['steps'][-3:]
+        watch = self.jobs['gate']['steps'][-1]
         self.assertEqual(watch['run'], 'python3 ci/watch-jobs.py')
-        self.assertEqual({step['if'] for step in after}, {"steps.watch.outputs.player == 'passed'"})
         self.assertEqual(watch['env']['JOBS'], len(self.matrix) + 1)
-        # The names it tells apart.
-        self.assertTrue(self.jobs['playback']['name'].startswith('playback ${{'))
+        # The names it tells apart, and ci/gate-proof.py looks for.
+        self.assertEqual(self.jobs['playback']['name'], 'playback ${{ matrix.part }}')
         self.assertNotIn('name', self.jobs['gate'])
         self.assertFalse([entry for entry in self.entries('tests') if entry['tier'].startswith('playback')])
+
+    def test_a_mac_only_remembers_the_part_it_ran_and_passed(self):
+        steps = self.jobs['playback']['steps']
+        run = next(i for i, step in enumerate(steps) if step.get('run') == 'ci/gate.sh --tier playback')
+        self.assertFalse([step for step in steps[:run] if 'cache/save' in step.get('uses', '')])
+        restore, save = [step for step in steps if (step.get('with') or {}).get('path') == 'player-passed']
+        self.assertEqual(save['if'], 'steps.select.outputs.run')  # and only when all steps before it succeeded
+        self.assertEqual(save['with']['key'], restore['with']['key'])
+        self.assertTrue(save['with']['key'].endswith('-${{ strategy.job-index }}'))
 
 
 class TierInvocationTests(unittest.TestCase):
