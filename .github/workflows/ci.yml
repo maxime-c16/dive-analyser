@@ -59,7 +59,6 @@ jobs:
       DIVE_CI_PART: ${{ matrix.part }}
       DIVE_CI_WORKERS: 4
       DIVE_CI_DEPS_IMAGE: ${{ matrix.tier == 'playback' && '/Users/runner/dive-ci-deps.dmg' || '' }}
-      DIVE_CI_FRESH: 1
     steps:
       # The merge with master and its parents; release notes need all history.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -83,7 +82,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ matrix.tier == 'playback' && env.DIVE_CI_DEPS_IMAGE || 'frontend/node_modules' }}
-          key: frontend-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
+          key: frontend-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
       - name: Get ffmpeg to make the player's test clips
         if: steps.select.outputs.tools == 'node' && matrix.tier == 'playback'
         run: |

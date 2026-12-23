@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 SUITE = '''
@@ -41,10 +43,11 @@ def test_skipped():
 '''
 
 
-def run(tmp_path, suite, workers="3"):
+def run(tmp_path, suite, **settings):
     (tmp_path / "test_suite.py").write_text(suite)
     results = tmp_path / "results.json"
-    env = {**os.environ, "PYTHONPATH": str(ROOT), "DIVE_CI_WORKERS": workers, "DIVE_CI_RESULT_FILE": str(results)}
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "DIVE_CI_WORKERS": "3", "DIVE_CI_RESULT_FILE": str(results),
+           "DIVE_CI_FRESH": "", **settings}
     env.pop("CALENDAR_TEST_DATABASE_URL", None)
     process = subprocess.run(
         [sys.executable, "-m", "pytest", "test_suite.py", "-q", "-p", "ci.pytest_results", "-p", "ci.pytest_fork",
@@ -74,12 +77,18 @@ def test_one_failure_fails_the_run_and_shows_its_own_output(tmp_path):
     assert not accepted
 
 
-def test_a_dead_worker_fails_the_run(tmp_path):
-    process, _, accepted = run(tmp_path, SUITE + "\ndef test_crash():\n    os._exit(0)\n")
+@pytest.mark.parametrize("fresh", ["", "1"])
+def test_a_dead_worker_fails_the_run(tmp_path, fresh):
+    process, _, accepted = run(tmp_path, SUITE + "\ndef test_crash():\n    os._exit(0)\n", DIVE_CI_FRESH=fresh)
     assert process.returncode == 1
     assert "test worker died" in process.stdout and "test_crash" in process.stdout
     assert "16 passed" in process.stdout  # the other workers take over
     assert not accepted
+
+
+def test_a_fresh_process_per_test_exposes_order_dependence(tmp_path):
+    suite = "SEEN = []\ndef test_first():\n    SEEN.append(1)\ndef test_second():\n    assert SEEN\n"
+    assert run(tmp_path, suite, DIVE_CI_FRESH="1")[0].returncode == 1
 
 
 def test_a_collection_error_fails_the_run(tmp_path):

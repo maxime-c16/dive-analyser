@@ -32,6 +32,9 @@ import traceback
 import pytest
 from _pytest.capture import FDCapture
 
+# How a DIVE_CI_FRESH process says its test ran to the end: not 0, which a test
+# calling os._exit(0) would also give.
+FINISHED = 87
 POSTGRES_URL = "CALENDAR_TEST_DATABASE_URL"
 
 
@@ -122,12 +125,12 @@ def _work(session, number: int, counter, pipe: int) -> None:
         fresh = os.fork() if os.environ.get("DIVE_CI_FRESH") else None
         if fresh:
             _, status = os.waitpid(fresh, 0)
-            if status:
+            if os.waitstatus_to_exitcode(status) != FINISHED:
                 os._exit(1)
             continue
         config.hook.pytest_runtest_protocol(item=item, nextitem=None)
         if fresh == 0:
-            os._exit(0)
+            os._exit(FINISHED)
     _send(pipe, ("done", None))
 
 

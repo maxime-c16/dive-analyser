@@ -301,7 +301,9 @@ deps_save() {
     content="$(mktemp -d)"
     mv "$ROOT/frontend/node_modules" "$ROOT/frontend/test-results/playback-media" "$HOME/Library/Caches/ms-playwright" "$content/"
     mkdir -p "$(dirname "$DIVE_CI_DEPS_IMAGE")"
-    hdiutil create -quiet -srcfolder "$content" -format ULFO -fs HFS+ -volname dive-ci-deps "$DIVE_CI_DEPS_IMAGE" \
+    # Uncompressed (the cache compresses it), and written without mounting it:
+    # `hdiutil create` copies file by file, which took minutes.
+    hdiutil makehybrid -quiet -hfs -hfs-volume-name dive-ci-deps -o "$DIVE_CI_DEPS_IMAGE" "$content" \
         || ci_warn "cannot save the dependencies; the next run installs them again"
 }
 
