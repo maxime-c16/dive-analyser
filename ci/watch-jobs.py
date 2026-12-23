@@ -39,7 +39,7 @@ def verdict(jobs, expected, playback):
     running = [job['name'] for job in needed if job['status'] != 'completed']
     if running:
         return None, 'waiting for ' + ', '.join(running)
-    return True, f'{len(needed)} jobs passed' + ('' if playback else '; the player did not change')
+    return True, f'{len(needed)} jobs passed' + ('' if playback else '; the player specs are not needed')
 
 
 def make_fetch():
@@ -75,5 +75,14 @@ def watch(fetch, expected, playback, clock=time.monotonic, sleep=time.sleep):
         sleep(POLL)
 
 
+def main():
+    playback = 'playback' in selection.hosted()
+    passed = watch(make_fetch(), int(os.environ['JOBS']), playback)
+    if passed and playback:
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+            out.write('player=passed\n')
+    return not passed
+
+
 if __name__ == '__main__':
-    sys.exit(not watch(make_fetch(), int(os.environ['JOBS']), 'playback' in selection.hosted()))
+    sys.exit(main())

@@ -36,30 +36,35 @@ ci/gate.sh all           # correctness checks + images
 
 ## Speed
 
-The goal: `gate` answers within a minute of a push. PRs that change the clip
-player also wait for hosted Macs, whose start-up GitHub does not guarantee.
+The goal: `gate` answers within a minute of a push. A change to the clip player
+takes longer (65 to 80 s): its specs need a real Mac, and GitHub's need half a
+minute to start WebKit for the first time.
 
+- **`gate` watches the other jobs** (`ci/watch-jobs.py`) instead of waiting for a
+  runner after them, and ignores the Macs when the diff cannot reach the player.
 - **Start-up is most of a job.** Python packages come from `uv`, `node_modules`
-  from a cache, the Macs' whole tool set from one cached disk image.
+  from a cache, what the Macs need from one cached disk image.
 - **Suites are split by measured time** (`ci/shard.py`, `ci/timings.json`).
   `DIVE_CI_PART=2/5` runs one part. A file without a timing gets a guess, so new
   tests always run. After adding slow tests, download the logs of a green
   master run and refresh: `gh run download <id> -D logs && ci/shard.py --learn logs`.
 - **Backend tests share one import** (`ci/pytest_fork.py`): the app is imported
   once, then forked workers (`DIVE_CI_WORKERS`) take tests from a queue,
-  the slowest first. A
-  worker that dies fails the run. `DIVE_CI_FRESH=1` gives every test its own
+  the slowest first. A worker that dies fails the run. `DIVE_CI_FRESH=1` gives every test its own
   process, which shows the tests that only pass after another one.
 - **Schemas are copied, not rebuilt** (`backend/tests/fast_setup.py`): a SQLite
   snapshot, and a PostgreSQL template database.
-- **The player specs open a page built once** (`frontend/vite.playback.config.ts`)
-  and look at the player ten times a second. They need macOS WebKit, so
-  `ci/select-tiers.py` follows the player page's imports and asks for Macs only
-  when one of those files, the specs or the frontend's configuration changed.
+- **The player specs** open a page built once, by the `bundle` job
+  (`frontend/vite.playback.config.ts`), and look at the player ten times a
+  second. `ci/select-tiers.py` follows that page's imports: they run only when one
+  of those files, the specs or the frontend's configuration changed, and not
+  again in a pull request where they passed on the same sources. Hosted Macs get
+  one retry; a spec that needed it is listed as "flaky" in the job's log.
 
 Keep in mind when adding checks: a new tier is a new matrix line, not a step in
-an existing one, and nothing runs before the matrix. GitHub runs 20 jobs at once
-for this account, 5 of them on Macs.
+an existing one, nothing runs before the matrix, and `JOBS` in the workflow counts
+them all. GitHub runs 20 jobs at once
+for this account, 5 of them on Macs: the workflow uses exactly those.
 
 ## Python lint
 

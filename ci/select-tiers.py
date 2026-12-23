@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Select checks from changed paths; unknown inputs fail closed to all tiers."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import posixpath
@@ -64,6 +65,21 @@ def player_needs(paths, root=ROOT, reworded=lambda path: True):
         if not path.startswith(LOCALES) or path == LOCALES + 'en.ts' and reworded(path):
             return True
     return False
+
+
+def player_key(root=ROOT):
+    """Fingerprint of all that decides the player specs' result: same as player_needs, and what runs them.
+
+    A pull request whose fingerprint already passed does not run them again.
+    """
+    # Git's own hashes: a sparse checkout does not hold every file.
+    listing = subprocess.check_output(['git', '-C', str(root), 'ls-tree', '-r', '-z', 'HEAD'], text=True).split('\0')
+    page = player_sources(root)
+    runs = ('ci/gate.sh', 'ci/lib.sh', 'ci/shard.py', 'ci/timings.json', '.github/workflows/ci.yml')
+    relevant = [entry for entry in listing for name in [entry.partition('\t')[2]]
+                if name in runs or name.startswith('frontend/')
+                and (page is None or name in page or not name.startswith('frontend/src/'))]
+    return hashlib.sha256('\n'.join(sorted(relevant)).encode()).hexdigest()
 
 
 def select(paths, **player):
@@ -135,9 +151,12 @@ def hosted():
         return list(ALL)
     try:
         subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'], stderr=subprocess.DEVNULL)
-        return select(changed('HEAD^1', 'HEAD'), reworded=rewords('HEAD^1', 'HEAD'))
+        tiers = select(changed('HEAD^1', 'HEAD'), reworded=rewords('HEAD^1', 'HEAD'))
     except (subprocess.CalledProcessError, UnicodeError, OSError):
         return list(ALL)
+    if os.environ.get('PLAYER_PASSED') == 'true':  # with this player_key(), earlier in this pull request
+        return [tier for tier in tiers if tier != 'playback']
+    return tiers
 
 
 def main():
@@ -146,10 +165,16 @@ def main():
     parser.add_argument('--head')
     parser.add_argument('--job', nargs='+', choices=sorted(TOOLS), metavar='TIER',
                         help='on a hosted runner: output which of these tiers to run, and the tools they need')
+    parser.add_argument('--player-key', action='store_true',
+                        help='on a hosted runner: output the fingerprint of what the player specs test')
     parser.add_argument('paths', nargs='*')
     args = parser.parse_args()
     if bool(args.base) != bool(args.head):
         parser.error('--base and --head must be supplied together')
+    if args.player_key:
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+            out.write(f'key=player-passed-{player_key()}\n')
+        return
     if args.job:
         tiers = hosted()
         needed = [tier for tier in args.job if PART_OF.get(tier, tier) in tiers]

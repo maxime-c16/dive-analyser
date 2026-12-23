@@ -205,6 +205,29 @@ class HostedJobTests(unittest.TestCase):
         self.assertEqual(self.repo.job('fast', 'agent'), {'run': 'fast', 'tools': 'python'})
         self.assertEqual(self.repo.job('backend'), {'run': '', 'tools': ''})
 
+    def test_player_specs_that_passed_are_not_repeated_in_a_pull_request(self):
+        self.merge('frontend/app.ts')
+        self.repo.env['PLAYER_PASSED'] = 'true'
+        self.assertEqual(self.running(), {'fast', 'frontend', 'bundle'})
+        self.assertEqual(self.running(event='push'), set(selection.TOOLS))
+        self.repo.env['PLAYER_PASSED'] = ''
+        self.assertIn('playback', self.running())
+
+    def test_the_player_fingerprint_follows_what_the_specs_test(self):
+        for name, text in [(selection.PLAYER_PAGE, "import '../../src/player'\n"), ('frontend/src/player.ts', ''),
+                           ('frontend/src/other.ts', ''), ('ci/gate.sh', '')]:
+            self.repo.write(name, text)
+        self.repo.commit('player')
+        keys = [selection.player_key(self.repo.root)]
+        self.repo.write('frontend/src/other.ts', 'changed')
+        self.repo.commit('elsewhere')
+        self.assertEqual(selection.player_key(self.repo.root), keys[0])
+        for name in ('frontend/src/player.ts', 'ci/gate.sh', selection.PLAYER_PAGE):
+            self.repo.write(name, '// changed')
+            self.repo.commit(name)
+            keys.append(selection.player_key(self.repo.root))
+        self.assertEqual(len(set(keys)), 4)
+
     def test_a_push_to_master_runs_everything(self):
         self.merge('docs/tip.md')
         self.assertEqual(self.running(event='push'), set(selection.TOOLS))
@@ -254,8 +277,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_gate_watches_every_job(self):
         self.assertEqual(set(self.jobs), {'tests', 'playback', 'gate'})
-        watch = self.jobs['gate']['steps'][-1]
+        watch, *after = self.jobs['gate']['steps'][-3:]
         self.assertEqual(watch['run'], 'python3 ci/watch-jobs.py')
+        self.assertEqual({step['if'] for step in after}, {"steps.watch.outputs.player == 'passed'"})
         self.assertEqual(watch['env']['JOBS'], len(self.matrix) + 1)
         # The names it tells apart.
         self.assertTrue(self.jobs['playback']['name'].startswith('playback ${{'))
