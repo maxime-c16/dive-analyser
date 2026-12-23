@@ -3,9 +3,10 @@
 #
 # Design constraints this file encodes:
 #   * The host is small (2 CPU, ~1.9 GB free RAM). Nothing here runs in
-#     parallel, and long jobs are niced so the live dive-analyser stack
-#     keeps serving traffic while CI runs.
-#   * GitHub runs tiers on separate runners; local/deploy gates stay serial.
+#     parallel by default, and long jobs are niced so the live dive-analyser
+#     stack keeps serving traffic while CI runs.
+#   * GitHub splits tiers over separate runners and opts in to parallel tests
+#     there (DIVE_CI_PART, DIVE_CI_WORKERS); local/deploy gates stay serial.
 
 set -euo pipefail
 
@@ -56,7 +57,10 @@ ci_run() {
     local start elapsed rc
     start=$(date +%s)
     set +e
-    if command nice -n 10 timeout --signal=TERM --kill-after=10s "${DIVE_CI_TIMEOUT:-900}" "$@" >"$log" 2>&1; then rc=0; else rc=$?; fi
+    # Stock macOS has no timeout; hosted Macs have the job's own limit.
+    local limit=()
+    if ci_have timeout; then limit=(timeout --signal=TERM --kill-after=10s "${DIVE_CI_TIMEOUT:-900}"); fi
+    if command nice -n 10 ${limit[@]+"${limit[@]}"} "$@" >"$log" 2>&1; then rc=0; else rc=$?; fi
     tail -20 "$log"
     set -e
     elapsed=$(( $(date +%s) - start ))
@@ -95,36 +99,61 @@ ci_summary() {
 
 # ------------------------------------------------------- dependency caches
 
-# Python venv for the backend, rebuilt only when requirements.txt changes.
-# Result is returned in the global CI_BACKEND_PYTHON rather than on stdout:
-# command substitution would swallow any diagnostics printed on the way.
-CI_BACKEND_PYTHON=""
-ci_backend_python() {
-    local root cache venv stamp reqhash
-    root="$(ci_repo_root)"
+# Python environments, one per requirements file and content: a different set
+# gets a fresh one, so nothing removed by another branch is retained, and the
+# old one stays for worktrees using that set. The interpreter is in the key.
+#
+#   ci_venv <label> <requirements file>
+#
+# The result is in the global CI_VENV rather than on stdout: command
+# substitution would swallow any diagnostics printed on the way.
+CI_VENV=""
+ci_venv() {
+    local label="$1" requirements="$2" cache venv stamp reqhash
     cache="$(ci_cache_dir)"
-    # A different requirements set gets a fresh environment, so pip cannot
-    # retain packages removed by another branch. Include the interpreter in
-    # the key and keep the old cache intact for worktrees using that set.
-    reqhash="$(ci_python_env_hash "$root/backend/requirements.txt")"
-    venv="$cache/venv-backend-$reqhash"
+    reqhash="$(ci_python_env_hash "$requirements")"
+    venv="$cache/venv-$label-$reqhash"
     stamp="$venv/.requirements.sha256"
     mkdir -p "$cache"
-    if [ ! -x "$venv/bin/python" ]; then
-        ci_log "creating backend venv (first run for this dependency set)"
-        python3 -m venv "$venv" || ci_die "failed to create venv at $venv"
-    fi
-
     if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$reqhash" ]; then
-        ci_log "installing backend dependencies (requirements.txt changed)"
-        ci_run backend-dependencies "$venv/bin/pip" install --quiet --disable-pip-version-check \
-            -r "$root/backend/requirements.txt" \
-            || ci_die "backend dependency install failed"
+        ci_log "installing $label dependencies (first run for this set)"
+        # uv installs the same set in seconds. pip stays the fallback, so no
+        # host needs it.
+        if ci_have uv; then
+            [ -x "$venv/bin/python" ] || uv venv --quiet --python "$(command -v python3)" "$venv" \
+                || { ci_err "$label venv creation failed"; return 1; }
+            ci_run "$label-dependencies" uv pip install --quiet --python "$venv/bin/python" -r "$requirements" \
+                || { ci_err "$label dependency install failed"; return 1; }
+        else
+            [ -x "$venv/bin/python" ] || python3 -m venv "$venv" \
+                || { ci_err "$label venv creation failed"; return 1; }
+            ci_run "$label-dependencies" "$venv/bin/pip" install --quiet --disable-pip-version-check \
+                -r "$requirements" || { ci_err "$label dependency install failed"; return 1; }
+        fi
         printf '%s' "$reqhash" >"$stamp"
     fi
+    [ -x "$venv/bin/python" ] || { ci_err "$label venv has no interpreter at $venv/bin/python"; return 1; }
+    CI_VENV="$venv"
+}
 
-    [ -x "$venv/bin/python" ] || ci_die "backend venv has no interpreter at $venv/bin/python"
-    CI_BACKEND_PYTHON="$venv/bin/python"
+CI_BACKEND_PYTHON=""
+ci_backend_python() {
+    ci_venv backend "$(ci_repo_root)/backend/requirements.txt" || ci_die "no backend environment"
+    CI_BACKEND_PYTHON="$CI_VENV/bin/python"
+}
+
+CI_AGENT_PYTHON=""
+ci_agent_python() {
+    ci_venv agent "$(ci_repo_root)/ci/requirements-agent.txt" || ci_die "no agent environment"
+    CI_AGENT_PYTHON="$CI_VENV/bin/python"
+}
+
+# Pinned ruff: the same version on laptops, hosted CI and the deploy host,
+# with no global install.
+CI_RUFF=""
+ci_ruff() {
+    ci_venv lint "$(ci_repo_root)/ci/requirements-lint.txt" || return 1
+    CI_RUFF="$CI_VENV/bin/ruff"
 }
 
 # Frontend node_modules. `npm ci` is the slow part of the frontend tier, so it
@@ -159,6 +188,11 @@ ci_frontend_install() {
 
 ci_have() { command -v "$1" >/dev/null 2>&1; }
 
+# Same output either way; stock macOS only has shasum.
+ci_sha256() {
+    if ci_have sha256sum; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
 # Wait for an HTTP endpoint to answer 200.
 #   ci_wait_http <url> <label> [timeout-seconds] [curl extra args...]
 ci_wait_http() {
@@ -175,48 +209,9 @@ ci_wait_http() {
     ci_err "$label never returned 200 within ${timeout}s ($url)"
     return 1
 }
-CI_AGENT_PYTHON=""
-ci_agent_python() {
-    local root cache venv stamp reqhash
-    root="$(ci_repo_root)"
-    cache="$(ci_cache_dir)"
-    reqhash="$(ci_python_env_hash "$root/ci/requirements-agent.txt")"
-    venv="$cache/venv-agent-$reqhash"
-    stamp="$venv/.requirements.sha256"
-    mkdir -p "$cache"
-    [ -x "$venv/bin/python" ] || python3 -m venv "$venv" || ci_die "agent venv creation failed"
-
-    if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$reqhash" ]; then
-        ci_run agent-dependencies "$venv/bin/pip" install --quiet --disable-pip-version-check \
-            -r "$root/ci/requirements-agent.txt" || ci_die "agent dependencies failed"
-        printf '%s' "$reqhash" >"$stamp"
-    fi
-    CI_AGENT_PYTHON="$venv/bin/python"
-}
-
-# Pinned ruff in its own cached venv: the same version on laptops, hosted CI
-# and the deploy host, with no global install.
-CI_RUFF=""
-ci_ruff() {
-    local root cache venv stamp reqhash
-    root="$(ci_repo_root)"
-    cache="$(ci_cache_dir)"
-    reqhash="$(ci_python_env_hash "$root/ci/requirements-lint.txt")"
-    venv="$cache/venv-lint-$reqhash"
-    stamp="$venv/.requirements.sha256"
-    mkdir -p "$cache"
-    [ -x "$venv/bin/python" ] || python3 -m venv "$venv" || { ci_err "lint venv creation failed"; return 1; }
-
-    if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$reqhash" ]; then
-        ci_run lint-dependencies "$venv/bin/pip" install --quiet --disable-pip-version-check \
-            -r "$root/ci/requirements-lint.txt" || { ci_err "lint dependencies failed"; return 1; }
-        printf '%s' "$reqhash" >"$stamp"
-    fi
-    CI_RUFF="$venv/bin/ruff"
-}
 
 ci_frontend_hash() {
-    { sha256sum "$1/frontend/package-lock.json" "$1/frontend/package.json"; node --version; } | sha256sum | cut -d' ' -f1
+    { ci_sha256 "$1/frontend/package-lock.json" "$1/frontend/package.json"; node --version; } | ci_sha256 | cut -d' ' -f1
 }
 
 ci_compose() {
@@ -229,5 +224,5 @@ ci_compose() {
 
 # Version the cache scheme so existing in-place environments are not reused.
 ci_python_env_hash() {
-    { printf 'isolated-venv-v1\n'; cat "$1"; python3 -c 'import sys; print(sys.executable); print(sys.version)'; } | sha256sum | cut -d' ' -f1
+    { printf 'isolated-venv-v1\n'; cat "$1"; python3 -c 'import sys; print(sys.executable); print(sys.version)'; } | ci_sha256 | cut -d' ' -f1
 }

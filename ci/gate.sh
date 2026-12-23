@@ -4,7 +4,10 @@
 # Why this exists in this shape
 # ----------------------------
 # GitHub is the authoritative gate; the local pre-push hook defaults to fast.
-# Each hosted runner runs one selected tier; local/deploy gates stay serial.
+# Each hosted runner runs one tier, or one part of it; local/deploy gates stay
+# serial unless told otherwise:
+#   DIVE_CI_WORKERS=4   test processes at once (frontend, backend, postgres, agent)
+#   DIVE_CI_PART=2/5    only that part of the suite (ci/shard.py splits it)
 #
 # The host is small (2 CPU, ~1.9 GB free RAM, production stack co-resident),
 # so checks are ordered by cost and the cheap ones run first. A typo should
@@ -56,7 +59,7 @@ tier_fast() {
     else
         failures=$((failures+1))
     fi
-    DIVE_CI_RUFF="$CI_RUFF" ci_run gate-self-tests python3 -m unittest discover -s "$ROOT/ci/tests" -q || failures=$((failures+1))
+    DIVE_CI_RUFF="$CI_RUFF" ci_run gate-self-tests python3 "$ROOT/ci/run-tests.py" || failures=$((failures+1))
     set -- validate
     if [ -n "${DIVE_CI_PR_BASE:-}" ]; then
         set -- "$@" --base "$DIVE_CI_PR_BASE"
@@ -153,18 +156,29 @@ PYCODE
     return 0
 }
 
+# The files of this runner's part, one per line; everything when unsplit.
+part_of() {
+    if [ -n "${DIVE_CI_PART:-}" ]; then
+        python3 "$SCRIPT_DIR/shard.py" "$1" "$DIVE_CI_PART"
+    else
+        printf '%s' "${2:-}"
+    fi
+}
+
 # ===========================================================================
-# Tier: frontend — vitest + tsc. ~1 min warm.
+# Tier: frontend — vitest, then tsc and the production bundle. A split run
+# leaves those two to the `bundle` tier, on its own runner.
 # ===========================================================================
 tier_frontend() {
-    ci_step "frontend: single-worker vitest + production build"
-    local py rc
+    ci_step "frontend: vitest${DIVE_CI_PART:+ (part $DIVE_CI_PART)}"
+    local report list
+    report="$(ci_cache_dir)/logs/frontend-junit.xml"
 
     if ! ci_have npm; then ci_record frontend FAIL "npm not installed"; return 1; fi
+    list="$(part_of frontend)" || { ci_record frontend FAIL "cannot split the suite"; return 1; }
 
     ci_frontend_ready || ci_frontend_install
 
-    rc=0
     # `npm test` is `vitest` in watch mode and would hang forever, so always
     # invoke the non-watch binary.
     #
@@ -172,14 +186,27 @@ tier_frontend() {
     # setupFiles and the test glob relative to CWD, not to --prefix. Running
     # from the repo root silently collects the wrong files and skips
     # src/test/setup.ts.
-    ci_run frontend-vitest \
-        bash -c 'cd "$1" && CI=true NO_COLOR=1 npm run --silent test:ci' \
-        _ "$ROOT/frontend" \
-        || rc=1
-
-    if [ "$rc" -ne 0 ]; then
-        ci_record frontend FAIL "vitest failed"
-        return 1
+    if [ -n "${DIVE_CI_WORKERS:-}${DIVE_CI_PART:-}" ]; then
+        local workers="${DIVE_CI_WORKERS:-1}"
+        rm -f "$report"
+        # Test file names hold no spaces: the list is meant to split.
+        # shellcheck disable=SC2086
+        ( cd "$ROOT/frontend" && ci_run frontend-vitest npx vitest run \
+            --maxWorkers="$workers" --minWorkers="$workers" \
+            --reporter=default --reporter=junit --outputFile.junit="$report" $list ) \
+            || { ci_record frontend FAIL "vitest failed"; return 1; }
+        # vitest ignores a file name it does not find.
+        if [ -n "${DIVE_CI_PART:-}" ]; then
+            python3 "$SCRIPT_DIR/shard.py" frontend "$DIVE_CI_PART" --check "$report" \
+                || { ci_record frontend FAIL "some test files did not run"; return 1; }
+            ci_record frontend PASS "unit tests clean (part $DIVE_CI_PART)"
+            return 0
+        fi
+    else
+        ci_run frontend-vitest \
+            bash -c 'cd "$1" && CI=true NO_COLOR=1 npm run --silent test:ci' \
+            _ "$ROOT/frontend" \
+            || { ci_record frontend FAIL "vitest failed"; return 1; }
     fi
 
     ci_run frontend-build \
@@ -191,12 +218,29 @@ tier_frontend() {
     return 0
 }
 
+# `npm run build` in two halves at the same time (hosted runners only).
+tier_bundle() {
+    ci_step "bundle: TypeScript + production bundle"
+    if ! ci_have npm; then ci_record bundle FAIL "npm not installed"; return 1; fi
+    ci_frontend_ready || ci_frontend_install
+    cd "$ROOT/frontend" || return 1
+    local types rc=0
+    ci_run frontend-types npx tsc &
+    types=$!
+    ci_run frontend-bundle npx vite build || { rc=1; ci_err "production bundle failed"; }
+    wait "$types" || { rc=1; ci_err "TypeScript failed"; }
+    if [ "$rc" -ne 0 ]; then ci_record bundle FAIL "TypeScript or production bundle failed"; return 1; fi
+    ci_record bundle PASS "TypeScript + production bundle clean"
+}
+
 # ===========================================================================
 # Tier: backend — all portable API/service tests. No failure baseline.
 # ===========================================================================
 
 tier_backend() {
-    ci_step "backend: isolated pytest (zero failures required)"
+    ci_step "backend: isolated pytest (zero failures required)${DIVE_CI_PART:+ (part $DIVE_CI_PART)}"
+    local list
+    list="$(part_of backend tests/)" || { ci_record backend FAIL "cannot split the suite"; return 1; }
     ci_backend_python
     local result="$(ci_cache_dir)/logs/backend-results.json" rc=0
     mkdir -p "$(dirname "$result")"
@@ -205,9 +249,10 @@ tier_backend() {
     ( cd "$ROOT/backend" &&
       export DATABASE_URL="sqlite:///:memory:" AUTO_IMPORT=false DB_TEST=0
       export PYTHONPATH="$ROOT:$ROOT/backend" DIVE_CI_RESULT_FILE="$result"
-      ci_run backend-pytest "$CI_BACKEND_PYTHON" -m pytest tests/ \
+      # shellcheck disable=SC2086 # test file names hold no spaces
+      ci_run backend-pytest "$CI_BACKEND_PYTHON" -m pytest $list \
         --junitxml="$(ci_cache_dir)/logs/backend-junit.xml" \
-        -p ci.pytest_results -m "not performance" -q --tb=short \
+        -p ci.pytest_results -p ci.pytest_fork -m "not performance" -q --tb=short \
         --strict-markers --asyncio-mode=auto \
         -W error::pytest.PytestUnhandledCoroutineWarning
     ) || rc=$?
@@ -221,7 +266,8 @@ tier_agent() {
     ci_step "agent: caption parsing, sync, ingest and source-vault safety"
     ci_agent_python
     ( cd "$ROOT/mac-agent" &&
-      ci_run agent-pytest "$CI_AGENT_PYTHON" -m pytest tests/ -q --tb=short \
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+      ci_run agent-pytest "$CI_AGENT_PYTHON" -m pytest tests/ -q --tb=short -p ci.pytest_fork \
         --junitxml="$(ci_cache_dir)/logs/agent-junit.xml" \
         --strict-markers --asyncio-mode=auto \
         -W error::pytest.PytestUnhandledCoroutineWarning
@@ -236,17 +282,33 @@ tier_agent() {
 tier_playback() {
     ci_step "playback: WebKit player specs on synthesized media"
     if ! ci_have npm; then ci_record playback FAIL "npm not installed"; return 1; fi
-    if ! ci_have ffmpeg; then ci_record playback FAIL "ffmpeg not installed (it synthesizes the test clips)"; return 1; fi
+    if ! ci_have ffmpeg && [ ! -d "$ROOT/frontend/test-results/playback-media" ]; then
+        ci_record playback FAIL "ffmpeg not installed (it synthesizes the test clips)"; return 1
+    fi
 
     ci_frontend_ready || ci_frontend_install
-
-    ci_run playback-webkit \
-        bash -c 'cd "$1" && npx playwright install webkit' _ "$ROOT/frontend" \
+    cd "$ROOT/frontend" || return 1
+    ci_run playback-webkit npx playwright install webkit \
         || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
-    ci_run playback-specs \
-        bash -c 'cd "$1" && CI=true NO_COLOR=1 npx playwright test --config playwright.playback.config.ts' \
-        _ "$ROOT/frontend" \
+
+    # One test at a time: WebKit decodes in software here, and the specs time
+    # what a viewer waits for. Splitting means more machines, not more workers.
+    local report list
+    report="$(ci_cache_dir)/logs/playback-junit.xml"
+    set -- npx playwright test --config playwright.playback.config.ts
+    if [ -n "${DIVE_CI_PART:-}" ]; then
+        list="$(ci_cache_dir)/playback-tests.txt"
+        "$@" --list >"$list.all" && python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" <"$list.all" >"$list" \
+            || { ci_record playback FAIL "cannot split the suite"; return 1; }
+        set -- "$@" --test-list "$list"
+    fi
+    rm -f "$report"
+    PLAYBACK_JUNIT="$report" ci_run playback-specs "$@" \
         || { ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1; }
+    if [ -n "${DIVE_CI_PART:-}" ]; then
+        python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" --check "$report" <"$list.all" \
+            || { ci_record playback FAIL "some player specs did not run"; return 1; }
+    fi
 
     ci_record playback PASS "player specs pass in desktop and iPhone WebKit"
     return 0
@@ -264,31 +326,38 @@ tier_images() {
         return 1
     fi
     if ! ci_have docker; then ci_record images FAIL "docker not available"; return 1; fi
-    local rc=0 tag="ci-build-$(git -C "$ROOT" rev-parse --short HEAD)-$$"
-    ci_run proxy-config bash "$SCRIPT_DIR/check-proxies.sh" || return 1
+    # Hosted runners build one image each (DIVE_CI_PART=frontend|backend).
+    local rc=0 only="${DIVE_CI_PART:-}" tag
+    tag="ci-build-$(git -C "$ROOT" rev-parse --short HEAD)-$$"
+    case "$only" in ''|frontend|backend) ;; *) ci_record images FAIL "unknown image '$only'"; return 1 ;; esac
 
     # Frontend production image. This is the artifact that actually gets
     # deployed (compose references it by tag and has no build section for it),
     # so it is the one whose breakage would actually bite.
-    ci_run image-frontend \
-        docker build -f "$ROOT/frontend/Dockerfile.deploy" \
-        --build-arg "APP_SHA=$(git -C "$ROOT" rev-parse HEAD)" \
-        -t "dive-analyser-frontend:$tag" "$ROOT/frontend" \
-        || { rc=1; ci_err "frontend image build failed"; }
+    if [ "$only" != backend ]; then
+        ci_run proxy-config bash "$SCRIPT_DIR/check-proxies.sh" || { rc=1; ci_err "proxy configuration rejected"; }
+        ci_run image-frontend \
+            docker build -f "$ROOT/frontend/Dockerfile.deploy" \
+            --build-arg "APP_SHA=$(git -C "$ROOT" rev-parse HEAD)" \
+            -t "dive-analyser-frontend:$tag" "$ROOT/frontend" \
+            || { rc=1; ci_err "frontend image build failed"; }
+    fi
 
-    ci_run image-backend \
-        docker build -f "$ROOT/backend/Dockerfile" \
-        -t "dive-analyser-backend:$tag" "$ROOT/backend" \
-        || { rc=1; ci_err "backend image build failed"; }
+    if [ "$only" != frontend ]; then
+        ci_run image-backend \
+            docker build -f "$ROOT/backend/Dockerfile" \
+            -t "dive-analyser-backend:$tag" "$ROOT/backend" \
+            || { rc=1; ci_err "backend image build failed"; }
+    fi
 
     docker image rm "dive-analyser-frontend:$tag" "dive-analyser-backend:$tag" \
         >/dev/null 2>&1 || true
 
     if [ "$rc" -ne 0 ]; then
-        ci_record images FAIL "docker build failed"
+        ci_record images FAIL "docker build or proxy check failed"
         return 1
     fi
-    ci_record images PASS "frontend + backend images build"
+    ci_record images PASS "${only:-frontend + backend} image builds"
     return 0
 }
 
@@ -314,7 +383,7 @@ main() {
     # every tier after the first and let an ungated change through.
     local spec
     if [ "${1:-}" = --tier ]; then
-        [ "$#" -eq 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|playback|backend|agent|postgres|images"
+        [ "$#" -eq 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|bundle|playback|backend|agent|postgres|images"
         # Hosted workers rely on the same checkout's successful plan/fast job.
         spec="$2"
     else
@@ -337,27 +406,31 @@ main() {
     local t
     for t in $spec; do
         case "$t" in
-            fast|frontend|playback|backend|agent|postgres|images) ;;
+            fast|frontend|bundle|playback|backend|agent|postgres|images) ;;
             *) ci_die "unknown tier: '$t' in '$spec' (use fast|frontend|playback|backend|agent|postgres|images|all|tiers)" ;;
         esac
     done
 
     mkdir -p "$(ci_cache_dir)"
     exec 9>"$(ci_cache_dir)/gate.lock"
-    flock -n 9 || ci_die "another CI gate is running; retry when it finishes"
+    # A hosted runner has a single gate, and hosted Macs have no flock.
+    if [ -z "${GITHUB_ACTIONS:-}" ] || ci_have flock; then
+        flock -n 9 || ci_die "another CI gate is running; retry when it finishes"
+    fi
 
-    printf '%sdive-analyser CI%s  %s%d CIUs · %s\n' \
-        "$C_BLU" "$C_OFF" "$C_DIM" "$(nproc)" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf '%sdive-analyser CI%s  %s%s CPUs · %s\n' \
+        "$C_BLU" "$C_OFF" "$C_DIM" "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
     local rc_any=0
     for t in $spec; do
         case "$t" in
             fast)     tier_fast     || rc_any=1 ;;
             frontend) tier_frontend || rc_any=1 ;;
+            bundle)   tier_bundle   || rc_any=1 ;;
             playback) tier_playback || rc_any=1 ;;
             backend)  tier_backend  || rc_any=1 ;;
             agent)    tier_agent    || rc_any=1 ;;
-            postgres) bash "$SCRIPT_DIR/postgres.sh" || rc_any=1 ;;
+            postgres) bash "$SCRIPT_DIR/postgres.sh" ${GITHUB_ACTIONS:+--disposable} || rc_any=1 ;;
             images)   tier_images   || rc_any=1 ;;
             *) ci_die "unknown tier: $t" ;;
         esac

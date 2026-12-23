@@ -65,9 +65,6 @@ const status = (uuid: string) => ({
 test.beforeEach(async ({ page }) => {
   proxyPaceMs = 0
   storageCors = false
-  // Vite serves one module per file: keep every entry so the test can find
-  // the exact playbackPolicy URL the app loaded.
-  await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000))
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const pathname = url.pathname
@@ -82,14 +79,11 @@ test.beforeEach(async ({ page }) => {
   })
   await page.goto('/e2e/fixtures/playback-regression.html')
 })
-// Reads (or calls) an export of the playback policy module instance the app
-// itself loaded: importing the exact URL it fetched (Vite may add ?t= after an
-// edit) yields the same module record, so its state is the player's state.
-const policy = (page: Page, name: string, ...args: unknown[]) => page.evaluate(async ({ name, args }) => {
-  const urls = [...new Set(performance.getEntriesByType('resource').map(entry => entry.name)
-    .filter(url => new URL(url).pathname === '/src/utils/playbackPolicy.ts'))]
-  if (urls.length !== 1) throw new Error(`expected the app's one playbackPolicy module, found ${urls.length}`)
-  const module = await import(/* @vite-ignore */ urls[0])
+// Reads (or calls) an export of the playback policy module instance the player
+// itself uses, which the fixture page publishes: its state is the player's.
+const policy = (page: Page, name: string, ...args: unknown[]) => page.evaluate(({ name, args }) => {
+  const module = (window as any).__playbackPolicy
+  if (!(name in module)) throw new Error(`playbackPolicy has no ${name}`)
   return typeof module[name] === 'function' ? module[name](...args) : module[name]
 }, { name, args })
 // An explicit network input: one prior 60 Mbps sample, as an earlier good

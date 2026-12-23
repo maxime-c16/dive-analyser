@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Select checks from changed paths; unknown inputs fail closed to all tiers."""
 import argparse
-import json
 import os
 import subprocess
 
@@ -38,34 +37,60 @@ def select(paths):
     return [tier for tier in ALL if tier in tiers]
 
 
+# What a hosted runner has to install for each job. `bundle` is the half of the
+# frontend tier that has its own runner (ci/gate.sh).
+TOOLS = {'fast': 'python', 'frontend': 'node', 'bundle': 'node', 'playback': 'node', 'backend': 'python',
+         'agent': 'python', 'postgres': 'python', 'images': 'docker'}
+
+
+def changed(base, head):
+    paths = subprocess.check_output([
+        'git', 'diff', '--no-renames', '--name-only', '-z', base, head, '--',
+    ], stderr=subprocess.DEVNULL).decode().split('\0')
+    return [path for path in paths if path]
+
+
+def hosted():
+    """The tiers this workflow run needs.
+
+    A pull request is tested on its merge with master (GitHub's merge ref), so
+    what it changes is the difference with that commit's first parent. A push
+    to master runs everything: it proves the commit a deploy will ship.
+    """
+    if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
+        return list(ALL)
+    try:
+        subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'], stderr=subprocess.DEVNULL)
+        return select(changed('HEAD^1', 'HEAD'))
+    except (subprocess.CalledProcessError, UnicodeError):
+        return list(ALL)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base')
     parser.add_argument('--head')
-    parser.add_argument('--github-output', action='store_true')
+    parser.add_argument('--job', choices=sorted(TOOLS),
+                        help='on a hosted runner: output the tools this job needs, or none when nothing it checks changed')
     parser.add_argument('paths', nargs='*')
     args = parser.parse_args()
     if bool(args.base) != bool(args.head):
         parser.error('--base and --head must be supplied together')
+    if args.job:
+        tiers = hosted()
+        needed = {'bundle': 'frontend'}.get(args.job, args.job) in tiers
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+            out.write(f'tools={TOOLS[args.job] if needed else "none"}\n')
+        print(f'{args.job}: {"selected" if needed else "nothing to check"} (tiers: {" ".join(tiers)})')
+        return
     if args.base:
         try:
-            paths = subprocess.check_output([
-                'git', 'diff', '--no-renames', '--name-only', '-z', args.base, args.head, '--',
-            ]).decode().split('\0')
-            tiers = select(p for p in paths if p)
+            tiers = select(changed(args.base, args.head))
         except (subprocess.CalledProcessError, UnicodeError):
             tiers = list(ALL)
     else:
         tiers = select(args.paths)
-    if args.github_output:
-        workers = [t for t in tiers if t not in ('fast', 'postgres')]
-        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-            out.write(f'matrix={json.dumps({"tier": workers or ["fast"]})}\n')
-            out.write(f'postgres={str("postgres" in tiers).lower()}\n')
-            out.write(f'checks={str(bool(workers)).lower()}\n')
-        print('Selected tiers: ' + ' '.join(tiers))
-    else:
-        print(' '.join(tiers))
+    print(' '.join(tiers))
 
 
 if __name__ == '__main__':

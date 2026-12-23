@@ -1,7 +1,5 @@
 """Regression checks for skipped coverage and a falsely green aggregate gate."""
 import importlib.util
-import itertools
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -34,45 +32,21 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('postgres', selection.select(['backend/app/api/v1/users.py']))
         self.assertEqual(selection.select(['mac-agent/src/agent.py']), ['fast', 'agent'])
 
-    def test_bad_diff_fails_closed_and_outputs_are_valid_json(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / 'outputs'
-            env = dict(os.environ, GITHUB_OUTPUT=str(output))
-            run = subprocess.run(['python3', str(CI / 'select-tiers.py'), '--base', 'invalid-base',
-                                  '--head', 'invalid-head', '--github-output'], env=env, capture_output=True)
-            self.assertEqual(run.returncode, 0)
-            data = dict(line.split('=', 1) for line in output.read_text().splitlines())
-            self.assertEqual(data['postgres'], 'true')
-            self.assertEqual(set(json.loads(data['matrix'])['tier']), {'frontend', 'playback', 'backend', 'agent', 'images'})
+    def test_bad_diff_fails_closed(self):
+        run = subprocess.run(['python3', str(CI / 'select-tiers.py'), '--base', 'invalid-base',
+                              '--head', 'invalid-head'], capture_output=True, text=True, check=True)
+        self.assertEqual(run.stdout.split(), list(selection.ALL))
 
     def test_complete_diff_keeps_earlier_commits_and_deleted_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-            def git(*args):
-                return subprocess.check_output(['git', *args], cwd=root, env=env, text=True).strip()
-            git('init', '-q')
-            git('config', 'user.name', 'CI test')
-            git('config', 'user.email', 'ci@example.invalid')
-            (root / 'backend').mkdir()
-            path = root / 'backend/name with spaces.py'
-            path.write_text('legacy')
-            git('add', '.')
-            git('commit', '-qm', 'base')
-            base = git('rev-parse', 'HEAD')
-            path.unlink()
-            git('add', '-A')
-            git('commit', '-qm', 'delete backend module')
-            (root / 'README.md').write_text('docs tip')
-            git('add', '.')
-            git('commit', '-qm', 'docs')
-            output = root / 'outputs'
-            subprocess.run(['python3', str(CI / 'select-tiers.py'), '--base', base,
-                            '--head', git('rev-parse', 'HEAD'), '--github-output'], cwd=root,
-                           env=dict(env, GITHUB_OUTPUT=str(output)), check=True, capture_output=True)
-            data = dict(line.split('=', 1) for line in output.read_text().splitlines())
-            self.assertEqual(data['postgres'], 'true')
-            self.assertEqual(json.loads(data['matrix']), {'tier': ['backend']})
+            repo = Repository(tmp)
+            repo.write('backend/name with spaces.py', 'legacy')
+            base = repo.commit('base')
+            (repo.root / 'backend/name with spaces.py').unlink()
+            repo.commit('delete backend module')
+            repo.write('README.md', 'docs tip')
+            repo.commit('docs')
+            self.assertEqual(repo.select('--base', base, '--head', 'HEAD').split(), ['fast', 'backend', 'postgres'])
 
     def test_cross_surface_rename_checks_both_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,43 +74,125 @@ class SelectionTests(unittest.TestCase):
             ).split()
             self.assertEqual(tiers, ['fast', 'frontend', 'playback', 'backend', 'postgres'])
 
-    def test_empty_diff_still_has_a_runnable_check(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / 'outputs'
-            subprocess.run(['python3', str(CI / 'select-tiers.py'), '--github-output'],
-                           env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True, capture_output=True)
-            data = dict(line.split('=', 1) for line in output.read_text().splitlines())
-            self.assertEqual(json.loads(data['matrix']), {'tier': ['fast']})
-            self.assertEqual(data['postgres'], 'false')
-            self.assertEqual(data['checks'], 'false')
 
 
-class AggregateTests(unittest.TestCase):
-    def test_postgres_major_version_matches_deployment(self):
+class Repository:
+    """A throwaway repository, isolated from the hook's Git variables."""
+
+    def __init__(self, path):
+        self.root = Path(path)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'GITHUB_'))}
+        self.env.update(GIT_AUTHOR_NAME='CI test', GIT_AUTHOR_EMAIL='ci@example.invalid',
+                        GIT_COMMITTER_NAME='CI test', GIT_COMMITTER_EMAIL='ci@example.invalid')
+        self.git('init', '-q', '-b', 'master')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.root, env=self.env, text=True).strip()
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, message):
+        self.git('add', '-A')
+        self.git('commit', '-qm', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def select(self, *args, **env):
+        return subprocess.check_output(['python3', str(CI / 'select-tiers.py'), *args],
+                                       cwd=self.root, env={**self.env, **env}, text=True)
+
+    def job_runs(self, job, event='pull_request'):
+        output = self.root.parent / 'outputs'
+        output.write_text('')
+        self.select('--job', job, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output))
+        key, tools = output.read_text().strip().split('=')
+        assert key == 'tools' and tools in ('none', selection.TOOLS[job]), output.read_text()
+        return tools != 'none'
+
+
+class HostedJobTests(unittest.TestCase):
+    """Each hosted job decides alone whether the pull request concerns it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        (Path(temporary.name) / 'repo').mkdir()
+        self.repo = Repository(Path(temporary.name) / 'repo')
+        self.repo.write('backend/app.py', 'one')
+        self.repo.write('frontend/app.ts', 'one')
+        self.repo.commit('base')
+
+    def merge(self, *paths):
+        """What GitHub checks out: the branch merged into a master that moved on."""
+        self.repo.git('checkout', '-qb', 'branch')
+        for number, path in enumerate(paths):
+            self.repo.write(path, 'changed')
+            self.repo.commit(f'change {number}')
+        self.repo.git('checkout', '-q', 'master')
+        self.repo.write('mac-agent/unrelated.py', 'merged meanwhile')
+        self.repo.commit('someone else')
+        self.repo.git('merge', '-q', '--no-ff', '-m', 'merge', 'branch')
+
+    def running(self, **options):
+        return {job for job in selection.TOOLS if self.repo.job_runs(job, **options)}
+
+    def test_only_the_jobs_the_branch_concerns_run(self):
+        # Every commit of the branch counts, and nothing that master gained.
+        self.merge('frontend/app.ts', 'docs/tip.md')
+        self.assertEqual(self.running(), {'fast', 'frontend', 'bundle', 'playback'})
+
+    def test_docs_only_run_the_static_guards(self):
+        self.merge('docs/tip.md')
+        self.assertEqual(self.running(), {'fast'})
+
+    def test_a_push_to_master_runs_everything(self):
+        self.merge('docs/tip.md')
+        self.assertEqual(self.running(event='push'), set(selection.TOOLS))
+
+    def test_an_unexpected_checkout_runs_everything(self):
+        self.repo.write('docs/tip.md', 'not a merge commit')
+        self.repo.commit('tip')
+        self.assertEqual(self.running(), set(selection.TOOLS))
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
         import yaml
-        workflow = yaml.safe_load((CI.parent / '.github/workflows/ci.yml').read_text())
-        compose = yaml.safe_load((CI.parent / 'docker-compose.yml').read_text())
-        self.assertEqual(workflow['jobs']['postgres']['services']['postgres']['image'],
-                         compose['services']['postgres']['image'])
+        self.jobs = yaml.safe_load((CI.parent / '.github/workflows/ci.yml').read_text())['jobs']
+        self.matrix = self.jobs['tests']['strategy']['matrix']['include']
 
-    def test_actual_gate_shell_rejects_failed_cancelled_or_missing_checks(self):
-        # Exercise the shell shipped in the workflow, including skipped-job handling.
-        import yaml
-        workflow = yaml.safe_load((CI.parent / '.github/workflows/ci.yml').read_text())
-        job = workflow['jobs']['gate']
+    def test_every_tier_has_all_its_parts(self):
+        self.assertEqual({entry['tier'] for entry in self.matrix}, set(selection.TOOLS))
+        for tier in selection.TOOLS:
+            parts = [entry.get('part') for entry in self.matrix if entry['tier'] == tier]
+            if tier == 'images':
+                self.assertEqual(sorted(parts), ['backend', 'frontend'])
+            elif len(parts) == 1:
+                self.assertEqual(parts, [None], tier)
+            else:
+                self.assertEqual(parts, [f'{n}/{len(parts)}' for n in range(1, len(parts) + 1)], tier)
+
+    def test_all_jobs_fit_in_the_runners_github_gives_at_once(self):
+        self.assertLessEqual(len(self.matrix), 20)
+        self.assertLessEqual(sum('macos' in entry.get('os', '') for entry in self.matrix), 5)
+
+    def test_only_an_unneeded_job_may_skip_its_tier(self):
+        steps = [step for step in self.jobs['tests']['steps'] if 'ci/gate.sh' in step.get('run', '')]
+        self.assertEqual([step['if'] for step in steps], ["steps.select.outputs.tools != 'none'"])
+        for step in self.jobs['tests']['steps']:
+            self.assertNotIn('continue-on-error', step)
+        self.assertNotIn('if', self.jobs['tests'])
+
+    def test_gate_accepts_nothing_but_success(self):
+        # Exercise the shell shipped in the workflow.
+        job = self.jobs['gate']
         self.assertEqual(job['if'], 'always()')
-        self.assertEqual(set(job['needs']), {'plan', 'checks', 'postgres'})
-        script = job['steps'][0]['run']
-        for plan, checks, postgres in itertools.product(['success', 'failure', 'cancelled', 'skipped'], repeat=3):
-            for required, checks_required in itertools.product(['true', 'false', ''], repeat=2):
-                env = dict(os.environ, PLAN=plan, CHECKS=checks, POSTGRES=postgres,
-                           POSTGRES_REQUIRED=required, CHECKS_REQUIRED=checks_required)
-                run = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True)
-                expected = (required in ('true', 'false') and checks_required in ('true', 'false')
-                            and plan == 'success'
-                            and checks == ('success' if checks_required == 'true' else 'skipped')
-                            and postgres == ('success' if required == 'true' else 'skipped'))
-                self.assertEqual(run.returncode == 0, expected, (plan, checks, postgres, required, checks_required))
+        self.assertEqual(job['needs'], 'tests')
+        for result in ('success', 'failure', 'cancelled', 'skipped', ''):
+            run = subprocess.run(['bash', '-e', '-c', job['steps'][0]['run']], env=dict(os.environ, TESTS=result))
+            self.assertEqual(run.returncode == 0, result == 'success', result)
 
 
 class TierInvocationTests(unittest.TestCase):

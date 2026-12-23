@@ -1,21 +1,25 @@
-import { defineConfig, mergeConfig } from 'vite'
-import base from './vite.config'
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
 
 /**
- * Dev server of the playback specs (playwright.playback.config.ts): the same
- * app and plugins, set up to load one page many times on a small CI machine.
- * The player decodes video in software there, so spare CPU is what keeps the
- * timings honest.
+ * The page the playback specs open (playwright.playback.config.ts), bundled
+ * once and served as static files. The dev server sends a file per module,
+ * hundreds of them, again for every test, and WebKit decodes the clips in
+ * software on the same few CPUs.
+ *
+ * It stays a development build (React's dev checks, StrictMode's double
+ * mount), like the dev server's.
  */
-const config = mergeConfig(base, defineConfig({
-  cacheDir: 'node_modules/.vite-playback',
-  // Nothing is edited during a run: no polling of the tree, no HMR socket.
-  server: { watch: null, hmr: false, warmup: { clientFiles: ['./e2e/fixtures/playback-regression.tsx'] } },
-  // Scan this page alone. Every dependency is bundled before the first load,
-  // so none is discovered midway, which would reload the page under a test.
-  optimizeDeps: { entries: ['e2e/fixtures/playback-regression.html'] },
-}))
-// The base config serves lucide-react as is: more than a thousand icon files per load.
-config.optimizeDeps!.exclude = []
+process.env.NODE_ENV = 'development'
 
-export default config
+export default defineConfig({
+  mode: 'development',
+  plugins: [react()],
+  build: {
+    outDir: 'test-results/playback-page',
+    emptyOutDir: true,
+    minify: false,
+    reportCompressedSize: false,
+    rollupOptions: { input: 'e2e/fixtures/playback-regression.html' },
+  },
+})
