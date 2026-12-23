@@ -46,7 +46,7 @@ player also wait for hosted Macs, whose start-up GitHub does not guarantee.
   tests always run. After adding slow tests, download the logs of a green
   master run and refresh: `gh run download <id> -D logs && ci/shard.py --learn logs`.
 - **Backend tests share one import** (`ci/pytest_fork.py`): the app is imported
-  once, then forked workers (`DIVE_CI_WORKERS`) take test files from a queue. A
+  once, then forked workers (`DIVE_CI_WORKERS`) take tests from a queue. A
   worker that dies fails the run. `DIVE_CI_FRESH=1` gives every test its own
   process, which shows the tests that only pass after another one.
 - **Schemas are copied, not rebuilt** (`backend/tests/fast_setup.py`): a SQLite
