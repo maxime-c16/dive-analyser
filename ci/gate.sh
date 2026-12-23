@@ -228,7 +228,8 @@ tier_bundle() {
     ci_frontend_ready || ci_frontend_install
     cd "$ROOT/frontend" || return 1
     local types rc=0
-    ci_run frontend-types npx tsc &
+    # tsc checks again only what changed since the file it finds here, by content.
+    ci_run frontend-types npx tsc --incremental --tsBuildInfoFile test-results/types/tsc.json &
     types=$!
     ci_run frontend-bundle npx vite build || { rc=1; ci_err "production bundle failed"; }
     wait "$types" || { rc=1; ci_err "TypeScript failed"; }

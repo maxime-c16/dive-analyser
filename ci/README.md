@@ -46,7 +46,8 @@ The goal: `gate` answers within a minute of a push.
   `ci/ship.sh` refuses a commit where they are red or unfinished
   (`ci/gate-proof.py`). Look at them before you merge a player change.
 - **Start-up is most of a job.** Python packages come from `uv`, `node_modules`
-  from a cache, what the Macs need from one cached disk image.
+  from a cache, what the Macs need from one cached disk image. TypeScript
+  keeps its last result, and checks again only what changed.
 - **Suites are split by measured time** (`ci/shard.py`, `ci/timings.json`).
   `DIVE_CI_PART=2/5` runs one part. A file without a timing gets a guess, so new
   tests always run. After adding slow tests, download the logs of a green

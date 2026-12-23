@@ -80,7 +80,14 @@ jobs:
         with:
           path: frontend/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
-      # First: the Macs below are waiting for it.
+      # What TypeScript found last time; it checks again only what changed since.
+      - if: matrix.tier == 'bundle' && steps.select.outputs.run
+        uses: actions/cache@v4
+        with:
+          path: frontend/test-results/types/
+          key: types-${{ hashFiles('frontend/package-lock.json', 'frontend/tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: types-${{ hashFiles('frontend/package-lock.json', 'frontend/tsconfig*.json') }}-
+      # The Macs below are waiting for it.
       - name: Does this diff need the player specs?
         id: page
         if: matrix.tier == 'bundle'
