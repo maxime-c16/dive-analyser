@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import http from 'node:http'
-import { pageServed, poll } from '../fixtures/poll'
+import { PAGE, playbackReady, poll } from '../fixtures/playbackStart'
 let mediaServer: http.Server
 let mediaBase = ''
 // Only the warmed-proxy measurement test slows the proxy down (ms per file).
@@ -16,11 +16,9 @@ let storageCors = false
 // screen.
 const previewPath = process.env.PLAYBACK_PREVIEW_FILE!
 const originalPath = process.env.PLAYBACK_ORIGINAL_FILE!
-const PAGE = '/e2e/fixtures/playback-regression.html'
-// Asking for the browser starts it now, not in the first test.
-test.beforeAll(async ({ browser: _browser, baseURL }) => {
+test.beforeAll(async ({ browser, baseURL }) => {
   test.setTimeout(90_000)
-  await pageServed(baseURL + PAGE)
+  await playbackReady(browser, baseURL)
   mediaServer = http.createServer((request, response) => {
     if (storageCors) response.setHeader('Access-Control-Allow-Origin', '*')
     if (request.url?.includes('/media/revisions/')) {

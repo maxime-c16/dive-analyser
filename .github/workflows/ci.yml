@@ -45,27 +45,17 @@ jobs:
           # Built for the architecture that is deployed.
           - {tier: images, part: frontend, os: ubuntu-24.04}
           - {tier: images, part: backend, os: ubuntu-24.04}
-          # The player specs model Safari, so they run on macOS WebKit. Linux
-          # WebKit plays media through GStreamer, which re-requests and rewinds
-          # differently after a stall (2 of the 5 specs failed there on #293).
-          # Five is GitHub's limit of macOS jobs at once.
-          - {tier: playback, part: 1/5, os: macos-15}
-          - {tier: playback, part: 2/5, os: macos-15}
-          - {tier: playback, part: 3/5, os: macos-15}
-          - {tier: playback, part: 4/5, os: macos-15}
-          - {tier: playback, part: 5/5, os: macos-15}
     env:
       TIER: ${{ matrix.tier }}
       DIVE_CI_PART: ${{ matrix.part }}
       DIVE_CI_WORKERS: 4
-      DIVE_CI_DEPS_IMAGE: ${{ matrix.tier == 'playback' && '/Users/runner/dive-ci-deps.dmg' || '' }}
     steps:
       # The merge with master and its parents; release notes need all history.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: ${{ startsWith(matrix.tier, 'fast') && '0' || '2' }}
-          # Fewer files to fetch and write, which is slow on the Macs.
-          sparse-checkout: ${{ contains('frontend bundle playback', matrix.tier) && fromJSON('"frontend\nci"') || '' }}
+          # Fewer files to fetch and write.
+          sparse-checkout: ${{ contains('frontend bundle', matrix.tier) && fromJSON('"frontend\nci"') || '' }}
       - name: Does this diff need this job?
         id: select
         run: python3 ci/select-tiers.py --job $TIER
@@ -89,16 +79,8 @@ jobs:
       - if: steps.select.outputs.tools == 'node'
         uses: actions/cache@v4
         with:
-          path: ${{ matrix.tier == 'playback' && env.DIVE_CI_DEPS_IMAGE || 'frontend/node_modules' }}
-          key: frontend-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
-      - name: Get ffmpeg to make the player's test clips
-        if: steps.select.outputs.tools == 'node' && matrix.tier == 'playback'
-        run: |
-          [ ! -f "$DIVE_CI_DEPS_IMAGE" ] || exit 0
-          npm install --prefix "$RUNNER_TEMP/ffmpeg" --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5
-          chmod +x "$RUNNER_TEMP"/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
-          echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"
-
+          path: frontend/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
       - name: Run it
         if: steps.select.outputs.run
         env:
@@ -113,22 +95,98 @@ jobs:
           name: ci-logs-${{ strategy.job-index }}
           path: ~/.cache/dive-ci/logs/
           retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: failure() && matrix.tier == 'playback'
+
+  # The player specs model Safari, so they run on macOS WebKit. Linux WebKit
+  # plays media through GStreamer, which re-requests and rewinds differently
+  # after a stall (2 of the 5 specs failed there on #293). GitHub's Macs can take
+  # minutes to start, so they are asked for only when the player changed.
+  player:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 2
+    outputs:
+      changed: ${{ steps.select.outputs.run != '' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: ci-playback-${{ strategy.job-index }}-traces
+          fetch-depth: 2
+          sparse-checkout: |
+            frontend
+            ci
+      - id: select
+        run: python3 ci/select-tiers.py --job playback
+
+  playback:
+    name: playback ${{ matrix.part }}
+    needs: player
+    if: needs.player.outputs.changed == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Five is GitHub's limit of macOS jobs at once.
+        include:
+          - {part: 1/5, os: macos-15}
+          - {part: 2/5, os: macos-15}
+          - {part: 3/5, os: macos-15}
+          - {part: 4/5, os: macos-26}
+          - {part: 5/5, os: macos-26}
+    env:
+      DIVE_CI_PART: ${{ matrix.part }}
+      DIVE_CI_DEPS_IMAGE: /Users/runner/dive-ci-deps.dmg
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            frontend
+            ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/cache@v4
+        id: deps
+        with:
+          path: ${{ env.DIVE_CI_DEPS_IMAGE }}
+          key: player-${{ matrix.os }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
+      - name: Get ffmpeg to make the test clips
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ffmpeg" --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5
+          chmod +x "$RUNNER_TEMP"/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
+          echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"
+      - run: ci/gate.sh --tier playback
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: ci-logs-playback-${{ strategy.job-index }}
+          path: ~/.cache/dive-ci/logs/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ci-playback-traces-${{ strategy.job-index }}
           path: frontend/test-results/playback/
           retention-days: 7
 
   # Keep this stable name as the single required branch-protection context.
-  # The result covers every job above: one failed or cancelled is not success.
+  # A job that failed, was cancelled or never ran is not success.
   gate:
     if: always()
-    needs: tests
+    needs: [tests, player, playback]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 2
     steps:
       - name: Require every check to pass
         env:
           TESTS: ${{ needs.tests.result }}
-        run: test "$TESTS" = success
+          PLAYER: ${{ needs.player.result }}
+          PLAYER_CHANGED: ${{ needs.player.outputs.changed }}
+          PLAYBACK: ${{ needs.playback.result }}
+        run: |
+          test "$TESTS" = success
+          test "$PLAYER" = success
+          case "$PLAYER_CHANGED" in
+            true)  test "$PLAYBACK" = success ;;
+            false) test "$PLAYBACK" = skipped ;;
+            *)     echo "Missing player selection" >&2; exit 1 ;;
+          esac

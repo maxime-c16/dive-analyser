@@ -57,16 +57,25 @@ def project(name):
     return name.split(']')[0] if name.startswith('[') else ''
 
 
-def split(names, count, timings, switch=5.0):
+def costs(names, timings):
+    """Expected seconds per item. One unknown to the timings costs an average."""
     known = [timings[name] for name in names if name in timings]
     average = sum(known) / len(known) if known else 1.0
+    files = [name.split('::')[0] for name in names]
+    # A few single tests of a file share the time learned for it.
+    return {name: timings.get(name, timings[file] / files.count(file) if file in timings else average)
+            for name, file in zip(names, files)}
+
+
+def split(names, count, timings, switch=5.0):
+    cost = costs(names, timings)
     parts, loads, projects = [[] for _ in range(count)], [0.0] * count, [set() for _ in range(count)]
-    for name in sorted(names, key=lambda name: (-timings.get(name, average), name)):
+    for name in sorted(names, key=lambda name: (-cost[name], name)):
         after = [load + (switch if used - {project(name)} else 0) for load, used in zip(loads, projects)]
         part = after.index(min(after))
         parts[part].append(name)
         projects[part].add(project(name))
-        loads[part] = after[part] + timings.get(name, average)
+        loads[part] = after[part] + cost[name]
     return parts
 
 

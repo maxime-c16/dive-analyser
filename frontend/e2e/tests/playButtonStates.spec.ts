@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import http from 'node:http'
-import { pageServed, poll } from '../fixtures/poll'
+import { PAGE, playbackReady, poll } from '../fixtures/playbackStart'
 
 // #267: on a link that stalls mid-clip, the clip viewer shows a wait ring
 // (never ⏸ on a frozen frame, never ▶ unless a tap plays), and tapping during
@@ -16,11 +16,9 @@ const mediaUrls: string[] = []
 const mediaRequests: Array<{ url: string; range: string }> = []
 const openResponses = new Set<http.ServerResponse>()
 
-const PAGE = '/e2e/fixtures/playback-regression.html'
-// Asking for the browser starts it now, not in the first test.
-test.beforeAll(async ({ browser: _browser, baseURL }) => {
+test.beforeAll(async ({ browser, baseURL }) => {
   test.setTimeout(90_000)
-  await pageServed(baseURL + PAGE)
+  await playbackReady(browser, baseURL)
   const bytes = fs.readFileSync(previewPath)
   // The link streams the first half of the clip at about 3× its bitrate (so
   // WebKit starts playing), then holds every later byte until the test

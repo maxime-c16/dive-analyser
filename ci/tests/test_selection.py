@@ -1,7 +1,9 @@
 """Regression checks for skipped coverage and a falsely green aggregate gate."""
 import importlib.util
+import itertools
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +17,7 @@ spec.loader.exec_module(selection)
 class SelectionTests(unittest.TestCase):
     def test_frontend_and_release_note_do_not_run_backend_or_agent(self):
         self.assertEqual(selection.select(['frontend/src/pages/Library.tsx',
-                                          'backend/release-notes/search.json']), ['fast', 'frontend', 'playback'])
+                                          'backend/release-notes/search.json']), ['fast', 'frontend'])
         self.assertEqual(selection.select(['backend/release-notes/search.json']), ['fast'])
         # Only JSON catalog entries are documentation; executable files are code.
         self.assertIn('backend', selection.select(['backend/release-notes/script.py']))
@@ -73,6 +75,44 @@ class SelectionTests(unittest.TestCase):
                 cwd=root, env=env, text=True,
             ).split()
             self.assertEqual(tiers, ['fast', 'frontend', 'playback', 'backend', 'postgres'])
+
+    def test_player_specs_run_for_everything_the_player_is_made_of(self):
+        def needed(*paths, **options):
+            return 'playback' in selection.select(paths, **options)
+        for path in ['frontend/src/components/clip-viewer/ClipViewer.tsx', 'frontend/src/utils/playbackPolicy.ts',
+                     'frontend/src/components/clip-viewer/clipViewer.css', 'frontend/src/index.css',
+                     'frontend/src/contexts/AuthContext.tsx', 'frontend/package-lock.json', 'frontend/vite.config.ts',
+                     'frontend/tailwind.config.js', 'frontend/public/anything.png', 'frontend/new-file',
+                     'frontend/playwright.playback.config.ts', 'frontend/e2e/tests/progressivePlayback.spec.ts']:
+            self.assertTrue(needed(path), path)
+        for path in ['frontend/src/pages/ClipTriage.tsx', 'frontend/src/utils/playbackPolicy.test.ts',
+                     'backend/app/main.py', 'docs/README.md']:
+            self.assertFalse(needed(path), path)
+        self.assertTrue(needed('frontend/src/pages/ClipTriage.tsx', 'frontend/src/index.css'))
+        # New strings change nothing the specs see; reworded ones might.
+        words = 'frontend/src/i18n/locales/en.ts'
+        self.assertTrue(needed(words))
+        self.assertTrue(needed(words, reworded=lambda path: True))
+        self.assertFalse(needed(words, reworded=lambda path: False))
+
+    def test_unreadable_player_sources_select_the_player_specs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            page = root / selection.PLAYER_PAGE
+            elsewhere = ['frontend/src/other.ts']
+            self.assertTrue(selection.player_needs(elsewhere, root))  # no page
+            page.parent.mkdir(parents=True)
+            page.write_text("import { a } from '../../src/a'\nconst b = import('../../src/b')\nimport React from 'react'\n")
+            (root / 'frontend/src').mkdir()
+            (root / 'frontend/src/a.ts').write_text("export { c } from './c'\nimport './a.css'\n")
+            (root / 'frontend/src/a.css').write_text('')
+            (root / 'frontend/src/b.tsx').write_text('')
+            self.assertTrue(selection.player_needs(elsewhere, root))  # c is missing
+            (root / 'frontend/src/c').mkdir()
+            (root / 'frontend/src/c/index.ts').write_text('')
+            self.assertFalse(selection.player_needs(elsewhere, root))
+            for name in ('a.ts', 'a.css', 'b.tsx', 'c/index.ts'):
+                self.assertTrue(selection.player_needs([f'frontend/src/{name}'], root), name)
 
 
 
@@ -141,6 +181,20 @@ class HostedJobTests(unittest.TestCase):
         self.merge('frontend/app.ts', 'docs/tip.md')
         self.assertEqual(self.running(), {'fast', 'frontend', 'bundle', 'playback'})
 
+    def test_only_reworded_strings_need_the_player_specs(self):
+        shutil.copytree(CI, self.repo.root / 'ci', ignore=shutil.ignore_patterns('__pycache__'))
+        words = 'frontend/src/i18n/locales/en.ts'
+        self.repo.write(selection.PLAYER_PAGE, "import '../../src/i18n/locales/en'\n")
+        self.repo.write(words, 'one\ntwo\n')
+        self.repo.commit('strings')
+        script = str(self.repo.root / 'ci/select-tiers.py')
+        for text, expected in [('one\nnew\ntwo\n', 'fast frontend'), ('one\nnew\n2\n', 'fast frontend playback')]:
+            self.repo.write(words, text)
+            self.repo.commit(text)
+            tiers = subprocess.check_output(['python3', script, '--base', 'HEAD^', '--head', 'HEAD'],
+                                            cwd=self.repo.root, env=self.repo.env, text=True).strip()
+            self.assertEqual(tiers, expected)
+
     def test_docs_only_run_the_static_guards(self):
         self.merge('docs/tip.md')
         self.assertEqual(self.repo.job('fast', 'agent'), {'run': 'fast', 'tools': 'python'})
@@ -160,7 +214,10 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         import yaml
         self.jobs = yaml.safe_load((CI.parent / '.github/workflows/ci.yml').read_text())['jobs']
-        self.matrix = self.jobs['tests']['strategy']['matrix']['include']
+        self.matrix = [entry for job in ('tests', 'playback') for entry in self.entries(job)]
+
+    def entries(self, job):
+        return [{'tier': job, **entry} for entry in self.jobs[job]['strategy']['matrix']['include']]
 
     def test_every_tier_has_all_its_parts(self):
         self.assertEqual({tier for entry in self.matrix for tier in entry['tier'].split()}, set(selection.TOOLS))
@@ -178,20 +235,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertLessEqual(sum('macos' in entry.get('os', '') for entry in self.matrix), 5)
 
     def test_only_an_unneeded_job_may_skip_its_tier(self):
-        steps = [step for step in self.jobs['tests']['steps'] if 'ci/gate.sh' in step.get('run', '')]
-        self.assertEqual([step['if'] for step in steps], ['steps.select.outputs.run'])
-        for step in self.jobs['tests']['steps']:
-            self.assertNotIn('continue-on-error', step)
+        ways = {job: [step.get('if') for step in self.jobs[job]['steps'] if 'ci/gate.sh' in step.get('run', '')]
+                for job in ('tests', 'playback')}
+        self.assertEqual(ways, {'tests': ['steps.select.outputs.run'], 'playback': [None]})
         self.assertNotIn('if', self.jobs['tests'])
+        self.assertNotIn('if', self.jobs['player'])
+        self.assertEqual(self.jobs['playback']['if'], "needs.player.outputs.changed == 'true'")
+        for job in self.jobs.values():
+            self.assertNotIn('continue-on-error', job)
+            for step in job['steps']:
+                self.assertNotIn('continue-on-error', step)
 
     def test_gate_accepts_nothing_but_success(self):
-        # Exercise the shell shipped in the workflow.
+        # Exercise the shell shipped in the workflow, including skipped-job handling.
         job = self.jobs['gate']
         self.assertEqual(job['if'], 'always()')
-        self.assertEqual(job['needs'], 'tests')
-        for result in ('success', 'failure', 'cancelled', 'skipped', ''):
-            run = subprocess.run(['bash', '-e', '-c', job['steps'][0]['run']], env=dict(os.environ, TESTS=result))
-            self.assertEqual(run.returncode == 0, result == 'success', result)
+        self.assertEqual(set(job['needs']), set(self.jobs) - {'gate'})
+        script = job['steps'][0]['run']
+        for tests, player, playback in itertools.product(['success', 'failure', 'cancelled', 'skipped'], repeat=3):
+            for changed in ('true', 'false', ''):
+                run = subprocess.run(['bash', '-e', '-c', script], capture_output=True, env=dict(
+                    os.environ, TESTS=tests, PLAYER=player, PLAYBACK=playback, PLAYER_CHANGED=changed))
+                expected = (tests == player == 'success'
+                            and playback == {'true': 'success', 'false': 'skipped'}.get(changed))
+                self.assertEqual(run.returncode == 0, expected, (tests, player, playback, changed))
 
 
 class TierInvocationTests(unittest.TestCase):

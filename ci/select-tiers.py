@@ -2,12 +2,68 @@
 """Select checks from changed paths; unknown inputs fail closed to all tiers."""
 import argparse
 import os
+from pathlib import Path
+import posixpath
+import re
 import subprocess
 
+ROOT = Path(__file__).resolve().parents[1]
 ALL = ('fast', 'frontend', 'playback', 'backend', 'agent', 'postgres', 'images')
 
 
-def select(paths):
+# The page the player specs open; it imports the real player.
+PLAYER_PAGE = 'frontend/e2e/fixtures/playback-regression.tsx'
+IMPORT = re.compile(r'''(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']''')
+LOCALES = 'frontend/src/i18n/locales/'
+
+
+def player_sources(root):
+    """Every file the player's page is made of, following relative imports.
+
+    None when one cannot be resolved: the caller then assumes the worst.
+    """
+    found, todo = set(), [PLAYER_PAGE]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        if not name.endswith(('.ts', '.tsx')):
+            continue
+        for target in IMPORT.findall((root / name).read_text()):
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            for candidate in (base, *(base + end for end in ('.ts', '.tsx', '.json', '/index.ts', '/index.tsx'))):
+                if (root / candidate).is_file():
+                    todo.append(candidate)
+                    break
+            else:
+                return None
+    return found
+
+
+def player_needs(paths, root=ROOT, reworded=lambda path: True):
+    """Whether these frontend changes can reach the player specs.
+
+    They run on hosted Macs, which can take minutes to start. A source file
+    outside the player's page, or a unit test, cannot change their result. Every
+    other frontend file (build configuration, dependencies, specs, assets) can.
+    New strings cannot either; `reworded` tells whether existing ones changed.
+    """
+    sources = player_sources(root) if (root / PLAYER_PAGE).is_file() else None
+    for path in paths:
+        if not path.startswith('frontend/'):
+            continue
+        if sources is None or not path.startswith('frontend/src/'):
+            return True
+        if '.test.' in path or path not in sources:
+            continue
+        if not path.startswith(LOCALES) or reworded(path):
+            return True
+    return False
+
+
+def select(paths, **player):
+    paths = list(paths)
     tiers = {'fast'}
     for path in paths:
         if (path.startswith('backend/release-notes/') and path.endswith('.json')) or path.startswith(('docs/', 'design/', 'memory/', 'tools/')) or path.endswith('.md'):
@@ -15,7 +71,7 @@ def select(paths):
         if path.startswith(('ci/', '.github/workflows/')):
             tiers.update(ALL)
         elif path.startswith('frontend/'):
-            tiers.update(('frontend', 'playback'))
+            tiers.add('frontend')
             if path.startswith('frontend/Dockerfile') or path in ('frontend/package.json', 'frontend/package-lock.json'):
                 tiers.add('images')
         elif path.startswith(('backend/', 'layer2/', 'docker/')):
@@ -34,6 +90,8 @@ def select(paths):
             continue
         else:
             tiers.update(ALL)
+    if player_needs(paths, **player):
+        tiers.add('playback')
     return [tier for tier in ALL if tier in tiers]
 
 
@@ -50,6 +108,15 @@ def changed(base, head):
     return [path for path in paths if path]
 
 
+def rewords(base, head):
+    """Whether a file lost or changed a line between two commits."""
+    def check(path):
+        counts = subprocess.check_output(['git', 'diff', '--no-renames', '--numstat', base, head, '--', path],
+                                         text=True).split()
+        return counts[1:2] != ['0']
+    return check
+
+
 def hosted():
     """The tiers this workflow run needs.
 
@@ -61,7 +128,7 @@ def hosted():
         return list(ALL)
     try:
         subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'], stderr=subprocess.DEVNULL)
-        return select(changed('HEAD^1', 'HEAD'))
+        return select(changed('HEAD^1', 'HEAD'), reworded=rewords('HEAD^1', 'HEAD'))
     except (subprocess.CalledProcessError, UnicodeError):
         return list(ALL)
 
@@ -86,7 +153,7 @@ def main():
         return
     if args.base:
         try:
-            tiers = select(changed(args.base, args.head))
+            tiers = select(changed(args.base, args.head), reworded=rewords(args.base, args.head))
         except (subprocess.CalledProcessError, UnicodeError):
             tiers = list(ALL)
     else:
