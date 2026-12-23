@@ -63,6 +63,8 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(shard.seconds(report), {
                 'tests/test_a.py': 2.5, 'src/b.test.ts': 0.5,
                 '[webkit-mobile] › player.spec.ts › a stall shows a ring': 9.0})
+            self.assertEqual(shard.learn(tmp)['slowest'], {})
+            self.assertEqual(shard.slowest(report, over=1.2), {'tests/test_a.py::test_x': 1.5})
 
 
 if __name__ == '__main__':

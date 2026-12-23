@@ -326,6 +326,7 @@ tier_playback() {
         || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
     # Building the page overlaps with Playwright and WebKit starting.
     local server
+    mkdir -p "$(ci_cache_dir)/logs"
     (
         node node_modules/vite/bin/vite.js build --config vite.playback.config.ts || exit
         exec node node_modules/vite/bin/vite.js preview --config vite.playback.config.ts \

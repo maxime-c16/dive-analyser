@@ -18,7 +18,7 @@ export const poll = <T>(read: () => T | Promise<T>, options: { timeout?: number 
  */
 export async function playbackReady(browser: Browser, baseURL: string | undefined) {
   const served = expect.poll(() => fetch(baseURL + PAGE).then(response => response.ok, () => false),
-    { intervals: [100], timeout: 60_000 }).toBe(true)
+    { intervals: [100], timeout: 30_000 }).toBe(true)
   const page = await browser.newPage()
   await page.goto(`file://${process.env.PLAYBACK_PREVIEW_FILE}`)
   await page.waitForFunction(() => {

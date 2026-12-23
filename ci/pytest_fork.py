@@ -20,8 +20,10 @@ to find those that only pass after another one.
 A worker that dies fails the test it was running, and its remaining tests go to
 the others. If no worker is left, the missing outcomes fail check-results.py.
 """
+import json
 import multiprocessing
 import os
+from pathlib import Path
 import pickle
 import selectors
 import struct
@@ -156,6 +158,12 @@ def _work(session, number: int, counter, pipe: int) -> None:
     _send(pipe, ("done", None))
 
 
+def _slowest_first(items) -> None:
+    """So that no worker starts a long test when the others are finishing."""
+    known = json.loads(Path(__file__).with_name("timings.json").read_text()).get("slowest", {})
+    items.sort(key=lambda item: -known.get(f"{item.nodeid.split('::')[0]}::{item.name}", 0))
+
+
 def _crashed(item, why: str):
     return pytest.TestReport(nodeid=item.nodeid, location=item.location, keywords={}, outcome="failed",
                              longrepr=why, when="call", sections=[], duration=0, start=0, stop=0)
@@ -171,6 +179,7 @@ def pytest_runtestloop(session):
         return None
     if session.testsfailed and not session.config.option.continue_on_collection_errors:
         return None  # pytest's own loop reports the collection errors
+    _slowest_first(session.items)
     counter = multiprocessing.get_context("fork").Value("l", 0)
     selector = selectors.DefaultSelector()
     children = {}

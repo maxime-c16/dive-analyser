@@ -93,8 +93,15 @@ def seconds(report):
     return ran
 
 
+def slowest(report, over=2.0):
+    """pytest's slow tests, which ci/pytest_fork.py starts first."""
+    return {f"{'/'.join(case.get('classname').split('.')[:2])}.py::{case.get('name')}": float(case.get('time'))
+            for case in ET.parse(report).getroot().iter('testcase')
+            if case.get('classname', '').startswith('tests.') and float(case.get('time') or 0) > over}
+
+
 def learn(directory):
-    """Read the JUnit reports kept as CI artifacts (ci-<suite>-*-logs)."""
+    """Read the JUnit reports kept as CI artifacts."""
     learned = {}
     for report in sorted(Path(directory).rglob('*-junit.xml')):
         suite = report.name.split('-')[0]
@@ -102,6 +109,8 @@ def learn(directory):
             # vitest reports a file's tests, not the time to import it.
             extra = 1.2 if suite == 'frontend' else 0
             learned.setdefault(suite, {}).update({name: spent + extra for name, spent in seconds(report).items()})
+        if suite in ('backend', 'postgres'):
+            learned.setdefault('slowest', {}).update(slowest(report))
     return learned
 
 
