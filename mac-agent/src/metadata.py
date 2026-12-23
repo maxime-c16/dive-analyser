@@ -12,7 +12,7 @@ Supports:
 - Performance levels (F/B/M/G/P single or phase1/phase2)
 - Keywords (SYNC, SMACK)
 - Modifiers (DB, SD, HU)
-- Training partner names
+- Training partner names, or the initials older captions used ("201C M F")
 """
 
 import re
@@ -121,6 +121,8 @@ def parse_dive_caption(caption: Optional[str]) -> Optional[DiveMetadata]:
         is_smack = False
         person_name = None
         modifiers = []
+        # Two dives in one caption ("101C M - 101C F 3mP"): the letters are grades.
+        one_dive = not any(_normalize_dive_code(part) for part in parts[1:])
 
         for part in parts[1:]:
             part_upper = part.upper()
@@ -138,6 +140,9 @@ def parse_dive_caption(caption: Optional[str]) -> Optional[DiveMetadata]:
             elif _is_drill_token(part_upper):
                 if part_upper not in modifiers:
                     modifiers.append(part_upper)
+            elif one_dive and part_upper in _DIVER_INITIALS and (performance or phase1_performance):
+                # A lone letter after the grade is the diver ("201C M F"), not a second grade.
+                person_name = _DIVER_INITIALS[part_upper]
             elif _is_performance_token(part_upper):
                 if "/" in part_upper:
                     try:
@@ -328,6 +333,10 @@ def _is_drill_token(text: str) -> bool:
 # Entry-quality / one-token diving annotations that must never become a person
 # (DIVER_ID_19_PHANTOM root cause: "RIP" parsed as a diver name and auto-created).
 _ANNOTATION_TOKENS = {"RIP"}
+
+# Captions from winter 2024-2025 name the diver by one letter after the grade.
+# Without this, those dives are filed under the primary diver.
+_DIVER_INITIALS = {"F": "FANNY", "J": "JUJU", "S": "SARA"}
 
 
 def _is_reserved_label_token(text: str) -> bool:
