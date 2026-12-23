@@ -110,11 +110,13 @@ into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
    for a backend-only deploy), build images tagged `sha-<sha>`, replace the
    backend and/or frontend containers **without downtime** (below), and
    health-check over HTTPS. The server gate is skipped when GitHub's required `gate`
-   check already passed on a commit with the *identical tree* (normally the
+   check and the player specs (`playback` checks) already passed on a commit with the *identical tree* (normally the
    merged PR's head, or master's own CI run, which it waits for when it is
    under way; see `ci/gate-proof.py`). If the tree differs, the check
    is missing or red, or GitHub can't be reached, the server runs the gate as
-   before. `--server-gate` forces it.
+   before. `--server-gate` forces it. When the player specs are red or
+   unfinished, nothing is deployed: `gate` does not wait for them, and the
+   server has no Mac to run them.
 5. If anything fails, it restores the previous checkout. If the failure came
    after the containers were swapped, it also restores the previous images
    and replaces the backend again: the backend bind-mounts `./backend`, so

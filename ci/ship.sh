@@ -415,8 +415,10 @@ exit "$rc"
 # Skip the server gate when GitHub already passed its required gate on this
 # exact tree. Any doubt (API down, different tree, red or missing check) runs
 # the server gate as before. A CI run still under way on this commit is waited for.
+# The server cannot run the player specs, so a commit where GitHub has them red
+# or unfinished is not deployed (--server-gate or --skip-gate overrides).
 github_gate_proof() {
-    local flag proof
+    local flag proof rc
     for flag in "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}"; do
         [ "$flag" = --skip-gate ] && return 0
     done
@@ -424,11 +426,16 @@ github_gate_proof() {
         ci_log "server gate requested (--server-gate)"
         return 0
     fi
-    if proof="$(python3 "$SCRIPT_DIR/gate-proof.py" "$SHA" --root "$ROOT" --repo "$GITHUB_SLUG" --wait 180)"; then
+    proof="$(python3 "$SCRIPT_DIR/gate-proof.py" "$SHA" --root "$ROOT" --repo "$GITHUB_SLUG" --wait 300)"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
         ci_log "gate: $proof — the server will not re-run it"
         DIVE_GATE_PROOF="$proof"
         export DIVE_GATE_PROOF
         DEPLOY_FLAGS+=(--skip-gate)
+    elif [ "$rc" -eq 2 ]; then
+        ci_warn "not deployed: $proof. Re-run or fix them, or pass --server-gate to deploy without them"
+        return 1
     else
         ci_log "gate: no GitHub proof ($proof) — the server will run it"
     fi
@@ -436,7 +443,7 @@ github_gate_proof() {
 
 do_server() {
     ci_step "server: deploy $SHORT"
-    github_gate_proof
+    github_gate_proof || return 1
     run_on server "$server_script" "$SHA" "$DRY_RUN" "$FORCE" "$AUTO_SCOPE" "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}"
 }
 

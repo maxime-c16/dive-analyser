@@ -17,12 +17,12 @@ GATE = job('gate', None)
 
 
 class WatchJobsTests(unittest.TestCase):
-    def verdict(self, *jobs, expected=None, playback=True):
-        return watch_jobs.verdict([GATE, *jobs], expected or len(jobs) + 1, playback)[0]
+    def verdict(self, *jobs, expected=None):
+        return watch_jobs.verdict([GATE, *jobs], expected or len(jobs) + 1)[0]
 
     def test_green_needs_every_job(self):
-        self.assertIs(self.verdict(job('fast'), job('playback 1/4')), True)
-        self.assertIsNone(self.verdict(job('fast'), job('playback 1/4', None)))
+        self.assertIs(self.verdict(job('fast'), job('backend 1/5')), True)
+        self.assertIsNone(self.verdict(job('fast'), job('backend 1/5', None)))
         self.assertIsNone(self.verdict(job('fast'), expected=3))  # one is not listed
         self.assertIsNone(self.verdict(job('fast'), job('backend 1/5'), job('extra'), expected=3))
 
@@ -30,10 +30,11 @@ class WatchJobsTests(unittest.TestCase):
         for conclusion in ('failure', 'cancelled', 'skipped', 'timed_out', 'neutral', 'action_required', 'stale'):
             self.assertIs(self.verdict(job('fast', conclusion), job('backend 1/5', None)), False, conclusion)
 
-    def test_macs_only_count_when_the_player_changed(self):
+    def test_it_leaves_the_macs_to_the_deploy(self):
+        # ci/gate-proof.py asks for them.
         for conclusion in (None, 'failure', 'cancelled'):
-            self.assertIs(self.verdict(job('fast'), job('playback 1/4', conclusion), playback=False), True)
-        self.assertIs(self.verdict(job('playback', 'failure'), playback=False), False)
+            self.assertIs(self.verdict(job('fast'), job('playback 1/4', conclusion)), True)
+        self.assertIsNone(self.verdict(job('fast'), expected=3))  # but they have to exist
 
     def watch(self, answers):
         """Run against these answers; the last one repeats."""
@@ -47,7 +48,7 @@ class WatchJobsTests(unittest.TestCase):
 
         def sleep(seconds):
             now[0] += seconds
-        return watch_jobs.watch(fetch, 2, True, clock=lambda: now[0], sleep=sleep), now[0]
+        return watch_jobs.watch(fetch, 2, clock=lambda: now[0], sleep=sleep), now[0]
 
     def test_it_waits_and_survives_a_short_api_failure(self):
         running, done = [GATE, job('fast', None)], [GATE, job('fast')]

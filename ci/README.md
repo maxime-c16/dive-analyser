@@ -36,12 +36,15 @@ ci/gate.sh all           # correctness checks + images
 
 ## Speed
 
-The goal: `gate` answers within a minute of a push. A change to the clip player
-takes longer (65 to 80 s): its specs need a real Mac, and GitHub's need half a
-minute to start WebKit for the first time.
+The goal: `gate` answers within a minute of a push.
 
 - **`gate` watches the other jobs** (`ci/watch-jobs.py`) instead of waiting for a
-  runner after them, and ignores the Macs when the diff cannot reach the player.
+  runner after them.
+- **The player specs do not hold up a merge, but they do hold up the deploy.** They need a
+  real Mac, and GitHub's need half a minute to start WebKit for the first time:
+  the `playback` checks end 60 to 100 s after the push. `gate` does not wait for them;
+  `ci/ship.sh` refuses a commit where they are red or unfinished
+  (`ci/gate-proof.py`). Look at them before you merge a player change.
 - **Start-up is most of a job.** Python packages come from `uv`, `node_modules`
   from a cache, what the Macs need from one cached disk image.
 - **Suites are split by measured time** (`ci/shard.py`, `ci/timings.json`).
@@ -164,7 +167,7 @@ Deploy only through `ci/ship.sh` (`status | server | mac | all`, `--dry-run`
 first). It ships exact commits from GitHub `origin/master`, checks the commit
 out in the live server dir, and calls `ci/deploy.sh`, which runs the
 `fast frontend` gate (skipped when `ci/gate-proof.py` shows GitHub's `gate`
-already passed on the identical tree), builds SHA-labelled images for the
+and player specs already passed on the identical tree), builds SHA-labelled images for the
 side(s) that changed, swaps containers, reloads
 both nginx proxies, health-checks (LAN and public Funnel) and rolls back on
 failure. Rules, hosts and rollback: `docs/REPO_WORKFLOW.md`.
@@ -191,7 +194,8 @@ not needed to enforce the latest-head gate.
 The deployment still performs its environment-specific health checks, proxy
 reload, rollback and frontend validation. It reuses GitHub's gate result only
 with provenance: the deployed commit's tree must be identical to a commit whose
-`gate` check passed (`ci/gate-proof.py`). Without that proof the server runs
-its own gate; it first waits up to 3 minutes for a CI run still under way on that
-commit. Reusing tested build *artifacts* (images built in Actions and
+`gate` and `playback` checks passed (`ci/gate-proof.py`). Without that proof the
+server runs its own gate; it first waits up to 5 minutes for a CI run still under
+way on that commit. The server cannot run the player specs: red or unfinished
+`playback` checks stop the deploy (`--server-gate` overrides). Reusing tested build *artifacts* (images built in Actions and
 pulled by the server) is still deferred. No application deploy or manual SQL is needed for this CI-only change.

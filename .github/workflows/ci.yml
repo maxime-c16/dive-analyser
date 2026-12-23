@@ -81,23 +81,10 @@ jobs:
           path: frontend/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
       # First: the Macs below are waiting for it.
-      - name: Did the player specs pass with these very sources?
-        id: player
-        if: matrix.tier == 'bundle'
-        run: python3 ci/select-tiers.py --player-key
-      - uses: actions/cache/restore@v4
-        id: passed
-        if: matrix.tier == 'bundle'
-        with:
-          path: player-passed
-          key: ${{ steps.player.outputs.key }}
-          lookup-only: true
       - name: Does this diff need the player specs?
         id: page
         if: matrix.tier == 'bundle'
         run: python3 ci/select-tiers.py --job page
-        env:
-          PLAYER_PASSED: ${{ steps.passed.outputs.cache-hit }}
       - if: steps.page.outputs.run
         run: ci/gate.sh --tier page
       - if: steps.page.outputs.run
@@ -152,14 +139,14 @@ jobs:
           sparse-checkout: |
             frontend
             ci
-      - name: Did the player specs pass with these very sources?
+      - name: Did this part pass with these very sources?
         id: player
         run: python3 ci/select-tiers.py --player-key
       - uses: actions/cache/restore@v4
         id: passed
         with:
           path: player-passed
-          key: ${{ steps.player.outputs.key }}
+          key: ${{ steps.player.outputs.key }}-${{ strategy.job-index }}
           lookup-only: true
       - name: Does this diff need this job?
         id: select
@@ -181,6 +168,13 @@ jobs:
       - name: Run it
         if: steps.select.outputs.run
         run: ci/gate.sh --tier playback
+      - if: steps.select.outputs.run
+        run: date > player-passed
+      - uses: actions/cache/save@v4
+        if: steps.select.outputs.run
+        with:
+          path: player-passed
+          key: ${{ steps.player.outputs.key }}-${{ strategy.job-index }}
       - uses: actions/upload-artifact@v4
         if: "!cancelled() && steps.select.outputs.run && (failure() || github.event_name == 'push')"
         with:
@@ -195,37 +189,17 @@ jobs:
           retention-days: 7
 
   # Keep this stable name as the single required branch-protection context.
-  # It runs beside the others and watches them (ci/watch-jobs.py).
+  # It runs beside the Linux jobs and watches them (ci/watch-jobs.py). A deploy
+  # also needs the playback checks (ci/gate-proof.py).
   gate:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 2
-          sparse-checkout: |
-            frontend
-            ci
-      - name: Did the player specs pass with these very sources?
-        id: player
-        run: python3 ci/select-tiers.py --player-key
-      - uses: actions/cache/restore@v4
-        id: passed
-        with:
-          path: player-passed
-          key: ${{ steps.player.outputs.key }}
-          lookup-only: true
-      - id: watch
-        run: python3 ci/watch-jobs.py
+          sparse-checkout: ci
+      - run: python3 ci/watch-jobs.py
         env:
           GH_TOKEN: ${{ github.token }}
-          PLAYER_PASSED: ${{ steps.passed.outputs.cache-hit }}
           # Every job of this workflow, this one included.
           JOBS: 20
-      - if: steps.watch.outputs.player == 'passed'
-        run: date > player-passed
-      - if: steps.watch.outputs.player == 'passed'
-        uses: actions/cache/save@v4
-        with:
-          path: player-passed
-          key: ${{ steps.player.outputs.key }}
