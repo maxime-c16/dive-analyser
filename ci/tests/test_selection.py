@@ -103,13 +103,11 @@ class Repository:
         return subprocess.check_output(['python3', str(CI / 'select-tiers.py'), *args],
                                        cwd=self.root, env={**self.env, **env}, text=True)
 
-    def job_runs(self, job, event='pull_request'):
+    def job(self, *tiers, event='pull_request'):
         output = self.root.parent / 'outputs'
         output.write_text('')
-        self.select('--job', job, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output))
-        key, tools = output.read_text().strip().split('=')
-        assert key == 'tools' and tools in ('none', selection.TOOLS[job]), output.read_text()
-        return tools != 'none'
+        self.select('--job', *tiers, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output))
+        return dict(line.split('=', 1) for line in output.read_text().splitlines())
 
 
 class HostedJobTests(unittest.TestCase):
@@ -136,7 +134,7 @@ class HostedJobTests(unittest.TestCase):
         self.repo.git('merge', '-q', '--no-ff', '-m', 'merge', 'branch')
 
     def running(self, **options):
-        return {job for job in selection.TOOLS if self.repo.job_runs(job, **options)}
+        return set(self.repo.job(*selection.TOOLS, **options)['run'].split())
 
     def test_only_the_jobs_the_branch_concerns_run(self):
         # Every commit of the branch counts, and nothing that master gained.
@@ -145,7 +143,8 @@ class HostedJobTests(unittest.TestCase):
 
     def test_docs_only_run_the_static_guards(self):
         self.merge('docs/tip.md')
-        self.assertEqual(self.running(), {'fast'})
+        self.assertEqual(self.repo.job('fast', 'agent'), {'run': 'fast', 'tools': 'python'})
+        self.assertEqual(self.repo.job('backend'), {'run': '', 'tools': ''})
 
     def test_a_push_to_master_runs_everything(self):
         self.merge('docs/tip.md')
@@ -164,9 +163,9 @@ class WorkflowTests(unittest.TestCase):
         self.matrix = self.jobs['tests']['strategy']['matrix']['include']
 
     def test_every_tier_has_all_its_parts(self):
-        self.assertEqual({entry['tier'] for entry in self.matrix}, set(selection.TOOLS))
+        self.assertEqual({tier for entry in self.matrix for tier in entry['tier'].split()}, set(selection.TOOLS))
         for tier in selection.TOOLS:
-            parts = [entry.get('part') for entry in self.matrix if entry['tier'] == tier]
+            parts = [entry.get('part') for entry in self.matrix if tier in entry['tier'].split()]
             if tier == 'images':
                 self.assertEqual(sorted(parts), ['backend', 'frontend'])
             elif len(parts) == 1:
@@ -180,7 +179,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_only_an_unneeded_job_may_skip_its_tier(self):
         steps = [step for step in self.jobs['tests']['steps'] if 'ci/gate.sh' in step.get('run', '')]
-        self.assertEqual([step['if'] for step in steps], ["steps.select.outputs.tools != 'none'"])
+        self.assertEqual([step['if'] for step in steps], ['steps.select.outputs.run'])
         for step in self.jobs['tests']['steps']:
             self.assertNotIn('continue-on-error', step)
         self.assertNotIn('if', self.jobs['tests'])
@@ -211,12 +210,13 @@ tier_fast() { echo FAST_SENTINEL; }
 tier_backend() { echo BACKEND_SENTINEL; }
 ''' + main + '\nmain "${@:2}"\n'
             for args, expected in [(['--tier', 'backend'], ['BACKEND_SENTINEL']),
+                                   (['--tier', 'fast', 'backend'], ['FAST_SENTINEL', 'BACKEND_SENTINEL']),
                                    (['backend'], ['FAST_SENTINEL', 'BACKEND_SENTINEL'])]:
                 run = subprocess.run(['bash', '-c', script, '_', str(CI), *args],
                                      env=env, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual([l for l in run.stdout.splitlines() if l.endswith('_SENTINEL')], expected)
-            for args in [['--tier'], ['--tier', 'all'], ['--tier', 'backend', 'agent']]:
+            for args in [['--tier'], ['--tier', 'all'], ['--tier', 'backend', 'nonsense']]:
                 run = subprocess.run(['bash', '-c', script, '_', str(CI), *args],
                                      env=env, capture_output=True, text=True)
                 self.assertNotEqual(run.returncode, 0)

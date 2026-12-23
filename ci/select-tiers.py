@@ -70,18 +70,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base')
     parser.add_argument('--head')
-    parser.add_argument('--job', choices=sorted(TOOLS),
-                        help='on a hosted runner: output the tools this job needs, or none when nothing it checks changed')
+    parser.add_argument('--job', nargs='+', choices=sorted(TOOLS), metavar='TIER',
+                        help='on a hosted runner: output which of these tiers to run, and the tools they need')
     parser.add_argument('paths', nargs='*')
     args = parser.parse_args()
     if bool(args.base) != bool(args.head):
         parser.error('--base and --head must be supplied together')
     if args.job:
         tiers = hosted()
-        needed = {'bundle': 'frontend'}.get(args.job, args.job) in tiers
+        needed = [tier for tier in args.job if {'bundle': 'frontend'}.get(tier, tier) in tiers]
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-            out.write(f'tools={TOOLS[args.job] if needed else "none"}\n')
-        print(f'{args.job}: {"selected" if needed else "nothing to check"} (tiers: {" ".join(tiers)})')
+            out.write(f'run={" ".join(needed)}\n')
+            out.write(f'tools={" ".join(sorted({TOOLS[tier] for tier in needed}))}\n')
+        print(f'this job runs: {" ".join(needed) or "nothing"} (the pull request needs: {" ".join(tiers)})')
         return
     if args.base:
         try:

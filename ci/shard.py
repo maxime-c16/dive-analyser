@@ -10,8 +10,8 @@ runner computes the same split from the same checkout, so the parts are disjoint
 and together hold every item. ci/timings.json only balances them: an item
 missing from it counts as an average one, and is never left out.
 
-Items are test files, or single tests for the player specs: those are listed by
-Playwright (`npx playwright test --list`, given on stdin).
+Items are test files. Two suites give theirs on stdin: postgres (the list in
+ci/postgres.sh) and playback, split by test (`npx playwright test --list`).
 """
 import argparse
 import json
@@ -27,7 +27,10 @@ SUITES = {
     'backend': ('backend', ('tests/**/test_*.py', 'tests/**/*_test.py')),
     'frontend': ('frontend', ('src/**/*.test.ts', 'src/**/*.test.tsx', 'tests/**/*.test.ts', 'tests/**/*.test.tsx')),
 }
-PLAYBACK = 'playback'
+
+
+def given(lines):
+    return sorted({line.strip() for line in lines} - {''})
 
 
 def files(suite, root=ROOT):
@@ -44,6 +47,9 @@ def listed(lines):
         raise SystemExit('incomplete playwright test list')
     # Line numbers would forget a test's time at every edit above it.
     return sorted(re.sub(r'(\.spec\.tsx?):\d+:\d+ ', r'\1 ', test) for test in tests)
+
+
+STDIN = {'postgres': given, 'playback': listed}
 
 
 def split(names, count, timings):
@@ -76,7 +82,7 @@ def learn(directory):
     learned = {}
     for report in sorted(Path(directory).rglob('*-junit.xml')):
         suite = report.name.split('-')[0]
-        if suite in SUITES or suite == PLAYBACK:
+        if suite in SUITES or suite in STDIN:
             # vitest reports a file's tests, not the time to import it.
             extra = 1.2 if suite == 'frontend' else 0
             learned.setdefault(suite, {}).update({name: spent + extra for name, spent in seconds(report).items()})
@@ -85,7 +91,7 @@ def learn(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('suite', nargs='?', choices=sorted([*SUITES, PLAYBACK]))
+    parser.add_argument('suite', nargs='?', choices=sorted([*SUITES, *STDIN]))
     parser.add_argument('part', nargs='?', help='<number>/<count>')
     parser.add_argument('--check', metavar='JUNIT')
     parser.add_argument('--learn', metavar='DIRECTORY')
@@ -101,7 +107,7 @@ def main():
     number, count = (int(value) for value in args.part.split('/'))
     if not 1 <= number <= count:
         parser.error(f'no part {args.part}')
-    names = listed(sys.stdin) if args.suite == PLAYBACK else files(args.suite)
+    names = STDIN[args.suite](sys.stdin) if args.suite in STDIN else files(args.suite)
     chosen = split(names, count, timings.get(args.suite, {}))[number - 1]
     if not chosen:
         parser.error(f'{args.suite} has fewer items than parts')

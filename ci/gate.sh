@@ -59,7 +59,10 @@ tier_fast() {
     else
         failures=$((failures+1))
     fi
-    DIVE_CI_RUFF="$CI_RUFF" ci_run gate-self-tests python3 "$ROOT/ci/run-tests.py" || failures=$((failures+1))
+    # Only the pre-push hook turns these off, for a push that cannot break them.
+    if [ "${DIVE_CI_SELF_TESTS:-1}" = 1 ]; then
+        DIVE_CI_RUFF="$CI_RUFF" ci_run gate-self-tests python3 "$ROOT/ci/run-tests.py" || failures=$((failures+1))
+    fi
     set -- validate
     if [ -n "${DIVE_CI_PR_BASE:-}" ]; then
         set -- "$@" --base "$DIVE_CI_PR_BASE"
@@ -383,9 +386,10 @@ main() {
     # every tier after the first and let an ungated change through.
     local spec
     if [ "${1:-}" = --tier ]; then
-        [ "$#" -eq 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|bundle|playback|backend|agent|postgres|images"
-        # Hosted workers rely on the same checkout's successful plan/fast job.
-        spec="$2"
+        # Exactly these tiers, without the static guards: on GitHub those run
+        # in a job of their own, which the required check covers too.
+        [ "$#" -ge 2 ] || ci_die "usage: ci/gate.sh --tier fast|frontend|bundle|playback|backend|agent|postgres|images..."
+        spec="${*:2}"
     else
         spec="${*:-default}"
         case "$spec" in
@@ -419,7 +423,7 @@ main() {
     fi
 
     printf '%sdive-analyser CI%s  %s%s CPUs · %s\n' \
-        "$C_BLU" "$C_OFF" "$C_DIM" "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        "$C_BLU" "$C_OFF" "$C_DIM" "$(getconf _NPROCESSORS_ONLN)" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
     local rc_any=0
     for t in $spec; do
