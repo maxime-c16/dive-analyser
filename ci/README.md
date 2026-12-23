@@ -5,19 +5,19 @@ by default so the developer does not wait for the same suites twice. Opt in
 to changed-component local checks with `DIVE_CI_LOCAL_FULL=1`, or choose tiers
 with `DIVE_CI_TIERS`. Clean-tree, pushed-commit and missing-gate guards remain.
 
-Hosted CI selects suites from the complete PR base/head diff, validates cheap
-static guards first, then runs independent frontend/playback/backend/agent/image tiers
-in parallel with `ci/gate.sh --tier <name>` (without repeating static guards). PostgreSQL has its own disposable service. A final check named
-`gate` rejects any failed/cancelled selected job or failed plan. Docs and
-release-note-only changes still produce this check. Unknown paths and changes
-to CI/workflows select all checks. Superseded CI/review runs are cancelled;
-OpenCode review has a 15-minute timeout. Its green action status means execution
-completed, not that the comment verdict is APPROVE; findings remain reviewable.
+Hosted CI (`.github/workflows/ci.yml`) starts every check at once on its own
+runner with `ci/gate.sh --tier <name>`. Each job reads the PR's diff against
+master (`ci/select-tiers.py --job`) and ends at once, green, when the diff does
+not need it. PostgreSQL is a throwaway container. A final check named `gate`
+rejects any failed, cancelled or missing job. Docs and release-note-only changes
+still produce it. Unknown paths and changes to CI/workflows select all checks,
+and so does every push to master: that run proves the commit a deploy ships.
+Superseded PR runs are cancelled. OpenCode review has a 15-minute timeout, and
+`gate` does not wait for it. Its green action status means execution completed,
+not that the comment verdict is APPROVE; findings remain reviewable.
 
 Local/deployment gates stay sequential and use a shared lock: they can run on
-the small server alongside production. Hosted Python environments are cached
-by OS, architecture, Python version, dependency content and environment setup;
-pip/npm download caches are also enabled. Per-tier logs and Python JUnit
+the small server alongside production. Per-tier logs and Python JUnit
 reports are retained as Actions artifacts for seven days.
 
 ```bash
@@ -32,6 +32,32 @@ ci/gate.sh images        # parse both nginx configs + build production images
 CALENDAR_TEST_DATABASE_URL=postgresql://.../calendar_test_ci ci/postgres.sh
 ci/gate.sh all           # correctness checks + images
 ```
+
+## Speed
+
+The goal: `gate` answers within a minute of a push. PRs that change the clip
+player also wait for hosted Macs, whose start-up GitHub does not guarantee.
+
+- **Start-up is most of a job.** Python packages come from `uv`, `node_modules`
+  from a cache, the Macs' whole tool set from one cached disk image.
+- **Suites are split by measured time** (`ci/shard.py`, `ci/timings.json`).
+  `DIVE_CI_PART=2/5` runs one part. A file without a timing gets a guess, so new
+  tests always run. After adding slow tests, download the logs of a green run
+  and refresh: `gh run download <id> -D logs && ci/shard.py --learn logs`.
+- **Backend tests share one import** (`ci/pytest_fork.py`): the app is imported
+  once, then forked workers (`DIVE_CI_WORKERS`) take test files from a queue. A
+  worker that dies fails the run. `DIVE_CI_FRESH=1` gives every test its own
+  process, which shows the tests that only pass after another one.
+- **Schemas are copied, not rebuilt** (`backend/tests/fast_setup.py`): a SQLite
+  snapshot, and a PostgreSQL template database.
+- **The player specs open a page built once** (`frontend/vite.playback.config.ts`)
+  and look at the player ten times a second. They need macOS WebKit, so
+  `ci/select-tiers.py` follows the player page's imports and asks for Macs only
+  when one of those files, the specs or the frontend's configuration changed.
+
+Keep in mind when adding checks: a new tier is a new matrix line, not a step in
+an existing one, and nothing runs before the matrix. GitHub runs 20 jobs at once
+for this account, 5 of them on Macs.
 
 ## Python lint
 
@@ -68,7 +94,7 @@ flow. Runtime audit logs remain ignored by Git.
 
 Hosted path selection lives in `ci/select-tiers.py`, also used by opted-in
 local checks. Docs and JSON release notes need only `fast`; frontend changes
-add frontend and playback, backend/layer2 changes add backend and PostgreSQL, Mac-agent
+add frontend (and playback when they can reach the player), backend/layer2 changes add backend and PostgreSQL, Mac-agent
 changes add agent. Compose/nginx changes add image/proxy checks and dependent
 suites. Dependency/Dockerfile changes build images. CI/workflow/unknown code
 changes select all tiers. A note JSON under `backend/release-notes/` does not
@@ -159,5 +185,6 @@ The deployment still performs its environment-specific health checks, proxy
 reload, rollback and frontend validation. It reuses GitHub's gate result only
 with provenance: the deployed commit's tree must be identical to a commit whose
 `gate` check passed (`ci/gate-proof.py`). Without that proof the server runs
-its own gate. Reusing tested build *artifacts* (images built in Actions and
+its own gate; it first waits up to 3 minutes for a CI run still under way on that
+commit. Reusing tested build *artifacts* (images built in Actions and
 pulled by the server) is still deferred. No application deploy or manual SQL is needed for this CI-only change.

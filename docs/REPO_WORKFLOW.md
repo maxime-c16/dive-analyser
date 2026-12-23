@@ -111,7 +111,8 @@ into a nightly release. Setup, memory budget and limits: `docs/STAGING.md`.
    backend and/or frontend containers **without downtime** (below), and
    health-check over HTTPS. The server gate is skipped when GitHub's required `gate`
    check already passed on a commit with the *identical tree* (normally the
-   merged PR's head; see `ci/gate-proof.py`). If the tree differs, the check
+   merged PR's head, or master's own CI run, which it waits for when it is
+   under way; see `ci/gate-proof.py`). If the tree differs, the check
    is missing or red, or GitHub can't be reached, the server runs the gate as
    before. `--server-gate` forces it.
 5. If anything fails, it restores the previous checkout. If the failure came
