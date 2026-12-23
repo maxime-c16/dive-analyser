@@ -52,7 +52,7 @@ Run the specs; the config starts its own Vite dev server (set `PLAYBACK_BASE_URL
 ci/gate.sh playback
 ```
 
-The `playback` CI tier runs these specs when the player or its specs change. Its global setup (`frontend/e2e/fixtures/playbackMedia.ts`) synthesizes both clips with ffmpeg: a 720×1280 H.264 + AAC preview at about 1.1 Mbps and a 1080×1920 HQ file, both 5 seconds long. To replay real footage instead, set `PLAYBACK_PREVIEW_FILE` and `PLAYBACK_ORIGINAL_FILE` to absolute paths. The fixture serves the HQ file as both the HQ derivative and the original; the player keeps a single video element, which carries picture and sound.
+The `playback` CI tier runs these specs when the player or its specs change. Its global setup (`frontend/e2e/fixtures/playbackMedia.ts`) synthesizes both clips with ffmpeg: a 720×1280 H.264 + AAC preview at about 1.1 Mbps and a 1080×1920 HQ file, both 3 seconds long. To replay real footage instead, set `PLAYBACK_PREVIEW_FILE` and `PLAYBACK_ORIGINAL_FILE` to absolute paths. The fixture serves the HQ file as both the HQ derivative and the original; the player keeps a single video element, which carries picture and sound.
 
 Recordings are stored in this T3 thread's attachments, outside git:
 

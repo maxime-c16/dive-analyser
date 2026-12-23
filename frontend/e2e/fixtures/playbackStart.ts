@@ -16,7 +16,12 @@ export const poll = <T>(read: () => T | Promise<T>, options: { timeout?: number 
  * first one starts late, whichever spec it falls on, and the specs time what a
  * viewer waits for.
  */
-export async function playbackReady(browser: Browser, baseURL: string | undefined) {
+export const playbackReady = (browser: Browser, baseURL: string | undefined) => (ready ??= prepare(browser, baseURL))
+
+// Once per worker: with several workers Playwright runs beforeAll for every spec.
+let ready: Promise<void> | undefined
+
+async function prepare(browser: Browser, baseURL: string | undefined) {
   const served = expect.poll(() => fetch(baseURL + PAGE).then(response => response.ok, () => false),
     { intervals: [100], timeout: 60_000 }).toBe(true)
   const page = await browser.newPage()
