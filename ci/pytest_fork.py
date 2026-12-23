@@ -85,10 +85,11 @@ def _work(session, number: int, counter, pipe: int) -> None:
         def pytest_runtest_logreport(self, report):
             _send(pipe, ("report", config.hook.pytest_report_to_serializable(config=config, report=report)))
 
-    # Only the parent reports: drop every other listener of the replayed hooks.
+    # Only the parent reports (terminal, JUnit, results file). The session counts
+    # failures and the logging plugin serves caplog, so both stay.
+    keep = (session, config.pluginmanager.getplugin("logging-plugin"))
     for plugin in list(config.pluginmanager.get_plugins()):
-        if plugin is not session and any(
-                hasattr(plugin, hook) for hook in ("pytest_runtest_logreport", "pytest_runtest_logstart")):
+        if plugin not in keep and hasattr(plugin, "pytest_runtest_logreport"):
             config.pluginmanager.unregister(plugin)
     config.pluginmanager.register(Forward())
     _own_postgres_database(number)

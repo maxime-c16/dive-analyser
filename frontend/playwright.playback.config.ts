@@ -6,7 +6,7 @@ export default defineConfig({
   globalSetup: './e2e/fixtures/playbackMedia.ts',
   workers: 1, timeout: 45_000, expect: { timeout: 15_000 },
   webServer: process.env.PLAYBACK_BASE_URL ? undefined
-    : { command: 'npm run dev -- --host 127.0.0.1 --port 5175 --strictPort', url: baseURL, reuseExistingServer: false },
+    : { command: 'npx vite --config vite.playback.config.ts --host 127.0.0.1 --port 5175 --strictPort', url: baseURL, reuseExistingServer: false },
   use: { baseURL, trace: 'retain-on-failure' },
   projects: [
     { name: 'webkit-desktop', use: { ...devices['Desktop Safari'] } },

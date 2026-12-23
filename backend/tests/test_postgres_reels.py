@@ -271,8 +271,9 @@ def _redeploy(engine):
 
 
 def _copy(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_IMPRESSIONS):
-    """One batch, as the route runs it after a first page's commit."""
-    with Session(engine) as db:
+    """One batch, as the route runs it after a first page's commit, on a
+    session that does not autoflush (app.database.SessionLocal)."""
+    with Session(engine, autoflush=False) as db:
         reels.copy_watches(db, NOW, visits, impressions)
 
 
@@ -287,13 +288,8 @@ def _copy_all(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_I
 
 
 def _record_backfill(engine):
-    """The finished copy, as a starting point. The tests of the copy itself use
-    the production batch sizes; here larger batches and fresh statistics only
-    make the same rows arrive sooner."""
     _redeploy(engine)
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.exec_driver_sql("ANALYZE")
-    _copy_all(engine, 20 * reels.BACKFILL_VISITS, 20 * reels.BACKFILL_IMPRESSIONS)
+    _copy_all(engine)
 
 
 def _nodes(plan):
