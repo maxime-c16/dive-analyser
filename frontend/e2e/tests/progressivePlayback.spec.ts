@@ -192,6 +192,9 @@ test('starts from the prepared preview, upgrades HQ and keeps sound continuous',
   const reels = await isReels(page)
   await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Pause video', exact: true }).last()).click()
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
+  // Pausing may swap the source, which rebuilds the controls: a second tap
+  // within that quarter of a second is lost.
+  await page.waitForTimeout(500)
   await (reels ? page.locator('.clip-gesture') : page.getByRole('button', { name: 'Play video', exact: true }).last()).click()
   await poll(() => page.locator(visibleVideo).evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
   if (reels) {
