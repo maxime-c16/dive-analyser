@@ -58,6 +58,8 @@ jobs:
       TIER: ${{ matrix.tier }}
       DIVE_CI_PART: ${{ matrix.part }}
       DIVE_CI_WORKERS: 4
+      DIVE_CI_DEPS_IMAGE: ${{ matrix.tier == 'playback' && '/Users/runner/dive-ci-deps.dmg' || '' }}
+      DIVE_CI_FRESH: 1
     steps:
       # The merge with master and its parents; release notes need all history.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -80,15 +82,12 @@ jobs:
       - if: steps.select.outputs.tools == 'node'
         uses: actions/cache@v4
         with:
-          path: |
-            frontend/node_modules
-            frontend/test-results/playback-media
-            ~/Library/Caches/ms-playwright
-          key: frontend-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
+          path: ${{ matrix.tier == 'playback' && env.DIVE_CI_DEPS_IMAGE || 'frontend/node_modules' }}
+          key: frontend-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
       - name: Get ffmpeg to make the player's test clips
         if: steps.select.outputs.tools == 'node' && matrix.tier == 'playback'
         run: |
-          [ ! -d frontend/test-results/playback-media ] || exit 0
+          [ ! -f "$DIVE_CI_DEPS_IMAGE" ] || exit 0
           npm install --prefix "$RUNNER_TEMP/ffmpeg" --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5
           chmod +x "$RUNNER_TEMP"/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
           echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"

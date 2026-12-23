@@ -12,6 +12,8 @@ import logging, os, time
 import pytest
 
 STATE = []
+early = logging.getLogger("early")
+early.addHandler(logging.StreamHandler())  # keeps the stderr of the collection
 
 @pytest.mark.parametrize("n", range(12))
 def test_pass(n):
@@ -29,6 +31,9 @@ def test_caplog(caplog):
 def test_capsys(capsys):
     print("seen")
     assert capsys.readouterr().out == "seen\\n"
+
+def test_handler_made_at_import_still_writes():
+    early.warning("written")
 
 @pytest.mark.skip(reason="not here")
 def test_skipped():
@@ -53,13 +58,17 @@ def run(tmp_path, suite, workers="3"):
 def test_every_test_runs_once_and_reports(tmp_path):
     process, results, accepted = run(tmp_path, SUITE)
     assert process.returncode == 0, process.stdout
-    assert "15 passed, 1 skipped" in process.stdout
-    assert len(results["outcomes"]) == results["collected"] == 16
+    assert "16 passed, 1 skipped" in process.stdout
+    assert "Logging error" not in process.stdout + process.stderr
+    assert len(results["outcomes"]) == results["collected"] == 17
     assert accepted
 
 
-def test_one_failure_fails_the_run(tmp_path):
-    process, _, accepted = run(tmp_path, SUITE + "\ndef test_wrong():\n    assert 1 == 2\n")
+def test_one_failure_fails_the_run_and_shows_its_own_output(tmp_path):
+    wrong = "\ndef test_wrong():\n    print('its output')\n    early.warning('its log')\n    assert 1 == 2\n"
+    process, _, accepted = run(tmp_path, SUITE + wrong)
+    assert "its output" in process.stdout and "its log" in process.stdout
+    assert "Logging error" not in process.stdout
     assert process.returncode == 1
     assert "assert 1 == 2" in process.stdout
     assert not accepted
@@ -69,7 +78,7 @@ def test_a_dead_worker_fails_the_run(tmp_path):
     process, _, accepted = run(tmp_path, SUITE + "\ndef test_crash():\n    os._exit(0)\n")
     assert process.returncode == 1
     assert "test worker died" in process.stdout and "test_crash" in process.stdout
-    assert "15 passed" in process.stdout  # the other workers take over
+    assert "16 passed" in process.stdout  # the other workers take over
     assert not accepted
 
 

@@ -13,6 +13,10 @@ environment changes never cross workers. PostgreSQL is the one shared service,
 so a worker's connections to the disposable ``calendar_test_*`` database go to
 its own copy, ``<name>_w<n>``.
 
+Which tests share a worker varies from run to run, so a test must pass whatever
+ran before it. DIVE_CI_FRESH=1 gives every test a process of its own, slower,
+to find those that only pass after another one.
+
 A worker that dies fails the test it was running, and its remaining tests go to
 the others. If no worker is left, the missing outcomes fail check-results.py.
 """
@@ -22,9 +26,11 @@ import pickle
 import selectors
 import struct
 import sys
+import tempfile
 import traceback
 
 import pytest
+from _pytest.capture import FDCapture
 
 POSTGRES_URL = "CALENDAR_TEST_DATABASE_URL"
 
@@ -72,13 +78,25 @@ def _send(pipe: int, message) -> None:
         data = data[os.write(pipe, data):]
 
 
+def _own_capture_files(manager) -> None:
+    """Siblings would share one file, and one offset in it, per captured stream.
+
+    Swap the file under the descriptor: log handlers made while importing the
+    tests keep the stream object they were given, as in a serial run.
+    """
+    if manager is None:
+        return
+    manager.suspend_global_capture(in_=False)
+    captures = manager._global_capturing
+    for capture in (captures.out, captures.err) if captures else ():
+        if isinstance(capture, FDCapture):
+            with tempfile.TemporaryFile(buffering=0) as own:
+                os.dup2(own.fileno(), capture.tmpfile.fileno())
+
+
 def _work(session, number: int, counter, pipe: int) -> None:
     config = session.config
-    # The capture files were opened before the fork: siblings would share one offset.
-    capture = config.pluginmanager.getplugin("capturemanager")
-    if capture is not None:
-        capture.stop_global_capturing()
-        capture.start_global_capturing()
+    _own_capture_files(config.pluginmanager.getplugin("capturemanager"))
 
     class Forward:
         @pytest.hookimpl(tryfirst=True)
@@ -101,7 +119,15 @@ def _work(session, number: int, counter, pipe: int) -> None:
             break
         _send(pipe, ("start", index))
         item = session.items[index]
+        fresh = os.fork() if os.environ.get("DIVE_CI_FRESH") else None
+        if fresh:
+            _, status = os.waitpid(fresh, 0)
+            if status:
+                os._exit(1)
+            continue
         config.hook.pytest_runtest_protocol(item=item, nextitem=None)
+        if fresh == 0:
+            os._exit(0)
     _send(pipe, ("done", None))
 
 

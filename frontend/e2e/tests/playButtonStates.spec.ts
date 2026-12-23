@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import http from 'node:http'
+import { poll } from '../fixtures/poll'
 
 // #267: on a link that stalls mid-clip, the clip viewer shows a wait ring
 // (never ⏸ on a frozen frame, never ▶ unless a tap plays), and tapping during
@@ -93,7 +94,7 @@ const visibleVideo = '[role=dialog] video:not([aria-hidden])'
 test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page }) => {
   await page.getByRole('button', { name: 'Open dive' }).click()
   const video = page.locator(visibleVideo)
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
   const ring = page.getByRole('status', { name: 'Loading…' })
   const playIndicator = page.locator('.clip-play-indicator')
   const transport = page.locator('.clip-transport button').first()
@@ -111,12 +112,12 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
 
   // Tap during the wait: it pauses, and ▶ now tells the truth.
   await surface.click()
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
   await expect(ring).toHaveCount(0)
   await expect(playIndicator).toBeVisible()
   // Tap ▶: it asks to play again, and waits honestly for the same bytes.
   await surface.click()
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
   await expect(ring).toBeVisible()
   await expect(playIndicator).toHaveCount(0)
   expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc)).toBe(src)
@@ -128,7 +129,7 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
   released = true
   held.splice(0).forEach(resume => resume())
   const resumedAt = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(resumedAt + 0.5)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(resumedAt + 0.5)
   await expect(ring).toHaveCount(0)
   await expect(playIndicator).toHaveCount(0)
   // Reels has no pause button (a tap pauses, as on Instagram); elsewhere ⏸ returns.

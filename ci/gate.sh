@@ -278,6 +278,33 @@ tier_agent() {
     ci_record agent PASS "agent tests clean with isolated native boundaries"
 }
 
+# Hosted Macs keep node_modules, WebKit and the clips as one disk image
+# (DIVE_CI_DEPS_IMAGE): mounting it takes a second, unpacking its 30,000 files
+# ten. Without it, or if it does not mount, the tier installs them.
+deps_attach() {
+    [ -f "$DIVE_CI_DEPS_IMAGE" ] || return 0
+    local mount
+    mount="$(ci_cache_dir)/deps"
+    mkdir -p "$mount"
+    if ! hdiutil attach -quiet -nobrowse -readonly -noverify -mountpoint "$mount" "$DIVE_CI_DEPS_IMAGE"; then
+        ci_warn "cannot mount $DIVE_CI_DEPS_IMAGE; installing instead"
+        return 0
+    fi
+    ln -s "$mount/node_modules" "$ROOT/frontend/node_modules"
+    mkdir -p "$ROOT/frontend/test-results"
+    cp -R "$mount/playback-media" "$ROOT/frontend/test-results/"
+    export PLAYWRIGHT_BROWSERS_PATH="$mount/ms-playwright"
+}
+
+deps_save() {
+    local content
+    content="$(mktemp -d)"
+    mv "$ROOT/frontend/node_modules" "$ROOT/frontend/test-results/playback-media" "$HOME/Library/Caches/ms-playwright" "$content/"
+    mkdir -p "$(dirname "$DIVE_CI_DEPS_IMAGE")"
+    hdiutil create -quiet -srcfolder "$content" -format ULFO -fs HFS+ -volname dive-ci-deps "$DIVE_CI_DEPS_IMAGE" \
+        || ci_warn "cannot save the dependencies; the next run installs them again"
+}
+
 # ===========================================================================
 # Tier: playback — the clip player in real WebKit (desktop + iPhone), on media
 # synthesized by e2e/fixtures/playbackMedia.ts and a mocked API. ~2 min.
@@ -285,14 +312,19 @@ tier_agent() {
 tier_playback() {
     ci_step "playback: WebKit player specs on synthesized media"
     if ! ci_have npm; then ci_record playback FAIL "npm not installed"; return 1; fi
+    if [ -n "${DIVE_CI_DEPS_IMAGE:-}" ]; then deps_attach; fi
     if ! ci_have ffmpeg && [ ! -d "$ROOT/frontend/test-results/playback-media" ]; then
         ci_record playback FAIL "ffmpeg not installed (it synthesizes the test clips)"; return 1
     fi
 
     ci_frontend_ready || ci_frontend_install
     cd "$ROOT/frontend" || return 1
-    ci_run playback-webkit npx playwright install webkit \
+    node -e 'process.exit(require("fs").existsSync(require("@playwright/test").webkit.executablePath()) ? 0 : 1)' \
+        || ci_run playback-webkit npx playwright install webkit \
         || { ci_record playback FAIL "cannot install Playwright WebKit"; return 1; }
+    local page
+    ci_run playback-page npx vite build --config vite.playback.config.ts &
+    page=$!
 
     # One test at a time: WebKit decodes in software here, and the specs time
     # what a viewer waits for. Splitting means more machines, not more workers.
@@ -306,12 +338,14 @@ tier_playback() {
         set -- "$@" --test-list "$list"
     fi
     rm -f "$report"
-    PLAYBACK_JUNIT="$report" ci_run playback-specs "$@" \
+    wait "$page" || { ci_record playback FAIL "cannot build the player's page"; return 1; }
+    PLAYBACK_PAGE_BUILT=1 PLAYBACK_JUNIT="$report" ci_run playback-specs "$@" \
         || { ci_record playback FAIL "player specs failed (traces: frontend/test-results/playback)"; return 1; }
     if [ -n "${DIVE_CI_PART:-}" ]; then
         python3 "$SCRIPT_DIR/shard.py" playback "$DIVE_CI_PART" --check "$report" <"$list.all" \
             || { ci_record playback FAIL "some player specs did not run"; return 1; }
     fi
+    if [ -n "${DIVE_CI_DEPS_IMAGE:-}" ] && [ ! -f "$DIVE_CI_DEPS_IMAGE" ]; then deps_save; fi
 
     ci_record playback PASS "player specs pass in desktop and iPhone WebKit"
     return 0
@@ -338,12 +372,15 @@ tier_images() {
     # deployed (compose references it by tag and has no build section for it),
     # so it is the one whose breakage would actually bite.
     if [ "$only" != backend ]; then
-        ci_run proxy-config bash "$SCRIPT_DIR/check-proxies.sh" || { rc=1; ci_err "proxy configuration rejected"; }
+        local proxies
+        ci_run proxy-config bash "$SCRIPT_DIR/check-proxies.sh" &
+        proxies=$!
         ci_run image-frontend \
             docker build -f "$ROOT/frontend/Dockerfile.deploy" \
             --build-arg "APP_SHA=$(git -C "$ROOT" rev-parse HEAD)" \
             -t "dive-analyser-frontend:$tag" "$ROOT/frontend" \
             || { rc=1; ci_err "frontend image build failed"; }
+        wait "$proxies" || { rc=1; ci_err "proxy configuration rejected"; }
     fi
 
     if [ "$only" != frontend ]; then

@@ -628,7 +628,7 @@ def test_origin_absent_allowed(client):
 # --------------------------------------------------------------- §27 metrics endpoint
 
 
-def test_playback_metrics_endpoint_counts_and_never_leaks(client, db, fake_presign):
+def test_playback_metrics_endpoint_counts_and_never_leaks(client, db, fake_presign, python_streamed_media):
     behavior, calls = fake_presign
     client.get(f"/api/v1/media/revisions/{_revision_id(db, UUID_A)}/play", follow_redirects=False)
     behavior["fail"] = True
