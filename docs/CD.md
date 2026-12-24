@@ -35,8 +35,8 @@ auto-merge*). On each PR, click **Enable auto-merge** (choose *Squash*). The
 review bot's verdict is advisory; the human still presses the button. This is
 deliberate: the deployer is unchanged, only the trigger is new.
 
-The hosted CI check is the same gate the pre-push hook runs (fast + frontend +
-backend + agent, no image builds), so `master` never merges code whose gate
+The hosted CI check runs every suite the change can affect (`ci/README.md`; the
+pre-push hook only runs the `fast` one), so `master` never merges code whose gate
 failed on GitHub — even if someone bypassed the hook with `DIVE_CI_SKIP=1`.
 
 ## 2. Versioning

@@ -628,14 +628,14 @@ def test_origin_absent_allowed(client):
 # --------------------------------------------------------------- §27 metrics endpoint
 
 
-def test_playback_metrics_endpoint_counts_and_never_leaks(client, db, fake_presign):
+def test_playback_metrics_endpoint_counts_and_never_leaks(client, db, fake_presign, python_streamed_media):
+    # The failure comes first: a granted URL is reused, so it would hide it.
     behavior, calls = fake_presign
-    client.get(f"/api/v1/media/revisions/{_revision_id(db, UUID_A)}/play", follow_redirects=False)
+    play = f"/api/v1/media/revisions/{_revision_id(db, UUID_A)}/play"
     behavior["fail"] = True
-    client.get(
-        f"/api/v1/media/revisions/{_revision_id(db, UUID_A)}/play",
-        headers={"Range": "bytes=0-49"},
-    )
+    assert client.get(play, headers={"Range": "bytes=0-49"}).status_code == 206
+    behavior["fail"] = False
+    assert client.get(play, follow_redirects=False).status_code == 302
     r = client.get("/api/v1/media/playback/metrics")
     assert r.status_code == 200
     body = r.json()

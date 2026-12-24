@@ -73,6 +73,15 @@ fi
 # GitHub is the authoritative full gate. Opt in to changed-component checks
 # locally with DIVE_CI_LOCAL_FULL=1, or specify DIVE_CI_TIERS explicitly.
 if [ "${DIVE_CI_LOCAL_FULL:-0}" != 1 ]; then
+    # The pipeline's own tests start hundreds of processes: leave them to
+    # GitHub unless this push changes what they cover.
+    export DIVE_CI_SELF_TESTS=0
+    if [ "$full" = 1 ]; then DIVE_CI_SELF_TESTS=1; fi
+    for path in ${changed[@]+"${changed[@]}"}; do
+        case "$path" in
+            ci/*|ops/*|nginx/*|.github/*|docker-compose.yml|ruff.toml) DIVE_CI_SELF_TESTS=1 ;;
+        esac
+    done
     echo "pre-push: fast (full checks run on GitHub; DIVE_CI_LOCAL_FULL=1 opts in locally)"
     exec "$GATE" fast
 fi

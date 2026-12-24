@@ -52,22 +52,51 @@ def check_tree(root, baseline=None):
         if subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', baseline], env=_git_env(),
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             baseline = 'HEAD'
-    for filename in git(root, 'ls-tree', '-r', '--name-only', baseline, '--', NOTE_DIR).splitlines():
+    published = {}
+    for line in git(root, 'ls-tree', '-r', baseline, '--', NOTE_DIR).splitlines():
+        entry, filename = line.split('\t', 1)
         if filename.endswith('.json'):
-            path = root / filename
-            if not path.is_file():
-                raise ValueError(f'{filename}: published notes cannot be deleted')
-            published = json.loads(git(root, 'show', f'{baseline}:{filename}'))
-            if json.loads(path.read_text()) != published:
-                raise ValueError(f'{filename}: published notes are immutable; create a new note')
+            published[filename] = entry.split()[2]
+    first = first_versions(root, 'HEAD')
+    notes = read_blobs(root, {*published.values(), *first.values()})
+    for filename, blob in published.items():
+        path = root / filename
+        if not path.is_file():
+            raise ValueError(f'{filename}: published notes cannot be deleted')
+        if json.loads(path.read_text()) != notes[blob]:
+            raise ValueError(f'{filename}: published notes are immutable; create a new note')
     for path in sorted((root / NOTE_DIR).glob('*.json')):
-        validate(json.loads(path.read_text()), path.name)
+        note = validate(json.loads(path.read_text()), path.name)
         # Existing notes are immutable: corrections receive a new ID.
-        additions = git(root, 'log', '--diff-filter=A', '--format=%H', 'HEAD', '--', str(path.relative_to(root))).splitlines()
-        if additions:
-            original = json.loads(git(root, 'show', f'{additions[-1]}:{path.relative_to(root)}'))
-            if original != json.loads(path.read_text()):
-                raise ValueError(f'{path.name}: published notes are immutable; create a new note')
+        original = first.get(path.relative_to(root).as_posix())
+        if original and notes[original] != note:
+            raise ValueError(f'{path.name}: published notes are immutable; create a new note')
+
+
+def first_versions(root, ref):
+    """The blob each note had in the commit that first added it."""
+    first = {}
+    for line in git(root, 'log', '--diff-filter=A', '--raw', '--no-abbrev', '--no-renames', '--format=', ref,
+                    '--', NOTE_DIR).splitlines():
+        if line:
+            entry, filename = line.split('\t', 1)
+            if filename.endswith('.json'):
+                first[filename] = entry.split()[3]  # newest first: the oldest addition stays
+    return first
+
+
+def read_blobs(root, blobs):
+    """Parse many JSON blobs with one git process instead of one each."""
+    blobs = sorted(blobs)
+    output = subprocess.run(['git', '-C', str(root), 'cat-file', '--batch'], env=_git_env(), check=True,
+                            input='\n'.join(blobs).encode(), stdout=subprocess.PIPE).stdout
+    parsed, at = {}, 0
+    for blob in blobs:
+        end = output.index(b'\n', at)
+        size = int(output[at:end].split()[2])
+        parsed[blob] = json.loads(output[end + 1:end + 1 + size])
+        at = end + 1 + size + 1
+    return parsed
 
 
 def resolve_version(root, ref):

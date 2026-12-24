@@ -131,9 +131,16 @@ def test_three_status_one_lease_under_one_second_no_idle_kills(pg):
         event.remove(engine, 'before_cursor_execute', capture)
     # Only the lease's outer lock + its re-entrant reclaim lock, per round.
     assert sum('pg_advisory_xact_lock' in s for s in statements) == 12
-    assert engine.pool.checkedout() == 0
-    with factory() as db:
-        assert db.execute(text("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND pid <> pg_backend_pid()" )).scalar() == 0
+    # The routes roll back just after their response is sent. Give that a moment,
+    # well under the 5 s idle-in-transaction limit a leaked transaction would hit.
+    def left_open():
+        with factory() as db:
+            idle = db.execute(text("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND pid <> pg_backend_pid()")).scalar()
+        return idle, engine.pool.checkedout()
+    deadline = time.monotonic() + 2
+    while left_open() != (0, 0) and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert left_open() == (0, 0)
     if log:
         with log.open() as stream:
             stream.seek(offset)

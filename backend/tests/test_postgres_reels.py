@@ -1,6 +1,9 @@
 """Verify migration replay, cross-tab reset exclusion and bounded For You
 reads in disposable schemas (synthetic data only)."""
+import atexit
+import fcntl
 import os
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +14,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from app.models.dive import Dive
 from app.models.reels import ReelVisit
@@ -83,8 +87,64 @@ def _apply(engine, name, passes=2):
                     conn.exec_driver_sql(statement)
 
 
+def _repeat(conn, table, first, varying):
+    """Insert ``first``, then N - 1 copies of it with the ``varying`` SQL expressions of i."""
+    conn.execute(table.insert(), [first])
+    columns = [c.name for c in table.columns if c.name != "id" or "id" in varying]
+    values = ", ".join(f"{varying[c]}" if c in varying else f't."{c}"' for c in columns)
+    sql = (f"INSERT INTO {table.name} ({', '.join(chr(34) + c + chr(34) for c in columns)}) "
+           f"SELECT {values} FROM {table.name} t, generate_series(2, {N}) i ORDER BY i")
+    inserted = conn.execute(text(sql), {"now": NOW} if ":now" in sql else {})
+    assert inserted.rowcount == N - 1
+
+
+# Building the catalogue takes seconds and every test starts from the same one:
+# build it once, then hand each test its own copy of the whole database (tables,
+# indexes and planner statistics). The name is chosen at import, so the forked
+# workers of ci/pytest_fork.py share one template.
+TEMPLATE = "calendar_test_reels_" + uuid4().hex
+SCHEMA = "test_reels_scan"
+
+
+def _admin():
+    return create_engine(_url(), isolation_level="AUTOCOMMIT", poolclass=NullPool)
+
+
+def _drop_template():
+    if TEMPLATE_READY.exists():
+        TEMPLATE_READY.unlink()
+        TEMPLATE_READY.with_suffix(".lock").unlink(missing_ok=True)
+        with _admin().connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)"))
+
+
+TEMPLATE_READY = Path(tempfile.gettempdir()) / f"{TEMPLATE}.ready"
+atexit.register(_drop_template)  # workers leave through os._exit: only the parent runs it
+
+
 @pytest.fixture
 def catalogue():
+    own = f"{TEMPLATE}_{uuid4().hex[:8]}"
+    with open(TEMPLATE_READY.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not TEMPLATE_READY.exists():
+            with _admin().connect() as conn:
+                conn.execute(text(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)"))
+                conn.execute(text(f"CREATE DATABASE {TEMPLATE}"))
+            _build_catalogue()
+            TEMPLATE_READY.touch()
+    with _admin().connect() as conn:
+        conn.execute(text(f"CREATE DATABASE {own} TEMPLATE {TEMPLATE}"))
+    engine = create_engine(_url().set(database=own), connect_args={"options": f"-csearch_path={SCHEMA}"})
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with _admin().connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {own} WITH (FORCE)"))
+
+
+def _build_catalogue():
     from app.database import Base
     import app.models  # registers every mapped table
     from app.models.dive import Dive
@@ -94,13 +154,10 @@ def catalogue():
     from app.models.session import Session as TrainingSession
     from app.models.user_auth import AppUser
 
-    url = _url()
-    schema = "test_reels_scan_" + uuid4().hex
-    admin = create_engine(url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f"CREATE SCHEMA {schema}"))
-    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    engine = create_engine(_url().set(database=TEMPLATE), connect_args={"options": f"-csearch_path={SCHEMA}"})
     try:
+        with engine.begin() as conn:
+            conn.execute(text(f"CREATE SCHEMA {SCHEMA}"))
         tables = {Base.metadata.tables[t] for t in ("dives", "media_cache_entries", "media_revisions",
                                                     "dive_sync_pairs", "dive_likes", "dive_comments", "dive_reactions",
                                                     "session_votes", "user_diver_access")}
@@ -150,30 +207,34 @@ def catalogue():
             db.add_all(TrainingSession(id=g, date=(NOW - timedelta(days=g)).date()) for g in range(1, 401))
             db.flush()
             conn = db.connection()
-            for start in range(1, N + 1, 10_000):
-                span = range(start, start + 10_000)
-                conn.execute(PhotosAsset.__table__.insert(), [dict(id=i, video_uuid=f"v{i}") for i in span])
-                # IDs run against time; a few private and lineup clips are never listed.
-                conn.execute(Dive.__table__.insert(), [dict(
-                    id=(i * 7919) % N + 1, session_id=1 + i % 400, diver_id=1 + i % 200, dive_code="101B",
-                    height="3m", performance="G", performance_numeric=3,
-                    dive_datetime=NOW - (N - i) * timedelta(minutes=5),
-                    history_occurred_at=NOW - (N - i) * timedelta(minutes=5),
-                    visibility="private" if i % 13 == 0 else "public", is_lineup=i % 17 == 0,
-                    video_uuid=f"v{i}", photos_asset_id=i, synced_at=NOW - (N - i) * timedelta(minutes=4),
-                ) for i in span])
-                conn.execute(MediaCacheEntry.__table__.insert(), [dict(
-                    photos_asset_id=i, media_key=f"k{i}", rendition="proxy_720p", storage_path="/dev/null",
-                    size_bytes=17, content_type="video/mp4", status="ready") for i in span])
+            # Row 1 goes through the models; PostgreSQL then repeats it for i = 2..N
+            # with the per-clip expressions, so every other column keeps its default.
+            _repeat(conn, PhotosAsset.__table__, dict(id=1, video_uuid="v1"), dict(id="i", video_uuid="'v' || i"))
+            # IDs run against time; a few private and lineup clips are never listed.
+            _repeat(conn, Dive.__table__, dict(
+                id=7919 % N + 1, session_id=2, diver_id=2, dive_code="101B",
+                height="3m", performance="G", performance_numeric=3,
+                dive_datetime=NOW - (N - 1) * timedelta(minutes=5),
+                history_occurred_at=NOW - (N - 1) * timedelta(minutes=5),
+                visibility="public", is_lineup=False,
+                video_uuid="v1", photos_asset_id=1, synced_at=NOW - (N - 1) * timedelta(minutes=4),
+            ), dict(
+                id=f"(i::bigint * 7919) % {N} + 1", session_id="1 + i % 400", diver_id="1 + i % 200",
+                dive_datetime=f"CAST(:now AS timestamp) - ({N} - i) * interval '5 minutes'",
+                history_occurred_at=f"CAST(:now AS timestamp) - ({N} - i) * interval '5 minutes'",
+                visibility="CASE WHEN i % 13 = 0 THEN 'private' ELSE 'public' END", is_lineup="i % 17 = 0",
+                video_uuid="'v' || i", photos_asset_id="i",
+                synced_at=f"CAST(:now AS timestamp) - ({N} - i) * interval '4 minutes'",
+            ))
+            _repeat(conn, MediaCacheEntry.__table__, dict(
+                photos_asset_id=1, media_key="k1", rendition="proxy_720p", storage_path="/dev/null",
+                size_bytes=17, content_type="video/mp4", status="ready"),
+                dict(photos_asset_id="i", media_key="'k' || i"))
             db.commit()
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.exec_driver_sql("VACUUM ANALYZE")
-        yield engine
     finally:
         engine.dispose()
-        with admin.connect() as conn:
-            conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        admin.dispose()
 
 
 def _page(engine, db, cursor, limit, explain=False):
@@ -210,8 +271,9 @@ def _redeploy(engine):
 
 
 def _copy(engine, visits=reels.BACKFILL_VISITS, impressions=reels.BACKFILL_IMPRESSIONS):
-    """One batch, as the route runs it after a first page's commit."""
-    with Session(engine) as db:
+    """One batch, as the route runs it after a first page's commit, on a
+    session that does not autoflush (app.database.SessionLocal)."""
+    with Session(engine, autoflush=False) as db:
         reels.copy_watches(db, NOW, visits, impressions)
 
 

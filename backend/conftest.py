@@ -37,6 +37,9 @@ from app.models import DDLookup
 from decimal import Decimal
 from tests.mock_server import MockHTTPClient, MockSyncServer
 from tests.fixtures import seed_test_database, clear_test_database, seed_fina_dive_codes
+from tests import fast_setup
+
+fast_setup.install()
 
 
 # Helper function to seed DD lookups for tests
@@ -94,8 +97,10 @@ def test_db() -> Generator[Session, None, None]:
         echo=False,
     )
 
-    # Create all tables
-    Base.metadata.create_all(bind=engine)
+    # Tables plus the reference rows below, copied from the first database built
+    seeded = fast_setup.restore(engine, "test_db")
+    if not seeded:
+        Base.metadata.create_all(bind=engine)
 
     # Create session factory
     TestingSessionLocal = sessionmaker(
@@ -108,20 +113,14 @@ def test_db() -> Generator[Session, None, None]:
     # Create session instance
     db = TestingSessionLocal()
 
-    # Seed FINA dive codes
-    try:
-        seed_fina_dive_codes(db)
-    except Exception:
-        # If seeding fails (e.g., JSON file not found), continue anyway
-        # Tests that don't need FINA codes will pass, others will fail appropriately
-        pass
-
-    # Seed DD lookups for common test dives
-    try:
-        _seed_test_dd_lookups(db)
-    except Exception:
-        # If seeding fails, continue anyway
-        pass
+    if not seeded:
+        # Tests that need missing reference rows fail on their own.
+        for seed in (seed_fina_dive_codes, _seed_test_dd_lookups):
+            try:
+                seed(db)
+            except Exception:
+                pass
+        fast_setup.save(engine, "test_db")
 
     # Override dependency in FastAPI app
     def override_get_db():
@@ -142,10 +141,8 @@ def test_db() -> Generator[Session, None, None]:
         db.close()
     except Exception:
         pass
-    try:
-        Base.metadata.drop_all(bind=engine)
-    except Exception:
-        pass
+    # The in-memory database goes away with its only connection.
+    engine.dispose()
     app.dependency_overrides.clear()
 
 

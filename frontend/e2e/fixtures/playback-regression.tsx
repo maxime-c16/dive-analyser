@@ -5,10 +5,13 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { AuthProvider } from '../../src/contexts/AuthContext'
 import ClipViewer from '../../src/components/clip-viewer/ClipViewer'
+import * as playbackPolicy from '../../src/utils/playbackPolicy'
 import { prepareLibraryPlayback } from '../../src/utils/preparedPlayback'
 import type { Attempt } from '../../src/utils/attemptPresentation'
 import '../../src/index.css'
 if (!import.meta.env.DEV) throw new Error('Playback fixture is development-only')
+// The specs read and feed the module instance the player itself uses.
+;(window as any).__playbackPolicy = playbackPolicy
 const attempts = [1, 2, 3, 4].map(id => ({
   id, video_uuid: `playback-${id}`, dive_code: '103B', height: '1m', platform_type: 'springboard',
   dive_datetime: '2026-10-08T10:00:00', performance: 'G', performance_numeric: 3,
