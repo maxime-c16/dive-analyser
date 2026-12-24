@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 type Handler = (event: string, data: unknown) => void
 const instances: FakeHls[] = []
@@ -24,8 +24,8 @@ class FakeHls {
 vi.mock('hls.js', () => ({ default: FakeHls }))
 
 import {
-  canPlayHls, clearMediaSource, hlsEngineFailed, hlsUrl, isHlsUrl, mediaSourceOf,
-  reloadMediaSource, resetHlsPlayback, setMediaSource,
+  LOCAL_LOAD_MS, canPlayHls, clearMediaSource, hlsEngineFailed, hlsUrl, isHlsUrl, mediaSourceOf,
+  reloadMediaSource, resetHlsPlayback, setLocalMediaResolver, setMediaSource,
 } from './hlsPlayback'
 import { resetPlaybackPolicy, throughputEstimate } from './playbackPolicy'
 
@@ -35,6 +35,10 @@ beforeEach(() => {
   instances.length = 0
   FakeHls.supported = true
   resetPlaybackPolicy()
+})
+afterEach(() => {
+  vi.useRealTimers()
+  setLocalMediaResolver(null)
 })
 
 it('builds and recognizes master playlist URLs', () => {
@@ -166,4 +170,47 @@ it('with a Lite variant, hls.js starts on Light unless start=lite (the metro sta
   expect(instances[1].source).toBe('/api/v1/media/k/hls.m3u8?start=lite')
   instances[1].emit('manifestParsed', { levels })
   expect(instances[1].startLevel).toBe(0)
+})
+
+/** A video playing a local copy; Safari's stuck state is readyState 0 while loading. */
+function localVideo(state: { readyState: number; networkState?: number; paused?: boolean }) {
+  vi.useFakeTimers()
+  setLocalMediaResolver(src => `blob:${src}`)
+  const video = document.createElement('video')
+  const current = { networkState: HTMLMediaElement.NETWORK_LOADING, paused: true, ...state }
+  for (const name of ['readyState', 'networkState', 'paused'] as const) {
+    Object.defineProperty(video, name, { get: () => current[name] })
+  }
+  video.load = vi.fn()
+  video.play = vi.fn(() => Promise.resolve())
+  setMediaSource(video, '/clip')
+  return { video, current }
+}
+
+it('loads a local copy again while the browser has not opened it', () => {
+  const { video, current } = localVideo({ readyState: 0 })
+  expect(video.getAttribute('src')).toBe('blob:/clip')
+  vi.advanceTimersByTime(LOCAL_LOAD_MS)
+  expect(video.load).toHaveBeenCalledTimes(1)
+  expect(video.play).not.toHaveBeenCalled() // a neighbor stays paused
+  current.readyState = 4
+  vi.advanceTimersByTime(LOCAL_LOAD_MS * 10)
+  expect(video.load).toHaveBeenCalledTimes(1)
+})
+
+it('keeps playing a stuck copy the viewer is on, and gives up after three tries', () => {
+  const { video } = localVideo({ readyState: 0, paused: false })
+  vi.advanceTimersByTime(LOCAL_LOAD_MS * 10)
+  expect(video.load).toHaveBeenCalledTimes(3)
+  expect(video.play).toHaveBeenCalledTimes(3)
+})
+
+it('leaves an opened, idle or replaced copy alone', () => {
+  const opened = localVideo({ readyState: 1 }).video
+  const idle = localVideo({ readyState: 0, networkState: HTMLMediaElement.NETWORK_IDLE }).video
+  const replaced = localVideo({ readyState: 0 }).video
+  setLocalMediaResolver(null)
+  setMediaSource(replaced, '/other')
+  vi.advanceTimersByTime(LOCAL_LOAD_MS * 10)
+  for (const video of [opened, idle, replaced]) expect(video.load).not.toHaveBeenCalled()
 })

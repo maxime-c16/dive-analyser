@@ -173,6 +173,26 @@ export function clearMediaSource(video: HTMLVideoElement) {
   video.load()
 }
 
+/** How long opening a copy that is already in memory may take. */
+export const LOCAL_LOAD_MS = 1000
+const LOCAL_LOAD_RETRIES = 3
+
+/**
+ * Safari sometimes never opens the blob a preloaded element is moved to: it
+ * stays "loading" without a first byte, and the clip is a spinner when it is
+ * its turn. Loading it again unsticks it.
+ */
+function watchLocalLoad(video: HTMLVideoElement, objectUrl: string, retries = LOCAL_LOAD_RETRIES) {
+  setTimeout(() => {
+    if (localKeys.get(video)?.objectUrl !== objectUrl) return
+    if (video.readyState !== HTMLMediaElement.HAVE_NOTHING || video.networkState !== HTMLMediaElement.NETWORK_LOADING) return
+    const playing = !video.paused
+    video.load()
+    if (playing) void video.play().catch(() => {}) // load() paused it
+    if (retries > 1) watchLocalLoad(video, objectUrl, retries - 1)
+  }, LOCAL_LOAD_MS)
+}
+
 /** Point an element at a source; HLS goes through hls.js when not native. */
 export function setMediaSource(video: HTMLVideoElement, src: string) {
   if (mediaSourceOf(video) === src) return
@@ -185,6 +205,7 @@ export function setMediaSource(video: HTMLVideoElement, src: string) {
     releaseLocal(video)
     localKeys.set(video, { key: src, objectUrl })
     video.src = objectUrl
+    watchLocalLoad(video, objectUrl)
     return
   }
   releaseLocal(video)
