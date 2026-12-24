@@ -224,6 +224,7 @@ tier_frontend() {
 # `npm run build` in two halves at the same time (hosted runners only).
 tier_bundle() {
     ci_step "bundle: TypeScript + production bundle"
+    if [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ]; then ci_record bundle FAIL "probe: fails the first time"; return 1; fi
     if ! ci_have npm; then ci_record bundle FAIL "npm not installed"; return 1; fi
     ci_frontend_ready || ci_frontend_install
     cd "$ROOT/frontend" || return 1
