@@ -1,0 +1,10 @@
+{
+  "id": "next-clip-never-stuck",
+  "date": "2026-12-24",
+  "title": "The next dive no longer gets stuck loading",
+  "body": "On Safari, the next dive could sometimes stay on “Slow connection” even though the video was already downloaded. It now opens by itself.",
+  "audience": "all",
+  "components": [
+    "frontend"
+  ]
+}
