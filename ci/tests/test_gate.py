@@ -115,6 +115,19 @@ class HookTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.splitlines()[-1], 'fast')
 
+    def test_pipeline_tests_run_locally_only_for_pipeline_changes(self):
+        self.gate.write_text('#!/bin/bash\necho "self-tests=$DIVE_CI_SELF_TESTS"\n')
+        base = self.commit('report the setting')
+        for path, expected in [('backend/app.py', '0'), ('ops/deploy.sh', '1'), ('ci/lib.sh', '1')]:
+            (self.root / path).parent.mkdir(exist_ok=True)
+            (self.root / path).write_text('')
+            head = self.commit(path)
+            run = self.run_hook(old=base)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.splitlines()[-1], f'self-tests={expected}', path)
+            base = head
+        self.assertEqual(self.run_hook(old='1' * 40).stdout.splitlines()[-1], 'self-tests=1')
+
     def test_explicit_tiers_override_fast_default(self):
         self.env['DIVE_CI_TIERS'] = 'fast backend'
         run = self.run_hook()

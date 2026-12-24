@@ -23,7 +23,8 @@ ENV VITE_APP_SHA=$APP_SHA
 # Leave room for the live services and filesystem cache on the small deploy
 # host. This applies only to compilation; the final nginx image has no Node.
 ENV NODE_OPTIONS=--max-old-space-size=768
-RUN npm run build
+# Without tsc: the gate type-checks these same sources before anything ships.
+RUN npx vite build
 
 FROM nginx:1.27-alpine
 

@@ -1,181 +1,212 @@
 name: CI
 
+# Target: a push has its answer within a minute (ci/README.md, "Speed").
+# Every check starts at once on its own runner, and long suites are split. A
+# job that has nothing to do for this diff finds out by itself and ends green:
+# a planning job in front would cost all of them its own start.
+
 on:
   pull_request:
+  # Proves the exact commit a deploy ships (ci/gate-proof.py), also when a PR was
+  # merged behind master, and fills the caches: PRs only read master's.
+  push:
+    branches: [master]
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-      postgres: ${{ steps.select.outputs.postgres }}
-      checks: ${{ steps.select.outputs.checks }}
+  tests:
+    name: ${{ matrix.tier }}${{ matrix.part && format(' {0}', matrix.part) }}
+    # Free for public repositories, and faster than the x86 runners.
+    runs-on: ${{ matrix.os || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tier: fast agent
+          - {tier: backend, part: 1/5}
+          - {tier: backend, part: 2/5}
+          - {tier: backend, part: 3/5}
+          - {tier: backend, part: 4/5}
+          - {tier: backend, part: 5/5}
+          - {tier: frontend, part: 1/3}
+          - {tier: frontend, part: 2/3}
+          - {tier: frontend, part: 3/3}
+          - tier: bundle
+          - {tier: postgres, part: 1/2}
+          - {tier: postgres, part: 2/2}
+          # Built for the architecture that is deployed.
+          - {tier: images, part: frontend, os: ubuntu-24.04}
+          - {tier: images, part: backend, os: ubuntu-24.04}
+    env:
+      TIER: ${{ matrix.tier }}
+      DIVE_CI_PART: ${{ matrix.part }}
+      DIVE_CI_WORKERS: 4
+    steps:
+      # The merge with master and its parents; release notes need all history.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: ${{ startsWith(matrix.tier, 'fast') && '0' || '2' }}
+          # Fewer files to fetch and write.
+          sparse-checkout: ${{ contains('frontend bundle', matrix.tier) && fromJSON('"frontend\nci"') || '' }}
+      - name: Does this diff need this job?
+        id: select
+        run: python3 ci/select-tiers.py --job $TIER
+
+      - if: steps.select.outputs.tools == 'python'
+        # uv installs the Python dependencies in a second or two (ci/lib.sh).
+        run: |
+          mkdir -p ~/.local/bin && cd ~/.local/bin
+          curl -fsSL --retry 3 -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz
+          echo "$UV_SHA256  uv.tar.gz" | sha256sum --check --quiet
+          tar -xzf uv.tar.gz --strip-components=1
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+        env:
+          UV_SHA256: 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
+
+      - if: steps.select.outputs.tools == 'node'
+        # The runners hold several versions; actions/setup-node needs seconds to pick one.
+        run: ls -d "$RUNNER_TOOL_CACHE"/node/24.*/*/bin | tail -1 | tee -a "$GITHUB_PATH" | grep .
+      # Optional: without it the tier installs and builds the same things.
+      - if: steps.select.outputs.tools == 'node'
+        uses: actions/cache@v4
+        with:
+          path: frontend/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
+      # What TypeScript found last time; it checks again only what changed since.
+      - if: matrix.tier == 'bundle' && steps.select.outputs.run
+        uses: actions/cache@v4
+        with:
+          path: frontend/test-results/types/
+          key: types-${{ hashFiles('frontend/package-lock.json', 'frontend/tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: types-${{ hashFiles('frontend/package-lock.json', 'frontend/tsconfig*.json') }}-
+      # The Macs below are waiting for it.
+      - name: Does this diff need the player specs?
+        id: page
+        if: matrix.tier == 'bundle'
+        run: python3 ci/select-tiers.py --job page
+      - if: steps.page.outputs.run
+        run: ci/gate.sh --tier page
+      - if: steps.page.outputs.run
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-page
+          path: frontend/test-results/playback-page/
+          overwrite: true
+          retention-days: 1
+      - name: Run it
+        if: steps.select.outputs.run
+        env:
+          DIVE_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          # Node's own localStorage would shadow the one jsdom gives the tests.
+          NODE_OPTIONS: ${{ steps.select.outputs.tools == 'node' && '--no-experimental-webstorage' || '' }}
+        run: ci/gate.sh --tier ${{ steps.select.outputs.run }}
+
+      # Master's also hold the timings (ci/shard.py --learn).
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && steps.select.outputs.run && (failure() || github.event_name == 'push')"
+        with:
+          name: ci-logs-${{ strategy.job-index }}
+          path: ~/.cache/dive-ci/logs/
+          retention-days: 7
+
+  # The player specs model Safari, so they run on macOS WebKit. Linux WebKit
+  # plays media through GStreamer, which re-requests and rewinds differently
+  # after a stall (2 of the 5 specs failed there on #293).
+  playback:
+    name: playback ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub runs five macOS jobs at once.
+        include:
+          - {part: 1/5, os: macos-15}
+          - {part: 2/5, os: macos-15}
+          - {part: 3/5, os: macos-15}
+          - {part: 4/5, os: macos-26}
+          - {part: 5/5, os: macos-26}
+    env:
+      DIVE_CI_PART: ${{ matrix.part }}
+      DIVE_CI_DEPS_IMAGE: /Users/runner/dive-ci-deps.dmg
+      DIVE_CI_PLAYER_PAGE: player-page
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
+          fetch-depth: 2
+          sparse-checkout: |
+            frontend
+            ci
+      - name: Did this part pass with these very sources?
+        id: player
+        run: python3 ci/select-tiers.py --player-key
+      - uses: actions/cache/restore@v4
+        id: passed
         with:
-          python-version: '3.12'
-      - run: python -m pip install pyyaml
-      - name: Select checks from the complete PR diff
+          path: player-passed
+          key: ${{ steps.player.outputs.key }}-${{ strategy.job-index }}
+          lookup-only: true
+      - name: Does this diff need this job?
         id: select
+        run: python3 ci/select-tiers.py --job playback
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python ci/select-tiers.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output
-      - name: Validate static guards before starting expensive jobs
-        env:
-          DIVE_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: ci/gate.sh fast
+          PLAYER_PASSED: ${{ steps.passed.outputs.cache-hit }}
+      - uses: actions/cache@v4
+        id: deps
+        if: steps.select.outputs.run
+        with:
+          path: ${{ env.DIVE_CI_DEPS_IMAGE }}
+          key: playwright-${{ matrix.os }}-${{ hashFiles('frontend/package-lock.json', 'frontend/e2e/fixtures/playbackMedia.ts') }}
+      - name: Get ffmpeg to make the test clips
+        if: steps.select.outputs.run && steps.deps.outputs.cache-hit != 'true'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ffmpeg" --no-audit --no-fund @ffmpeg-installer/darwin-arm64@4.1.5
+          chmod +x "$RUNNER_TEMP"/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
+          echo "$RUNNER_TEMP/ffmpeg/node_modules/@ffmpeg-installer/darwin-arm64" >> "$GITHUB_PATH"
+      - name: Run it
+        if: steps.select.outputs.run
+        run: ci/gate.sh --tier playback
+      - if: steps.select.outputs.run
+        run: date > player-passed
+      - uses: actions/cache/save@v4
+        if: steps.select.outputs.run
+        with:
+          path: player-passed
+          key: ${{ steps.player.outputs.key }}-${{ strategy.job-index }}
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && steps.select.outputs.run && (failure() || github.event_name == 'push')"
+        with:
+          name: ci-logs-playback-${{ strategy.job-index }}
+          path: ~/.cache/dive-ci/logs/
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: ci-plan-logs
-          path: ~/.cache/dive-ci/logs/
-          retention-days: 7
-
-  checks:
-    needs: plan
-    if: needs.plan.outputs.checks == 'true'
-    # The player specs model Safari, so they run on macOS WebKit. Linux WebKit
-    # plays media through GStreamer, which re-requests and rewinds differently
-    # after a stall (2 of the 5 specs failed there on #293). Public repo:
-    # macOS minutes are free.
-    runs-on: ${{ matrix.tier == 'playback' && 'macos-15' || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-python@v5
-        id: python
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            ci/requirements-agent.txt
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - uses: actions/cache@v4
-        if: matrix.tier == 'backend' || matrix.tier == 'agent'
-        with:
-          path: ~/.cache/dive-ci/venv-*
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ matrix.tier }}-${{ hashFiles('backend/requirements.txt', 'ci/requirements-agent.txt', 'ci/lib.sh') }}
-      - run: python -m pip install pyyaml
-      - name: Install WebKit, ffmpeg and the gate's GNU tools for the player specs
-        if: matrix.tier == 'playback'
-        working-directory: frontend
-        run: |
-          brew install ffmpeg flock coreutils
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          npm ci --no-audit --no-fund
-          npx playwright install webkit
-      - name: Run selected tier
-        env:
-          TIER: ${{ matrix.tier }}
-        run: ci/gate.sh --tier "$TIER"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ci-${{ matrix.tier }}-logs
-          path: ~/.cache/dive-ci/logs/
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: failure() && matrix.tier == 'playback'
-        with:
-          name: ci-playback-traces
+          name: ci-playback-traces-${{ strategy.job-index }}
           path: frontend/test-results/playback/
           retention-days: 7
 
-  postgres:
-    needs: plan
-    if: needs.plan.outputs.postgres == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: ci
-          POSTGRES_PASSWORD: ci
-          POSTGRES_DB: calendar_test_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ci -d calendar_test_ci"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      CALENDAR_TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/calendar_test_ci
+  # Keep this stable name as the single required branch-protection context.
+  # It runs beside the Linux jobs and watches them (ci/watch-jobs.py). A deploy
+  # also needs the playback checks (ci/gate-proof.py).
+  gate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-python@v5
-        id: python
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/dive-ci/venv-*
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-backend-${{ hashFiles('backend/requirements.txt', 'ci/requirements-agent.txt', 'ci/lib.sh') }}
-      - name: Install animation integration dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-          ffmpeg -hide_banner -encoders 2>/dev/null | grep libwebp_anim
-      - name: PostgreSQL SQL, migration parity and concurrency checks
-        run: bash ci/postgres.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ci-postgres-logs
-          path: ~/.cache/dive-ci/logs/
-          retention-days: 7
-
-  # Keep this stable name as the single required branch-protection context.
-  # A failed plan or a cancelled/failed selected job must never produce green.
-  gate:
-    if: always()
-    needs: [plan, checks, postgres]
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require every selected check to pass
+          sparse-checkout: ci
+      - run: python3 ci/watch-jobs.py
         env:
-          PLAN: ${{ needs.plan.result }}
-          CHECKS: ${{ needs.checks.result }}
-          CHECKS_REQUIRED: ${{ needs.plan.outputs.checks }}
-          POSTGRES: ${{ needs.postgres.result }}
-          POSTGRES_REQUIRED: ${{ needs.plan.outputs.postgres }}
-        run: |
-          test "$PLAN" = success
-          if [ "$CHECKS_REQUIRED" = true ]; then
-            test "$CHECKS" = success
-          elif [ "$CHECKS_REQUIRED" = false ]; then
-            test "$CHECKS" = skipped
-          else
-            echo "Missing tier selection output" >&2
-            exit 1
-          fi
-          if [ "$POSTGRES_REQUIRED" = true ]; then
-            test "$POSTGRES" = success
-          elif [ "$POSTGRES_REQUIRED" = false ]; then
-            test "$POSTGRES" = skipped
-          else
-            echo "Missing PostgreSQL selection output" >&2
-            exit 1
-          fi
+          GH_TOKEN: ${{ github.token }}
+          # Every job of this workflow, this one included.
+          JOBS: 20

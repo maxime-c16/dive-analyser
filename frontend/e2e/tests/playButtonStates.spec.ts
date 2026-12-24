@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import http from 'node:http'
+import { PAGE, playbackReady, poll } from '../fixtures/playbackStart'
 
 // #267: on a link that stalls mid-clip, the clip viewer shows a wait ring
 // (never ⏸ on a frozen frame, never ▶ unless a tap plays), and tapping during
@@ -15,7 +16,9 @@ const mediaUrls: string[] = []
 const mediaRequests: Array<{ url: string; range: string }> = []
 const openResponses = new Set<http.ServerResponse>()
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ browser, baseURL }) => {
+  test.setTimeout(90_000)
+  await playbackReady(browser, baseURL)
   const bytes = fs.readFileSync(previewPath)
   // The link streams the first half of the clip at about 3× its bitrate (so
   // WebKit starts playing), then holds every later byte until the test
@@ -54,7 +57,7 @@ test.beforeAll(async () => {
   mediaBase = `http://127.0.0.1:${(mediaServer.address() as { port: number }).port}`
 })
 test.afterEach(() => { held = []; openResponses.forEach(response => response.destroy()); openResponses.clear() })
-test.afterAll(async () => { mediaServer.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
+test.afterAll(async () => { mediaServer?.closeAllConnections(); await new Promise<void>(resolve => mediaServer.close(() => resolve())) })
 
 const status = (uuid: string) => ({
   video_uuid: uuid, status: 'ready', can_request: false, available_renditions: ['proxy_360p'],
@@ -85,7 +88,7 @@ test.beforeEach(async ({ page }) => {
     if (url.origin === mediaBase) return route.continue()
     return route.fulfill({ json: { liked: false, like_count: 0, comment_count: 0, items: [], active_count: 0 } })
   })
-  await page.goto('/e2e/fixtures/playback-regression.html')
+  await page.goto(PAGE)
 })
 
 const visibleVideo = '[role=dialog] video:not([aria-hidden])'
@@ -93,7 +96,7 @@ const visibleVideo = '[role=dialog] video:not([aria-hidden])'
 test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page }) => {
   await page.getByRole('button', { name: 'Open dive' }).click()
   const video = page.locator(visibleVideo)
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
   const ring = page.getByRole('status', { name: 'Loading…' })
   const playIndicator = page.locator('.clip-play-indicator')
   const transport = page.locator('.clip-transport button').first()
@@ -111,12 +114,12 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
 
   // Tap during the wait: it pauses, and ▶ now tells the truth.
   await surface.click()
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
   await expect(ring).toHaveCount(0)
   await expect(playIndicator).toBeVisible()
   // Tap ▶: it asks to play again, and waits honestly for the same bytes.
   await surface.click()
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)
   await expect(ring).toBeVisible()
   await expect(playIndicator).toHaveCount(0)
   expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc)).toBe(src)
@@ -128,7 +131,7 @@ test('a mid-clip stall shows a wait ring, and taps never refetch', async ({ page
   released = true
   held.splice(0).forEach(resume => resume())
   const resumedAt = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
-  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(resumedAt + 0.5)
+  await poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(resumedAt + 0.5)
   await expect(ring).toHaveCount(0)
   await expect(playIndicator).toHaveCount(0)
   // Reels has no pause button (a tap pauses, as on Instagram); elsewhere ⏸ returns.

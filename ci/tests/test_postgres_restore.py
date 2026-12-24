@@ -64,7 +64,7 @@ class PostgresRestoreTest(unittest.TestCase):
                 },
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=60,  # a hang, not a slow machine
             )
 
     def test_equal_verified_prod_counts_pass(self):
