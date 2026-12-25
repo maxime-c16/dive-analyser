@@ -188,9 +188,7 @@ class TestMilestoneDetectionTwoPhase:
 
         # Should detect consistency
         consistency = [m for m in milestones if m.type == MilestoneType.CONSISTENCY_ACHIEVED]
-        assert consistency
-        assert consistency[0].phase1_performance == "P"
-        assert consistency[0].phase2_performance == "P"
+        assert [(m.dive_code, m.height) for m in consistency] == [("101B", "1m")]
 
     def test_streak_with_two_phase(self):
         """Test success streak milestone with two-phase format."""
