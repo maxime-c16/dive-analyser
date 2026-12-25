@@ -19,16 +19,3 @@ class IngestState(str, Enum):
     @property
     def is_terminal(self) -> bool:
         return self in (IngestState.CACHE_CLEANED, IngestState.QUARANTINED)
-
-
-NEXT_STATE = {
-    IngestState.DISCOVERED: IngestState.CAPTION_CAPTURED,
-    IngestState.CAPTION_CAPTURED: IngestState.MEDIA_REQUESTED,
-    IngestState.MEDIA_REQUESTED: IngestState.MEDIA_MATERIALIZED,
-    IngestState.MEDIA_MATERIALIZED: IngestState.LOCAL_HASHED,
-    IngestState.LOCAL_HASHED: IngestState.REMOTE_UPLOAD_STARTED,
-    IngestState.REMOTE_UPLOAD_STARTED: IngestState.REMOTE_UPLOADED,
-    IngestState.REMOTE_UPLOADED: IngestState.REMOTE_VERIFIED,
-    IngestState.REMOTE_VERIFIED: IngestState.DB_COMMITTED,
-    IngestState.DB_COMMITTED: IngestState.CACHE_CLEANED,
-}

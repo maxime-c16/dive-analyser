@@ -53,34 +53,24 @@ class SourceVaultConfig:
     enabled: bool = False
     volume_uuid: str = ""
     root: str = "/Users/Shared/services/data/media-node/recalled_sources/by_uuid"
-    incoming_root: str = "/Users/Shared/services/data/media-node/incoming"
-    permanent_root: str = "/Users/Shared/services/data/media-node/recalled_sources/by_uuid"
     internal_warning_free_bytes: int = 35 * 1024**3
     internal_pause_free_bytes: int = 30 * 1024**3
     internal_auto_pause_free_bytes: int = 24 * 1024**3
     internal_stop_free_bytes: int = 18 * 1024**3
     managed_quota_bytes: int = 20 * 1024**3
     managed_quota_max_bytes: int = 25 * 1024**3
-    permanent_quota_bytes: int = 8 * 1024**3
-    recent_quota_bytes: int = 8 * 1024**3
-    temporary_quota_bytes: int = 3 * 1024**3
-    diagnostic_quota_bytes: int = 1 * 1024**3
     recent_retention_days: int = 30
     temporary_grace_hours: int = 24
     max_source_bytes: int = 1 * 1024**3
     hard_max_source_bytes: int = 2 * 1024**3
     cleanup_max_items: int = 20
     cleanup_max_bytes: int = 5 * 1024**3
-    external_warning_free_percent: float = 20.0
-    external_pause_free_percent: float = 15.0
-    external_evict_free_percent: float = 10.0
     external_stop_free_percent: float = 5.0
 
 
 @dataclass
 class PhotosConfig:
     library_path: str
-    health_probe_uuid: str = ""
     health_probe_timeout_seconds: int = 120
 
 
@@ -122,8 +112,6 @@ class MediaConfig:
     materialization_timeout_seconds: int = 600
     materialization_cleanup_after_success: bool = True
     materialization_use_photokit: bool = False
-    retain_failed_materialization: bool = True
-    failed_materialization_ttl_hours: int = 24
     temp_dir: str = "~/.diveanalyzer/media_tmp"
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
@@ -134,7 +122,6 @@ class MediaConfig:
     transcode_timeout_seconds: int = 2700
     osxphotos_path: str = "osxphotos"
     enforce_storage_thresholds: bool = False
-    failed_diagnostics_dir: str = "~/.diveanalyzer/failed_diagnostics"
     source_vault: SourceVaultConfig = None
     capabilities: List[str] = None
     local_asset_overrides: Dict[str, str] = None
@@ -162,8 +149,6 @@ class MediaConfig:
 class LoggingConfig:
     level: str = "INFO"
     file: Optional[str] = None
-    rotate_mb: int = 10
-    keep_files: int = 5
 
 
 @dataclass
@@ -235,30 +220,6 @@ class DualWriteConfig:
                     or type(self.photos_cleanup_keeper_diver_id) is not int
                     or self.photos_cleanup_keeper_diver_id <= 0):
                 raise ValueError("Photos cleanup requires continuous ingestion and an explicit keeper diver id")
-
-
-@dataclass
-class MigrationConfig:
-    """P7 historical media migration engine (packet §25/§26). Hard OFF.
-
-    One-shot, DB-driven, copy-only migration of eligible OWNER Dive Analyzer
-    logical media to verified PROD B2 replicas. Distinct from the daemon and
-    from continuous dual-write (no daemon mode exists for migration; the
-    engine can never become a second production daemon). DEV read and PROD
-    ingest use SEPARATE bucket-scoped credential files.
-    """
-
-    enabled: bool = False
-    state_dir: str = "~/.diveanalyzer/object_migration_state"
-    temp_root: str = "~/.diveanalyzer/object_migration_tmp"
-    prod_env_file: str = ""
-    dev_env_file: str = ""
-    dev_bucket: str = ""
-    vault_root: str = ""
-    receipt_dirs: List[str] = field(default_factory=list)
-    min_free_disk_bytes: int = 10737418240
-    wave_size: int = 5
-    max_attempts: int = 5
 
 
 @dataclass
@@ -335,7 +296,6 @@ class Config:
     logging: LoggingConfig
     object_store: ObjectStoreConfig = None
     dual_write: DualWriteConfig = None
-    migration: MigrationConfig = None
     photos_mirror: PhotosMirrorConfig = None
 
     def __post_init__(self):
@@ -343,8 +303,6 @@ class Config:
             self.object_store = ObjectStoreConfig()
         if self.dual_write is None:
             self.dual_write = DualWriteConfig()
-        if self.migration is None:
-            self.migration = MigrationConfig()
         if self.photos_mirror is None:
             self.photos_mirror = PhotosMirrorConfig()
 
@@ -400,7 +358,6 @@ class Config:
 
             photos = PhotosConfig(
                 library_path=library_path,
-                health_probe_uuid=photos_data.get('health_probe_uuid', ''),
                 health_probe_timeout_seconds=photos_data.get('health_probe_timeout_seconds', 120),
             )
 
@@ -418,27 +375,18 @@ class Config:
                 enabled=source_vault_data.get('enabled', False),
                 volume_uuid=source_vault_data.get('volume_uuid', ''),
                 root=str(Path(source_vault_data.get('root', SourceVaultConfig.root)).expanduser()),
-                incoming_root=str(Path(source_vault_data.get('incoming_root', SourceVaultConfig.incoming_root)).expanduser()),
-                permanent_root=str(Path(source_vault_data.get('permanent_root', SourceVaultConfig.permanent_root)).expanduser()),
                 internal_warning_free_bytes=source_vault_data.get('internal_warning_free_bytes', 35 * 1024**3),
                 internal_pause_free_bytes=source_vault_data.get('internal_pause_free_bytes', 30 * 1024**3),
                 internal_auto_pause_free_bytes=source_vault_data.get('internal_auto_pause_free_bytes', 24 * 1024**3),
                 internal_stop_free_bytes=source_vault_data.get('internal_stop_free_bytes', 18 * 1024**3),
                 managed_quota_bytes=source_vault_data.get('managed_quota_bytes', 20 * 1024**3),
                 managed_quota_max_bytes=source_vault_data.get('managed_quota_max_bytes', 25 * 1024**3),
-                permanent_quota_bytes=source_vault_data.get('permanent_quota_bytes', 8 * 1024**3),
-                recent_quota_bytes=source_vault_data.get('recent_quota_bytes', 8 * 1024**3),
-                temporary_quota_bytes=source_vault_data.get('temporary_quota_bytes', 3 * 1024**3),
-                diagnostic_quota_bytes=source_vault_data.get('diagnostic_quota_bytes', 1 * 1024**3),
                 recent_retention_days=source_vault_data.get('recent_retention_days', 30),
                 temporary_grace_hours=source_vault_data.get('temporary_grace_hours', 24),
                 max_source_bytes=source_vault_data.get('max_source_bytes', 1 * 1024**3),
                 hard_max_source_bytes=source_vault_data.get('hard_max_source_bytes', 2 * 1024**3),
                 cleanup_max_items=source_vault_data.get('cleanup_max_items', 20),
                 cleanup_max_bytes=source_vault_data.get('cleanup_max_bytes', 5 * 1024**3),
-                external_warning_free_percent=source_vault_data.get('external_warning_free_percent', 20.0),
-                external_pause_free_percent=source_vault_data.get('external_pause_free_percent', 15.0),
-                external_evict_free_percent=source_vault_data.get('external_evict_free_percent', 10.0),
                 external_stop_free_percent=source_vault_data.get('external_stop_free_percent', 5.0),
             )
             media = MediaConfig(
@@ -455,15 +403,12 @@ class Config:
                 materialization_timeout_seconds=media_data.get('materialization_timeout_seconds', 600),
                 materialization_cleanup_after_success=media_data.get('materialization_cleanup_after_success', True),
                 materialization_use_photokit=media_data.get('materialization_use_photokit', False),
-                retain_failed_materialization=media_data.get('retain_failed_materialization', True),
-                failed_materialization_ttl_hours=media_data.get('failed_materialization_ttl_hours', 24),
                 temp_dir=str(Path(media_data.get('temp_dir', "~/.diveanalyzer/media_tmp")).expanduser()),
                 ffmpeg_path=media_data.get('ffmpeg_path', "ffmpeg"),
                 ffprobe_path=media_data.get('ffprobe_path', "ffprobe"),
                 transcode_timeout_seconds=int(media_data.get('transcode_timeout_seconds', 2700)),
                 osxphotos_path=media_data.get('osxphotos_path', "osxphotos"),
                 enforce_storage_thresholds=media_data.get('enforce_storage_thresholds', False),
-                failed_diagnostics_dir=str(Path(media_data.get('failed_diagnostics_dir', "~/.diveanalyzer/failed_diagnostics")).expanduser()),
                 source_vault=source_vault,
                 capabilities=media_data.get('capabilities'),
                 local_asset_overrides=media_data.get('local_asset_overrides', {}),
@@ -497,8 +442,6 @@ class Config:
             logging_cfg = LoggingConfig(
                 level=logging_data.get('level', 'INFO').upper(),
                 file=log_file,
-                rotate_mb=logging_data.get('rotate_mb', 10),
-                keep_files=logging_data.get('keep_files', 5)
             )
 
             dual_write_data = data.get('dual_write', {})
@@ -522,34 +465,6 @@ class Config:
                 photos_cleanup_automated=dual_write_data.get('photos_cleanup_automated', False),
                 photos_cleanup_mode=dual_write_data.get('photos_cleanup_mode', 'off'),
                 photos_cleanup_keeper_diver_id=dual_write_data.get('photos_cleanup_keeper_diver_id', 0),
-            )
-
-            migration_data = data.get('migration', {}) or {}
-            migration = MigrationConfig(
-                enabled=bool(migration_data.get('enabled', False)),
-                state_dir=str(
-                    Path(migration_data.get(
-                        'state_dir', '~/.diveanalyzer/object_migration_state'
-                    )).expanduser()
-                ),
-                temp_root=str(
-                    Path(migration_data.get(
-                        'temp_root', '~/.diveanalyzer/object_migration_tmp'
-                    )).expanduser()
-                ),
-                prod_env_file=str(Path(migration_data.get('prod_env_file', '')).expanduser()),
-                dev_env_file=str(Path(migration_data.get('dev_env_file', '')).expanduser()),
-                dev_bucket=str(migration_data.get('dev_bucket', '')),
-                vault_root=str(migration_data.get('vault_root', '')),
-                receipt_dirs=[
-                    str(Path(p).expanduser())
-                    for p in (migration_data.get('receipt_dirs', []) or [])
-                ],
-                min_free_disk_bytes=int(
-                    migration_data.get('min_free_disk_bytes', 10737418240)
-                ),
-                wave_size=int(migration_data.get('wave_size', 5)),
-                max_attempts=int(migration_data.get('max_attempts', 5)),
             )
 
             mirror_data = data.get('photos_mirror', {}) or {}
@@ -577,7 +492,6 @@ class Config:
                 logging=logging_cfg,
                 object_store=object_store,
                 dual_write=dual_write,
-                migration=migration,
                 photos_mirror=photos_mirror,
             )
 
@@ -630,11 +544,6 @@ class Config:
             self._validate_dual_write_config()
         except ValueError as e:
             errors.append(f"dual_write: {e}")
-
-        try:
-            self._validate_migration_config()
-        except ValueError as e:
-            errors.append(f"migration: {e}")
 
         # Logging configuration validation
         try:
@@ -694,30 +603,6 @@ class Config:
             raise ValueError("dual_write.enabled requires env_file (B2 credentials)")
         if cfg.commit_timeout_seconds <= 0:
             raise ValueError("commit_timeout_seconds must be > 0")
-
-    def _validate_migration_config(self) -> None:
-        """P7 migration config firewall (packet §7/§14/§15/§24)."""
-        cfg = getattr(self, 'migration', None)
-        if cfg is None or not cfg.enabled:
-            return
-        if not self.object_store.enabled:
-            raise ValueError("migration.enabled requires object_store.enabled")
-        if self.object_store.environment != "prod":
-            raise ValueError(
-                "historical migration requires object_store.environment == 'prod'"
-            )
-        if not cfg.prod_env_file:
-            raise ValueError("migration.enabled requires prod_env_file (B2 credentials)")
-        if cfg.dev_env_file and not cfg.dev_bucket:
-            raise ValueError(
-                "migration.dev_env_file requires dev_bucket (separate DEV replica source)"
-            )
-        if "prod" not in (self.object_store.bucket or ""):
-            raise ValueError(
-                "migration must target the PROD bucket via object_store.bucket"
-            )
-        if cfg.min_free_disk_bytes < 0 or cfg.wave_size < 1 or cfg.max_attempts < 1:
-            raise ValueError("migration bounds invalid (wave_size/max_attempts >= 1)")
 
     def _validate_server_url(self, url: str) -> None:
         """Validate server URL format and protocol."""
@@ -836,8 +721,6 @@ class Config:
             raise ValueError(
                 "materialization_timeout_seconds must be within [30, 3600]"
             )
-        if self.media.failed_materialization_ttl_hours < 1:
-            raise ValueError("failed_materialization_ttl_hours must be positive")
         vault = self.media.source_vault
         if vault.managed_quota_bytes > vault.managed_quota_max_bytes:
             raise ValueError("managed source quota may not exceed configured 25 GiB maximum")
@@ -859,7 +742,6 @@ class Config:
 
         Path(self.media.temp_dir).mkdir(parents=True, exist_ok=True)
         Path(self.media.materialization_dir).mkdir(parents=True, exist_ok=True)
-        Path(self.media.failed_diagnostics_dir).mkdir(parents=True, exist_ok=True)
 
     def _validate_logging_config(self) -> None:
         """Validate logging configuration."""
@@ -959,8 +841,6 @@ media:
 logging:
   level: INFO
   file: ~/Library/Logs/diving-analyser.log
-  rotate_mb: 10
-  keep_files: 5
 """
 
     with open(config_path, 'w') as f:

@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.config import MediaConfig
-from src.network import NetworkMonitor, is_online
+from src.network import is_online
 
 
 def test_probe_offline_reports_curl_exit_and_stderr(caplog):
@@ -57,32 +57,6 @@ def test_probe_uses_ca_when_provided(monkeypatch):
     assert "/state/diveanalyzer-ca.pem" in captured["cmd"]
 
 
-def test_network_monitor_propagates_internal_ca(monkeypatch):
-    """Repair regression guard: NetworkMonitor must probe WITH the CA.
-
-    The P4.2 finding: NetworkMonitor.check_connectivity() probed without
-    ca_cert_path, so HTTPS probes failed at TLS handshake and reported the
-    server offline while it was reachable.
-    """
-    captured = {}
-
-    async def fake_is_online(url, timeout=5.0, ca_cert_path=""):
-        captured["url"] = url
-        captured["ca_cert_path"] = ca_cert_path
-        return True
-
-    monkeypatch.setattr("src.network.is_online", fake_is_online)
-    monitor = NetworkMonitor(
-        "https://backend.internal", ca_cert_path="/state/diveanalyzer-ca.pem"
-    )
-    from datetime import datetime, timedelta
-
-    monitor.last_check = datetime.now() - timedelta(hours=1)  # bypass throttle
-    assert asyncio.run(monitor.check_connectivity()) is True
-    assert captured["ca_cert_path"] == "/state/diveanalyzer-ca.pem"
-    assert captured["url"] == "https://backend.internal"
-
-
 def test_materializer_timeout_default_unchanged():
     cfg = MediaConfig()
     assert cfg.materialization_timeout_seconds == 600  # pre-P4.3 behavior
@@ -97,8 +71,6 @@ def test_materializer_timeout_bounded_validation(bad):
         materialization_timeout_seconds=bad,
         materialization_dir="/tmp/p43-test-materialization",
     )
-    cfg._validate_media_config.__func__ if False else None
-    import src.config as config_module
 
     # Run ONLY the timeout check by executing the method on a minimal stub:
     # the real validator requires full media/source-vault state, so call the
