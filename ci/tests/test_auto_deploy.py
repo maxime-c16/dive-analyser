@@ -28,7 +28,7 @@ class AutoDeployTests(unittest.TestCase):
         self.git('init', '--quiet', '-b', 'master', str(self.origin), cwd=self.t)
         self.release('v1.0.0')
         self.git('clone', '--quiet', str(self.origin), str(self.live), cwd=self.t)
-        for name, body in {'ci/ship.sh': SHIP, 'ops/notify.sh': '#!/bin/bash\nprintf "%s\\0" "$1" >>"$T/messages"\n'}.items():
+        for name, body in {'ci/ship.sh': SHIP, 'ops/notify.sh': '#!/bin/bash\n[ -f "$T/offline" ] && exit 1\nprintf "%s\\0" "$1" >>"$T/messages"\n'}.items():
             path = self.live / name
             path.parent.mkdir()
             path.write_text(body)
@@ -85,6 +85,19 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(len(self.messages()), 2)
         self.assertIn('is live after 1 failed attempt', self.messages()[1])
         self.assertFalse((self.t / '.cache/dive-ci/auto-deploy.failures').exists())
+
+    def test_a_message_telegram_did_not_take_is_sent_later_without_deploying_again(self):
+        bad = self.release('v1.0.1')
+        (self.t / 'offline').touch()
+        for _ in range(3):
+            self.tick(1)
+        self.assertEqual(self.messages(), [])
+        (self.t / 'offline').unlink()
+        self.tick(1)
+        self.tick(1)
+        self.assertEqual(self.deploys(), [bad, bad])
+        self.assertEqual(len(self.messages()), 1)
+        self.assertIn('failed to deploy 2 times', self.messages()[0])
 
     def test_a_busy_server_is_not_a_failure(self):
         sha = self.release('v1.0.1')

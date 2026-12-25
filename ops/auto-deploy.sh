@@ -20,6 +20,7 @@ LIVE="${DIVE_LIVE_DIR:-$HOME/dive-analyser}"
 LOG="$HOME/.cache/dive-ci/auto-deploy.log"
 FAILURES="$HOME/.cache/dive-ci/auto-deploy.failures"   # "<sha> <count>"
 MAX_FAILURES=2
+UNSENT="$HOME/.cache/dive-ci/auto-deploy.unsent"   # the failure message, until Telegram takes it
 
 mkdir -p "$HOME/.cache/dive-ci"
 
@@ -38,7 +39,9 @@ failed_sha="" failed_count=0
 [ -f "$FAILURES" ] && read -r failed_sha failed_count <"$FAILURES"
 [ "$failed_sha" = "$target" ] || failed_count=0
 if [ "${failed_count:-0}" -ge "$MAX_FAILURES" ] && [ "$target" != "$current" ]; then
-    exit 0   # given up on this version, already logged and reported
+    # Given up on this version. Only its message may still have to go out.
+    [ -f "$UNSENT" ] && "$LIVE/ops/notify.sh" "$(cat "$UNSENT")" 2>/dev/null && rm -f "$UNSENT"
+    exit 0
 fi
 
 if [ "$target" = "$current" ]; then
@@ -107,7 +110,7 @@ log "deploy finished (rc=$rc)"
 
 if [ "$rc" -eq 0 ]; then
     [ "$failed_count" -gt 0 ] && "$LIVE/ops/notify.sh" "Dive Analyzer: ${target:0:7} is live after $failed_count failed attempt(s)."
-    rm -f "$FAILURES"
+    rm -f "$FAILURES" "$UNSENT"
     exit 0
 fi
 
@@ -120,8 +123,9 @@ failed_count=$((failed_count + 1))
 printf '%s %s\n' "$target" "$failed_count" >"$FAILURES"
 if [ "$failed_count" -ge "$MAX_FAILURES" ]; then
     reason="$(grep -E '✗|not deployed' "$output" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]+//' | head -n 3 | cut -c1-200)"
-    "$LIVE/ops/notify.sh" "Dive Analyzer: ${target:0:7} ($(git log -1 --format=%s "$target" | cut -c1-100)) failed to deploy $failed_count times. Still running ${current:0:7}. No more attempts until master moves.
-$reason"
+    printf '%s\n' "Dive Analyzer: ${target:0:7} ($(git log -1 --format=%s "$target" | cut -c1-100)) failed to deploy $failed_count times. Still running ${current:0:7}. No more attempts until master moves.
+$reason" >"$UNSENT"
+    "$LIVE/ops/notify.sh" "$(cat "$UNSENT")" && rm -f "$UNSENT"
     # Last line on purpose: cron pauses 9 min after a "deploy finished (rc=1)"
     # line, and the fix for this version must not wait for that.
     log "gave up on ${target:0:7} after $failed_count failures - waiting for a new commit"
