@@ -310,6 +310,19 @@ describe("MemberProfile", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/users/me/profile", expect.objectContaining({ method: "PUT", body: JSON.stringify({ display_name: "Bob Marlin", handle: "bob_marlin", bio: "New bio" }) }));
   });
 
+  it("opens the editor from the Account link, for the owner only", async () => {
+    let isSelf = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(input =>
+      String(input).endsWith("/users/9") ? fetchJson({ ...profile, is_self: isSelf }) : fetchJson({ items: [], next_before: null }));
+    const { unmount } = renderAt("/users/9?edit=1");
+    expect(await screen.findByRole("textbox", { name: "Bio" })).toBeInTheDocument();
+    unmount();
+    isSelf = false;
+    renderAt("/users/9?edit=1");
+    await screen.findByRole("heading", { name: "Bob Marlin" });
+    expect(screen.queryByRole("textbox", { name: "Bio" })).not.toBeInTheDocument();
+  });
+
   it("shows a recoverable error instead of loading forever", async () => {
     let profileCalls = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(input => {

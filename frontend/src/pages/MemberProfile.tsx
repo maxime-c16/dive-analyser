@@ -98,7 +98,13 @@ export default function MemberProfile() {
   const [visited, setVisited] = useState<{ user?: string; tabs: Set<ProfileTab> }>(() => ({ user: userId, tabs: new Set([tab]) }))
   useEffect(() => setVisited(previous => previous.user === userId ? (previous.tabs.has(tab) ? previous : { user: userId, tabs: new Set(previous.tabs).add(tab) }) : { user: userId, tabs: new Set([tab]) }), [userId, tab])
   const opened = visited.user === userId ? visited.tabs : new Set([tab])
-  const [editing, setEditing] = useState(() => searchParams.get('edit') === '1')
+  const [editing, setEditing] = useState(false)
+  // Account links here with ?edit=1. Use it once: Back or a reload must not reopen the editor.
+  useEffect(() => {
+    const edit = searchParams.get('edit') === '1'
+    setEditing(edit)
+    if (edit) setTab(tab)
+  }, [userId])
   const [shared, setShared] = useState<false | 'copied' | 'failed'>(false)
   useEffect(() => {
     if (!shared) return
@@ -138,7 +144,7 @@ export default function MemberProfile() {
   useEffect(() => {
     if (!userId) return
     let alive = true
-    setEditing(false); setProfile(null); setCodes(null); setCodesFailed(false); setCodesSettled(false); setNotFound(false); setError('')
+    setProfile(null); setCodes(null); setCodesFailed(false); setCodesSettled(false); setNotFound(false); setError('')
     setItems([]); setCursor(null); setLoaded(false)
     // Counts and the training card come from the codes: fetch them alongside
     // the profile so the header appears whole instead of growing afterwards.
@@ -252,7 +258,7 @@ export default function MemberProfile() {
         ? <Link to="/series" className="cm-ig-btn is-icon" aria-label={t('series.mySeries')} title={t('series.mySeries')}><Layers size={18} aria-hidden="true" /></Link>
         : user?.is_admin && <ProfileMessageButton userId={profile.user_id} className="cm-ig-btn is-icon" official iconOnly />}
     </div>
-    {editing && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
+    {editing && profile.is_self && <ProfileEditor profile={profile} onChange={identity => setProfile(previous => previous ? { ...previous, ...identity } : previous)} onClose={() => setEditing(false)} />}
 
     <div className="cm-ig-tabs" role="tablist" aria-label={t('community.profileSections')} onKeyDown={event => {
       const index = PROFILE_TABS.indexOf(tab)
