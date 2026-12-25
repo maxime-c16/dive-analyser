@@ -80,6 +80,14 @@ crontab -e
 */10 * * * * /home/mcauchy/dive-analyser/ops/auto-deploy.sh
 ```
 
+A version that fails twice is left alone until `master` moves, and
+`ops/notify.sh` sends one Telegram message with the reason. The count is in
+`~/.cache/dive-ci/auto-deploy.failures`; to try the same version again, run
+`ci/ship.sh server` or delete that file. Another deploy or gate in progress
+does not count as a failure. Messages need `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_CHAT_ID` in `~/.config/diveanalyzer/alerts.env` (mode `600`, same
+values as `/etc/dive-funnel-watchdog.env`).
+
 Concurrency is the same as always: `ci/ship.sh` takes `~/.cache/dive-ci/deploy.lock`,
 so an auto-deploy can never overlap a manual `ci/ship.sh server` or another
 tick. A target without a tag (the release workflow hasn't finished) is skipped
@@ -102,4 +110,5 @@ version; nothing breaks.
 - `.github/workflows/release.yml` — tag + GitHub Release on merge.
 - `ci/version.py` — semver computation and release body.
 - `ops/auto-deploy.sh` — server-side pull poller.
+- `ops/notify.sh` — one Telegram message to the operator.
 - `ci/release-notes.py`, `backend/app/api/v1/updates.py`, `frontend/src/components/WhatsNew.tsx` — version plumbing.

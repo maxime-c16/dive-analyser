@@ -106,7 +106,7 @@ gate_tiers="fast frontend"
 if [ "$SKIP_GATE" -eq 0 ]; then
     ci_step "gate ($gate_tiers)"
     # shellcheck disable=SC2086
-    if ! ci_run gate "$ROOT/ci/gate.sh" $gate_tiers; then
+    if ! DIVE_CI_LOCK_WAIT=0 ci_run gate "$ROOT/ci/gate.sh" $gate_tiers; then
         ci_die "gate failed — not deploying"
     fi
     ci_ok "gate green"
