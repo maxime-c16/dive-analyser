@@ -80,6 +80,12 @@ crontab -e
 */10 * * * * /home/mcauchy/dive-analyser/ops/auto-deploy.sh
 ```
 
+A version that fails twice is left alone until `master` moves; the last line of
+`~/.cache/dive-ci/auto-deploy.log` gives the reason. The count is in
+`~/.cache/dive-ci/auto-deploy.failures`; to try the same version again, run
+`ci/ship.sh server` or delete that file. Another deploy or gate in progress
+does not count as a failure.
+
 Concurrency is the same as always: `ci/ship.sh` takes `~/.cache/dive-ci/deploy.lock`,
 so an auto-deploy can never overlap a manual `ci/ship.sh server` or another
 tick. A target without a tag (the release workflow hasn't finished) is skipped

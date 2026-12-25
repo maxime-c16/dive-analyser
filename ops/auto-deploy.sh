@@ -8,11 +8,17 @@
 # A version is only deployed after the release workflow has tagged the commit
 # (.github/workflows/release.yml), so the app's "what's new" version is always
 # populated. A target without a tag waits for the next tick.
+#
+# A version that fails MAX_FAILURES times is left alone until master moves; the
+# log says why. Before that, one bad commit was rebuilt all night (2026-12-17:
+# five attempts of 15 min each). To try it again: `ci/ship.sh server`, or delete the state file.
 
 set -uo pipefail
 
 LIVE="${DIVE_LIVE_DIR:-$HOME/dive-analyser}"
 LOG="$HOME/.cache/dive-ci/auto-deploy.log"
+FAILURES="$HOME/.cache/dive-ci/auto-deploy.failures"   # "<sha> <count>"
+MAX_FAILURES=2
 
 mkdir -p "$HOME/.cache/dive-ci"
 
@@ -26,6 +32,13 @@ git fetch --quiet --prune --tags origin 2>/dev/null \
 target="$(git rev-parse origin/master 2>/dev/null || true)"
 current="$(git rev-parse HEAD 2>/dev/null || true)"
 [ -n "$target" ] || { log "no origin/master ref"; exit 0; }
+
+failed_sha="" failed_count=0
+[ -f "$FAILURES" ] && read -r failed_sha failed_count <"$FAILURES"
+[ "$failed_sha" = "$target" ] || failed_count=0
+if [ "${failed_count:-0}" -ge "$MAX_FAILURES" ] && [ "$target" != "$current" ]; then
+    exit 0   # given up on this version
+fi
 
 if [ "$target" = "$current" ]; then
     exit 0   # already deployed; keep cron logs small
@@ -85,7 +98,28 @@ fi
 log "deploying ${current:0:7} -> ${target:0:7}"
 # Pin the exact tagged SHA we just verified. Without --ref, ship.sh re-resolves
 # origin/master and could ship a newer, untagged commit if master advances.
-"$LIVE/ci/ship.sh" server --ref "$target"
-rc=$?
+output="$(mktemp "${TMPDIR:-/tmp}/dive-auto-deploy.XXXXXX")" || { log "no temporary file"; exit 0; }
+trap 'rm -f "$output"' EXIT
+"$LIVE/ci/ship.sh" server --ref "$target" 2>&1 | tee "$output"
+rc=${PIPESTATUS[0]}
 log "deploy finished (rc=$rc)"
+
+if [ "$rc" -eq 0 ]; then
+    rm -f "$FAILURES"
+    exit 0
+fi
+
+# Someone else is deploying or testing: that says nothing about this version.
+if grep -qE 'another deploy holds|another CI gate is running' "$output"; then
+    exit 0
+fi
+
+failed_count=$((failed_count + 1))
+printf '%s %s\n' "$target" "$failed_count" >"$FAILURES"
+if [ "$failed_count" -ge "$MAX_FAILURES" ]; then
+    reason="$(grep -E '✗|not deployed' "$output" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]+//' | head -n 3 | cut -c1-200 | paste -sd ' ' -)"
+    # Last line on purpose: cron pauses 9 min after a "deploy finished (rc=1)"
+    # line, and the fix for this version must not wait for that.
+    log "gave up on ${target:0:7} after $failed_count failures - waiting for a new commit. $reason"
+fi
 exit 0
