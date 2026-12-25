@@ -7,8 +7,8 @@ reviewer, with a different cause each time. The two symptoms they shared:
   2026-12-06 and 12-07 more than 200 had been waiting for over 14 hours;
 - clips that stall while they are being reviewed (``playback_failure`` events).
 
-``ops/triage-health.sh`` runs this from cron and sends one Telegram message
-when a problem starts. The causes differ, so the checks look at the symptoms.
+The causes differ, so the checks look at the symptoms. Run by hand with
+``scripts/triage_health.py`` (docs/TRIAGE_TELEMETRY.md).
 """
 from __future__ import annotations
 

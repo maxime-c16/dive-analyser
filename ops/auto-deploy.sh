@@ -9,10 +9,9 @@
 # (.github/workflows/release.yml), so the app's "what's new" version is always
 # populated. A target without a tag waits for the next tick.
 #
-# A version that fails MAX_FAILURES times is left alone until master moves, and
-# the operator gets one Telegram message (ops/notify.sh). Before that, one bad
-# commit was rebuilt all night with nobody told (2026-12-17: five attempts of
-# 15 min each). To try it again: `ci/ship.sh server`, or delete the state file.
+# A version that fails MAX_FAILURES times is left alone until master moves; the
+# log says why. Before that, one bad commit was rebuilt all night (2026-12-17:
+# five attempts of 15 min each). To try it again: `ci/ship.sh server`, or delete the state file.
 
 set -uo pipefail
 
@@ -20,7 +19,6 @@ LIVE="${DIVE_LIVE_DIR:-$HOME/dive-analyser}"
 LOG="$HOME/.cache/dive-ci/auto-deploy.log"
 FAILURES="$HOME/.cache/dive-ci/auto-deploy.failures"   # "<sha> <count>"
 MAX_FAILURES=2
-UNSENT="$HOME/.cache/dive-ci/auto-deploy.unsent"   # the failure message, until Telegram takes it
 
 mkdir -p "$HOME/.cache/dive-ci"
 
@@ -39,9 +37,7 @@ failed_sha="" failed_count=0
 [ -f "$FAILURES" ] && read -r failed_sha failed_count <"$FAILURES"
 [ "$failed_sha" = "$target" ] || failed_count=0
 if [ "${failed_count:-0}" -ge "$MAX_FAILURES" ] && [ "$target" != "$current" ]; then
-    # Given up on this version. Only its message may still have to go out.
-    [ -f "$UNSENT" ] && "$LIVE/ops/notify.sh" "$(cat "$UNSENT")" 2>/dev/null && rm -f "$UNSENT"
-    exit 0
+    exit 0   # given up on this version
 fi
 
 if [ "$target" = "$current" ]; then
@@ -109,8 +105,7 @@ rc=${PIPESTATUS[0]}
 log "deploy finished (rc=$rc)"
 
 if [ "$rc" -eq 0 ]; then
-    [ "$failed_count" -gt 0 ] && "$LIVE/ops/notify.sh" "Dive Analyzer: ${target:0:7} is live after $failed_count failed attempt(s)."
-    rm -f "$FAILURES" "$UNSENT"
+    rm -f "$FAILURES"
     exit 0
 fi
 
@@ -122,12 +117,9 @@ fi
 failed_count=$((failed_count + 1))
 printf '%s %s\n' "$target" "$failed_count" >"$FAILURES"
 if [ "$failed_count" -ge "$MAX_FAILURES" ]; then
-    reason="$(grep -E '✗|not deployed' "$output" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]+//' | head -n 3 | cut -c1-200)"
-    printf '%s\n' "Dive Analyzer: ${target:0:7} ($(git log -1 --format=%s "$target" | cut -c1-100)) failed to deploy $failed_count times. Still running ${current:0:7}. No more attempts until master moves.
-$reason" >"$UNSENT"
-    "$LIVE/ops/notify.sh" "$(cat "$UNSENT")" && rm -f "$UNSENT"
+    reason="$(grep -E '✗|not deployed' "$output" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]+//' | head -n 3 | cut -c1-200 | paste -sd ' ' -)"
     # Last line on purpose: cron pauses 9 min after a "deploy finished (rc=1)"
     # line, and the fix for this version must not wait for that.
-    log "gave up on ${target:0:7} after $failed_count failures - waiting for a new commit"
+    log "gave up on ${target:0:7} after $failed_count failures - waiting for a new commit. $reason"
 fi
 exit 0

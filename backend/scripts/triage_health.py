@@ -4,8 +4,7 @@
     python scripts/triage_health.py     (inside the backend container)
 
 Read-only. Nothing printed and exit 0 means healthy; a crash exits non-zero.
-ops/triage-health.sh turns the output into Telegram messages. Counts only: no
-names, titles or links.
+Run by hand (docs/TRIAGE_TELEMETRY.md). Counts only: no names, titles or links.
 """
 import importlib
 import os

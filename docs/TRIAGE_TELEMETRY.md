@@ -47,19 +47,20 @@ the clip appeared).
   (preview/original), attempt, media error code, readiness and seek state.
   No media URL or error message is stored.
 
-## Alarm
+## Health check
 
-`ops/triage-health.sh` asks the backend every 15 minutes whether triage is
-broken (`backend/app/services/triage_health.py`) and sends one Telegram message
-when a problem starts:
+`backend/scripts/triage_health.py` says whether triage is broken right now
+(`backend/app/services/triage_health.py`). It prints nothing when healthy, and
+one line per problem otherwise:
 
 - at least 3 clips to review have waited over 90 minutes for their preview;
 - at least 4 clips, and 3 % of those reviewed, stalled in the last hour.
 
-Cron on deb-serv, with the Telegram settings of `docs/CD.md`:
+It is read-only. Run it after a deploy that touches triage, or when a reviewer
+reports a problem:
 
-```
-*/15 * * * * /home/mcauchy/dive-analyser/ops/triage-health.sh >>/home/mcauchy/.cache/dive-ci/triage-health.log 2>&1
+```bash
+ssh diveanalyzer-server docker exec dive-analyser-backend-1 python scripts/triage_health.py
 ```
 
 ## Queries
