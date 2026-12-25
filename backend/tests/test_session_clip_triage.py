@@ -2990,18 +2990,45 @@ def test_preview_jobs_cover_assigned_clips_and_skip_ignored_clips(clip_env, monk
     ignored = SessionClipCandidate(
         session_video_id=video_id, start_s=30, end_s=44, skipped_at=datetime.utcnow(),
     )
+    expired_ignored = SessionClipCandidate(
+        session_video_id=video_id, start_s=45, end_s=50,
+        skipped_at=datetime.utcnow() - clip_previews.SKIPPED_PREVIEW_MAX_AGE - timedelta(seconds=1),
+    )
     root = SessionClipCandidate(
         session_video_id=video_id, start_s=50, end_s=64, triage_status="rejected",
     )
-    db.add_all([assigned, ignored, root])
+    db.add_all([assigned, ignored, expired_ignored, root])
     db.flush()
     db.add(SessionClipCandidate(
         session_video_id=video_id, start_s=50, end_s=64,
         triage_status="kept", diver_id=diver_id, assignment_parent_id=root.id,
     ))
-    expected = [assigned.id, root.id]
     db.commit()
-    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db, limit=2)] == expected
+    # Active/kept clips are queued before skipped clips, recent skipped clips on
+    # visible videos still get previews for self-triage on mobile, and skipped
+    # clips older than SKIPPED_PREVIEW_MAX_AGE are excluded.
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db, limit=4)] == [assigned.id, root.id, ignored.id]
+
+    # Cleanup also removes an already-rendered preview once the skipped clip expires.
+    expired_path = clip_previews.preview_path(expired_ignored.id, expired_ignored.start_s, expired_ignored.end_s)
+    expired_path.parent.mkdir(parents=True, exist_ok=True)
+    expired_path.write_bytes(b"mp4")
+    fresh_path = clip_previews.preview_path(ignored.id, ignored.start_s, ignored.end_s)
+    fresh_path.parent.mkdir(parents=True, exist_ok=True)
+    fresh_path.write_bytes(b"mp4")
+    assert clip_previews.cleanup_previews(db) >= 1
+    assert not expired_path.exists()
+    assert fresh_path.exists()
+    fresh_path.unlink()
+
+    # Hidden recordings do not render previews for skipped clips.
+    monkeypatch.setattr(clip_previews, "_scan_offset", 0)
+    for claim in clip_previews._claims_dir().glob("*"):
+        claim.unlink(missing_ok=True)
+    video = db.get(SessionVideo, video_id)
+    video.hidden = True
+    db.commit()
+    assert [job["candidate_id"] for job in clip_previews.next_preview_jobs(db, limit=3)] == [assigned.id, root.id]
 
 
 def test_preview_job_scan_advances_past_rendered_pages(clip_env, monkeypatch):
@@ -3857,3 +3884,172 @@ def test_detector_records_match_log_in_one_batch(clip_env):
         event.remove(engine, "before_cursor_execute", count_inserts)
     assert len(inserts) == 1
     assert db.query(SessionClipRunMatch).filter_by(run_id=result["run_id"], was_new=True).count() == 20
+
+
+def test_skipped_clips_self_triage_from_session_card(clip_env):
+    """Non-manager divers can claim skipped clips from the session card without seeing or altering admin/other clips."""
+    from uuid import uuid4
+
+    db = clip_env["db"]
+    api_client = TestClient(app)
+    video_id = clip_env["video_id"]
+    session_id = clip_env["session_id"]
+    bob_diver_id = clip_env["bob_diver_id"]
+    alice_diver_id = clip_env["alice_diver_id"]
+
+    # Third diver Charlie with own profile, and a member Dave with no owned diver profile.
+    charlie_user = AppUser(email=f"charlie-{uuid4().hex[:6]}@example.test", display_name="Charlie", role="diver")
+    dave_user = AppUser(email=f"dave-{uuid4().hex[:6]}@example.test", display_name="Dave", role="diver")
+    charlie_diver = Diver(display_name="Charlie", canonical_name=f"charlie-{uuid4().hex[:6]}")
+    db.add_all([charlie_user, dave_user, charlie_diver])
+    db.flush()
+    db.add(UserDiverAccess(user_id=charlie_user.id, diver_id=charlie_diver.id, access_kind="OWNER"))
+    charlie_diver_id = charlie_diver.id
+
+    now = datetime.utcnow()
+    pending_clip = SessionClipCandidate(session_video_id=video_id, start_s=10, end_s=16)
+    rejected_clip = SessionClipCandidate(
+        session_video_id=video_id, start_s=20, end_s=26,
+        triage_status="rejected", reject_reason="false_positive",
+    )
+    skipped_1 = SessionClipCandidate(session_video_id=video_id, start_s=30, end_s=36, skipped_at=now)
+    skipped_2 = SessionClipCandidate(session_video_id=video_id, start_s=40, end_s=46, skipped_at=now)
+    db.add_all([pending_clip, rejected_clip, skipped_1, skipped_2])
+    db.commit()
+    pending_id, rejected_id, s1_id, s2_id = pending_clip.id, rejected_clip.id, skipped_1.id, skipped_2.id
+
+    def _member_client(user_obj: AppUser) -> TestClient:
+        from app.services import sessions as auth_sessions
+        c = TestClient(app)
+        token, _ = auth_sessions.create_session(db, user_id=user_obj.id, ttl_seconds=3600)
+        c.cookies.set(get_settings().auth_cookie_name, token)
+        return c
+
+    bob = _member_client(db.get(AppUser, clip_env["bob_user_id"]))
+    alice = _member_client(db.get(AppUser, clip_env["admin_id"]))
+    charlie = _member_client(charlie_user)
+    dave = _member_client(dave_user)
+
+    # Admin sees skipped count on both the session card and global summary.
+    alice_sess = alice.get(f"/api/v1/shared-sessions/{session_id}").json()
+    assert alice_sess["clip_triage"]["skipped"] == 2
+    assert alice_sess["clip_triage"]["pending"] == 1
+    assert alice.get("/api/v1/clip-triage/summary").json()["skipped_count"] == 2
+
+    # Global summary (no session_id) stays locked down for Bob (hides global /triage entry).
+    bob_global = bob.get("/api/v1/clip-triage/summary").json()
+    assert bob_global["can_manage"] is False
+    assert not bob_global.get("self_triage")
+    assert bob_global["sessions"] == []
+    assert bob.get("/api/v1/clip-triage/candidates").json()["items"] == []
+
+    # Dave (no owned diver profile) gets no self-triage access anywhere.
+    dave_sess = dave.get(f"/api/v1/shared-sessions/{session_id}").json()
+    assert dave_sess["clip_triage"] is None
+    assert dave.get("/api/v1/clip-triage/summary", params={"session_id": session_id}).json().get("self_triage") is None
+    assert dave.get(f"/api/v1/clip-triage/candidates/{s1_id}").status_code == 404
+
+    # Bob sees self-triage counts on the session card with zero leakage of pending/rejected.
+    bob_sess = bob.get(f"/api/v1/shared-sessions/{session_id}").json()
+    assert bob_sess["clip_triage"]["self_triage"] is True
+    assert bob_sess["clip_triage"]["pending"] == 0
+    assert bob_sess["clip_triage"]["skipped"] == 2
+    assert bob_sess["clip_triage"]["rejected"] == 0
+    assert bob_sess["clip_triage"]["total"] == 2
+
+    bob_sum = bob.get("/api/v1/clip-triage/summary", params={"session_id": session_id}).json()
+    assert bob_sum["can_manage"] is False
+    assert bob_sum["self_triage"] is True
+    assert bob_sum["pending_count"] == 2
+    assert bob_sum["skipped_count"] == 2
+    assert bob_sum["sessions"][0]["session_id"] == session_id
+
+    # Queue returns ONLY skipped clips, no rotation leakage, only Bob's own diver.
+    bob_q = bob.get("/api/v1/clip-triage/candidates", params={"session_id": session_id}).json()
+    assert {item["id"] for item in bob_q["items"]} == {s1_id, s2_id}
+    assert bob_q["rotation"] == []
+    assert [d["id"] for d in bob_q["divers"]] == [bob_diver_id]
+    assert [d["id"] for d in bob.get("/api/v1/clip-triage/divers", params={"session_id": session_id}).json()["items"]] == [bob_diver_id]
+
+    # Uniform 404 on admin's pending and rejected clips.
+    assert bob.get(f"/api/v1/clip-triage/candidates/{pending_id}").status_code == 404
+    assert bob.get(f"/api/v1/clip-triage/candidates/{rejected_id}").status_code == 404
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{pending_id}", headers=ORIGIN, json={"diver_id": bob_diver_id, "triage_status": "kept"}).status_code == 404
+
+    # Forbidden actions on skipped clips: server skip, reject, auto_assigned, other diver, edit without claiming.
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"skip": True}).status_code == 403
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"triage_status": "rejected"}).status_code == 403
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"diver_id": alice_diver_id, "triage_status": "kept"}).status_code == 403
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"dive_code": "103B"}).status_code == 403
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"auto_assigned": True, "diver_id": bob_diver_id}).status_code == 403
+    assert bob.post("/api/v1/clip-triage/events", headers=ORIGIN, json={"client_session": "self-triage-1", "events": [{"seq": 1, "at": 1000.0, "event": "decision"}]}).status_code == 403
+
+    # Bob claims skipped clip #1; Charlie immediately loses access to it (404) while still seeing #2.
+    claimed = bob.patch(
+        f"/api/v1/clip-triage/candidates/{s1_id}",
+        headers=ORIGIN,
+        json={"diver_id": bob_diver_id, "triage_status": "kept", "confirm_publish": False},
+    )
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["triage_status"] == "kept"
+    assert claimed.json()["diver_id"] == bob_diver_id
+    assert [i["id"] for i in bob.get("/api/v1/clip-triage/candidates", params={"session_id": session_id, "tab": "incomplete"}).json()["items"]] == [s1_id]
+    assert charlie.get(f"/api/v1/clip-triage/candidates/{s1_id}").status_code == 404
+    assert charlie.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"diver_id": charlie_diver_id, "triage_status": "kept"}).status_code == 404
+    assert [i["id"] for i in charlie.get("/api/v1/clip-triage/candidates", params={"session_id": session_id}).json()["items"]] == [s2_id]
+
+    # Bob adds a draft detail then returns the clip -> lands back in skipped pool, draft cleared, not in admin's pending queue.
+    assert bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"dive_code": "103B", "notes": "my note"}).status_code == 200
+    returned = bob.patch(f"/api/v1/clip-triage/candidates/{s1_id}", headers=ORIGIN, json={"triage_status": "pending"})
+    assert returned.status_code == 200, returned.text
+    db.expire_all()
+    row = db.get(SessionClipCandidate, s1_id)
+    assert row.triage_status == "pending"
+    assert row.skipped_at is not None
+    assert row.diver_id is None
+    assert row.dive_code is None
+    assert row.notes is None
+    assert not triage_service._candidate_self_claimed(row)
+    assert [i["id"] for i in alice.get("/api/v1/clip-triage/candidates").json()["items"]] == [pending_id]
+    assert {i["id"] for i in charlie.get("/api/v1/clip-triage/candidates", params={"session_id": session_id}).json()["items"]} == {s1_id, s2_id}
+
+    # Bob claims #1, fills details, confirms publish -> Mac cut completes and publishes a real Dive!
+    assert bob.patch(
+        f"/api/v1/clip-triage/candidates/{s1_id}",
+        headers=ORIGIN,
+        json={
+            "diver_id": bob_diver_id,
+            "dive_code": "103B",
+            "height": "3m",
+            "performance": "G",
+            "triage_status": "kept",
+            "confirm_publish": True,
+        },
+    ).status_code == 200
+    jobs = api_client.post(
+        "/api/v1/media/clip-cuts/lease",
+        headers={"X-API-Key": WORKER_KEY},
+        json={"agent_id": "mac-media-01", "limit": 2},
+    ).json()["jobs"]
+    job = next(j for j in jobs if j["candidate_id"] == s1_id)
+    mp4 = _make_real_mp4_bytes(clip_env["tmp_path"], duration_s=6.0, name="self_claim_6s.mp4")
+    complete = api_client.post(
+        f"/api/v1/media/clip-cuts/{s1_id}/complete",
+        headers={
+            "X-API-Key": WORKER_KEY,
+            "X-Media-Agent-Id": "mac-media-01",
+            "X-Lease-Token": job["lease_token"],
+            "X-Cut-Revision": str(job["cut_revision"]),
+        },
+        content=mp4,
+    )
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["extraction_status"] == "published"
+    assert complete.json()["dive_id"] is not None
+
+    # Hiding the session video hides self-triage access completely.
+    video = db.get(SessionVideo, video_id)
+    video.hidden = True
+    db.commit()
+    assert bob.get("/api/v1/clip-triage/summary", params={"session_id": session_id}).json().get("self_triage") is None
+    assert bob.get(f"/api/v1/clip-triage/candidates/{s2_id}").status_code == 404

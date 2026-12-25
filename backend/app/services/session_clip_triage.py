@@ -123,6 +123,24 @@ _TRIAGE_META_PREFIX = "_triage_"
 _TRIAGE_MODIFIERS_KEY = "_triage_modifiers"
 _TRIAGE_PARTNER_RATING_KEY = "_triage_partner_performance"
 _TRIAGE_AUTO_KEY = "_triage_auto"
+_TRIAGE_SELF_CLAIMED_KEY = "_triage_self_claimed"
+
+
+def _candidate_self_claimed(candidate: SessionClipCandidate) -> bool:
+    """True when a diver claimed this clip from the skipped pool on a shared session."""
+    meta = candidate.detector_meta
+    return isinstance(meta, dict) and bool(meta.get(_TRIAGE_SELF_CLAIMED_KEY))
+
+
+def _set_self_claimed(candidate: SessionClipCandidate, claimed: bool) -> None:
+    if claimed == _candidate_self_claimed(candidate):
+        return
+    meta = dict(candidate.detector_meta) if isinstance(candidate.detector_meta, dict) else {}
+    if claimed:
+        meta[_TRIAGE_SELF_CLAIMED_KEY] = True
+    else:
+        meta.pop(_TRIAGE_SELF_CLAIMED_KEY, None)
+    candidate.detector_meta = meta or None
 
 
 def _detector_only_meta(meta: Any) -> Any:
@@ -336,6 +354,112 @@ def _incomplete_clause():
 
 def can_manage_video(user: Optional[AppUser], video: SessionVideo) -> bool:
     return bool(user and user.is_active and (user.is_admin or user.id == video.owner_user_id))
+
+
+def _skipped_pool_clause():
+    """Original detections ignored by a manager, available for divers to claim from the session card."""
+    return and_(
+        SessionClipCandidate.triage_status == "pending",
+        SessionClipCandidate.skipped_at.is_not(None),
+        SessionClipCandidate.assignment_parent_id.is_(None),
+    )
+
+
+def _own_diver_clause(owned_ids: tuple[int, ...] | set[int]):
+    return and_(
+        SessionClipCandidate.diver_id.in_(owned_ids),
+        or_(
+            SessionClipCandidate.sync_partner_id.is_(None),
+            SessionClipCandidate.sync_partner_id.in_(owned_ids),
+        ),
+    )
+
+
+def _self_triage_video_filter(session_id: int):
+    return [
+        SessionVideo.status == "ready",
+        SessionVideo.deleted_at.is_(None),
+        SessionVideo.hidden.is_(False),
+        SessionVideo.session_id == session_id,
+    ]
+
+
+def _can_manage_session(db: Session, user: Optional[AppUser], session_id: int) -> bool:
+    if not user or not user.is_active:
+        return False
+    if user.is_admin:
+        return True
+    return (
+        db.query(SessionVideo.id)
+        .filter(*_manageable_video_filter(user), SessionVideo.session_id == session_id)
+        .limit(1)
+        .first()
+        is not None
+    )
+
+
+def _self_triage_session_allowed(db: Session, user: Optional[AppUser], session_id: int) -> bool:
+    """True when a signed-in diver may claim skipped clips on a shared session they do not manage."""
+    if not user or not user.is_active or user.is_admin:
+        return False
+    if not owned_diver_ids(db, user.id):
+        return False
+    if _can_manage_session(db, user, session_id):
+        return False
+    return (
+        db.query(SessionVideo.id)
+        .filter(*_self_triage_video_filter(session_id))
+        .limit(1)
+        .first()
+        is not None
+    )
+
+
+def _is_skipped_candidate(cand: SessionClipCandidate) -> bool:
+    return (
+        cand.triage_status == "pending"
+        and cand.skipped_at is not None
+        and cand.assignment_parent_id is None
+    )
+
+
+def _can_self_triage_candidate(
+    user: Optional[AppUser],
+    video: SessionVideo,
+    cand: SessionClipCandidate,
+    owned_ids: set[int] | tuple[int, ...],
+) -> bool:
+    if (
+        not user
+        or not user.is_active
+        or user.is_admin
+        or not owned_ids
+        or video.status != "ready"
+        or video.deleted_at is not None
+        or video.hidden
+    ):
+        return False
+    if _is_skipped_candidate(cand):
+        return True
+    if (
+        cand.triage_status == "kept"
+        and cand.diver_id in owned_ids
+        and (cand.sync_partner_id is None or cand.sync_partner_id in owned_ids)
+    ):
+        return True
+    return False
+
+
+def can_view_candidate(
+    db: Session, user: Optional[AppUser], video: SessionVideo, cand: SessionClipCandidate
+) -> bool:
+    if video.status != "ready" or video.deleted_at is not None:
+        return False
+    if can_manage_video(user, video):
+        return True
+    if not user or not user.is_active or user.is_admin:
+        return False
+    return _can_self_triage_candidate(user, video, cand, owned_diver_ids(db, user.id))
 
 
 def _manageable_video_filter(user: AppUser):
@@ -814,6 +938,7 @@ def _triage_counts_for_sessions(
                 func.sum(case((_incomplete_clause(), 1), else_=0)),
                 func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
                 func.sum(case((detected, 1), else_=0)),
+                func.sum(case((_skipped_pool_clause(), 1), else_=0)),
             )
             .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
             .filter(*filters)
@@ -826,7 +951,7 @@ def _triage_counts_for_sessions(
         return {}
 
     counts: dict[int, dict[str, Any]] = {}
-    for session_id, pending, kept, incomplete, rejected, total in rows:
+    for session_id, pending, kept, incomplete, rejected, total, skipped in rows:
         if session_id is None:
             continue
         counts[int(session_id)] = {
@@ -834,12 +959,64 @@ def _triage_counts_for_sessions(
             "kept": int(kept or 0),
             "incomplete": int(incomplete or 0),
             "rejected": int(rejected or 0),
+            "skipped": int(skipped or 0),
             "total": int(total or 0),
             "latest_detector": None,
             "latest_version": None,
         }
 
+    # For non-admins with an owned diver profile, surface skipped clips (and their
+    # own claimed clips) on shared sessions they do not manage so they can open
+    # self-triage straight from the session card.
+    if not user.is_admin:
+        other_sids = [int(sid) for sid in session_ids if int(sid) not in counts]
+        own_ids = owned_diver_ids(db, user.id) if other_sids else ()
+        if other_sids and own_ids:
+            try:
+                own_clause = _own_diver_clause(own_ids)
+                self_rows = (
+                    db.query(
+                        SessionVideo.session_id,
+                        func.sum(case((_skipped_pool_clause(), 1), else_=0)),
+                        func.sum(case((and_(SessionClipCandidate.triage_status == "kept", own_clause), 1), else_=0)),
+                        func.sum(case((and_(_incomplete_clause(), own_clause), 1), else_=0)),
+                    )
+                    .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+                    .filter(
+                        SessionVideo.session_id.in_(other_sids),
+                        SessionVideo.status == "ready",
+                        SessionVideo.deleted_at.is_(None),
+                        SessionVideo.hidden.is_(False),
+                    )
+                    .group_by(SessionVideo.session_id)
+                    .all()
+                )
+            except (OperationalError, ProgrammingError):
+                db.rollback()
+                self_rows = []
+            for session_id, skipped, own_kept, own_inc in self_rows:
+                skipped_n = int(skipped or 0)
+                kept_n = int(own_kept or 0)
+                inc_n = int(own_inc or 0)
+                if session_id is None or (skipped_n == 0 and kept_n == 0 and inc_n == 0):
+                    continue
+                counts[int(session_id)] = {
+                    "pending": 0,
+                    "kept": kept_n,
+                    "incomplete": inc_n,
+                    "rejected": 0,
+                    "skipped": skipped_n,
+                    "total": skipped_n + kept_n,
+                    "latest_detector": None,
+                    "latest_version": None,
+                    "self_triage": True,
+                }
+
     if not counts:
+        return counts
+
+    managed_count_ids = [sid for sid, entry in counts.items() if not entry.get("self_triage")]
+    if not managed_count_ids:
         return counts
 
     # Latest run per *selected session*, ranked in SQL: one row per session in
@@ -863,7 +1040,7 @@ def _triage_counts_for_sessions(
         )
         .select_from(session_table)
         .join(SessionClipRun, SessionClipRun.id == latest_run_id_subq)
-        .filter(session_table.c.id.in_(list(counts.keys())))
+        .filter(session_table.c.id.in_(managed_count_ids))
         .all()
     )
     for sid, det_name, det_ver in latest_rows:
@@ -967,9 +1144,107 @@ def list_triage_sessions(
     }
 
 
-def get_triage_summary(db: Session, user: AppUser) -> dict[str, Any]:
-    """Bounded global counts + first paginated slice of manageable sessions."""
-    if not _user_can_manage_any_video(db, user):
+def get_triage_summary(
+    db: Session,
+    user: AppUser,
+    *,
+    session_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Bounded global counts + first paginated slice of manageable sessions.
+
+    When `session_id` is supplied by a non-manager diver who owns at least one
+    profile, returns a session-scoped self-triage summary covering only skipped
+    clips and that diver's own kept clips on visible recordings of that session.
+    """
+    manages_session = (
+        _can_manage_session(db, user, session_id)
+        if session_id is not None
+        else _user_can_manage_any_video(db, user)
+    )
+    if not manages_session:
+        if session_id is not None and _self_triage_session_allowed(db, user, session_id):
+            own_ids = owned_diver_ids(db, user.id)
+            own_clause = _own_diver_clause(own_ids)
+            totals = (
+                db.query(
+                    func.sum(case((_skipped_pool_clause(), 1), else_=0)),
+                    func.sum(case((and_(_incomplete_clause(), own_clause), 1), else_=0)),
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    SessionClipCandidate.triage_status == "kept",
+                                    own_clause,
+                                    SessionClipCandidate.extraction_status.in_(("queued", "claimed", "extracting")),
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    SessionClipCandidate.triage_status == "kept",
+                                    own_clause,
+                                    SessionClipCandidate.extraction_status == "published",
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                )
+                .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+                .filter(*_self_triage_video_filter(session_id))
+                .one()
+            )
+            skipped_n = int(totals[0] or 0)
+            inc_n = int(totals[1] or 0)
+            ext_n = int(totals[2] or 0)
+            pub_n = int(totals[3] or 0)
+            table = TrainingSession.__table__
+            day_row = db.execute(
+                select(table.c.id, table.c.date, table.c.calendar_occurrence_id).where(table.c.id == session_id)
+            ).first()
+            title = None
+            if day_row and day_row.calendar_occurrence_id:
+                from app.services.session_calendar import session_titles
+
+                title = session_titles(db, [day_row.calendar_occurrence_id]).get(day_row.calendar_occurrence_id)
+            session_item = (
+                [
+                    {
+                        "session_id": int(day_row.id),
+                        "date": day_row.date.isoformat(),
+                        "title": title,
+                        "pending": skipped_n,
+                        "skipped": skipped_n,
+                        "incomplete": inc_n,
+                        "extracting": ext_n,
+                        "published": pub_n,
+                        "rejected": 0,
+                        "self_triage": True,
+                    }
+                ]
+                if day_row is not None
+                else []
+            )
+            return {
+                "can_manage": False,
+                "self_triage": True,
+                "pending_count": skipped_n,
+                "skipped_count": skipped_n,
+                "incomplete_count": inc_n,
+                "extracting_count": ext_n,
+                "published_count": pub_n,
+                "rejected_count": 0,
+                "sessions": session_item,
+                "sessions_total": len(session_item),
+                "sessions_has_more": False,
+                "sessions_next_offset": None,
+            }
         return {
             "can_manage": False,
             "pending_count": 0,
@@ -998,6 +1273,7 @@ def get_triage_summary(db: Session, user: AppUser) -> dict[str, Any]:
             ),
             func.sum(case((SessionClipCandidate.extraction_status == "published", 1), else_=0)),
             func.sum(case((SessionClipCandidate.triage_status == "rejected", 1), else_=0)),
+            func.sum(case((_skipped_pool_clause(), 1), else_=0)),
         )
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .filter(*filters)
@@ -1013,6 +1289,7 @@ def get_triage_summary(db: Session, user: AppUser) -> dict[str, Any]:
         "extracting_count": int(totals[2] or 0),
         "published_count": int(totals[3] or 0),
         "rejected_count": int(totals[4] or 0),
+        "skipped_count": int(totals[5] or 0),
         "sessions": sessions_page["items"],
         "sessions_total": sessions_page["total"],
         "sessions_has_more": sessions_page["has_more"],
@@ -1127,7 +1404,7 @@ def list_triage_divers(
     offset: int = 0,
 ) -> dict[str, Any]:
     """Bounded, searchable, paginated diver selector (admins: full roster; owners: own divers)."""
-    if not _user_can_manage_any_video(db, user):
+    if not _user_can_manage_any_video(db, user) and not authorized_session_ids:
         return {"items": [], "total": 0, "has_more": False, "next_offset": None}
 
     bounded_limit = max(1, min(limit, MAX_DIVER_PAGE_LIMIT))
@@ -1636,23 +1913,32 @@ def list_triage_candidates(
     group_by_diver: bool = False,
 ) -> dict[str, Any]:
     """Bounded triage queue with keyset cursor pagination and zero leakage to non-managers."""
-    if not _user_can_manage_any_video(db, user):
-        return {
-            "items": [],
-            "has_more": False,
-            "next_offset": None,
-            "next_cursor": None,
-            "divers": [],
-            "divers_total": 0,
-            "divers_has_more": False,
-            "rotation": [],
-        }
+    self_triage = False
+    manages_scope = (
+        _can_manage_session(db, user, session_id)
+        if session_id is not None
+        else _user_can_manage_any_video(db, user)
+    )
+    if not manages_scope:
+        if session_id is not None and _self_triage_session_allowed(db, user, session_id):
+            self_triage = True
+        else:
+            return {
+                "items": [],
+                "has_more": False,
+                "next_offset": None,
+                "next_cursor": None,
+                "divers": [],
+                "divers_total": 0,
+                "divers_has_more": False,
+                "rotation": [],
+            }
 
     bounded_limit = max(1, min(limit, MAX_PAGE_LIMIT))
     bounded_offset = max(0, offset)
     bounded_exclude = [int(i) for i in (exclude_ids or []) if int(i) > 0][:100]
-    filters = _manageable_video_filter(user)
-    if session_id is not None:
+    filters = _self_triage_video_filter(session_id) if self_triage else _manageable_video_filter(user)
+    if session_id is not None and not self_triage:
         filters.append(SessionVideo.session_id == session_id)
     if session_video_id is not None:
         filters.append(SessionVideo.id == session_video_id)
@@ -1692,14 +1978,25 @@ def list_triage_candidates(
     if diver_id is not None:
         cursor_tab = f"{cursor_tab}:{diver_id}"
     cursor_data = _decode_queue_cursor(cursor, cursor_tab) if cursor else None
-    if tab == "incomplete":
-        query = query.filter(_incomplete_clause())
+    if self_triage:
+        own_clause = _own_diver_clause(visible_diver_ids or ())
+        if tab == "incomplete":
+            query = query.filter(_incomplete_clause(), own_clause)
+        elif tab == "pending":
+            query = query.filter(_skipped_pool_clause())
+        elif tab == "recent":
+            query = query.filter(SessionClipCandidate.triage_status == "kept", own_clause)
+        else:
+            query = query.filter(or_(_skipped_pool_clause(), and_(SessionClipCandidate.triage_status == "kept", own_clause)))
+    else:
+        if tab == "incomplete":
+            query = query.filter(_incomplete_clause())
 
-    if tab == "pending":
-        query = query.filter(_pending_assignment_clause())
+        if tab == "pending":
+            query = query.filter(_pending_assignment_clause())
 
-    if tab == "recent":
-        query = query.filter(~_pending_assignment_clause())
+        if tab == "recent":
+            query = query.filter(~_pending_assignment_clause())
 
     # Exact size of the Assign/Details queue scope (tab + session + diver) for
     # the progress bar, counted once on the first page only.
@@ -1818,7 +2115,9 @@ def list_triage_candidates(
         )
 
     rotation = (
-        _rotation_context(db, user, page, videos_by_id, visible_diver_ids) if tab == "pending" else []
+        _rotation_context(db, user, page, videos_by_id, visible_diver_ids)
+        if tab == "pending" and not self_triage
+        else []
     )
     items = []
     for cand in page:
@@ -1991,13 +2290,28 @@ def ready_triage_previews(db: Session, user: AppUser, ids: list[int]) -> list[di
     if not user.is_active:
         return []
     candidate = SessionClipCandidate
-    rows = (
+    own_ids = None if user.is_admin else owned_diver_ids(db, user.id)
+    query = (
         db.query(candidate.id, candidate.assignment_parent_id, candidate.start_s, candidate.end_s,
                  candidate.trimmed_start_s, candidate.trimmed_end_s)
         .join(SessionVideo, SessionVideo.id == candidate.session_video_id)
-        .filter(*_manageable_video_filter(user), candidate.id.in_(ids))
-        .all()
+        .filter(SessionVideo.status == "ready", SessionVideo.deleted_at.is_(None), candidate.id.in_(ids))
     )
+    if not user.is_admin:
+        if own_ids:
+            query = query.filter(or_(
+                SessionVideo.owner_user_id == user.id,
+                and_(
+                    SessionVideo.hidden.is_(False),
+                    or_(
+                        _skipped_pool_clause(),
+                        and_(candidate.triage_status == "kept", _own_diver_clause(own_ids)),
+                    ),
+                ),
+            ))
+        else:
+            query = query.filter(SessionVideo.owner_user_id == user.id)
+    rows = query.all()
     result = []
     for row in rows:
         fields = clip_previews.preview_fields(row)
@@ -2012,12 +2326,7 @@ def get_triage_candidate(db: Session, user: AppUser, candidate_id: int) -> dict[
     if cand is None:
         raise HTTPException(404, "Clip candidate not found")
     video = db.get(SessionVideo, cand.session_video_id)
-    if (
-        video is None
-        or video.status != "ready"
-        or video.deleted_at is not None
-        or not can_manage_video(user, video)
-    ):
+    if video is None or not can_view_candidate(db, user, video, cand):
         raise HTTPException(404, "Clip candidate not found")
     result = _serialize_one_candidate(db, cand, video, viewer=user)
     if result["dive_id"] is not None:
@@ -2206,11 +2515,20 @@ def maybe_publish_candidate(
             if (actor is not None and actor.id == cand.publish_requested_by_user_id)
             else db.get(AppUser, cand.publish_requested_by_user_id)
         )
-        if depositor is None or not can_manage_video(depositor, video):
+        if depositor is None:
             _clear_invalid_confirmation()
             return None
         owned_ids = set(owned_diver_ids(db, depositor.id))
         is_own = cand.diver_id in owned_ids
+        self_claim_allowed = (
+            _candidate_self_claimed(cand)
+            and not video.hidden
+            and bool(owned_ids)
+            and owned_ids.issuperset(diver_ids)
+        )
+        if not can_manage_video(depositor, video) and not self_claim_allowed:
+            _clear_invalid_confirmation()
+            return None
         if not depositor.is_admin and not owned_ids.issuperset(diver_ids):
             _clear_invalid_confirmation()
             return None
@@ -2564,7 +2882,7 @@ def update_candidate(
         .with_for_update()
         .first()
     )
-    if video is None or video.status != "ready" or video.deleted_at is not None or not can_manage_video(user, video):
+    if video is None or video.status != "ready" or video.deleted_at is not None:
         raise HTTPException(404, "Clip candidate not found")
 
     cand = (
@@ -2577,8 +2895,30 @@ def update_candidate(
     if cand is None:
         raise HTTPException(404, "Clip candidate not found")
 
+    manages_video = can_manage_video(user, video)
+    self_triage = False
+    if not manages_video:
+        pre_owned = set(owned_diver_ids(db, user.id)) if user.is_active else set()
+        if not _can_self_triage_candidate(user, video, cand, pre_owned):
+            raise HTTPException(404, "Clip candidate not found")
+        self_triage = True
+
     if precondition is not None:
         precondition(cand, video)
+
+    if self_triage:
+        if updates.get("auto_assigned") is not None or "auto_op" in updates or "auto_key" in updates:
+            raise HTTPException(403, "Automatic assignment is restricted to session managers")
+        if updates.get("skip"):
+            raise HTTPException(403, "Skipping is local only in self-triage")
+        if updates.get("triage_status") == "rejected":
+            raise HTTPException(403, "Only session managers can reject clips")
+        if (
+            cand.triage_status == "pending"
+            and "published_dive_id" not in updates
+            and updates.get("triage_status") != "kept"
+        ):
+            raise HTTPException(403, "Claim this clip before editing it")
 
     if "published_dive_id" in updates:
         return _edit_published_candidate(db, user, cand, video, updates)
@@ -2660,7 +3000,7 @@ def update_candidate(
     locked_divers = _lock_divers_in_order(db, list(current_ids | next_ids))
     user_owned_divers = None if user.is_admin else set(owned_diver_ids(db, user.id))
     was_other_diver = user_owned_divers is not None and not user_owned_divers.issuperset(current_ids)
-    if was_other_diver and (
+    if was_other_diver and not (self_triage and _is_skipped_candidate(cand)) and (
         "diver_id" in updates
         or (DIVER_SCOPED_UPDATE_FIELDS & updates.keys())
         or updates.get("triage_status") == "kept"
@@ -2750,6 +3090,10 @@ def update_candidate(
             cand.triaged_by_user_id = user.id
             cand.triaged_at = now
             cand.skipped_at = None
+            if self_triage and status_before == "pending":
+                _set_self_claimed(cand, True)
+            elif not self_triage and status_before != "kept":
+                _set_self_claimed(cand, False)
             if cand.clip_video_uuid is None:
                 cand.clip_video_uuid = str(uuid.uuid4())
             if cand.extraction_status in ("none", "failed"):
@@ -2765,6 +3109,7 @@ def update_candidate(
             cand.triaged_by_user_id = user.id
             cand.triaged_at = now
             cand.skipped_at = None
+            _set_self_claimed(cand, False)
             cand.publish_requested_at = None
             cand.publish_requested_by_user_id = None
             if cand.extraction_status != "none":
@@ -2773,11 +3118,27 @@ def update_candidate(
             cand.triage_status = "pending"
             cand.reject_reason = None
             cand.triaged_at = None
-            cand.skipped_at = None
+            cand.skipped_at = now if self_triage else None
+            _set_self_claimed(cand, False)
             cand.publish_requested_at = None
             cand.publish_requested_by_user_id = None
             if cand.extraction_status != "none":
                 retired_paths.extend(_invalidate_cut_lease(db, cand, next_status="none"))
+            # Returning a self-claimed clip puts it cleanly back in the skipped pool
+            # without leaving draft details for the next diver or returning it to admin triage.
+            if self_triage:
+                cand.diver_id = None
+                cand.sync_partner_id = None
+                cand.dive_code = None
+                cand.height = None
+                cand.platform_type = None
+                cand.performance = None
+                cand.phase1_performance = None
+                cand.phase2_performance = None
+                cand.notes = None
+                cand.visibility = "public"
+                _set_candidate_modifiers(cand, [])
+                _set_candidate_partner_rating(cand, None)
             # An automatic name taken back leaves no trace on the clip.
             if skips_auto or (own and updates.get("auto_assigned") is False):
                 cand.diver_id = None
@@ -2837,6 +3198,8 @@ def update_candidate(
     # Drill modifiers (DB/HU/SD) belong to one diver's dive only; sibling
     # multi-diver assignment copies start without inheriting the primary diver's tags.
     child_meta = _detector_only_meta(cand.detector_meta)
+    if self_triage:
+        child_meta = {**(child_meta if isinstance(child_meta, dict) else {}), _TRIAGE_SELF_CLAIMED_KEY: True}
     for other_diver_id in extra_divers:
         db.add(SessionClipCandidate(
             assignment_parent_id=cand.id,
@@ -2868,11 +3231,18 @@ def retry_candidate_extraction(db: Session, user: AppUser, candidate_id: int) ->
     if cand_row is None:
         raise HTTPException(404, "Clip candidate not found")
     video = db.query(SessionVideo).filter_by(id=cand_row[0]).with_for_update().first()
-    if video is None or video.status != "ready" or video.deleted_at is not None or not can_manage_video(user, video):
+    if video is None or video.status != "ready" or video.deleted_at is not None:
         raise HTTPException(404, "Clip candidate not found")
     cand = db.query(SessionClipCandidate).filter_by(id=candidate_id).with_for_update().first()
     if cand is None:
         raise HTTPException(404, "Clip candidate not found")
+    if not can_manage_video(user, video):
+        own_ids = set(owned_diver_ids(db, user.id)) if user.is_active else set()
+        if (
+            cand.triage_status != "kept"
+            or not _can_self_triage_candidate(user, video, cand, own_ids)
+        ):
+            raise HTTPException(404, "Clip candidate not found")
     if cand.triage_status != "kept":
         raise HTTPException(409, "Only kept clips can be queued for extraction")
     if cand.dive_id is not None:

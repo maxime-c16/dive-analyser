@@ -240,3 +240,34 @@ it('shows how far DiverID is on the session, with the time left and the time it 
   expect(screen.getByRole('progressbar', { name: 'DiverID · 10 of 40 clips' })).toHaveAttribute('aria-valuenow', '25')
   expect(screen.getByText(/20 min left · done around \d/)).toBeInTheDocument()
 })
+
+it('shows skipped clips self-triage card for non-manager divers without Export GT', () => {
+  render(<MemoryRouter><SessionGallery reload={vi.fn()}
+    session={{
+      ...session,
+      can_manage: false,
+      videos: session.videos.map((v) => ({ ...v, can_share: false })),
+      clip_triage: {
+        pending: 0, skipped: 4, kept: 1, incomplete: 1, rejected: 0, total: 5,
+        latest_detector: null, latest_version: null, self_triage: true,
+      },
+    } as SharedTrainingSession} /></MemoryRouter>)
+  expect(screen.getByText('4 clips to check')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Find my dives' })).toHaveAttribute('href', '/triage?session=9')
+  expect(screen.getByRole('link', { name: '1 to complete' })).toHaveAttribute('href', '/triage?tab=incomplete&session=9')
+  expect(screen.queryByRole('button', { name: 'Export GT' })).toBeNull()
+})
+
+it('shows skipped pill on the manager triage card when skipped clips remain', () => {
+  render(<MemoryRouter><SessionGallery reload={vi.fn()}
+    session={{
+      ...session,
+      can_manage: true,
+      clip_triage: {
+        pending: 2, skipped: 3, kept: 1, incomplete: 0, rejected: 0, total: 6,
+        latest_detector: 'springboard', latest_version: 'v1',
+      },
+    } as SharedTrainingSession} /></MemoryRouter>)
+  expect(screen.getByText('3 skipped')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Start triage · 2 clips' })).toHaveAttribute('href', '/triage?session=9')
+})

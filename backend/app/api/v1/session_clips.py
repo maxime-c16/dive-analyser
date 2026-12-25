@@ -434,11 +434,12 @@ def complete_session_detection(
 @router.get("/clip-triage/summary", dependencies=[Depends(require_enabled)])
 def triage_summary(
     response: Response,
+    session_id: Optional[int] = Query(default=None, gt=0),
     user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     secure_headers(response)
-    return triage.get_triage_summary(db, user)
+    return triage.get_triage_summary(db, user, session_id=session_id)
 
 
 @router.get("/clip-triage/review-pace", dependencies=[Depends(require_enabled)])
@@ -481,7 +482,7 @@ def list_triage_divers(
             *triage._manageable_video_filter(user),
             SessionVideo.session_id == session_id,
         )
-        if v_q.limit(1).first() is not None:
+        if v_q.limit(1).first() is not None or triage._self_triage_session_allowed(db, user, session_id):
             authorized_sess_ids = [session_id]
     return triage.list_triage_divers(
         db,
@@ -1178,13 +1179,7 @@ def get_clip_preview(
 
     cand = db.get(triage.SessionClipCandidate, candidate_id)
     video = db.get(SessionVideo, cand.session_video_id) if cand is not None else None
-    if (
-        cand is None
-        or video is None
-        or video.status != "ready"
-        or video.deleted_at is not None
-        or not triage.can_manage_video(user, video)
-    ):
+    if cand is None or video is None or not triage.can_view_candidate(db, user, video, cand):
         raise HTTPException(404, "Preview not found")
     # Only the window and rendition named by ``w`` serve: a link from before a
     # retrim or re-render 404s, and triage fetches the clip's current URL.

@@ -366,6 +366,9 @@ function GalleryWorkspace({
             {session.clip_triage.pending > 0 && (
               <span className="triage-pill triage-pill-teal">{t('clipTriage.cardPending', { count: session.clip_triage.pending })}</span>
             )}
+            {(session.clip_triage.skipped ?? 0) > 0 && (
+              <span className="triage-pill border-app text-app-muted">{t('clipTriage.cardSkipped', { count: session.clip_triage.skipped ?? 0 })}</span>
+            )}
             {session.clip_triage.kept > 0 && (
               <span className="triage-pill triage-pill-green">{t('clipTriage.cardKept', { count: session.clip_triage.kept })}</span>
             )}
@@ -380,6 +383,42 @@ function GalleryWorkspace({
               {t('clipTriage.startTriage', { count: session.clip_triage.pending })}
             </Link>
           )}
+        </div>
+      )}
+      {!guest && !canManage && session.clip_triage?.self_triage && ((session.clip_triage.skipped ?? 0) > 0 || session.clip_triage.incomplete > 0 || session.clip_triage.kept > 0) && (
+        <div className="session-triage-card">
+          <div className="session-triage-head">
+            <div>
+              <div className="mt-0.5 text-sm font-semibold text-app-text">
+                {(session.clip_triage.skipped ?? 0) > 0
+                  ? t('clipTriage.selfTriage.cardTitle', { count: session.clip_triage.skipped ?? 0 })
+                  : t('clipTriage.selfTriage.cardTitleOwn', { count: session.clip_triage.kept })}
+              </div>
+            </div>
+          </div>
+          {(session.clip_triage.kept > 0 || session.clip_triage.incomplete > 0) && (
+            <div className="flex flex-wrap gap-1.5">
+              {session.clip_triage.kept > 0 && (
+                <Link to={`/triage?tab=recent&session=${session.session_id}`} className="triage-pill triage-pill-green">
+                  {t('clipTriage.cardKept', { count: session.clip_triage.kept })}
+                </Link>
+              )}
+              {session.clip_triage.incomplete > 0 && (
+                <Link to={`/triage?tab=incomplete&session=${session.session_id}`} className="triage-pill triage-pill-amber">
+                  {t('clipTriage.cardIncomplete', { count: session.clip_triage.incomplete })}
+                </Link>
+              )}
+            </div>
+          )}
+          {(session.clip_triage.skipped ?? 0) > 0 ? (
+            <Link to={`/triage?session=${session.session_id}`} className="session-triage-cta">
+              {t('clipTriage.selfTriage.start')}
+            </Link>
+          ) : session.clip_triage.incomplete > 0 ? (
+            <Link to={`/triage?tab=incomplete&session=${session.session_id}`} className="session-triage-cta">
+              {t('clipTriage.selfTriage.complete', { count: session.clip_triage.incomplete })}
+            </Link>
+          ) : null}
         </div>
       )}
       {multipleVideos && <footer ref={dock} className="session-gallery-footer">

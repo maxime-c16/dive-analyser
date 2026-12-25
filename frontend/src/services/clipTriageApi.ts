@@ -8,9 +8,11 @@ export type ClipTriageSessionCounts = {
   kept: number
   incomplete: number
   rejected: number
+  skipped?: number
   total: number
   latest_detector: string | null
   latest_version: string | null
+  self_triage?: boolean
 }
 
 export type ClipTriageSessionSummary = {
@@ -18,15 +20,19 @@ export type ClipTriageSessionSummary = {
   date: string
   title: string | null
   pending: number
+  skipped?: number
   incomplete: number
   extracting: number
   published: number
   rejected: number
+  self_triage?: boolean
 }
 
 export type ClipTriageSummary = {
   can_manage: boolean
+  self_triage?: boolean
   pending_count: number
+  skipped_count?: number
   incomplete_count: number
   extracting_count: number
   published_count: number
@@ -181,8 +187,14 @@ export async function getDiverIdStats(signal?: AbortSignal): Promise<DiverIdStat
   return data
 }
 
-export async function getClipTriageSummary(signal?: AbortSignal): Promise<ClipTriageSummary> {
-  const { data } = await api.get<ClipTriageSummary>('/api/v1/clip-triage/summary', { signal })
+export async function getClipTriageSummary(
+  signal?: AbortSignal,
+  sessionId?: number | null,
+): Promise<ClipTriageSummary> {
+  const { data } = await api.get<ClipTriageSummary>('/api/v1/clip-triage/summary', {
+    params: sessionId != null ? { session_id: sessionId } : undefined,
+    signal,
+  })
   return data
 }
 

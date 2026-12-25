@@ -50,6 +50,8 @@ export type TriageJourneyProps = {
   onPublish: () => void
   onLater: () => void
   onReject: () => void
+  hideReject?: boolean
+  secondaryAction?: { label: string; onAction: () => void }
 }
 
 /** Closes a step-bar menu when the user taps anywhere else. */
@@ -106,10 +108,18 @@ export function TriageJourney(props: TriageJourneyProps) {
             <Clock3 size={16} aria-hidden />
             {t('clipTriage.journey.later')}
           </button>
-          <button type="button" role="menuitem" data-tone="danger" onClick={fromMenu(props.onReject)}>
-            <X size={16} aria-hidden />
-            {t('clipTriage.reject')}
-          </button>
+          {props.secondaryAction && (
+            <button type="button" role="menuitem" onClick={fromMenu(props.secondaryAction.onAction)}>
+              <X size={16} aria-hidden />
+              {props.secondaryAction.label}
+            </button>
+          )}
+          {!props.hideReject && (
+            <button type="button" role="menuitem" data-tone="danger" onClick={fromMenu(props.onReject)}>
+              <X size={16} aria-hidden />
+              {t('clipTriage.reject')}
+            </button>
+          )}
         </div>
       )}
       {noteOpen ? (

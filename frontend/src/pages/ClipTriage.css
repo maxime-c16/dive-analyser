@@ -141,6 +141,18 @@
   margin-inline: auto;
 }
 
+.triage-desktop-stage[data-simple-self="true"] .triage-workspace {
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  max-width: 1040px;
+  align-items: center;
+  min-height: calc(100dvh - 130px);
+}
+
+.triage-desktop-stage[data-simple-self="true"] .triage-video-shell:not([data-expanded="true"]) {
+  width: min(100%, 660px);
+  height: min(68dvh, 660px);
+}
+
 .triage-desktop-stage .triage-video-shell:not([data-expanded="true"]) {
   height: min(74dvh, 820px);
 }
@@ -750,6 +762,28 @@
   grid-template-columns: auto auto minmax(0, 1fr);
   gap: 8px;
 }
+.triage-dock[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.triage-dock[data-cols="2"] .triage-btn-skip,
+.triage-dock[data-cols="2"] .triage-btn-keep {
+  min-height: 52px;
+  font-size: 0.9375rem;
+}
+.triage-self-prompt {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--app-text);
+  text-align: center;
+}
+.triage-self-hint {
+  margin: -6px 0 2px;
+  font-size: 0.75rem;
+  color: var(--app-muted);
+  text-align: center;
+}
 .triage-btn-reject {
   min-height: 46px;
   padding: 0 14px;
@@ -782,20 +816,38 @@
 .triage-btn-keep:disabled { opacity: 0.4; }
 
 .triage-undo-toast {
-  display: flex;
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 70;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(84, 190, 171, 0.45);
-  background: var(--app-panel-elevated);
+  gap: 14px;
+  max-width: min(92vw, 380px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(84, 190, 171, 0.5);
+  background: rgba(16, 22, 24, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--app-text);
+  white-space: nowrap;
+}
+@media (max-width: 959px) {
+  .triage-undo-toast {
+    left: 50%;
+    right: auto;
+    bottom: 132px;
+    transform: translateX(-50%);
+  }
 }
 .triage-undo-toast button {
   color: var(--app-accent);
   font-weight: 750;
-  padding: 4px 8px;
+  padding: 4px 6px;
+  min-height: 32px;
 }
 
 .triage-queue-empty {
@@ -932,8 +984,23 @@
   box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.35);
 }
 
-.triage-mobile-stage > .mobile-shell-actions {
+:is(.triage-mobile-stage, .triage-desktop-stage) > .mobile-shell-actions {
   display: none;
+}
+
+@media (max-width: 959px) {
+  .triage-desktop-stage[data-self-list="true"] {
+    padding: 0 0 24px;
+    gap: 10px;
+    background: #000;
+  }
+  .triage-desktop-stage[data-self-list="true"] > .triage-queue-list,
+  .triage-desktop-stage[data-self-list="true"] > .triage-queue-empty {
+    margin-inline: 12px;
+  }
+  .triage-desktop-stage[data-self-list="true"] > .triage-review-progress {
+    margin-inline: 0;
+  }
 }
 
 .triage-mobile-player {
@@ -1563,6 +1630,14 @@
 .triage-stepbar-btn[data-highlighted] { border: 2px solid var(--app-accent); }
 .triage-stepbar-btn[aria-pressed="true"] { background: var(--app-accent); border-color: var(--app-accent); color: #061814; }
 .triage-stepbar-btn[data-variant="primary"] { background: var(--app-accent); border-color: var(--app-accent); color: #061814; font-size: 16px; }
+.triage-stepbar-btn[data-variant="skip"],
+.triage-mobile-stage[data-journey="overlay"] .triage-stepbar-btn[data-variant="skip"] {
+  background: rgba(24, 32, 34, 0.88);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 650;
+}
 .triage-stepbar-btn[data-variant="accent"] { color: var(--app-accent); font-size: 20px; }
 .triage-stepbar-btn[data-variant="quiet"] { background: rgba(255, 255, 255, 0.1); font-size: 14px; font-weight: 700; }
 .triage-stepbar-btn.font-mono { font-size: 16px; }
@@ -1661,3 +1736,9 @@
 .triage-stepbar-pill[data-tone="slot"] > .truncate { font-weight: 700; opacity: 0.85; max-width: 56px; }
 .triage-stepbar-pill[data-tone="slot"] > strong { font-size: 14px; }
 .triage-stepbar-pill[data-tone="slot"]:disabled { opacity: 0.45; }
+.triage-mobile-stage[data-journey][data-simple-self="true"] .triage-stepbar-row > .triage-stepbar-btn[data-variant="skip"][data-size] {
+  background: rgba(24, 32, 34, 0.9);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--app-text);
+  text-shadow: none;
+}
