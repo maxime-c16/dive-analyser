@@ -16,7 +16,6 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 _FRIEND_WRITE_PREFIX = "/api/v1/media/"
 _FRIEND_WRITE_EXACT = frozenset({
-    "/api/v1/media/events/viewed",
     # POST /api/v1/media/status/batch — grid thumbnail transport; a
     # read-only summary whose per-entry playback still enforces access
     # through the /play route at fetch time.
@@ -128,8 +127,3 @@ def optional_session_user(
     if resolved is None:
         return None
     return resolved[1]
-
-
-def effective_diver_scope(request: Request, db: Session, diver_scope: str) -> str:
-    """Preserve the requested view; account ownership is enforced separately."""
-    return diver_scope

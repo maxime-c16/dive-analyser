@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.services.write_guard import effective_diver_scope, require_owner_for_mutation
+from app.services.write_guard import require_owner_for_mutation
 from app.models.media import MediaAgent, MediaCacheEntry, MediaJob, RecalledMediaSource
 from app.models.photos_asset import PhotosAsset
 from app.models.dive import Dive
@@ -188,62 +188,6 @@ def _poster_entry(entries):
 
 
 _UNSET_BACKBONE = object()
-
-
-def _backbone_revision_ids_bulk(db: Session, video_uuids: list[str]) -> dict[str, "int | None"]:
-    """Newest verified PROD revision id per uuid, resolved in ONE query.
-
-    Mirrors _backbone_playback_url's decision (join verified PROD locations,
-    newest revision per uuid) and populates the same bounded cache so the
-    single-asset path sees warm entries afterwards. Called by the batch
-    thumbnail route; the graph of cached (positive AND negative) entries
-    keeps the no-row case from re-querying.
-    """
-    settings = get_settings()
-    if not (settings.user_auth_enabled and settings.b2_playback_canary_enabled):
-        return {}
-    now = monotonic()
-    ttl = settings.media_backbone_lookup_cache_ttl_seconds
-    binder = db.get_bind()
-
-    fresh: list[str] = []
-    resolved: dict[str, "int | None"] = {}
-    with _backbone_id_cache_lock:
-        for video_uuid in video_uuids:
-            cache_key = (binder, video_uuid)
-            cached = _backbone_id_cache.get(cache_key)
-            if ttl > 0 and cached and now < cached[0]:
-                _backbone_id_cache.move_to_end(cache_key)
-                resolved[video_uuid] = cached[1]
-            else:
-                _backbone_id_cache.pop(cache_key, None)
-                fresh.append(video_uuid)
-
-    if fresh:
-        from app.services.matchmaking import verified_original_clause
-        from app.services.media_backbone import derived_semantics_exclusion_clause
-        revision_ids = {}
-        for row in db.execute(
-            select(MediaRevision.video_uuid, func.max(MediaRevision.id))
-            .join(
-                MediaBlobLocation,
-                (MediaBlobLocation.blob_sha256 == MediaRevision.blob_sha256)
-                & (MediaBlobLocation.environment == "prod")
-                & (MediaBlobLocation.verified == True),
-            )
-            .where(MediaRevision.video_uuid.in_(fresh), MediaRevision.rendition_semantics != "browser_original", derived_semantics_exclusion_clause(MediaRevision.rendition_semantics), verified_original_clause())
-            .group_by(MediaRevision.video_uuid)
-        ).all():
-            revision_ids[row[0]] = row[1]
-        for video_uuid in fresh:
-            revision_id = revision_ids.get(video_uuid)
-            resolved[video_uuid] = revision_id
-            with _backbone_id_cache_lock:
-                if ttl > 0:
-                    _backbone_id_cache[(binder, video_uuid)] = (monotonic() + ttl, revision_id)
-                    while len(_backbone_id_cache) > _BACKBONE_CACHE_MAX_ENTRIES:
-                        _backbone_id_cache.popitem(last=False)
-    return resolved
 
 
 def _iter_file_range(path: Path, start: int, end: int, chunk_size: int = 1024 * 1024):
@@ -560,7 +504,6 @@ def _photos_access_status_from_jobs(db: Session) -> dict:
 
 @router.get("/representative-manifest")
 def representative_media_manifest(
-    request: Request,
     limit_codes: int | None = Query(None, ge=1, le=500),
     include_sync_codes: bool = False,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
@@ -568,7 +511,6 @@ def representative_media_manifest(
     db: Session = Depends(get_db),
 ):
     """Build a reviewed Tier 1 media-readiness manifest without creating jobs."""
-    diver_scope = effective_diver_scope(request, db, diver_scope)
     return build_representative_media_manifest(
         db,
         limit_codes=limit_codes,
@@ -580,7 +522,6 @@ def representative_media_manifest(
 
 @router.get("/representatives")
 def representatives_gallery(
-    request: Request,
     dive_code: str | None = None,
     readiness: str | None = None,
     selection_band: str | None = None,
@@ -593,7 +534,6 @@ def representatives_gallery(
     db: Session = Depends(get_db),
 ):
     """Return read-only representative media gallery state."""
-    diver_scope = effective_diver_scope(request, db, diver_scope)
     return representative_gallery(
         db,
         dive_code=dive_code,
@@ -610,13 +550,11 @@ def representatives_gallery(
 
 @router.get("/representatives/coverage")
 def representatives_coverage(
-    request: Request,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
     diver_id: int | None = None,
     db: Session = Depends(get_db),
 ):
     """Return read-only representative coverage and zero-ready audit state."""
-    diver_scope = effective_diver_scope(request, db, diver_scope)
     return representative_coverage(db, diver_scope="selected" if diver_id else diver_scope, diver_id=diver_id)
 
 
@@ -632,13 +570,11 @@ def mac_media_status(
 def get_representative_replacement_candidates(
     dive_code: str,
     role: str,
-    request: Request,
     diver_scope: str = Query("self", pattern="^(self|all)$"),
     diver_id: int | None = None,
     db: Session = Depends(get_db),
 ):
     """Return at most five bounded replacement candidates without creating jobs."""
-    diver_scope = effective_diver_scope(request, db, diver_scope)
     return {
         "dive_code": dive_code.upper(),
         "role": "median" if role == "typical" else role,
@@ -1356,26 +1292,6 @@ def play_cached_thumb(entry_id: int, request: Request, db: Session = Depends(get
     current = entry.thumb_checksum_sha256
     cache = "private, max-age=31536000, immutable" if current and request.query_params.get("v") == current[:12] else "private, no-cache"
     return _serve_media_file(path, "image/webp", request, head_only=request.method == "HEAD", cache_control=cache)
-
-
-@router.post("/events/viewed")
-def mark_media_viewed(
-    request: Request,
-    entry_id: int,
-    db: Session = Depends(get_db),
-):
-    """Track a cache entry access without streaming the file."""
-    entry = get_playable_entry(db, entry_id)
-    user = require_legacy_media_user(db, request)
-    if user is not None:
-        decision = can_user_access_cache_entry(db, user, entry)
-        if not decision.allowed:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    db.rollback()
-    return {
-        "entry_id": entry.id,
-        "last_accessed_at": entry.last_accessed_at,
-    }
 
 
 @router.post("/jobs/lease")

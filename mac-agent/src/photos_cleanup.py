@@ -74,9 +74,6 @@ class PhotoKitLibrary:
         if result.returncode:
             raise RuntimeError("photos_removal_refused")
 
-    def _remove_in_helper(self, uuid, expected_version):
-        self._remove_batch_in_helper([(uuid, expected_version)])
-
     def _remove_batch_in_helper(self, assets):
         completed = []
         refused = []

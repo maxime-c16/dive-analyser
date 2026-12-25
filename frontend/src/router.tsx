@@ -102,12 +102,6 @@ const loadMemberProfile = () => import("./pages/MemberProfile");
 const MemberProfile = lazy(() => loadChunk(loadMemberProfile));
 const loadEvaluations = () => import("./pages/Evaluations");
 const Evaluations = lazy(() => loadChunk(loadEvaluations));
-// Design-review mock (fixture data, no backend): dev-only, never shipped.
-const loadEvaluationDemo = (): Promise<{ default: React.ComponentType }> =>
-  (import.meta.env.DEV
-    ? loadChunk(() => import("./pages/EvaluationDemo"))
-    : Promise.resolve({ default: () => null })) as unknown as Promise<{ default: React.ComponentType }>;
-const EvaluationDemo = lazy(loadEvaluationDemo);
 const loadForYou = () => import("./pages/ForYou");
 const ForYou = lazy(() => loadChunk(loadForYou));
 const loadDDLookup = () => import("./pages/DDLookup");
@@ -701,10 +695,6 @@ function Router() {
     <Routes>
       <Route path="/share/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedDive /></Suspense></RouteErrorBoundary>} />
       <Route path="/share/session/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedSession /></Suspense></RouteErrorBoundary>} />
-      {/* Design-review mock (fixture data, no backend, no auth): dev build only. */}
-      {import.meta.env.DEV && (
-        <Route path="/evaluations-demo" element={<RouteErrorBoundary><Suspense fallback={null}><EvaluationDemo /></Suspense></RouteErrorBoundary>} />
-      )}
       <Route path="/claim" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><Claim /></Suspense></RouteErrorBoundary>} />
       <Route path="/react" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><EmailReaction /></Suspense></RouteErrorBoundary>} />
       {/* Invitation landing: public like /claim — the friend has no account yet. */}

@@ -135,24 +135,6 @@ def _validated_target_entry(db: Session, item: MediaResolutionUpgradeItem) -> Me
     return entry
 
 
-def _retired_row_now_pinned(db: Session, old_entry: MediaCacheEntry) -> bool:
-    """Fresh-read whether a legacy row is now pinned (retained helper).
-
-    Retained for the future explicit verified retirement stage; the
-    heartbeat path below does not retire in this transition (see
-    advance_resolution_upgrade_runs). Bypasses the identity map — the
-    in-session handle may predate the pin — so only a row that is present
-    AND pinned counts as the expected pin race. A row that vanished, or
-    changed any other way, is a real failure.
-    """
-    return (
-        db.execute(
-            select(MediaCacheEntry.pinned).where(MediaCacheEntry.id == old_entry.id)
-        ).scalar_one_or_none()
-        is True
-    )
-
-
 def _finish(run: MediaResolutionUpgradeRun, item: MediaResolutionUpgradeItem, status: str, error: str | None = None) -> None:
     if item.completed_at:
         return

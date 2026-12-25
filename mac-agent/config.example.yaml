@@ -69,7 +69,6 @@ media:
   ffprobe_path: "ffprobe"
   osxphotos_path: "osxphotos"
   enforce_storage_thresholds: true
-  failed_diagnostics_dir: "~/.diveanalyzer/failed_diagnostics"
   capabilities:
     - poster
     - proxy_720p
@@ -78,14 +77,9 @@ media:
     enabled: false
     volume_uuid: "REPLACE_WITH_EXTERNAL_APFS_VOLUME_UUID"
     root: "/Volumes/DiveSenseiMedia/recalled_sources/by_uuid"
-    incoming_root: "/Volumes/DiveSenseiMedia/incoming"
-    permanent_root: "/Volumes/DiveSenseiMedia/recalled_sources/by_uuid"
     internal_warning_free_bytes: 32212254720
     internal_pause_free_bytes: 23622320128
     internal_stop_free_bytes: 16106127360
-    external_warning_free_percent: 20
-    external_pause_free_percent: 15
-    external_evict_free_percent: 10
     external_stop_free_percent: 5
 
 logging:
@@ -99,16 +93,6 @@ logging:
   # If omitted, logs only to console
   # Can use ~ for home directory
   file: "~/Library/Logs/diveanalyzer.log"
-
-  # OPTIONAL: Rotate log file at this size (in megabytes)
-  # Default: 10 MB
-  # When log exceeds this size, it's rotated and compressed
-  rotate_mb: 10
-
-  # OPTIONAL: Keep this many old log files
-  # Default: 5
-  # Older log files are automatically deleted
-  keep_files: 5
 
 # ============================================================================
 # EXAMPLE CONFIGURATIONS
@@ -156,8 +140,6 @@ logging:
 # logging:
 #   level: "INFO"
 #   file: "~/Library/Logs/diveanalyzer.log"
-#   rotate_mb: 10
-#   keep_files: 5
 # ---
 
 # ============================================================================

@@ -76,7 +76,6 @@ OUTCOME_LEGACY_FALLBACK = "LEGACY_FALLBACK"
 
 DENY_STORAGE_NOT_FOUND = "storage_not_found"
 DENY_STORAGE_AMBIGUOUS = "storage_ambiguous"
-DENY_STORAGE_UNVERIFIED = "storage_unverified"
 
 metrics = playback_metrics.get_playback_metrics()
 

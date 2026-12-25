@@ -239,29 +239,6 @@ def cache_upload_staging_path(job_id: int, lease_token: str | None) -> Path:
     return tmp_dir / f"job-{job_id}-{attempt}.{_uuid.uuid4().hex}.staging"
 
 
-def promote_upload_staging(staging: Path, job: MediaJob) -> Path:
-    """Atomically promote one staging file to the canonical attempt path.
-
-    DEPRECATED (D2 final): accepts are now staging-direct — the job pointer
-    aims at the unique verified per-request staging file, and the previous
-    pointer is orphaned post-commit. This helper is retained only for
-    pre-existing rows/tests that already address the canonical path; new
-    code must not call it (replace-before-commit corrupts on rollback).
-    """
-    canonical = cache_tmp_path(job)
-    staging = Path(staging)
-    try:
-        if staging.resolve() == canonical.resolve():
-            return canonical
-    except OSError:
-        pass
-    try:
-        staging.replace(canonical)
-    except FileNotFoundError:
-        pass
-    return canonical
-
-
 _RECLAIM_ORPHANS_KEY = "media_jobs_reclaim_orphans"
 
 

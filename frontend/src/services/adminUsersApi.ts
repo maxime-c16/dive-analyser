@@ -238,10 +238,6 @@ export function listLiveInvites(params?: { limit?: number; offset?: number }): P
   return request(`/api/v1/admin/invites${suffix ? `?${suffix}` : ''}`)
 }
 
-export function listDiverInvites(diverId: number): Promise<{ invites: AdminDiverInvite[] }> {
-  return request(`/api/v1/admin/divers/${diverId}/invites`)
-}
-
 export function createDiverInvite(diverId: number, sendTo?: string): Promise<AdminDiverInvite> {
   return request(`/api/v1/admin/divers/${diverId}/invites`, {
     method: 'POST',

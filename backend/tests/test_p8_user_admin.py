@@ -239,34 +239,17 @@ def test_idor_matrix_across_play_and_legacy_routes(client, db):
     assert b_client.get(f"/api/v1/media/revisions/{REV_B_ID}/play", follow_redirects=False).status_code == 302
     assert b_client.get(f"/api/v1/media/revisions/{REV_A_ID}/play", follow_redirects=False).status_code == 404
 
-    # Legacy media endpoints
-    assert client.get(f"/api/v1/videos/check/{UUID_A}").status_code == 200
-    assert client.get(f"/api/v1/videos/check/{UUID_B}").status_code == 404
-    _rb = b_client.get(f"/api/v1/videos/check/{UUID_B}")
-    if _rb.status_code != 200:
-        from app.models.user_auth import UserDiverAccess as UDA, AppUser as AU
-        from app.services.user_access import can_user_access_video as cua
-        bu = db.query(AU).filter_by(email="user-b@example.test").one()
-        print("DBG decision:", cua(db, bu, UUID_B))
-        print("DBG users:", [(u.id, u.email, u.is_active) for u in db.query(AU).all()])
-        print("DBG bindings:", [(r.user_id, r.diver_id) for r in db.query(UDA).all()])
-        print("DBG dives:", [(dv.id, dv.video_uuid, dv.diver_id) for dv in db.query(Dive).all()])
-    assert _rb.status_code == 200
-    assert b_client.get(f"/api/v1/videos/check/{UUID_A}").status_code == 404
+    # Status by clip
+    assert client.get(f"/api/v1/media/{UUID_B}/status").status_code == 404
+    assert b_client.get(f"/api/v1/media/{UUID_A}/status").status_code == 404
 
-    # events/viewed + cache play (authorization before bytes/files)
-    assert client.post(f"/api/v1/media/events/viewed?entry_id={CACHE_ENTRY_ID}"
-                       ).status_code == 200
-    assert b_client.post(f"/api/v1/media/events/viewed?entry_id={CACHE_ENTRY_ID}"
-                         ).status_code == 404
+    # Cache play (authorization before bytes/files)
     assert b_client.get(f"/api/v1/media/cache/{CACHE_ENTRY_ID}/play").status_code == 404
 
     # Unauthenticated: denied everywhere, no fallback
     anon = TestClient(app)
     assert anon.get(f"/api/v1/media/revisions/{REV_A_ID}/play", follow_redirects=False).status_code == 401
-    assert anon.get(f"/api/v1/videos/check/{UUID_A}").status_code == 401
-    assert anon.post(f"/api/v1/media/events/viewed?entry_id={CACHE_ENTRY_ID}"
-                     ).status_code == 401
+    assert anon.get(f"/api/v1/media/{UUID_A}/status").status_code == 401
 
 
 def test_unbind_revokes_access_and_rebind_restores(client, db):

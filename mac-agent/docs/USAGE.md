@@ -465,5 +465,4 @@ wait
 
 For technical details, see:
 - `docs/ARCHITECTURE.md` - How the system works
-- `docs/reference/` - Additional documentation
 - `src/*.py` - Source code with comments

@@ -57,8 +57,6 @@ sync:
 logging:
   level: "INFO"
   file: "~/Library/Logs/diveanalyzer.log"
-  rotate_mb: 10
-  keep_files: 5
 ```
 
 ## Usage

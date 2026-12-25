@@ -307,11 +307,6 @@ class DiveCodeParser:
         return cls.HEIGHT_NORMALIZATION.get(height_lower, height_lower)
 
     @classmethod
-    def parse_batch(cls, raw_inputs: list) -> list:
-        """Parse multiple dive codes"""
-        return [cls.parse(raw_input) for raw_input in raw_inputs]
-
-    @classmethod
     def to_dict(cls, data: DiveCodeData) -> dict:
         """Convert DiveCodeData to dictionary"""
         return {

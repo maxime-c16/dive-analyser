@@ -25,8 +25,6 @@ import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-LOCK_FILENAME = "daemon.lock"
 _COMMAND_MARKER = "src.main"
 
 

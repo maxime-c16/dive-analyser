@@ -46,7 +46,6 @@ interface SessionDetailProps {
   session: Session
   previousSession?: Session
   onClose: () => void
-  allSessions: Session[]
   diverScope: 'self' | 'all'
 }
 
@@ -80,10 +79,9 @@ const DIRECTION_COLORS: { [key: number]: string } = {
   5: '#ec4899',
 }
 
-function SessionDetail({ session, previousSession, onClose, allSessions, diverScope }: SessionDetailProps) {
+function SessionDetail({ session, previousSession, onClose, diverScope }: SessionDetailProps) {
   useTranslation() // subscribe so i18n.t() output follows language changes
   const [dives, setDives] = useState<Dive[]>([])
-  const [previousDives, setPreviousDives] = useState<Dive[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selectedDive, setSelectedDive] = useState<Dive | null>(null)
@@ -102,13 +100,6 @@ function SessionDetail({ session, previousSession, onClose, allSessions, diverSc
         params: { session_id: session.id, limit: 100, diver_scope: diverScope },
       })
       setDives(response.data || [])
-
-      if (previousSession) {
-        const prevResponse = await api.get('/api/v1/dives', {
-          params: { session_id: previousSession.id, limit: 100, diver_scope: diverScope },
-        })
-        setPreviousDives(prevResponse.data || [])
-      }
     } catch (err) {
       console.error('Error fetching dives:', err)
       setError('sessionDetail.errorLoad')

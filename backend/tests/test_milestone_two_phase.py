@@ -1,8 +1,6 @@
 """Test milestone detection with two-phase performance scoring."""
 
-import pytest
 from datetime import datetime, timedelta
-from typing import List
 
 from app.services.milestones import (
     MilestoneDetector,
@@ -173,7 +171,7 @@ class TestMilestoneDetectionTwoPhase:
         base_date = datetime(2026, 1, 1)
         # Create consistent two-phase performance
         attempts = []
-        for i in range(5):
+        for i in range(10):
             attempts.append(
                 create_dive(
                     f"uuid-{i}",
@@ -190,9 +188,7 @@ class TestMilestoneDetectionTwoPhase:
 
         # Should detect consistency
         consistency = [m for m in milestones if m.type == MilestoneType.CONSISTENCY_ACHIEVED]
-        if consistency:
-            assert consistency[0].phase1_performance == "P"
-            assert consistency[0].phase2_performance == "P"
+        assert [(m.dive_code, m.height) for m in consistency] == [("101B", "1m")]
 
     def test_streak_with_two_phase(self):
         """Test success streak milestone with two-phase format."""
@@ -215,9 +211,9 @@ class TestMilestoneDetectionTwoPhase:
 
         # Should detect streak
         streaks = [m for m in milestones if m.type == MilestoneType.SUCCESS_STREAK]
-        if streaks:
-            assert streaks[0].phase1_performance is not None
-            assert streaks[0].phase2_performance is not None
+        assert streaks
+        assert streaks[0].phase1_performance is not None
+        assert streaks[0].phase2_performance is not None
 
     def test_height_first_from_height_two_phase(self):
         """Test first attempt from height with two-phase format."""
@@ -238,11 +234,11 @@ class TestMilestoneDetectionTwoPhase:
 
         # Should detect first from 3m and 5m
         from_height = [m for m in milestones if m.type == MilestoneType.FIRST_FROM_HEIGHT]
-        if from_height:
-            # First milestone should be for 3m (first in attempts)
-            assert from_height[0].height == "3m"
-            assert from_height[0].phase1_performance == "B"
-            assert from_height[0].phase2_performance == "B"
+        assert from_height
+        # First milestone should be for 3m (first in attempts)
+        assert from_height[0].height == "3m"
+        assert from_height[0].phase1_performance == "B"
+        assert from_height[0].phase2_performance == "B"
 
     def test_multiple_dives_phase_insights_tracked(self):
         """Test that phase insights are tracked for multiple dives."""
@@ -259,17 +255,6 @@ class TestMilestoneDetectionTwoPhase:
         # Find milestones with phase data
         phase_milestones = [m for m in milestones if m.phase1_performance is not None]
         assert len(phase_milestones) > 0
-
-    def test_phase_performance_descriptions(self):
-        """Test that phase performance values are properly formatted."""
-        base_date = datetime(2026, 1, 1)
-        attempts = [
-            create_dive("uuid-1", "101B", "P", base_date, "P", "P"),
-        ]
-
-        detector = MilestoneDetector(attempts)
-        # Just verify detector can be created and processes two-phase data
-        assert detector is not None
 
     def test_comeback_after_gap_two_phase(self):
         """Test comeback milestone after 30+ day gap with two-phase."""
@@ -292,10 +277,10 @@ class TestMilestoneDetectionTwoPhase:
 
         # Should detect comeback
         comebacks = [m for m in milestones if m.type == MilestoneType.COMEBACK]
-        if comebacks:
-            assert comebacks[0].days_since_last >= 30
-            assert comebacks[0].phase1_performance == "G"
-            assert comebacks[0].phase2_performance == "G"
+        assert comebacks
+        assert comebacks[0].days_since_last >= 30
+        assert comebacks[0].phase1_performance == "G"
+        assert comebacks[0].phase2_performance == "G"
 
 
 class TestMilestoneEdgeCases:
@@ -324,17 +309,6 @@ class TestMilestoneEdgeCases:
         detector = MilestoneDetector(attempts)
         detector.detect_all()
         # Should handle gracefully
-        assert detector is not None
-
-    def test_invalid_phase_characters_ignored(self):
-        """Test that invalid phase characters are handled."""
-        base_date = datetime(2026, 1, 1)
-        attempts = [
-            create_dive("uuid-1", "101B", "P", base_date, "P", "P"),
-        ]
-
-        detector = MilestoneDetector(attempts)
-        # Should not crash
         assert detector is not None
 
 

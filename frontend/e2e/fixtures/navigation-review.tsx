@@ -1,6 +1,6 @@
 // Development-only navigation review. No backend, credentials or real accounts.
 import './clubs-review-data'
-import React, { useState } from 'react'
+import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import Router from '../../src/router'
@@ -8,10 +8,6 @@ import { AuthProvider } from '../../src/contexts/AuthContext'
 import { api } from '../../src/services/api'
 import '../../src/index.css'
 import i18n from '../../src/i18n'
-import SyncStatusContext, { type SyncContextType } from '../../src/contexts/SyncStatusContext'
-import SyncNotifications from '../../src/components/SyncNotifications'
-import SyncErrorHandler from '../../src/components/SyncErrorHandler'
-import { EVALUATION_FIXTURES } from '../../src/services/evaluationApi'
 if (!import.meta.env.DEV) throw new Error('Review fixture is development-only')
 const params = new URLSearchParams(location.search)
 void i18n.changeLanguage(params.get('lang') === 'fr' ? 'fr' : 'en')
@@ -69,7 +65,7 @@ api.defaults.adapter = async config => {
   else if (url.endsWith('/dives')) data = attempts
   else if (url.endsWith('/divers')) data = [{ id: 1, display_name: 'Fixture diver', is_primary_user: true }]
   else if (url.endsWith('/evaluations/overview')) data = { today:{date:'2026-10-18',resets_at:'2027-01-01T00:00:00Z',daily:{stack_id:1,daily:true,total:1,judged:1,skipped:0,remaining:0},resume:null,judged_today:1,votes:[]}, requests_pending:0,judged_total:1,judge:{compared:0,bias:null,streak:0} }
-  else if (url.includes('/evaluations/') && url.endsWith('/queue')) data = { ...EVALUATION_FIXTURES.queueBatch, has_more:false, items:[EVALUATION_FIXTURES.queueBatch.items[0]] }
+  else if (url.includes('/evaluations/') && url.endsWith('/queue')) data = { batch_id:'review', has_more:false, items:[{ request_id:12, dive_id:34, prompt:'Judge the entry and the opening.', dive:{ id:34, video_uuid:'review', dive_code:'107B', height:'3m', platform_type:'springboard', owner_display_name:'Claire' }, media:{ status:'ready', poster_url:'/api/v1/evaluations/requests/12/media/poster', playback_url:'/api/v1/evaluations/requests/12/media/play' } }] }
   else if (url.endsWith('/evaluations/sessions') || url.endsWith('/automatic/stacks')) data = { id:1,session_id:1,created_at:'2026-10-09' }
   else if (url.includes('/evaluations/')) data = { items:[],total:0,offset:0,limit:20 }
   else if (url.includes('/notifications')) data = { items: [], unread_count: 0 }
@@ -80,12 +76,4 @@ api.defaults.adapter = async config => {
 }
 const router = createMemoryRouter([{ path: '*', element: <Router /> }], { initialEntries: [params.get('path') || '/dives'] })
 Object.assign(window, { reviewRouter: router })
-function Review() {
-  const [notice, setNotice] = useState(false)
-  Object.assign(window,{ showReviewSyncError:()=>setNotice(true) })
-  const sync: SyncContextType = { isConnected:false,connectionError:null,clientId:'local',currentSync:notice ? { sync_id:'local',status:'error',total_videos:1,synced_count:0,error_count:1,progress_percent:0,duration_seconds:0 } : null,
-    lastEvent:notice ? {type:'sync_error',sync_id:'local',timestamp:'2026-10-09T10:00:00Z',data:{error:'Local sync error'}} : null,
-    recentMilestones:[],syncHistory:[],maxHistorySize:50,connect:()=>{},disconnect:()=>{},getStatus:()=>{},clearHistory:()=>{},removeMilestone:()=>{} }
-  return <AuthProvider><SyncStatusContext.Provider value={sync}><RouterProvider router={router} /><SyncNotifications /><SyncErrorHandler /></SyncStatusContext.Provider></AuthProvider>
-}
-createRoot(document.getElementById('root')!).render(<Review />)
+createRoot(document.getElementById('root')!).render(<AuthProvider><RouterProvider router={router} /></AuthProvider>)

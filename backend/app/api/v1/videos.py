@@ -1,17 +1,12 @@
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, status
 import logging
 import os
-import mimetypes
-import json
-from pathlib import Path
 from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.dive import Dive
 from app.models.dive_modifier import DiveModifier
-from app.models.media import MediaCacheEntry
 from app.models.photos_asset import PhotosAsset, PhotosAssetAgentIdentity
 from app.models.video_label import VideoLabel
 from app.models.session import Session as SessionModel
@@ -28,11 +23,8 @@ from app.services.phase_validator import PhaseValidator
 from app.services.audit_log import get_audit_logger, PhaseInsightGenerator
 from app.services.journey_service import JourneyService
 from app.services.performance_scoring import ORDINAL_SCORE
-from app.services.media_cache import playback_url
 from app.services.media_jobs import create_or_reuse_media_job
 from app.services.diver_identity import invalidate_analysis_cache, resolve_diver
-from app.services.legacy_gate import require_legacy_media_user
-from app.services.user_access import can_user_access_video
 from app.security import verify_api_key
 
 router = APIRouter(prefix="/videos", tags=["videos"])
@@ -40,9 +32,6 @@ audit_logger = get_audit_logger()
 journey_service = JourneyService()
 
 logger = logging.getLogger(__name__)
-
-# How long to keep exported files/symlinks before cleanup (seconds)
-CLEANUP_SECONDS = 7 * 24 * 60 * 60  # 7 days
 
 
 class _NoPackageSource(Exception):
@@ -756,242 +745,3 @@ def sync_batch_videos(
 
 
 # ========== VIDEO STREAM ENDPOINTS (existing) ==========
-
-@router.get("/{video_uuid}")
-def stream_video(
-    video_uuid: str,
-    request: Request,
-    db: Session = Depends(get_db),
-    background_tasks: BackgroundTasks = None,
-):
-    """
-    Stream a video by UUID.
-
-    Video files are stored in the macOS Photos library.
-    We look up the dive record to get the video path, then stream the file.
-
-    P6 legacy IDOR closure: while USER_AUTH_ENABLED the route requires a
-    live session and central OWNER authorization BEFORE any bytes leave the
-    server. With auth disabled the legacy behavior is preserved (rollback).
-    """
-    user = require_legacy_media_user(db, request)
-    try:
-        # Find the dive with this video UUID
-        stmt = select(Dive).where(Dive.video_uuid == video_uuid)
-        result = db.execute(stmt)
-        dive = result.scalar_one_or_none()
-
-        if not dive:
-            raise HTTPException(status_code=404, detail="Video not found")
-
-        if user is not None:
-            decision = can_user_access_video(db, user, video_uuid)
-            if not decision.allowed:
-                # Uniform 404: no existence disclosure for unauthorized
-                # identities, exactly like the P5 playback route.
-                raise HTTPException(status_code=404, detail="Video not found")
-
-        print(f"[videos] lookup: video_uuid={video_uuid}, video_path={getattr(dive,'video_path',None)}, video_filename={getattr(dive,'video_filename',None)}")
-
-        # Get the video path
-        video_path = dive.video_path
-
-        if not video_path:
-            cached_proxy = _ready_proxy_for_uuid(db, video_uuid)
-            if cached_proxy:
-                return RedirectResponse(url=playback_url(cached_proxy), status_code=307)
-
-            cached_poster = _ready_cached_media_for_uuid(db, video_uuid, "poster")
-            if cached_poster:
-                raise HTTPException(
-                    status_code=202,
-                    detail={
-                        "message": "Video proxy not cached yet",
-                        "source": "media_cache",
-                        "poster_url": playback_url(cached_poster),
-                        "can_request": True,
-                    },
-                )
-
-            raise HTTPException(status_code=404, detail="Video path not available")
-
-        # Skip streamer proxy for now - using local videos in /videos/
-        # (If needed later, configure STREAMER_HOST and STREAMER_PORT env vars)
-
-        # Try to find the video file in multiple locations
-        # Priority order: test videos, photos library, direct path
-        alternatives = [
-            f"/videos/{video_uuid}.mp4",  # Mounted videos directory
-            f"/videos/{os.path.basename(video_path)}" if video_path else None,  # Mounted videos directory
-            video_path if os.path.isabs(video_path) else None,  # Absolute path
-            f"/photos_library/Masters/{video_path}" if video_path else None,  # Photos library
-            f"/photos_library/{video_path}" if video_path else None,  # Photos library alternative
-            f"/tmp/dive_downloads/{video_uuid}/*",
-        ]
-
-        full_path = None
-        for alt in filter(None, alternatives):
-            if isinstance(alt, str) and alt.endswith('/*'):
-                dirpath = Path(alt[:-2])
-                if dirpath.exists():
-                    # pick first file found
-                    files = [p for p in dirpath.glob('**/*') if p.is_file()]
-                    if files:
-                        full_path = str(files[0])
-                        break
-                continue
-            if os.path.exists(alt):
-                full_path = alt
-                break
-
-        if not full_path:
-            # Return 404 but don't expose file paths
-            raise HTTPException(status_code=404, detail="Video file not accessible")
-
-        # Verify the path is within allowed directories (security check)
-        real_path = os.path.realpath(full_path)
-        allowed_dirs = [
-            os.path.realpath("/photos_library"),
-            os.path.realpath("/videos"),
-            os.path.realpath("/tmp/dive_downloads"),
-        ]
-
-        is_allowed = any(real_path.startswith(allowed_dir) for allowed_dir in allowed_dirs)
-        if not is_allowed:
-            raise HTTPException(status_code=403, detail="Access denied")
-
-        # Determine MIME type
-        mime_type, _ = mimetypes.guess_type(full_path)
-        if mime_type is None:
-            mime_type = "video/quicktime"  # Default for MOV files
-
-        # Stream the video with proper headers for range requests (fast seeking)
-        return FileResponse(
-            full_path,
-            media_type=mime_type,
-            filename=os.path.basename(full_path),
-            headers={
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "public, max-age=3600",
-                "Referrer-Policy": "no-referrer",
-                "X-Content-Type-Options": "nosniff",
-            }
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error streaming video {video_uuid}: {str(e)}")
-        raise HTTPException(status_code=500, detail="Error serving video")
-
-
-@router.get("/check/{video_uuid}")
-def check_video_availability(
-    video_uuid: str,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """
-    Check if a video is available without streaming it.
-    Useful for frontend to show icons only for available videos.
-
-    P6 legacy IDOR closure: same session + central authorization gate as
-    the streaming route (raised BEFORE the availability probe and outside
-    its catch-all, so denial is a real 401/404 — never a spoofed
-    {"available": false}).
-    """
-    user = require_legacy_media_user(db, request)
-    if user is not None:
-        decision = can_user_access_video(db, user, video_uuid)
-        if not decision.allowed:
-            raise HTTPException(status_code=404, detail="Video not found")
-    try:
-        cached_proxy = _ready_proxy_for_uuid(db, video_uuid)
-        if cached_proxy:
-            return {
-                "available": True,
-                "source": "media_cache",
-                "rendition": cached_proxy.rendition,
-                "playback_url": playback_url(cached_proxy),
-                "size": cached_proxy.size_bytes,
-                "status": "ready",
-            }
-
-        cached_poster = _ready_cached_media_for_uuid(db, video_uuid, "poster")
-        if cached_poster:
-            return {
-                "available": False,
-                "source": "media_cache",
-                "status": "poster_ready",
-                "can_request": True,
-                "poster_url": playback_url(cached_poster),
-            }
-
-        stmt = select(Dive).where(Dive.video_uuid == video_uuid)
-        result = db.execute(stmt)
-        dive = result.scalar_one_or_none()
-
-        if not dive or not dive.video_path:
-            return {"available": False}
-
-        # Check if file exists in multiple locations
-        video_path = dive.video_path
-        # First check for in-progress download status
-        status_file = Path("/tmp/dive_downloads") / f"status_{video_uuid}.json"
-        if status_file.exists():
-            try:
-                data = json.loads(status_file.read_text())
-                status = data.get("status")
-                if status == "completed":
-                    files = data.get("files", [])
-                    if files:
-                        size = sum(Path(f).stat().st_size for f in files if Path(f).exists())
-                        return {"available": True, "size": size, "status": "completed"}
-                return {"available": False, "status": status}
-            except Exception:
-                return {"available": False}
-
-        alternatives = [
-            f"/videos/{video_uuid}.mp4",  # Mounted videos directory
-            f"/videos/{os.path.basename(video_path)}" if video_path else None,  # Mounted videos directory
-            video_path if os.path.isabs(video_path) else None,  # Absolute path
-            f"/photos_library/Masters/{video_path}" if video_path else None,  # Photos library
-            f"/photos_library/{video_path}" if video_path else None,  # Photos library alternative
-        ]
-
-        for alt in filter(None, alternatives):
-            if os.path.exists(alt):
-                return {"available": True, "size": os.path.getsize(alt)}
-
-        return {"available": False}
-
-    except Exception as e:
-        print(f"Error checking video {video_uuid}: {str(e)}")
-        return {"available": False}
-
-
-def _ready_proxy_for_uuid(db: Session, video_uuid: str) -> MediaCacheEntry | None:
-    """Prefer a ready 720p proxy, fall back to a legacy ready 360p.
-
-    No new 360p rows are produced; the fallback only keeps old clips
-    playable until their 720p upgrade lands. Returns the entry with its
-    real rendition so callers report the actual quality served.
-    """
-    return _ready_cached_media_for_uuid(db, video_uuid, "proxy_720p") or _ready_cached_media_for_uuid(
-        db, video_uuid, "proxy_360p"
-    )
-
-
-def _ready_cached_media_for_uuid(db: Session, video_uuid: str, rendition: str) -> MediaCacheEntry | None:
-    """Return a ready cached rendition for legacy video compatibility."""
-    stmt = (
-        select(MediaCacheEntry)
-        .join(PhotosAsset, PhotosAsset.id == MediaCacheEntry.photos_asset_id)
-        .where(
-            PhotosAsset.video_uuid == video_uuid,
-            MediaCacheEntry.rendition == rendition,
-            MediaCacheEntry.status == "ready",
-        )
-        .order_by(MediaCacheEntry.created_at.desc())
-    )
-    return db.execute(stmt).scalars().first()

@@ -23,10 +23,6 @@ export interface AuthUser extends AvatarIdentity {
   features?: { calendar?: boolean; shared_sessions?: boolean }
 }
 
-export function isFriend(user: AuthUser | null): boolean {
-  return user?.role === 'friend'
-}
-
 interface AuthState {
   user: AuthUser | null
   checking: boolean

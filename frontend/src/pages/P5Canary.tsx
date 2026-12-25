@@ -1,6 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LogIn, LogOut, ShieldCheck } from "lucide-react";
-import { runSessionMutation } from "../contexts/sessionMutex";
 
 /**
  * Authenticated media player (bounded feature surface).
@@ -18,79 +16,7 @@ interface CanaryRevision {
   storage_location_id: number;
 }
 
-function LoginPage({ onLogin }: { onLogin: () => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      // Standalone canary login: same no-overlap rule as the main login form,
-      // so a logout response cannot clear this fresh cookie afterwards.
-      const response = await runSessionMutation(() => fetch("/api/v1/auth/login", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      }));
-      if (!response.ok) {
-        setError("Login failed");
-        return;
-      }
-      setPassword("");
-      onLogin();
-    } catch {
-      setError("Login failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form
-      onSubmit={submit}
-      className="mx-auto mt-8 max-w-sm border border-app bg-app-panel p-6"
-    >
-      <div className="mb-4 flex items-center gap-2 text-sm font-semibold">
-        <ShieldCheck className="h-4 w-4" /> Sign in
-      </div>
-      <input
-        type="email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder="Email"
-        autoComplete="username"
-        className="mb-3 w-full border border-app bg-app-panel-elevated px-3 py-2 text-sm"
-        required
-      />
-      <input
-        type="password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        placeholder="Password"
-        autoComplete="current-password"
-        className="mb-3 w-full border border-app bg-app-panel-elevated px-3 py-2 text-sm"
-        required
-      />
-      {error && <div className="mb-3 text-sm text-red-400">{error}</div>}
-      <button
-        type="submit"
-        disabled={busy}
-        className="touch-target inline-flex items-center gap-2 border border-app-strong bg-app-panel px-4 py-2 text-sm font-medium"
-      >
-        <LogIn className="h-4 w-4" /> {busy ? "Signing in…" : "Sign in"}
-      </button>
-    </form>
-  );
-}
-
 function P5Canary() {
-  const [checked, setChecked] = useState(false);
-  const [user, setUser] = useState<{ email: string } | null>(null);
   // Page-at-a-time viewing: only the current API page is retained and
   // rendered, so neither state nor DOM grows with the catalog. Back
   // navigation keeps a fixed window of page-boundary cursors only
@@ -179,77 +105,17 @@ function P5Canary() {
     await loadPage(after);
   };
 
-  const refresh = async () => {
-    generationRef.current += 1;
-    const generation = generationRef.current;
-    try {
-      const me = await fetch("/api/v1/auth/me", { credentials: "same-origin" });
-      if (generation !== generationRef.current) return;
-      if (me.ok) {
-        const body = await me.json();
-        if (generation !== generationRef.current) return;
-        setUser({ email: body.email });
-        setRevisions([]);
-        setPageAfter(0);
-        setNextAfter(null);
-        setPrevTrail([]);
-        setHasMore(false);
-        setLoadedOnce(false);
-        setSeenAnyRevisions(false);
-        await loadPage(0);
-      } else {
-        setUser(null);
-      }
-    } catch {
-      if (generation === generationRef.current) setUser(null);
-    } finally {
-      if (generation === generationRef.current) setChecked(true);
-    }
-  };
-
   useEffect(() => {
-    refresh();
+    void loadPage(0);
     return () => {
       generationRef.current += 1;
       inflightRef.current?.abort();
     };
   }, []);
 
-  if (!checked) {
-    return <div className="text-sm text-app-muted">Loading…</div>;
-  }
-
-  if (!user) {
-    return <LoginPage onLogin={refresh} />;
-  }
-
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-lg font-semibold">Media player</h1>
-        <button
-          type="button"
-          onClick={async () => {
-            generationRef.current += 1;
-            inflightRef.current?.abort();
-            await runSessionMutation(() => fetch("/api/v1/auth/logout", {
-              method: "POST",
-              credentials: "same-origin",
-            }));
-            setUser(null);
-            setRevisions([]);
-            setPageAfter(0);
-            setNextAfter(null);
-            setPrevTrail([]);
-            setHasMore(false);
-            setLoadedOnce(false);
-            setSeenAnyRevisions(false);
-          }}
-          className="touch-target inline-flex items-center gap-2 border border-app bg-app-panel px-3 py-2 text-sm"
-        >
-          <LogOut className="h-4 w-4" /> Sign out ({user.email})
-        </button>
-      </div>
+      <h1 className="text-lg font-semibold">Media player</h1>
 
       {error && <div className="text-sm text-red-400">{error}</div>}
 

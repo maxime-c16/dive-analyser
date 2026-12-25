@@ -220,31 +220,6 @@ class MetadataExtractor:
                     'labels': labels_to_sync,
                 }
 
-    async def extract_batch(self, pending: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
-        """Format pending records as a sync batch."""
-        return pending
-
-    def mark_synced(self, results: list) -> None:
-        """Record successfully synced UUIDs (called from main after batch sync).
-
-        Args:
-            results: List of SyncResult objects from sync_batch
-        """
-        newly_synced = 0
-        for r in results:
-            if r.success or (hasattr(r, 'http_status') and r.http_status == 409):
-                # 409 = duplicate on server, still means it's synced
-                uuid = r.video_uuid
-                # Find the caption hash from the video data we sent
-                # (stored as _caption_hash in the sync-ready dict)
-                if uuid not in self.synced:
-                    newly_synced += 1
-                self.synced[uuid] = getattr(r, '_caption_hash', '')
-
-        if newly_synced > 0:
-            self._save_state()
-            logger.info(f"Marked {newly_synced} new UUIDs as synced (total: {len(self.synced)})")
-
     def mark_video_synced(self, video_uuid: str, caption_hash: str) -> None:
         """Mark a single video as synced."""
         self.synced[video_uuid] = caption_hash
@@ -265,7 +240,7 @@ class MetadataExtractor:
                 labels = pending.get('labels', [])
 
                 if videos or labels:
-                    batch = await self.extract_batch(pending)
+                    batch = pending
                     logger.info(
                         f"Ready to sync {len(videos)} videos and {len(labels)} labels"
                     )

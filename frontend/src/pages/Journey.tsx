@@ -1,17 +1,13 @@
 import { fmtNum } from '../utils/formatNumber'
-import React, { useCallback, useState } from "react";
+import React, { useState } from "react";
 import { navigationRead } from '../services/navigationData'
 import { useRouteRead } from '../hooks/useRouteRead'
 import JourneyTimeline from "../components/JourneyTimeline";
 import AvoidedDives from "../components/AvoidedDives";
 import JourneyNarrative from "../components/JourneyNarrative";
-import JourneyWithSync from "../components/JourneyWithSync";
-import MentalBlockIndicator from "../components/MentalBlockIndicator";
 import DDWorkspace from "../components/DDWorkspace";
 import PageLoading from "../components/PageLoading";
-import { AlertTriangle, Brain } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { appLanguage } from "../utils/dateLocale";
 import { MobileShellActions } from "../navigation/mobileShellActions";
 
 interface JourneyData {
@@ -41,17 +37,6 @@ interface JourneyData {
     current_max: number;
     highest_achieved: number;
   };
-  psychological?: {
-    mental_blocks_detected: number;
-    fear_coefficient: number;
-    confidence_trend: string;
-    emotional_state_data: Array<{
-      dive_id: number;
-      pre_emotion: string;
-      post_emotion: string;
-      confidence: number;
-    }>;
-  };
 }
 
 interface Milestone {
@@ -71,20 +56,15 @@ function Journey() {
     | "narrative"
     | "avoided"
     | "phases"
-    | "psychology"
     | "dd-progression"
   >("timeline");
   const [minSignificance, setMinSignificance] = useState(1);
 
-  const [revision, setRevision] = useState(0)
-  const refresh = useCallback(() => {
-    setRevision(value => value + 1)
-  }, [])
-  const overview = useRouteRead(navigationRead<JourneyData>('/api/v1/journey'), revision)
+  const overview = useRouteRead(navigationRead<JourneyData>('/api/v1/journey'))
   const timeline = useRouteRead(navigationRead<{ milestones: Milestone[] }>(
     '/api/v1/journey/milestones', { min_significance: minSignificance },
-  ), revision)
-  const phases = useRouteRead(navigationRead<any>('/api/v1/journey/phase-analysis'), revision, activeTab === 'phases')
+  ))
+  const phases = useRouteRead(navigationRead<any>('/api/v1/journey/phase-analysis'), 0, activeTab === 'phases')
   const journeyData = overview.data
   const milestones = timeline.data?.milestones ?? []
   const phaseData = phases.data
@@ -189,7 +169,6 @@ function Journey() {
               <option value="dd-progression">{t("journey.ddProgression")}</option>
               <option value="timeline">{t("journey.milestones")}</option>
               <option value="phases">{t("journey.phaseAnalysis")}</option>
-              <option value="psychology">{t("journey.psychology")}</option>
               <option value="avoided">{t("journey.patterns")}</option>
             </select>
           </label>
@@ -235,16 +214,6 @@ function Journey() {
               {t("journey.phaseAnalysis")}
             </button>
             <button
-              onClick={() => setActiveTab("psychology")}
-              className={`shrink-0 border-b-2 px-3 py-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-accent ${
-                activeTab === "psychology"
-                  ? "border-app-accent text-app-accent"
-                  : "border-transparent text-app-muted hover:text-app-text"
-              }`}
-            >
-              {t("journey.psychology")}
-            </button>
-            <button
               onClick={() => setActiveTab("avoided")}
               className={`shrink-0 border-b-2 px-3 py-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-accent ${
                 activeTab === "avoided"
@@ -260,7 +229,6 @@ function Journey() {
 
       {/* Content Area */}
       <div className="w-full">
-        <JourneyWithSync onSyncComplete={refresh}>
           {activeTab === "narrative" && journeyData && (
             <JourneyNarrative data={journeyData} />
           )}
@@ -472,155 +440,7 @@ function Journey() {
 
           {activeTab === "dd-progression" && <DDWorkspace />}
 
-          {activeTab === "psychology" && (
-            <div className="space-y-6">
-              {/* Mental Block Detection */}
-              <div className="app-panel p-4 sm:p-6">
-                <h3 className="text-xl font-bold text-yellow-400 mb-4">
-                  {t("journey.mentalBlockStatus")}
-                </h3>
-                <MentalBlockIndicator />
-              </div>
-
-              <div className="app-panel p-4 sm:p-6">
-                <h2 className="mb-6 flex items-center gap-2 text-2xl font-bold">
-                  <Brain
-                    className="h-6 w-6 text-app-accent"
-                    aria-hidden="true"
-                  />
-                  {t("journey.psychologicalProfile")}
-                </h2>
-
-                {journeyData?.psychological ? (
-                  <>
-                    {/* Mental Health Indicators */}
-                    <div className="grid grid-cols-1 gap-3 mb-8 pb-8 border-b border-app sm:grid-cols-3">
-                      <div className="border border-app-accent bg-app-accent-soft p-4">
-                        <div className="text-app-muted text-sm mb-2">
-                          {t("journey.mentalBlocksDetected")}
-                        </div>
-                        <div className="app-kpi-value text-2xl text-app-accent">
-                          {journeyData.psychological.mental_blocks_detected ||
-                            0}
-                        </div>
-                      </div>
-                      <div className="border border-app-accent bg-app-accent-soft p-4">
-                        <div className="text-app-muted text-sm mb-2">
-                          {t("journey.fearVsDifficulty")}
-                        </div>
-                        <div className="app-kpi-value text-2xl text-app-accent">
-                          {journeyData.psychological.fear_coefficient
-                            ? fmtNum(journeyData.psychological.fear_coefficient, 2)
-                            : fmtNum(1, 1)}
-                        </div>
-                      </div>
-                      <div className="border border-green-500/30 bg-green-500/10 p-4">
-                        <div className="text-app-muted text-sm mb-2">
-                          {t("journey.confidenceTrend")}
-                        </div>
-                        <div
-                          className={`app-kpi-value text-2xl ${
-                            journeyData.psychological.confidence_trend ===
-                            "improving"
-                              ? "text-green-400"
-                              : journeyData.psychological.confidence_trend ===
-                                  "stable"
-                                ? "text-yellow-400"
-                                : "text-red-400"
-                          }`}
-                        >
-                          {(() => {
-                            const trend = journeyData.psychological.confidence_trend
-                            if (!trend) return t("journey.stable")
-                            const label = t(`analysis.trendDirection.${trend}`, { defaultValue: trend })
-                            return label.charAt(0).toLocaleUpperCase(appLanguage()) + label.slice(1)
-                          })()}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Mental Blocks Alert */}
-                    {journeyData.psychological.mental_blocks_detected > 0 && (
-                      <div className="mb-6 border border-yellow-500/30 bg-yellow-500/10 p-4">
-                        <div className="mb-2 flex items-center gap-2 font-bold text-yellow-400">
-                          <AlertTriangle
-                            className="h-4 w-4"
-                            aria-hidden="true"
-                          />
-                          {t("journey.mentalBlockDetected")}
-                        </div>
-                        <p className="text-app-text text-sm">
-                          {t("journey.mentalBlockDetail")}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Confidence Over Time */}
-                    <div className="border border-app bg-app-panel-elevated p-4">
-                      <h3 className="text-lg font-bold text-green-400 mb-3">
-                        {t("journey.growth")}
-                      </h3>
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-app-muted">
-                            {t("journey.firstMonthAvg")}
-                          </span>
-                          <span className="text-app-text font-bold">
-                            {fmtNum(journeyData.growth.first_month_average, 1)}{" "}
-                            / 10
-                          </span>
-                        </div>
-                        <div className="h-2 bg-app-border rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-app-accent"
-                            style={{
-                              width: `${(journeyData.growth.first_month_average / 10) * 100}%`,
-                            }}
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-between mt-4">
-                          <span className="text-app-muted">
-                            {t("journey.latestMonthAvg")}
-                          </span>
-                          <span className="text-app-text font-bold">
-                            {fmtNum(journeyData.growth.last_month_average, 1)} /
-                            10
-                          </span>
-                        </div>
-                        <div className="h-2 bg-app-border rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-green-500"
-                            style={{
-                              width: `${(journeyData.growth.last_month_average / 10) * 100}%`,
-                            }}
-                          />
-                        </div>
-
-                        <div className="mt-4 p-3 bg-app-accent-soft border border-app-accent rounded">
-                          <div className="text-app-accent font-bold">
-                            {t("journey.overallImprovement")}
-                          </div>
-                          <div className="text-app-text text-lg">
-                            {journeyData.growth.improvement > 0 ? "+" : ""}
-                            {fmtNum(journeyData.growth.improvement, 1)} {t("analysis.points")}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                  </>
-                ) : (
-                  <div className="text-center py-8 text-app-muted">
-                    {t("journey.noPsychology")}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           {activeTab === "avoided" && <AvoidedDives />}
-        </JourneyWithSync>
       </div>
     </div>
   );

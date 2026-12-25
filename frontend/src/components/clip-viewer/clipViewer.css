@@ -26,20 +26,6 @@
   min-height: 44px;
   font-size: 14px;
 }
-.clip-header-label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  color: var(--app-muted);
-}
-.clip-live-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--app-accent);
-  border-radius: 50%;
-}
 .clip-counter {
   font:
     12px ui-monospace,
@@ -161,16 +147,6 @@
   z-index: 3;
   pointer-events: none;
 }
-.clip-caption-eyebrow {
-  color: #d5e3e2;
-  font-size: 11px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.clip-caption-eyebrow span {
-  color: var(--app-accent);
-}
 .clip-caption h2 {
   display: flex;
   align-items: baseline;
@@ -188,33 +164,6 @@
     sans-serif;
   letter-spacing: 0;
   color: #ced7d9;
-}
-.clip-description {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  pointer-events: auto;
-  text-align: left;
-  font-size: 12px;
-  min-height: 44px;
-  touch-action: none;
-}
-.clip-description > span {
-  min-width: 0;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  max-width: 340px;
-  color: #d5e3e2;
-}
-.clip-description strong {
-  color: var(--app-accent);
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
 }
 .clip-transport {
   position: absolute;
@@ -310,14 +259,6 @@
   overflow-wrap: anywhere;
   margin: 12px 0 0;
   color: var(--app-text);
-}
-.clip-gesture-hint {
-  margin: 0;
-  padding: 22px 28px;
-  font-size: 11px;
-  line-height: 1.9;
-  color: var(--app-muted);
-  border-top: 1px solid var(--app-border);
 }
 .clip-navigation {
   flex-shrink: 0;
@@ -542,17 +483,6 @@
   border-bottom: 1px solid var(--app-border);
   font-size: 12px;
 }
-.clip-avatar {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  background: var(--app-panel-elevated);
-  border: 1px solid var(--app-border);
-  color: var(--app-accent);
-  border-radius: 50%;
-}
 .clip-comment > div:nth-child(2) {
   flex: 1;
   min-width: 0;
@@ -656,10 +586,6 @@
   .clip-empty-comments span {
     font-size: 12px;
   }
-  .clip-avatar {
-    width: 36px;
-    height: 36px;
-  }
   .clip-panel-heading {
     padding: 12px 24px 18px;
   }
@@ -672,9 +598,6 @@
     inset: 0;
     z-index: 11;
     background: #0007;
-  }
-  .clip-gesture-hint {
-    display: none;
   }
 }
 @media (max-width: 599px) {
@@ -689,10 +612,6 @@
   .clip-back {
     font-size: 12px;
     gap: 7px;
-  }
-  .clip-header-label {
-    font-size: 9px;
-    letter-spacing: 0.12em;
   }
   .clip-counter {
     color: #d5e3e2;
@@ -738,15 +657,6 @@
   }
   .clip-caption h2 span {
     font-size: 10px;
-  }
-  .clip-caption-eyebrow {
-    font-size: 10px;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .clip-description {
-    font-size: 12px;
-    width: 100%;
   }
   .clip-actions {
     right: max(7px, env(safe-area-inset-right));
@@ -930,7 +840,6 @@
     opacity: 0;
   }
   .clip-actions,
-  .clip-caption .clip-description,
   .clip-caption .clip-social-error {
     pointer-events: none;
   }
@@ -943,10 +852,8 @@
     opacity: 1;
   }
   .clip-stage:hover .clip-actions,
-  .clip-stage:hover .clip-description,
   .clip-stage:hover .clip-social-error,
   .clip-stage:focus-within .clip-actions,
-  .clip-stage:focus-within .clip-description,
   .clip-stage:focus-within .clip-social-error {
     pointer-events: auto;
   }
@@ -1389,7 +1296,6 @@
   color: var(--app-text);
   font-weight: 500;
 }
-.clip-eval .eval-request,
 .clip-eval > div:has(> [role="switch"]) {
   margin-top: 4px;
 }
@@ -1913,48 +1819,6 @@
 .clip-viewer:not(.is-studio) .clip-caption h2 span {
   font-size: 13px;
   color: #c9d2d6;
-}
-.clip-viewer:not(.is-studio) .clip-description {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  min-height: 0;
-  width: 100%;
-  font-size: 14px;
-}
-.clip-viewer:not(.is-studio) .clip-description > span.clip-description-name {
-  max-width: none;
-  overflow: visible;
-  white-space: normal;
-  line-height: 1.35;
-  color: #e4eaed;
-}
-.clip-viewer:not(.is-studio) .clip-description > span.clip-description-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: none;
-  overflow: visible;
-  white-space: nowrap;
-}
-.clip-description-facts > span,
-.clip-description-facts > strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(13, 17, 19, 0.52);
-  font-size: 12px;
-  color: #e4eaed;
-  text-shadow: none;
-}
-.clip-viewer .clip-description-facts > strong {
-  color: var(--app-accent);
-  border-color: color-mix(in srgb, var(--app-accent) 55%, transparent);
-  font-weight: 600;
 }
 
 /* Transport, viewer and studio alike: play · bar (time above) · then any
@@ -2547,9 +2411,6 @@
 .clip-field-label {
   font-size: 12px;
   color: var(--app-muted);
-}
-.clip-editor-score .clip-editor-grade {
-  color: var(--app-text);
 }
 .clip-letter-name {
   font-weight: 500;

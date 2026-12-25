@@ -85,7 +85,6 @@ def test_journey_milestones_detect_once_per_dataset_state(api_client_with_ttl, t
         _CountingDetector.detect_calls = 0
         assert api_client_with_ttl.get("/api/v1/journey/milestones").status_code == 200
         assert api_client_with_ttl.get("/api/v1/journey").status_code == 200
-        assert api_client_with_ttl.get("/api/v1/journey/breakthroughs").status_code == 200
         assert _CountingDetector.detect_calls == 1
 
     dive = test_db.query(Dive).first()

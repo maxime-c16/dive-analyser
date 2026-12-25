@@ -175,53 +175,6 @@ def canary_scope_for_job_id(db, job_id: int) -> bool:
     return is_canary_job(job)
 
 
-def canonical_canary_key(
-    *,
-    source_sha256: str,
-    role: str,
-    transform_version: str,
-    derivative_sha256: str,
-    bucket: str,
-    environment: str,
-    prefix: str | None = None,
-) -> tuple[str, str, str]:
-    """Trusted exact-B2-key computation (pure, no DB txn, no network).
-
-    Returns ``(bucket, object_key, environment)`` where ``object_key`` is
-    the content-addressed derivative key
-    ``<prefix>/derived/<source[:2]>/<role>-<version>-<derivative_sha>``.
-    All inputs are validated fail-closed; the key embeds the source, role,
-    version AND output SHA so identical bytes under different
-    clips/roles/versions are distinct keys (distinct stored objects).
-    Callers reserve on this exact namespace, never on content SHA alone.
-    """
-    from app.services.derivative_publisher import derivative_object_key
-
-    sha = normalize_object_sha(derivative_sha256)
-    src = normalize_object_sha(source_sha256)
-    if role not in CANARY_SLOT_MAX_BYTES:
-        raise ValueError(f"unknown canary slot {role!r}")
-    tv = str(transform_version or "").strip()
-    if not tv or len(tv) > 40 or "|" in tv:
-        raise ValueError("transform version must be non-empty (<=40, no '|')")
-    bkt = str(bucket or "").strip()
-    if not bkt:
-        raise ValueError("canary reservation requires a bucket")
-    env = str(environment or "").strip().lower()
-    if env not in ("dev", "prod"):
-        raise ValueError("canary reservation requires environment dev|prod")
-    key = derivative_object_key(
-        source_sha256=src,
-        role=role,
-        transform_version=tv,
-        derivative_sha256=sha,
-        prefix=prefix,
-    )
-    if not key.endswith(sha):
-        raise ValueError("canary key does not embed the content SHA; refusing")
-    return bkt, key, env
-
-
 def validate_manifest_uuids(clips: list[str]) -> list[str]:
     """Strict allowlist UUID shape (mirrors derivative key rules, no DB)."""
     cleaned: list[str] = []
@@ -767,8 +720,7 @@ def reserve_canary_upload(
     Identity is the EXACT B2 namespace ``(bucket, object_key)`` -- never
     content SHA alone. Identical bytes under different keys (different
     clip/source/role/version) are distinct objects and count separately.
-    The key must embed the content SHA (``...-<sha>``); compute it with
-    :func:`canonical_canary_key` (pure, no DB txn, no network) from the
+    The key must embed the content SHA (``...-<sha>``), taken from the
     trusted ctx pin -- never from an untrusted client claim.
 
     - Validates SHA (64 hex) + size (>0, per-slot cap when slot known).

@@ -8,7 +8,6 @@ from app.models.dive import Dive
 from app.models.session import Session as SessionModel
 from app.models.emotional_state import EmotionalState, RecoveryPlan
 from app.models.journey import Journey
-from tests.fixtures import seed_test_database, clear_test_database
 
 
 @pytest.fixture

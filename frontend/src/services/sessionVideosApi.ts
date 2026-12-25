@@ -143,11 +143,6 @@ export async function prepareSessionDownload(id: number, signal: AbortSignal): P
   }
 }
 
-export async function listSessionVideos(): Promise<SessionVideoInfo[]> {
-  const { data } = await api.get<{ items: SessionVideoInfo[] }>('/api/v1/session-videos')
-  return data.items
-}
-
 export async function getSessionVideo(id: number): Promise<SessionVideoInfo> {
   const { data } = await api.get<SessionVideoInfo>(`/api/v1/session-videos/${id}`)
   return data
@@ -192,11 +187,6 @@ export function formatRecordingDuration(seconds: number | null): string {
   const minutes = Math.floor(whole / 60) % 60
   const remainder = String(whole % 60).padStart(2, '0')
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`
-}
-
-export function formatSessionDate(video: SessionVideoInfo, locale: string): string {
-  const day = video.recorded_date ? new Date(`${video.recorded_date}T12:00:00`) : null
-  return day ? new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(day) : video.filename
 }
 
 import type { ClipTriageSessionCounts } from './clipTriageApi'

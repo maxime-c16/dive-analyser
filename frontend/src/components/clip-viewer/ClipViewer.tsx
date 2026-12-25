@@ -23,7 +23,6 @@ import {
   Heart,
   MessageCircle,
   X,
-  ChevronUp,
   EyeOff,
   Info,
   Lock,
@@ -277,7 +276,6 @@ export default function ClipViewer({
   // sheet opened from the overlay (comments button, description swipe).
   const [tab, setTab] = useState<PanelTab>("evaluation");
   const [sheetOpen, setSheetOpen] = useState(false);
-  const detailsOpen = sheetOpen && tab === "details";
   const commentsOpen = sheetOpen && tab === "comments";
   const reactionsOpen = sheetOpen && tab === "reactions";
   // The quick reaction tray (phones), opened from the rail over the video.

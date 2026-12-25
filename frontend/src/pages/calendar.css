@@ -114,9 +114,6 @@
 .cal-ev-time { font-variant-numeric: tabular-nums; }
 .cal-ev-venue { display: inline-flex; align-items: center; gap: 3px; }
 .cal-ev-go { flex: none; color: var(--app-muted); }
-.cal-me { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 999px; font-size: 13px; font-weight: 800; }
-.cal-me.is-yes { background: var(--app-accent); color: #062420; }
-.cal-me.is-maybe { border: 1.5px solid var(--cal-maybe); color: var(--cal-maybe); }
 
 /* ---- Month ---- */
 .cal-month-bar { display: flex; align-items: center; gap: 8px; }
@@ -245,7 +242,7 @@
 .calendar-legacy h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .calendar-legacy p { margin: 0; color: var(--app-muted); line-height: 1.5; font-size: 14px; }
 .calendar-legacy :focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
-.calendar-legacy button, .calendar-legacy a.calendar-button {
+.calendar-legacy button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; max-width: 100%; padding: 0 16px;
   border: 1px solid var(--app-border); border-radius: 999px; background: transparent; color: var(--app-text); font-size: 14px; font-weight: 500; cursor: pointer; text-decoration: none;
 }
@@ -287,7 +284,7 @@
 .calendar-legacy .calendar-preview small { display: block; color: var(--app-muted); }
 .calendar-legacy .calendar-itinerary-block { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--app-border); }
 .calendar-legacy .calendar-club { display: grid; gap: 16px; }
-.calendar-legacy .calendar-resources, .calendar-legacy .calendar-invitations, .calendar-legacy .calendar-roster { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.calendar-legacy .calendar-resources, .calendar-legacy .calendar-roster { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .calendar-legacy .calendar-resources li, .calendar-legacy .calendar-roster > li:not(.calendar-member) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; border-top: 1px solid var(--app-border); }
 .calendar-legacy .calendar-resources a { color: var(--app-accent); overflow-wrap: anywhere; }
 .calendar-legacy .calendar-member { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--app-border); }

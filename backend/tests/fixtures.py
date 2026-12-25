@@ -6,7 +6,6 @@ for integration and E2E testing.
 """
 
 from datetime import datetime, timedelta
-from typing import List
 from sqlalchemy.orm import Session
 
 from app.models.session import Session as SessionModel
@@ -132,58 +131,6 @@ def seed_test_database(db: Session, num_sessions: int = 5, dives_per_session: in
     }
 
 
-def clear_test_database(db: Session) -> None:
-    """
-    Wipe all data from test database while keeping schema intact.
-
-    Args:
-        db: SQLAlchemy session
-    """
-    # Delete in correct order to respect foreign keys
-    db.query(Dive).delete()
-    db.query(SessionModel).delete()
-    db.commit()
-
-
-def get_test_dive_metadata(
-    dive_code: str = "101B",
-    performance: str = "G",
-    phase1: str = None,
-    phase2: str = None,
-    height: str = "5m",
-) -> dict:
-    """
-    Generate test dive metadata for API testing.
-
-    Args:
-        dive_code: FINA dive code (e.g., "101B")
-        performance: Single performance score (F/B/M/G/P)
-        phase1: Phase 1 performance (optional, for two-phase format)
-        phase2: Phase 2 performance (optional, for two-phase format)
-        height: Height (e.g., "5m", "10m")
-
-    Returns:
-        Dictionary with dive metadata ready for API POST
-    """
-    data = {
-        "dive_code": dive_code,
-        "height": height,
-        "performance": performance if not phase1 else None,
-        "date": datetime.now().isoformat(),
-        "is_sync": False,
-        "is_smack": False,
-        "person_name": None,
-    }
-
-    # Add two-phase if provided
-    if phase1:
-        data["phase1_performance"] = phase1
-    if phase2:
-        data["phase2_performance"] = phase2
-
-    return data
-
-
 def seed_fina_dive_codes(db: Session) -> int:
     """
     Load official FINA dive codes from JSON and seed the database.
@@ -197,10 +144,6 @@ def seed_fina_dive_codes(db: Session) -> int:
     # Find the JSON file
     current_dir = os.path.dirname(os.path.abspath(__file__))
     json_path = os.path.join(current_dir, "..", "app", "data", "fina_official_dive_codes.json")
-
-    if not os.path.exists(json_path):
-        # Fallback to alternative path
-        json_path = os.path.join(current_dir, "..", "app", "data", "fina_official_dive_codes.json")
 
     if not os.path.exists(json_path):
         raise FileNotFoundError(f"FINA dive codes JSON not found at {json_path}")

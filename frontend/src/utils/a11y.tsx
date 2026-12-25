@@ -69,7 +69,3 @@ export function trapTabKey(
   return false;
 }
 
-/** Visually hidden, screen-reader-only text. */
-export function VisuallyHidden({ children }: { children: React.ReactNode }) {
-  return <span className="sr-only">{children}</span>;
-}

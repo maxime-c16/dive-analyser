@@ -18,10 +18,6 @@ vi.mock('./contexts/AuthContext', () => ({
   }),
 }))
 
-vi.mock('./hooks/useSyncStatus', () => ({
-  useSyncStatus: () => ({ currentSync: null, isConnected: false }),
-}))
-
 vi.mock('./services/api', () => ({ api: { get: vi.fn().mockResolvedValue({ data: [] }) } }))
 vi.mock('./services/mediaApi', () => ({
   getMediaStatus: vi.fn().mockResolvedValue({ poster_url: null, playback_url: null }),
@@ -64,7 +60,6 @@ beforeEach(() => {
         data: {
           overview: { total_dives: 0, unique_dive_combinations: 0, days_of_training: 0 },
           growth: { improvement: 0, trajectory: 'plateauing' },
-          psychological: {},
         },
       })
     }

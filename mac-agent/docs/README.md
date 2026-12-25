@@ -63,7 +63,6 @@ diving-analyser/
 │   ├── README.md (this file)
 │   ├── ARCHITECTURE.md        # System design
 │   ├── USAGE.md              # Detailed usage guide
-│   └── reference/            # Technical reference docs
 ├── src/                       # Python source code
 │   ├── batch_extract_metadata.py
 │   ├── dive_analytics.py
@@ -153,7 +152,6 @@ Each audit identifies:
 
 - `docs/ARCHITECTURE.md` - System design and decisions
 - `docs/USAGE.md` - Detailed usage and examples
-- `docs/reference/` - Technical documentation and reports
 - `src/*.py` - Source code with inline documentation
 
 ---

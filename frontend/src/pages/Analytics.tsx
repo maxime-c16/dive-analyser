@@ -4,7 +4,7 @@ import { MobileShellActions } from '../navigation/mobileShellActions'
 import React from 'react'
 import { navigationRead } from '../services/navigationData'
 import {
-  AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar,
+  Area, BarChart, Bar, Line, RadarChart, Radar,
   PolarGrid, PolarAngleAxis, PolarRadiusAxis, ComposedChart,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, Cell
 } from 'recharts'

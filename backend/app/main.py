@@ -240,7 +240,5 @@ async def root():
 
 # Include API routes
 app.include_router(v1_router)
-from app.api.v1.ws_sync import socket_router
-app.include_router(socket_router, prefix="/api/v1")
 
 logger.info("FastAPI application initialized")
