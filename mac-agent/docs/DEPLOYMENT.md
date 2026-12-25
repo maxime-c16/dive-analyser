@@ -230,4 +230,3 @@ services:
 
 ---
 
-See [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md) for disaster recovery procedures.
