@@ -762,21 +762,6 @@ class DiverInviteCreate(BaseModel):
     send_to: Optional[str] = Field(None, min_length=3, max_length=255)
 
 
-class DiverInviteResponse(BaseModel):
-    invite_id: int
-    diver_id: int
-    diver_name: str
-    status: str
-    invite_url: Optional[str] = None
-    email_sent: Optional[bool] = None
-    email_error: Optional[str] = None
-    created_at: Optional[str] = None
-    expires_at: Optional[str] = None
-    used_at: Optional[str] = None
-    revoked_at: Optional[str] = None
-    user_id: Optional[int] = None
-
-
 def _invite_public_url(raw_token: str) -> Optional[str]:
     """Absolute /invite#t=… link, or None when APP_PUBLIC_URL is unset.
 

@@ -14,8 +14,7 @@ from pathlib import Path
 # loaded Mac), so the default bound is generous (45 min) and
 # config-overridable — but it is always enforced: timeout kills the
 # process, reaps it, removes the partial output, and fails the job with
-# `ffmpeg_timeout`. Mirrors backend `media_transcoder_timeout_seconds`
-# (same default; the D4 server fallback reuses that bound).
+# `ffmpeg_timeout`.
 DEFAULT_TRANSCODE_TIMEOUT_SECONDS = 2700
 # Upper bound for reaping a killed ffmpeg before giving up the wait (the
 # SIGKILL is already issued; this only bounds teardown, never the encode).

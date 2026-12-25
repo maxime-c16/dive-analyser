@@ -476,20 +476,6 @@ def presigned_b2_preview(key: str) -> Optional[str]:
         return None
 
 
-def delete_b2_copy(key: str) -> bool:
-    """Delete a warm-tier copy. Best effort, never raises."""
-    client = _b2_client()
-    if client is None:
-        return False
-    try:
-        bucket = _preview_bucket()
-        client.delete_object(Bucket=bucket, Key=key)
-        return True
-    except Exception as exc:
-        logger.warning("clip previews: B2 delete failed for %s (%s)", key, type(exc).__name__)
-        return False
-
-
 class FoundPreview(NamedTuple):
     version: int
     path: Optional[Path]  # hot copy on local disk

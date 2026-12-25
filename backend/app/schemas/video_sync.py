@@ -12,29 +12,6 @@ from datetime import datetime
 from pydantic import BaseModel, Field, validator
 
 
-class TwoPhaseScore(BaseModel):
-    """Two-phase dive scoring (Phase 1: Hurdle+Flight, Phase 2: Opening+Entry)"""
-
-    phase1_performance: Optional[str] = Field(
-        None,
-        pattern="^[FBMGP]$",
-        description="Phase 1 (Hurdle + Flight) performance: F/B/M/G/P"
-    )
-    phase2_performance: Optional[str] = Field(
-        None,
-        pattern="^[FBMGP]$",
-        description="Phase 2 (Opening + Entry) performance: F/B/M/G/P"
-    )
-
-    @validator('phase1_performance', 'phase2_performance')
-    def validate_performance(cls, v):
-        if v is None:
-            return v
-        if v not in ['F', 'B', 'M', 'G', 'P']:
-            raise ValueError(f"Invalid performance level: {v}")
-        return v
-
-
 class VideoSyncRequest(BaseModel):
     """Request to sync single video metadata"""
 

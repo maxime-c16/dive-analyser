@@ -220,13 +220,13 @@ def test_member_lists_public_dives_in_community(client):
 
 def test_friend_can_check_others_video(client):
     assert _register(client).status_code == 201
-    r = client.get("/api/v1/videos/check/video-uuid-diver-two-bbbbbbbbbbbbbbbb")
+    r = client.get("/api/v1/media/video-uuid-diver-two-bbbbbbbbbbbbbbbb/status")
     assert r.status_code == 200
 
 
 def test_owner_can_check_others_public_video(client):
     assert _login(client, "owner@example.test", OWNER_PASSWORD).status_code == 200
-    r = client.get("/api/v1/videos/check/video-uuid-diver-two-bbbbbbbbbbbbbbbb")
+    r = client.get("/api/v1/media/video-uuid-diver-two-bbbbbbbbbbbbbbbb/status")
     assert r.status_code == 200
 
 

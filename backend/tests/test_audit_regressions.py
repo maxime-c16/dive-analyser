@@ -89,25 +89,6 @@ def test_cache_miss_does_not_reload_each_attempt_after_commit(test_db, count):
     assert tables["training_periods"] == 1
 
 
-def test_cached_detail_free_endpoints_skip_attempt_queries(api_client, test_db, monkeypatch):
-    seed_dives(test_db, 5)
-    base = api_client.get("/api/v1/dive-analysis/103B").json()
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A detail-free cache hit must not load or serialize attempts")
-
-    from app.services.dive_analysis_service import DiveAnalysisService
-    monkeypatch.setattr(DiveAnalysisService, "query_dives", unexpected)
-    monkeypatch.setattr(DiveAnalysisService, "serialize_attempts", unexpected)
-    for suffix in ("phases", "insights", "breakdown?dimension=height", "compare?dimension=height"):
-        response = api_client.get(f"/api/v1/dive-analysis/103B/{suffix}")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["observability"]["cache"] == "hit"
-        assert body["observability"]["result_attempts"] == base["sample"]["attempt_count"]
-        assert "attempts" not in body
-
-
 def test_recent_values_detect_deletion_without_newest_timestamp_changing(test_db):
     dives = seed_dives(test_db, 5)
     service = PersonalDiveValueService(test_db)
@@ -196,7 +177,7 @@ def test_poster_only_asset_never_reports_poster_as_playback(test_db, backbone_cl
 
 
 @pytest.mark.parametrize("path", [
-    "/api/v1/dives", "/api/v1/dive-analysis/103B", "/api/v1/dive-analysis/103B/phases",
+    "/api/v1/dives", "/api/v1/dive-analysis/103B",
     "/api/v1/analytics/overall", "/api/v1/personal-dive-value/recent",
     "/api/v1/sessions", "/api/v1/journey",
     "/api/v1/dd/overview",

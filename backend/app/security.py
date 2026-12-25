@@ -41,11 +41,6 @@ async def verify_api_key(x_api_key: Optional[str] = Header(None)) -> dict:
     }
 
 
-def create_test_api_key(db=None, agent_name: str = "test-agent") -> str:
-    """Return a deterministic test key for older tests."""
-    return "test-api-key-" + agent_name
-
-
 _MEDIA_WORKER_PATH = re.compile(
     r"/api/v1/media/(?:agents/(?:heartbeat|sources/report)|jobs/(?:lease|[0-9]+/(?:heartbeat|fail|upload|finalize|package/slots))|catalog/runs/(?:lease|[0-9]+/(?:chunks|complete|fail))|clip-cuts/(?:lease|[0-9]+/(?:heartbeat|complete|fail))|clip-previews/(?:jobs|[0-9]+)|clip-identity/(?:jobs|[0-9]+)|session-detection/(?:lease|[0-9]+/(?:heartbeat|complete|fail))|photos-mirror/(?:preview|lease|caption-edits|[0-9]+/(?:complete|fail|metadata)))"
 )

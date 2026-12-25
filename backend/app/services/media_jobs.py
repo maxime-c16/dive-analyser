@@ -586,13 +586,6 @@ def _guarded_job(
     return job
 
 
-def _owned_job(db: Session, job_id: int, agent_id: str) -> MediaJob:
-    # Backward-compatible shim for historical callers/tests: a missing token
-    # is accepted only for genuinely tokenless (legacy) claims — the guard
-    # itself enforces that, never a blanket same-agent allowance.
-    return _guarded_job(db, job_id, agent_id, None, None, lock=True)
-
-
 # Pipeline order for monotonic heartbeat: a keepalive echoing a lagging phase
 # must never regress a job that already advanced (uploading -> verifying).
 # Explicit phase advances still move forward; stale echoes only renew the lease.
@@ -769,45 +762,5 @@ def _package_lease_payload_for_rev(db: Session, job: MediaJob, rev, blob, versio
     return {
         "transform_version": version,
         "expected_slots": slots,
-        "package_media_keys": keys,
-    }
-
-
-def _package_lease_payload(db: Session, job: MediaJob) -> dict:
-    """Pinned package identity for web_package leases (else empty).
-
-    Legacy helper kept for direct callers/tests: resolves the canonical
-    source itself (fail-closed when missing) but does NOT persist the pin —
-    persistence happens in ``lease_media_jobs`` under the advisory lock.
-    New lease code must use ``_package_lease_payload_for_rev`` with the
-    already-resolved revision so URL/SHA/keys share ONE source.
-    """
-    if job.rendition != WEB_PACKAGE_RENDITION:
-        return {}
-    from app.services.media_keys import build_derivative_media_key, get_derivative_transform_version
-
-    # Source SHA comes from the same canonical resolution as _b2_source;
-    # when no verified source exists the lease carries no pin and the
-    # worker must not start a package (finalize would go stale anyway).
-    source_sha = None
-    try:
-        from app.services.derivative_publisher import resolve_canonical_source_revision
-
-        _rev, _blob, _loc = resolve_canonical_source_revision(db, job.asset.video_uuid)
-        source_sha = _rev.blob_sha256
-    except Exception:
-        source_sha = None
-    if not source_sha:
-        return {"transform_version": get_derivative_transform_version(), "expected_slots": list(PACKAGE_SLOTS)}
-    version = get_derivative_transform_version()
-    keys: dict[str, str] = {}
-    for slot in PACKAGE_SLOTS:
-        try:
-            keys[slot] = build_derivative_media_key(job.asset.video_uuid, slot, source_sha, version)
-        except ValueError:
-            continue
-    return {
-        "transform_version": version,
-        "expected_slots": list(PACKAGE_SLOTS),
         "package_media_keys": keys,
     }

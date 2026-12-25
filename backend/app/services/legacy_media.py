@@ -9,8 +9,8 @@ unauthenticated address.
 Resolution order (deterministic, evidence-based):
 1. media-cache renditions for the revision's video_uuid (original >
    proxy_720p > proxy_360p; posters are never used as playback sources);
-2. the legacy server-side file locations used by GET /api/v1/videos/
-   {video_uuid} (mounted /videos, absolute dive.video_path,
+2. the legacy server-side file locations
+   (mounted /videos, absolute dive.video_path,
    /photos_library copies), always constrained to the same allowed-root
    check.
 

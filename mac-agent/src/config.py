@@ -117,8 +117,7 @@ class MediaConfig:
     ffprobe_path: str = "ffprobe"
     # D2: hard timeout (seconds) for one ffmpeg transcode. Generous default
     # (45 min); the worker kills + reaps + cleans up past it and fails the
-    # job with `ffmpeg_timeout`. Mirrors backend
-    # `media_transcoder_timeout_seconds`.
+    # job with `ffmpeg_timeout`.
     transcode_timeout_seconds: int = 2700
     osxphotos_path: str = "osxphotos"
     enforce_storage_thresholds: bool = False

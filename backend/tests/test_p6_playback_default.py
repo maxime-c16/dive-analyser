@@ -431,26 +431,6 @@ def test_unknown_revision_denied(client):
 # --------------------------------------------------------- §10/§14 legacy IDOR closure
 
 
-def test_legacy_video_route_unauthenticated_401(client):
-    fresh = TestClient(app)
-    r = fresh.get(f"/api/v1/videos/{UUID_A}")
-    assert r.status_code == 401
-
-
-def test_legacy_video_route_wrong_owner_404(client, db):
-    fresh = TestClient(app)
-    assert _login(fresh, email="user-b@example.test").status_code == 200
-    r = fresh.get(f"/api/v1/videos/{UUID_A}")
-    assert r.status_code == 404
-
-
-def test_legacy_video_check_wrong_owner_404(client):
-    fresh = TestClient(app)
-    assert _login(fresh, email="user-b@example.test").status_code == 200
-    r = fresh.get(f"/api/v1/videos/check/{UUID_A}")
-    assert r.status_code == 404
-
-
 def test_legacy_cache_play_wrong_owner_404(client, db):
     fresh = TestClient(app)
     assert _login(fresh, email="user-b@example.test").status_code == 200

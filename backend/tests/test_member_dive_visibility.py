@@ -138,8 +138,8 @@ def test_visibility_change_revokes_discovery_media_and_analytics(workspace):
     assert len(client.get('/api/v1/dives?diver_scope=all').json()) == 2
     assert client.get('/api/v1/dives').json() == []
     assert client.get('/api/v1/analytics/overall?diver_scope=all').json()['total_dives'] == 2
-    assert client.get('/api/v1/videos/check/alice-private-video').status_code == 404
-    assert client.get('/api/v1/videos/check/alice-public-video').status_code == 200
+    assert client.get('/api/v1/media/alice-private-video/status').status_code == 404
+    assert client.get('/api/v1/media/alice-public-video/status').status_code == 200
     # Prime the same all-divers analytics cache as different viewers.
     path = '/api/v1/dive-analysis/101B?diver_scope=all'
     owner_summary = login('alice').get(path)
@@ -153,7 +153,7 @@ def test_visibility_change_revokes_discovery_media_and_analytics(workspace):
     assert response.status_code == 200, response.text
     client = login('viewer')
     assert client.get(f"/api/v1/dives/{dives['alice-public']}").status_code == 404
-    assert client.get('/api/v1/videos/check/alice-public-video').status_code == 404
+    assert client.get('/api/v1/media/alice-public-video/status').status_code == 404
     assert client.get(path).json()['sample']['attempt_count'] == 1
     sessions = client.get('/api/v1/sessions?diver_scope=all').json()
     assert sessions[0]['total_dives'] == 1

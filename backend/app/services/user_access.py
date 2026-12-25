@@ -14,7 +14,7 @@ from app.models.dive import Dive
 from app.models.media import MediaCacheEntry
 from app.models.media_backbone import MediaRevision
 from app.models.photos_asset import PhotosAsset
-from app.models.user_auth import ROLE_FRIEND, AppUser, UserDiverAccess
+from app.models.user_auth import AppUser, UserDiverAccess
 
 ACCESS_KIND_OWNER = "OWNER"
 
@@ -31,28 +31,6 @@ class MediaAccessDecision:
     diver_id: Optional[int] = None
 
 
-def resolve_media_diver_owner(
-    db: Session, media_revision: MediaRevision
-) -> Optional[int]:
-    """Authoritative chain: media revision → dive → diver id.
-
-    dives.video_uuid is UNIQUE, so the chain yields exactly one dive and
-    therefore exactly one diver, or nothing. Returns None (fail closed)
-    when the revision is None, no dive row exists, or the dive has no
-    diver bound.
-    """
-    if media_revision is None:
-        return None
-    dive = (
-        db.query(Dive).filter(Dive.video_uuid == media_revision.video_uuid).one_or_none()
-    )
-    if dive is None:
-        return None
-    if dive.diver_id is None:
-        return None
-    return dive.diver_id
-
-
 def user_has_diver_access(
     db: Session, user_id: int, diver_id: int, access_kind: str = ACCESS_KIND_OWNER
 ) -> bool:
@@ -67,15 +45,6 @@ def user_has_diver_access(
         .one_or_none()
     )
     return row is not None
-
-
-def is_friend_user(user: Optional[AppUser]) -> bool:
-    """Compatibility helper for the legacy role label; not an access policy."""
-    return (
-        user is not None
-        and bool(user.is_active)
-        and getattr(user, "role", None) == ROLE_FRIEND
-    )
 
 
 def club_visible_clause():
@@ -182,11 +151,6 @@ def resolve_video_diver_owner(db: Session, video_uuid: str) -> Optional[int]:
 def can_user_access_video(db: Session, user: AppUser, video_uuid: str) -> MediaAccessDecision:
     dive = db.query(Dive).filter(Dive.video_uuid == video_uuid).one_or_none()
     return _dive_access(db, user, dive)
-
-
-def resolve_cache_entry_diver_owner(db: Session, entry: Optional[MediaCacheEntry]) -> Optional[int]:
-    asset = db.get(PhotosAsset, entry.photos_asset_id) if entry and entry.photos_asset_id else None
-    return resolve_video_diver_owner(db, asset.video_uuid) if asset else None
 
 
 def can_user_access_cache_entry(db: Session, user: AppUser, entry: Optional[MediaCacheEntry]) -> MediaAccessDecision:

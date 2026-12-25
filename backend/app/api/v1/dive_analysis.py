@@ -68,7 +68,7 @@ def _validate_code(value: str) -> str:
     return code
 
 
-def _build_analysis(db: Session, dive_code: str, filters: dict, *, include_attempts: bool = True) -> dict:
+def _build_analysis(db: Session, dive_code: str, filters: dict) -> dict:
     started = perf_counter()
     code = _validate_code(dive_code)
     service = DiveAnalysisService(db)
@@ -80,7 +80,7 @@ def _build_analysis(db: Session, dive_code: str, filters: dict, *, include_attem
     core = get_cached_analysis(db, key)
     cache_hit = core is not None
     query_started = perf_counter()
-    dives = service.query_dives(code, filters) if core is None or include_attempts else []
+    dives = service.query_dives(code, filters)
     query_ms = (perf_counter() - query_started) * 1000
     calculation_started = perf_counter()
     period_map = None
@@ -105,10 +105,7 @@ def _build_analysis(db: Session, dive_code: str, filters: dict, *, include_attem
         }
         set_cached_analysis(db, key, filters, core)
     calculation_ms = (perf_counter() - calculation_started) * 1000
-    attempts = (
-        service.serialize_attempts(dives, period_map=period_map)
-        if include_attempts else []
-    )
+    attempts = service.serialize_attempts(dives, period_map=period_map)
     # Serialize before commit expires the eagerly loaded attempts/relationships.
     if not cache_hit:
         db.commit()
@@ -125,38 +122,3 @@ def _build_analysis(db: Session, dive_code: str, filters: dict, *, include_attem
 @router.get("/{dive_code}")
 def analyze_dive(dive_code: str, filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
     return _build_analysis(db, dive_code, filters)
-
-
-@router.get("/{dive_code}/attempts")
-def analysis_attempts(dive_code: str, filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
-    result = _build_analysis(db, dive_code, filters)
-    return {key: result[key] for key in ("generated_at", "analytics_version", "dive_code", "filters", "weighting_mode", "sample", "attempts", "observability")}
-
-
-@router.get("/{dive_code}/phases")
-def analysis_phases(dive_code: str, filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
-    result = _build_analysis(db, dive_code, filters, include_attempts=False)
-    return {key: result[key] for key in ("generated_at", "analytics_version", "dive_code", "filters", "weighting_mode", "sample", "phases", "observability")}
-
-
-@router.get("/{dive_code}/insights")
-def analysis_insights(dive_code: str, filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
-    result = _build_analysis(db, dive_code, filters, include_attempts=False)
-    return {key: result[key] for key in ("generated_at", "analytics_version", "dive_code", "filters", "weighting_mode", "sample", "insights", "observability")}
-
-
-@router.get("/{dive_code}/breakdown")
-def analysis_breakdown(dive_code: str, dimension: Literal["modifier", "height", "position", "sync", "diver", "training_period"], filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
-    result = _build_analysis(db, dive_code, filters, include_attempts=False)
-    return {"generated_at": result["generated_at"], "analytics_version": ANALYTICS_VERSION, "dive_code": result["dive_code"], "filters": result["filters"], "weighting_mode": result["weighting_mode"], "dimension": dimension, "groups": result["breakdowns"][dimension], "observability": result["observability"]}
-
-
-@router.get("/{dive_code}/compare")
-def analysis_compare(dive_code: str, dimension: Literal["modifier", "height", "position", "sync", "diver", "training_period", "date_period"], equivalent_only: bool = False, filters: dict = Depends(analysis_filters), db: Session = Depends(get_db)):
-    result = _build_analysis(db, dive_code, filters, include_attempts=False)
-    if dimension == "date_period":
-        groups = [{"context": "Selected period", **result["comparison"]["current"]}, {"context": "Previous equal period", **result["comparison"]["previous"]}] if result["comparison"]["previous"] else []
-    else:
-        groups = result["breakdowns"][dimension]
-    constraints = {key: filters[key] for key in ("height", "position", "platform_type", "is_sync", "modifiers") if filters.get(key)} if equivalent_only else {}
-    return {"generated_at": result["generated_at"], "analytics_version": ANALYTICS_VERSION, "dive_code": result["dive_code"], "dimension": dimension, "equivalent_only": equivalent_only, "equivalent_constraints": constraints, "groups": groups, "observability": result["observability"]}

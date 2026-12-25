@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Optional, Literal
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field
 
 
 class DiveBase(BaseModel):
@@ -49,17 +49,6 @@ class DiveUpdate(BaseModel):
     notes: Optional[str] = None
     is_lineup: Optional[bool] = None
     person_name: Optional[str] = None
-
-
-class DiveResponse(DiveBase):
-    """Dive response schema"""
-
-    id: int
-    session_id: int
-    created_at: datetime
-    updated_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class BrowserUploadReservation(BaseModel):

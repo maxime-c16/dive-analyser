@@ -53,7 +53,7 @@ def test_multi_guest_video_only_access_and_stable_identity(workspace):
             assert cookie.path == '/api/v1/shared-dives'
             assert cookie.has_nonstandard_attr('HttpOnly')
             for client in (first, second):
-                for path in ('/api/v1/dives', f'/api/v1/dives/{dive_id}', '/api/v1/videos/alice-private-video', '/api/v1/media/alice-private-video/status'):
+                for path in ('/api/v1/dives', f'/api/v1/dives/{dive_id}', '/api/v1/media/alice-private-video/status'):
                     assert client.get(path).status_code == 401
                 assert client.put(f'/api/v1/dives/{dive_id}', json={'notes': 'guest edit'}).status_code == 401
                 assert client.get('/api/v1/auth/me').status_code == 401
