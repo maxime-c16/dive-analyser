@@ -666,23 +666,10 @@ class JourneyService:
             }
 
 
-async def process_new_dives_background(dive_ids: List[int], db: Session) -> None:
-    """Standalone function for background task processing.
-
-    Args:
-        dive_ids: List of newly created dive IDs
-        db: Database session
-    """
-    service = JourneyService()
-    await service.process_new_dives(dive_ids, db)
-
-
 async def _notify_milestone_owners(db: Session, dive_ids, new_milestones_count: int) -> None:
     """Durable milestone inbox rows for the owners of the triggering dives.
 
-    The real-time WS `milestone_detected` event (sync_status) stays
-    ephemeral; this is its durable per-user counterpart. Defensive: a
-    notification failure must never fail milestone persistence.
+    A notification failure must never fail milestone persistence.
 
     Push execution context (PR77 review): callers
     (_update_journey / batch_detect_milestones via process_new_dives) are

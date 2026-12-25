@@ -1,11 +1,10 @@
 import { fmtNum } from '../utils/formatNumber'
-import React, { useCallback, useState } from "react";
+import React, { useState } from "react";
 import { navigationRead } from '../services/navigationData'
 import { useRouteRead } from '../hooks/useRouteRead'
 import JourneyTimeline from "../components/JourneyTimeline";
 import AvoidedDives from "../components/AvoidedDives";
 import JourneyNarrative from "../components/JourneyNarrative";
-import JourneyWithSync from "../components/JourneyWithSync";
 import MentalBlockIndicator from "../components/MentalBlockIndicator";
 import DDWorkspace from "../components/DDWorkspace";
 import PageLoading from "../components/PageLoading";
@@ -76,15 +75,11 @@ function Journey() {
   >("timeline");
   const [minSignificance, setMinSignificance] = useState(1);
 
-  const [revision, setRevision] = useState(0)
-  const refresh = useCallback(() => {
-    setRevision(value => value + 1)
-  }, [])
-  const overview = useRouteRead(navigationRead<JourneyData>('/api/v1/journey'), revision)
+  const overview = useRouteRead(navigationRead<JourneyData>('/api/v1/journey'))
   const timeline = useRouteRead(navigationRead<{ milestones: Milestone[] }>(
     '/api/v1/journey/milestones', { min_significance: minSignificance },
-  ), revision)
-  const phases = useRouteRead(navigationRead<any>('/api/v1/journey/phase-analysis'), revision, activeTab === 'phases')
+  ))
+  const phases = useRouteRead(navigationRead<any>('/api/v1/journey/phase-analysis'), 0, activeTab === 'phases')
   const journeyData = overview.data
   const milestones = timeline.data?.milestones ?? []
   const phaseData = phases.data
@@ -260,7 +255,6 @@ function Journey() {
 
       {/* Content Area */}
       <div className="w-full">
-        <JourneyWithSync onSyncComplete={refresh}>
           {activeTab === "narrative" && journeyData && (
             <JourneyNarrative data={journeyData} />
           )}
@@ -620,7 +614,6 @@ function Journey() {
           )}
 
           {activeTab === "avoided" && <AvoidedDives />}
-        </JourneyWithSync>
       </div>
     </div>
   );

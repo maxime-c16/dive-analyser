@@ -4,7 +4,6 @@ MEDIA_STARTUP_TEST_DATABASE_URL must name calendar_test_* on loopback or a
 Unix socket. MEDIA_STARTUP_PG_LOG optionally checks idle-in-tx kills too.
 """
 import asyncio
-from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -23,7 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, get_db
-from app.api.v1 import media, ws_sync
+from app.api.v1 import media
 from app.models.media import MediaAgent, MediaJob, MediaCacheEntry
 from app.models.photos_asset import PhotosAsset
 from app.schemas.media import MediaJobLeaseRequest
@@ -61,7 +60,6 @@ def pg(monkeypatch):
                 pending.append(fk.column.table)
     Base.metadata.create_all(engine, tables=list(tables))
     factory = sessionmaker(bind=engine)
-    monkeypatch.setattr(ws_sync, 'SessionLocal', factory)
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), 'user_auth_enabled', False)
     monkeypatch.setattr(media, '_agent_auth', lambda *a, **kw: type('Agent', (), {'capabilities': ['poster']})())
@@ -86,7 +84,6 @@ def pg(monkeypatch):
     def lease(db=Depends(get_db)):
         return media.lease_jobs(MediaJobLeaseRequest(agent_id='probe-agent', capabilities=['poster'], supports_lease_token=True), db, {})
     app.add_api_route('/lease', lease, methods=['POST'])
-    app.include_router(ws_sync.socket_router)
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     server = uvicorn.Server(uvicorn.Config(app, log_level='critical'))
@@ -150,25 +147,6 @@ def test_three_status_one_lease_under_one_second_no_idle_kills(pg):
     output = os.getenv('MEDIA_STARTUP_PROBE_RESULT')
     if output:
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
-
-
-def test_websockets_return_pool_connections_before_disconnect(pg, monkeypatch):
-    engine, factory, app = pg
-    from app.config import get_settings
-    from app.models.user_auth import AppUser
-    from app.services.sessions import create_session
-    monkeypatch.setattr(get_settings(), 'user_auth_enabled', True)
-    with factory() as db:
-        user = AppUser(email='probe@example.test', display_name='Probe', is_admin=True)
-        db.add(user)
-        db.commit()
-        token, _ = create_session(db, user_id=user.id, ttl_seconds=3600)
-    with TestClient(app) as client, ExitStack() as stack:
-        client.cookies.set(get_settings().auth_cookie_name, token)
-        for _ in range(4):
-            ws = stack.enter_context(client.websocket_connect('/ws/sync'))
-            ws.send_text('{"type":"heartbeat"}')
-        assert engine.pool.checkedout() == 0
 
 
 def test_interactive_creation_lock_timeout(pg):

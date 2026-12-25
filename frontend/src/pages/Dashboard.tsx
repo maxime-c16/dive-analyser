@@ -3,8 +3,6 @@ import { fmtNum } from '../utils/formatNumber'
 import { performanceColor } from '../utils/performanceScoring'
 import React from "react";
 import { navigationRead } from "../services/navigationData";
-import { useSyncStatus } from "../hooks/useSyncStatus";
-import SyncStatus from "../components/SyncStatus";
 import DDProgressionChart from "../components/DDProgressionChart";
 import {
   AreaChart,
@@ -101,7 +99,6 @@ const COLORS = {
 
 function Dashboard() {
   const { t } = useTranslation();
-  const { currentSync, isConnected } = useSyncStatus();
   const monthly = useRouteRead(navigationRead<MonthlyStats[]>('/api/v1/analytics/monthly'))
   const heights = useRouteRead(navigationRead<HeightStats>('/api/v1/analytics/by-height'))
   const directions = useRouteRead(navigationRead<DirectionStats>('/api/v1/analytics/by-direction'))
@@ -185,20 +182,8 @@ function Dashboard() {
         </div>
         <div className="flex flex-col items-start md:items-end gap-2 text-xs md:text-sm text-app-muted">
           <div>{t("dashboard.lastUpdated")} : {format(new Date(updatedAt), "PPp", { locale: appLocale() })}</div>
-          {currentSync && (
-            <div className="text-app-accent">
-              {t("dashboard.syncProgress")} : {currentSync.progress_percent}%
-            </div>
-          )}
         </div>
       </div>
-
-      {/* Sync Status Panel - Mobile View */}
-      {currentSync && (
-        <div className="lg:hidden">
-          <SyncStatus compact={false} />
-        </div>
-      )}
 
       {/* Key Metrics */}
       <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-2 md:gap-4">

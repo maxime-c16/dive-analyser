@@ -200,7 +200,7 @@ def test_poster_only_asset_never_reports_poster_as_playback(test_db, backbone_cl
     "/api/v1/analytics/overall", "/api/v1/personal-dive-value/recent",
     "/api/v1/sessions", "/api/v1/journey", "/api/v1/dive-codes/reference",
     "/api/v1/dd/overview", "/api/v1/execution/fault-categories",
-    "/api/v1/training-periods", "/api/v1/ws/sync/status",
+    "/api/v1/training-periods",
 ])
 def test_workspace_requires_live_login_only_when_enabled(api_client, test_db, monkeypatch, path):
     seed_dives(test_db, 1)
@@ -214,9 +214,9 @@ def test_workspace_requires_live_login_only_when_enabled(api_client, test_db, mo
     test_db.add(user)
     test_db.commit()
     token, _ = create_session(test_db, user_id=user.id, ttl_seconds=3600)
-    # No diver grant: members see public data, while operational sync is administrative.
+    # No diver grant: members see public data.
     headers = {"Cookie": f"{settings.auth_cookie_name}={token}"}
-    assert api_client.get(path, headers=headers).status_code == (403 if path.startswith("/api/v1/ws/") else 200)
+    assert api_client.get(path, headers=headers).status_code == 200
     revoke_session_by_raw_token(test_db, token)
     assert api_client.get(path, headers=headers).status_code == 401
 
@@ -278,38 +278,6 @@ def test_import_mutations_require_machine_key(api_client, monkeypatch):
         )
         get_settings.cache_clear()
     assert api_client.get("/api/v1/import/status").status_code == 200
-
-
-def test_sync_ws_requires_live_login_when_auth_enabled(api_client, test_db, monkeypatch):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "user_auth_enabled", True)
-
-    from starlette.testclient import WebSocketDisconnect
-    from app.api.v1 import ws_sync
-
-    # The handshake resolves cookies via the app's own SessionLocal; the
-    # fixture database lives on its own engine, so point the factory there.
-    TestingSessionLocal = sessionmaker(
-        autocommit=False, autoflush=False, bind=test_db.get_bind()
-    )
-    monkeypatch.setattr(ws_sync, "SessionLocal", TestingSessionLocal)
-
-    with pytest.raises(WebSocketDisconnect):
-        with api_client.websocket_connect("/api/v1/ws/sync?client_id=anon"):
-            pass
-
-    user = AppUser(email="ws@example.test", display_name="Ws user", is_admin=True)
-    test_db.add(user)
-    test_db.commit()
-    token, _ = create_session(test_db, user_id=user.id, ttl_seconds=3600)
-    headers = {"Cookie": f"{settings.auth_cookie_name}={token}"}
-    try:
-        with api_client.websocket_connect(
-            "/api/v1/ws/sync?client_id=authed", headers=headers
-        ) as ws:
-            ws.send_text('{"type": "heartbeat"}')
-    finally:
-        revoke_session_by_raw_token(test_db, token)
 
 
 @pytest.mark.parametrize("rendition,has_backbone", [

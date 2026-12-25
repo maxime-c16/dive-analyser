@@ -80,22 +80,6 @@ test.describe('API Endpoints through Nginx Proxy', () => {
     expect(errorReport.errors.filter((e) => e.includes('404'))).toHaveLength(0);
   });
 
-  test('WebSocket health endpoint is accessible', async ({ page, consoleLogger }) => {
-    const response = await page.goto('/api/v1/ws/health', {
-      waitUntil: 'networkidle',
-    });
-
-    expect(response).toBeDefined();
-    expect(response?.status()).toBe(200);
-
-    const text = await response?.text();
-    expect(text).toBeDefined();
-    expect(text?.length).toBeGreaterThan(0);
-
-    const errorReport = consoleLogger.getErrorReport();
-    expect(errorReport.errors.filter((e) => e.includes('404'))).toHaveLength(0);
-  });
-
   test('Proxy does not return 502 Bad Gateway', async ({ page, consoleLogger }) => {
     const response = await page.goto('/api/v1/health', {
       waitUntil: 'networkidle',

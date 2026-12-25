@@ -18,10 +18,6 @@ vi.mock('./contexts/AuthContext', () => ({
   }),
 }))
 
-vi.mock('./hooks/useSyncStatus', () => ({
-  useSyncStatus: () => ({ currentSync: null, isConnected: false }),
-}))
-
 vi.mock('./services/api', () => ({ api: { get: vi.fn().mockResolvedValue({ data: [] }) } }))
 vi.mock('./services/mediaApi', () => ({
   getMediaStatus: vi.fn().mockResolvedValue({ poster_url: null, playback_url: null }),

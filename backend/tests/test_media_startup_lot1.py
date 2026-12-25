@@ -5,7 +5,7 @@ import inspect
 import pytest
 from sqlalchemy import event
 
-from app.api.v1 import media, ws_sync
+from app.api.v1 import media
 from app.models.media import MediaCacheEntry
 from app.models.photos_asset import PhotosAsset
 from app.services import media_jobs
@@ -56,15 +56,12 @@ def test_cache_access_only_commits_hourly(test_db, tmp_path, monkeypatch):
         event.remove(test_db, 'after_commit', committed)
 
 
-def test_sync_routes_use_threads_and_socket_has_no_router_db():
-    from app.main import app
+def test_blocking_routes_use_threads():
     from app.api.v1 import auth, media_playback
     from app.services.dive_access import member_access_context
     for fn in [member_access_context, media.get_media_status, media.get_media_status_batch,
                media.play_cached_media, media.lease_jobs, auth.me, media_playback.play_media_revision]:
         assert not inspect.iscoroutinefunction(fn)
-    route = next(r for r in app.routes if r.path == '/api/v1/ws/sync')
-    assert route.dependant.dependencies == []
 
 
 def test_server_timing_includes_numeric_only_spans(api_client):
