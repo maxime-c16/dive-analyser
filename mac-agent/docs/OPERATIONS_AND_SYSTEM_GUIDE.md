@@ -487,7 +487,6 @@ backend/app/api/v1/analytics.py
 backend/app/services/media_jobs.py
 backend/app/services/media_cache.py
 backend/app/services/representative_media.py
-backend/app/services/representative_population.py
 backend/app/services/dive_analysis_service.py
 backend/app/services/diver_identity.py
 backend/app/services/performance_scoring.py
@@ -720,7 +719,6 @@ Backend representative tests:
 ```bash
 PYTHONPATH=backend .phase-test-venv/bin/python -m pytest \
   backend/tests/test_representative_media.py \
-  backend/tests/test_representative_population.py \
   -q
 ```
 

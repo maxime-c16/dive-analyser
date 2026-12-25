@@ -89,9 +89,6 @@ docker-compose ps
 ```bash
 # Run migrations
 docker-compose exec backend alembic upgrade head
-
-# Import sample data (optional)
-docker-compose exec backend python -c "from app.services.import_service import import_sample_data; import_sample_data()"
 ```
 
 ---
