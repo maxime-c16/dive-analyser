@@ -915,12 +915,17 @@ def _triage_counts_for_sessions(
     db: Session,
     session_ids: list[int],
     user: Optional[AppUser],
+    managed_session_ids: Optional[set[int]] = None,
 ) -> dict[int, dict[str, Any]]:
     """Bulk per-session triage counts for managers (one SQL aggregate query)."""
     if not session_ids or not user or not user.is_active:
         return {}
+    if user.is_admin or managed_session_ids is None:
+        managed_sids = list(session_ids)
+    else:
+        managed_sids = [int(sid) for sid in session_ids if int(sid) in managed_session_ids]
     filters = [
-        SessionVideo.session_id.in_(session_ids),
+        SessionVideo.session_id.in_(managed_sids),
         SessionVideo.status == "ready",
         SessionVideo.deleted_at.is_(None),
     ]
@@ -929,47 +934,51 @@ def _triage_counts_for_sessions(
 
     detected = SessionClipCandidate.assignment_parent_id.is_(None)
     detection_result = _detection_result()
-    try:
-        rows = (
-            db.query(
-                SessionVideo.session_id,
-                func.sum(case((_pending_assignment_clause(), 1), else_=0)),
-                func.sum(case((and_(detected, detection_result == "kept"), 1), else_=0)),
-                func.sum(case((_incomplete_clause(), 1), else_=0)),
-                func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
-                func.sum(case((detected, 1), else_=0)),
-                func.sum(case((_skipped_pool_clause(), 1), else_=0)),
-            )
-            .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
-            .filter(*filters)
-            .group_by(SessionVideo.session_id)
-            .all()
-        )
-    except (OperationalError, ProgrammingError):
-        # Migration not yet applied: fail open on optional badge metadata.
-        db.rollback()
-        return {}
-
     counts: dict[int, dict[str, Any]] = {}
-    for session_id, pending, kept, incomplete, rejected, total, skipped in rows:
-        if session_id is None:
-            continue
-        counts[int(session_id)] = {
-            "pending": int(pending or 0),
-            "kept": int(kept or 0),
-            "incomplete": int(incomplete or 0),
-            "rejected": int(rejected or 0),
-            "skipped": int(skipped or 0),
-            "total": int(total or 0),
-            "latest_detector": None,
-            "latest_version": None,
-        }
+    if managed_sids:
+        try:
+            rows = (
+                db.query(
+                    SessionVideo.session_id,
+                    func.sum(case((_pending_assignment_clause(), 1), else_=0)),
+                    func.sum(case((and_(detected, detection_result == "kept"), 1), else_=0)),
+                    func.sum(case((_incomplete_clause(), 1), else_=0)),
+                    func.sum(case((and_(detected, detection_result == "rejected"), 1), else_=0)),
+                    func.sum(case((detected, 1), else_=0)),
+                    func.sum(case((_skipped_pool_clause(), 1), else_=0)),
+                )
+                .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
+                .filter(*filters)
+                .group_by(SessionVideo.session_id)
+                .all()
+            )
+        except (OperationalError, ProgrammingError):
+            # Migration not yet applied: fail open on optional badge metadata.
+            db.rollback()
+            return {}
+
+        for session_id, pending, kept, incomplete, rejected, total, skipped in rows:
+            if session_id is None:
+                continue
+            counts[int(session_id)] = {
+                "pending": int(pending or 0),
+                "kept": int(kept or 0),
+                "incomplete": int(incomplete or 0),
+                "rejected": int(rejected or 0),
+                "skipped": int(skipped or 0),
+                "total": int(total or 0),
+                "latest_detector": None,
+                "latest_version": None,
+            }
 
     # For non-admins with an owned diver profile, surface skipped clips (and their
     # own claimed clips) on shared sessions they do not manage so they can open
     # self-triage straight from the session card.
     if not user.is_admin:
-        other_sids = [int(sid) for sid in session_ids if int(sid) not in counts]
+        if managed_session_ids is not None:
+            other_sids = [int(sid) for sid in session_ids if int(sid) not in managed_session_ids]
+        else:
+            other_sids = [int(sid) for sid in session_ids if int(sid) not in counts]
         own_ids = owned_diver_ids(db, user.id) if other_sids else ()
         if other_sids and own_ids:
             try:

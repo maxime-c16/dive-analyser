@@ -619,30 +619,31 @@ def _release(candidate_id: int, token: Optional[str]) -> None:
         logger.warning("Preview lease %s not released; it expires on its own", candidate_id)
 
 
-def _needs_review_preview(candidate):
+def _needs_review_preview(candidate, *, include_skipped: bool = True):
     # Skipped clips on visible recordings keep lightweight previews for a
     # bounded window so divers reviewing from the session card play smoothly on
     # mobile without storing them in B2 indefinitely.
-    skipped_cutoff = datetime.utcnow() - SKIPPED_PREVIEW_MAX_AGE
+    if include_skipped:
+        skipped_cutoff = datetime.utcnow() - SKIPPED_PREVIEW_MAX_AGE
+        pending_ok = or_(
+            candidate.skipped_at.is_(None),
+            and_(SessionVideo.hidden.is_(False), candidate.skipped_at >= skipped_cutoff),
+        )
+    else:
+        pending_ok = candidate.skipped_at.is_(None)
     return or_(
-        and_(
-            candidate.triage_status == "pending",
-            or_(
-                candidate.skipped_at.is_(None),
-                and_(SessionVideo.hidden.is_(False), candidate.skipped_at >= skipped_cutoff),
-            ),
-        ),
+        and_(candidate.triage_status == "pending", pending_ok),
         and_(candidate.triage_status == "kept", candidate.dive_id.is_(None)),
     )
 
 
-def _needs_preview(candidate):
+def _needs_preview(candidate, *, include_skipped: bool = True):
     assignment = aliased(SessionClipCandidate)
     return or_(
-        _needs_review_preview(candidate),
+        _needs_review_preview(candidate, include_skipped=include_skipped),
         select(assignment.id).where(
             assignment.assignment_parent_id == candidate.id,
-            _needs_review_preview(assignment),
+            _needs_review_preview(assignment, include_skipped=include_skipped),
         ).exists(),
     )
 
