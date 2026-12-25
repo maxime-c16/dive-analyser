@@ -3,7 +3,7 @@ import { fmtNum } from '../utils/formatNumber'
 import { performanceColor } from '../utils/performanceScoring'
 import React from "react";
 import { navigationRead } from "../services/navigationData";
-import DDProgressionChart from "../components/DDProgressionChart";
+import DDWorkspace from "../components/DDWorkspace";
 import {
   AreaChart,
   Area,
@@ -19,7 +19,6 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend,
 } from "recharts";
 import { format, parseISO } from "date-fns";
 import { diveTime } from '../utils/diveTime';
@@ -30,7 +29,6 @@ import {
   BarChart3,
   CalendarDays,
   Flame,
-  Scale,
   Target,
   Waves,
   Zap,
@@ -236,7 +234,7 @@ function Dashboard() {
 
       {/* DD Progression */}
       <div className="w-full">
-        <DDProgressionChart />
+        <DDWorkspace compact />
       </div>
 
       {personalValueChartData.length > 0 && (

@@ -14,11 +14,6 @@
 
 let tail: Promise<void> = Promise.resolve()
 
-/** Resolves when no session mutation is in flight. */
-export function waitForSessionIdle(): Promise<void> {
-  return tail
-}
-
 /**
  * Run `task` after all previously queued session mutations have settled.
  * A failing task never blocks the queue: the chain always resolves.

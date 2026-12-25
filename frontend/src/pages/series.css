@@ -105,7 +105,7 @@
 .series-player-stage video.is-preloading { position:absolute; left:0; top:0; width:1px; height:1px; opacity:0; pointer-events:none; }
 .series-player-stage>p, .series-player-stage>[role=alert] { padding:20px; color:#edf2f4; font-size:.9rem; text-align:center; }
 .series-player-stage>[role=alert] button { margin-top:12px; }
-.series-player-buffering, .series-player-finished { position:absolute; padding:16px; border-radius:8px; background:#0d1113e6; text-align:center; }
+.series-player-finished { position:absolute; padding:16px; border-radius:8px; background:#0d1113e6; text-align:center; }
 .series-player-finished p { margin-bottom:12px; }
 .series-player-controls { grid-area:controls; display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:10px; margin:14px 0 8px; }
 .series-player-controls span { color:var(--app-muted); font-size:.8rem; }

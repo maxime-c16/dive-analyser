@@ -239,10 +239,8 @@ def test_idor_matrix_across_play_and_legacy_routes(client, db):
     assert b_client.get(f"/api/v1/media/revisions/{REV_B_ID}/play", follow_redirects=False).status_code == 302
     assert b_client.get(f"/api/v1/media/revisions/{REV_A_ID}/play", follow_redirects=False).status_code == 404
 
-    # Legacy media endpoints
-    assert client.get(f"/api/v1/media/{UUID_A}/status").status_code == 200
+    # Status by clip
     assert client.get(f"/api/v1/media/{UUID_B}/status").status_code == 404
-    assert b_client.get(f"/api/v1/media/{UUID_B}/status").status_code == 200
     assert b_client.get(f"/api/v1/media/{UUID_A}/status").status_code == 404
 
     # Cache play (authorization before bytes/files)

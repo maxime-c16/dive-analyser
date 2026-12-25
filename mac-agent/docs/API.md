@@ -180,50 +180,6 @@ Batch sync multiple dives.
 
 ---
 
-## WebSocket
-
-**Endpoint:** `ws://SERVER_IP:6090/api/v1/ws`
-
-**Message Types:**
-
-1. **Sync Status**
-```json
-{
-  "type": "sync_status",
-  "data": {
-    "last_sync": "2026-02-01T14:30:00Z",
-    "pending_count": 0,
-    "syncing": false
-  }
-}
-```
-
-2. **New Dive**
-```json
-{
-  "type": "new_dive",
-  "data": {
-    "dive_id": 1722,
-    "dive_code": "101B",
-    "performance": "P"
-  }
-}
-```
-
-3. **New Milestone**
-```json
-{
-  "type": "new_milestone",
-  "data": {
-    "type": "breakthrough",
-    "message": "First success after 5 failures!",
-    "phase_insight": "Good flight, Perfect entry"
-  }
-}
-```
-
----
-
 ## Error Codes
 
 | Code | Meaning |

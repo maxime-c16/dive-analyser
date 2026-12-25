@@ -290,15 +290,6 @@ select {
    status bar), so content must clear the notch/Dynamic Island itself.
    Safe-area padding only applies where the inset is non-zero, so
    browser tabs and Android remain pixel-identical. */
-@layer utilities {
-  .pt-safe {
-    padding-top: env(safe-area-inset-top);
-  }
-
-  .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-}
 
 @layer components {
   /* The shell's <main> already sets the page gutter; pages only stack. */
@@ -310,16 +301,8 @@ select {
     @apply min-w-0 border border-app bg-app-panel p-4 sm:p-5;
   }
 
-  .app-panel-header {
-    @apply mb-4 flex flex-wrap items-start justify-between gap-3;
-  }
-
   .app-section-title {
     @apply text-xl font-semibold leading-7 text-app-text;
-  }
-
-  .app-section-copy {
-    @apply mt-1 text-sm leading-6 text-app-muted;
   }
 
   .app-kpi-value {

@@ -1,0 +1,8 @@
+{
+  "id": "journey-without-psychology",
+  "date": "2026-12-25",
+  "title": "Journey no longer shows made-up psychology figures",
+  "body": "The Psychology tab is gone: its mental block and fear values were fixed placeholders, never measured from your dives. Your first and latest month averages are still in Your Story.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

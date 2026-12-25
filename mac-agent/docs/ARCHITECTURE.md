@@ -596,54 +596,6 @@ Response:
 
 ---
 
-## Real-Time Communication
-
-### WebSocket Protocol
-
-The sync WebSocket is `/api/v1/ws/sync`. Use `wss://` on HTTPS deployments.
-When browser authentication is enabled, this workspace connection requires
-an active admin session. See the [sync router](../../backend/app/api/v1/ws_sync.py).
-
-**Message Types:**
-
-1. **Sync Status**
-```json
-{
-  "type": "sync_status",
-  "data": {
-    "last_sync": "2026-02-01T14:30:00Z",
-    "pending_count": 0,
-    "syncing": false
-  }
-}
-```
-
-2. **New Dive**
-```json
-{
-  "type": "new_dive",
-  "data": {
-    "dive_id": 1722,
-    "dive_code": "101B",
-    "performance": "P"
-  }
-}
-```
-
-3. **New Milestone**
-```json
-{
-  "type": "new_milestone",
-  "data": {
-    "type": "breakthrough",
-    "message": "First success after 5 failures on 201C!",
-    "phase_insight": "Medium takeoff, Perfect landing - focus on hurdle."
-  }
-}
-```
-
----
-
 ## Security Model
 
 ### Authentication
@@ -733,20 +685,6 @@ capability and ownership of a specific dive are separate permissions. See the
 - **Redemption:** Perfect after smack
 - **Avoided Dive:** Attempting a feared dive code
 - **Streak:** 10+ consecutive successes
-
-### 4. Why WebSocket for Sync?
-
-**Decision:** Use WebSocket instead of polling
-
-**Rationale:**
-- Real-time updates (new dives appear immediately)
-- Low latency (<100ms)
-- Efficient (no repeated HTTP overhead)
-
-**Implementation:**
-- Server broadcasts to all connected clients
-- Reconnect logic with exponential backoff
-- Fallback to HTTP polling if WebSocket fails
 
 ### 5. Why PostgreSQL over SQLite?
 

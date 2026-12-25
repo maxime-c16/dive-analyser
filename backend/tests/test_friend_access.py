@@ -27,6 +27,7 @@ from app.models.media import MediaAgent
 from app.models.session import Session as SessionModel
 from app.models.user_auth import AppUser, UserCredential, UserDiverAccess
 from app.services.passwords import hash_password
+from app.services.user_access import can_user_access_video
 
 INVITE = "friends-invite-test-code"
 MACHINE_KEY = "k" * 48
@@ -218,16 +219,16 @@ def test_member_lists_public_dives_in_community(client):
     assert {"101B", "201C"} <= codes
 
 
-def test_friend_can_check_others_video(client):
+def test_friend_can_check_others_video(client, db):
     assert _register(client).status_code == 201
-    r = client.get("/api/v1/media/video-uuid-diver-two-bbbbbbbbbbbbbbbb/status")
-    assert r.status_code == 200
+    user = db.query(AppUser).filter_by(email=client.get("/api/v1/auth/me").json()["email"]).one()
+    assert can_user_access_video(db, user, "video-uuid-diver-two-bbbbbbbbbbbbbbbb").allowed
 
 
-def test_owner_can_check_others_public_video(client):
+def test_owner_can_check_others_public_video(client, db):
     assert _login(client, "owner@example.test", OWNER_PASSWORD).status_code == 200
-    r = client.get("/api/v1/media/video-uuid-diver-two-bbbbbbbbbbbbbbbb/status")
-    assert r.status_code == 200
+    user = db.query(AppUser).filter_by(email=client.get("/api/v1/auth/me").json()["email"]).one()
+    assert can_user_access_video(db, user, "video-uuid-diver-two-bbbbbbbbbbbbbbbb").allowed
 
 
 def test_member_sessions_community_scope(client):

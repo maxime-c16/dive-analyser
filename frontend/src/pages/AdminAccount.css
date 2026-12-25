@@ -4,7 +4,6 @@
 .account-workspace .is-ok { color: var(--app-accent); }
 .account-workspace .is-off { color: var(--ws-danger); }
 .account-workspace .workspace-title { justify-content: space-between; }
-.account-back { display: flex; gap: 8px; align-items: center; min-height: 44px; margin-left: -4px; padding-right: 10px; font-size: 16px; font-weight: 600; }
 .account-header { display: flex; gap: 18px; align-items: center; min-width: 0; margin: 12px 0 16px; }
 .account-header > div { display: grid; min-width: 0; }
 .account-header h1 { overflow: hidden; font-size: 24px; font-weight: 650; letter-spacing: -.025em; line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; }
@@ -42,10 +41,8 @@
 .account-facts > div { display: flex; justify-content: space-between; gap: 16px; padding-block: 12px; border-bottom: 1px solid var(--app-border); font-size: 14px; }
 .account-facts dt { color: var(--ws-label); }
 .account-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.account-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; min-width: 0; margin: 4px 0 0; padding: 0; border: 0; }
 .account-workspace label, .ws-form label { display: grid; gap: 7px; min-width: 0; font-size: 14px; font-weight: 500; }
 .account-workspace :is(label, .account-field) small { color: var(--ws-label); font-size: 13px; font-weight: 400; }
-.account-field { display: grid; gap: 7px; min-width: 0; }
 .account-workspace :is(input, select), .ws-form :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 10px; background-color: var(--ig-card); color: var(--app-text); font-size: 16px; }
 .account-workspace .ws-search input, .ws-form .ws-search input, .ws-dialog .ws-search input { padding: 0; background: transparent; }
 .account-workspace .ws-search input:focus-visible, .ws-form .ws-search input:focus-visible, .ws-dialog .ws-search input:focus-visible { outline: 0; }
@@ -68,25 +65,6 @@
 .account-issued { display: grid; gap: 8px; padding: 14px; border-radius: 12px; background: var(--ig-card); }
 .account-issued code { font-size: 12px; overflow-wrap: anywhere; color: var(--ws-label); }
 .account-issued small { color: var(--ws-label); font-size: 13px; }
-/* Unsaved edits: the message on its own line, two full-size actions below. */
-.account-savebar {
-  position: sticky;
-  z-index: 10;
-  bottom: calc(12px + env(safe-area-inset-bottom) + var(--mobile-nav-offset, 0px));
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px 10px;
-  margin-top: 20px;
-  padding: 12px 12px 12px 16px;
-  border-radius: 14px;
-  background: var(--ig-btn);
-  box-shadow: 0 8px 32px #0009;
-}
-.account-savebar p { display: grid; margin: 0; min-width: 0; }
-.account-savebar strong { font-size: 14px; font-weight: 600; }
-.account-savebar small { color: var(--ws-label); font-size: 13px; }
-.account-savebar .ws-btn:not(.is-primary) { background: #3a464c; }
 /* Rows with two actions stack on a phone: text, then two equal buttons. */
 @media (max-width: 479px) {
   .account-row.is-actions > div:first-child { flex-basis: 100%; }
@@ -95,12 +73,9 @@
 .admin-month > span { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) {
   .account-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .account-form-grid { grid-template-columns: minmax(0, 1fr); }
   .account-header { gap: 14px; }
   .account-header .member-avatar { --avatar-size: 64px !important; }
   .account-header h1 { font-size: 20px; }
-  .account-savebar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; }
-  .account-savebar p { grid-column: 1 / -1; }
   .account-search { max-width: none; }
   .account-wide { justify-self: stretch; }
 }
@@ -109,13 +84,10 @@
 .account-diagnose > summary svg { color: var(--ws-label); }
 .account-diagnose[open] > summary svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: no-preference) { .account-diagnose > summary svg { transition: transform .15s; } }
-.account-panel h2.account-subhead { margin-top: 14px; }
 
 .account-workspace .workspace-title { justify-content: flex-start; }
-.account-crumb { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 26px; font-weight: 700; letter-spacing: -.035em; line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; }
 .account-header h1:focus { outline: none; }
 .ws-dialog-body .ws-form { margin-top: 0; color: var(--app-text); }
-@media (max-width: 767px) { .account-crumb { font-size: 23px; } }
 
 /* The person is the screen: their name in the title row, their identity facts under it. */
 .account-header { margin: 4px 0 12px; }

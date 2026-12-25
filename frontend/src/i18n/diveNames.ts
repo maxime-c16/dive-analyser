@@ -146,13 +146,6 @@ const FRENCH_TWISTS: Record<number, string> = {
   9: 'quatre vrilles et demie',
 }
 
-const FRENCH_TWISTING_DIRECTIONS: Record<number, string> = {
-  1: 'avant',
-  2: 'arrière',
-  3: 'renversé',
-  4: 'retourné',
-}
-
 const TWISTING_DIRECTIONS_ENGLISH = ['Forward', 'Back', 'Reverse', 'Inward'] as const
 
 const FRENCH_ARMSTAND_DIRECTIONS: Record<number, string> = {

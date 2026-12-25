@@ -106,11 +106,6 @@ export function derivativeHlsUrls(status: MediaStatus): Map<string, string> {
   return urls
 }
 
-/** Ready durable-derivative poster URL, or null (legacy poster stays). */
-export function getDerivativePosterUrl(status: MediaStatus): string | null {
-  return getDerivativePlaybackUrl(status, 'poster')
-}
-
 /** Local preview, Light, HQ, Original; only proven URLs, aliases deduplicated. */
 export function getQualityChoices(status: MediaStatus): Array<{ key: string; label: string; url: string }> {
   const choices: Array<{ key: string; label: string; url: string }> = []

@@ -46,11 +46,6 @@ export async function putEvaluationRequest(
   return data
 }
 
-export async function getEvaluationRequest(diveId: number): Promise<EvaluationRequestSummary | null> {
-  const { data } = await api.get(`/api/v1/dives/${diveId}/evaluation-request`)
-  return data
-}
-
 export async function getEvaluationMediaStatus(requestId: number, automatic = false): Promise<EvaluationMediaStatus> {
   const { data } = await api.get(`/api/v1/evaluations/${automatic ? 'automatic' : 'requests'}/${requestId}/media/status`)
   return data
@@ -263,81 +258,6 @@ export async function getOwnedRequests(limit = 10, offset = 0): Promise<OwnedPag
 export async function getMyRatings(limit = 10, offset = 0): Promise<MyRatingsPage> {
   const { data } = await api.get('/api/v1/evaluations/my-ratings', { params: { limit, offset } })
   return data
-}
-
-/**
- * Contract fixtures for the Évaluations UI (ticket 3). These are EXAMPLE data
- * documented as types, never user-facing values and never rendered as real
- * results.
- */
-export const EVALUATION_FIXTURES = {
-  queueBatch: {
-    batch_id: 'f1d7dd32-8a8f-4a2b-a90f-3c95ce7099ad',
-    items: [
-      {
-        request_id: 12,
-        dive_id: 34,
-        prompt: 'Judge the entry and the opening. Personal note for context: none.',
-        dive: {
-          id: 34,
-          video_uuid: '7f0f3ab4-9f47-5a2b-8d1e-9d5f7a1b2c3d',
-          dive_code: '107B',
-          height: '3m',
-          platform_type: 'springboard',
-          owner_display_name: 'Claire',
-        },
-        media: {
-          status: 'ready' as const,
-          poster_url: '/api/v1/evaluations/requests/12/media/poster',
-          playback_url: '/api/v1/evaluations/requests/12/media/play',
-        },
-      },
-      {
-        request_id: 13,
-        dive_id: 34,
-        unavailable: true as const,
-      },
-    ],
-    has_more: true,
-  },
-  submission: {
-    rating: {
-      id: 99,
-      request_id: 12,
-      evaluator_user_id: 2,
-      score_half_steps: 13,
-      comment: 'Great hurdle, quiet entry.',
-      created_at: '2026-10-06T12:00:00',
-    },
-    results: {
-      request_id: 12,
-      rating_count: 3,
-      mean_score: 6.5,
-      ratings: [
-        { id: 91, score_half_steps: 10, author: 'Bob', comment: 'Solid flight', created_at: '2026-10-06T11:00:00' },
-        { id: 92, score_half_steps: 8, author: 'Zoé', comment: null, created_at: '2026-10-06T11:30:00' },
-      ],
-      my_rating: null,
-    },
-  },
-  owned: {
-    items: [
-      {
-        request_id: 12,
-        dive_id: 34,
-        active: true,
-        prompt: 'Judge the entry',
-        created_at: '2026-10-06T09:00:00',
-        updated_at: '2026-10-06T09:00:00',
-        dive: { id: 34, video_uuid: 'abcd', dive_code: '107B', height: '3m', platform_type: 'springboard', owner_display_name: null },
-        rating_count: 3,
-        mean_score: 6.5,
-      },
-    ],
-    total: 1,
-    limit: 10,
-    offset: 0,
-  },
 }
 
 export async function createAutomaticStack(clientSessionId: string, daily: boolean, size = 5): Promise<EvaluationSession> {

@@ -5,10 +5,6 @@ import { fmtScore } from '../../utils/codeStats'
 
 const RATINGS = ['P', 'G', 'M', 'B', 'F'] as const
 
-export function ratingCounts(performances: Array<string | null | undefined>): Partial<Record<(typeof RATINGS)[number], number>> {
-  return Object.fromEntries(RATINGS.map(rating => [rating, performances.filter(value => value === rating).length]))
-}
-
 export function RatingBar({ ratings }: { ratings: Partial<Record<string, number>> }) {
   const counts = RATINGS.map(rating => [rating, ratings[rating] ?? 0] as const).filter(([, count]) => count)
   return <div className="ca-rbar" aria-hidden="true">{counts.map(([rating, count]) => <span key={rating} className={`ca-r-${rating}`} style={{ flex: count }} />)}</div>
@@ -65,8 +61,3 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
   </div>
 }
 
-/** Renders a localized numeric stat value immediately without delay. */
-export function CountUp({ value, digits = 1, suffix = '' }: { value: number | null; digits?: number; suffix?: string }) {
-  const { i18n } = useTranslation()
-  return <>{value == null ? '—' : `${digits === 1 ? fmtScore(value) : value.toLocaleString(i18n.language, { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`}</>
-}

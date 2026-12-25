@@ -171,7 +171,7 @@ class TestMilestoneDetectionTwoPhase:
         base_date = datetime(2026, 1, 1)
         # Create consistent two-phase performance
         attempts = []
-        for i in range(5):
+        for i in range(10):
             attempts.append(
                 create_dive(
                     f"uuid-{i}",
