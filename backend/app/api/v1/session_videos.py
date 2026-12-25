@@ -392,7 +392,11 @@ def session_payloads(db, ids, *, user=None, guest_base=None, after=0):
     titles = session_titles(db, [d.calendar_occurrence_id for d in days.values() if d.calendar_occurrence_id])
     owned = set() if not user else {r[0] for r in db.query(SessionVideo.session_id).filter(SessionVideo.session_id.in_(ids), SessionVideo.owner_user_id == user.id).distinct()}
     from app.services.session_clip_triage import _triage_counts_for_sessions
-    triage_counts = _triage_counts_for_sessions(db, ids, user) if user and not guest_base else {}
+    triage_counts = (
+        _triage_counts_for_sessions(db, ids, user, managed_session_ids=owned)
+        if user and not guest_base
+        else {}
+    )
     detection_jobs = {}
     detection_enabled = bool(user and not guest_base and len(ids) == 1 and get_settings().session_detection_enabled)
     if detection_enabled:

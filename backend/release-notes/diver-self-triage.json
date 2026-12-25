@@ -1,0 +1,8 @@
+{
+  "id": "diver-self-triage",
+  "date": "2026-12-25",
+  "title": "Claim your own clips from a session",
+  "body": "When a session has clips left to check, divers can open them right from the session card and claim their own dives using a simplified triage view. Previews load smoothly on mobile and stay prioritized behind active admin clips; unclaimed clips expire from preview storage after 30 days.",
+  "audience": "all",
+  "components": ["frontend", "backend"]
+}

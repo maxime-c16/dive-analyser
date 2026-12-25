@@ -33,10 +33,11 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, aliased
 
@@ -70,6 +71,7 @@ MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
 # key is prefix-locked to blobs/sha256/ and cannot write anywhere else.
 PREVIEW_B2_PREFIX = "session-previews"
 PREVIEW_B2_GRACE_S = 24 * 3600
+SKIPPED_PREVIEW_MAX_AGE = timedelta(days=30)
 PREVIEW_B2_BACKFILL_BATCH = 20
 PREVIEW_B2_BACKFILL_CHECKS = 100
 PREVIEW_B2_BACKFILL_PAGE = 50
@@ -617,20 +619,31 @@ def _release(candidate_id: int, token: Optional[str]) -> None:
         logger.warning("Preview lease %s not released; it expires on its own", candidate_id)
 
 
-def _needs_review_preview(candidate):
+def _needs_review_preview(candidate, *, include_skipped: bool = True):
+    # Skipped clips on visible recordings keep lightweight previews for a
+    # bounded window so divers reviewing from the session card play smoothly on
+    # mobile without storing them in B2 indefinitely.
+    if include_skipped:
+        skipped_cutoff = datetime.utcnow() - SKIPPED_PREVIEW_MAX_AGE
+        pending_ok = or_(
+            candidate.skipped_at.is_(None),
+            and_(SessionVideo.hidden.is_(False), candidate.skipped_at >= skipped_cutoff),
+        )
+    else:
+        pending_ok = candidate.skipped_at.is_(None)
     return or_(
-        and_(candidate.triage_status == "pending", candidate.skipped_at.is_(None)),
+        and_(candidate.triage_status == "pending", pending_ok),
         and_(candidate.triage_status == "kept", candidate.dive_id.is_(None)),
     )
 
 
-def _needs_preview(candidate):
+def _needs_preview(candidate, *, include_skipped: bool = True):
     assignment = aliased(SessionClipCandidate)
     return or_(
-        _needs_review_preview(candidate),
+        _needs_review_preview(candidate, include_skipped=include_skipped),
         select(assignment.id).where(
             assignment.assignment_parent_id == candidate.id,
-            _needs_review_preview(assignment),
+            _needs_review_preview(assignment, include_skipped=include_skipped),
         ).exists(),
     )
 
@@ -678,6 +691,10 @@ def next_preview_jobs(
             SessionVideo.deleted_at.is_(None),
         )
         .order_by(
+            case(
+                (and_(SessionClipCandidate.triage_status == "pending", SessionClipCandidate.skipped_at.is_not(None)), 1),
+                else_=0,
+            ).asc(),
             SessionVideo.recorded_at.is_(None).asc(),
             SessionVideo.recorded_at.desc(),
             SessionClipCandidate.session_video_id.desc(),

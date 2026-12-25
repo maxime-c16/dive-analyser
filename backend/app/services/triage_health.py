@@ -52,7 +52,7 @@ def _missing_previews(db: Session, now: datetime) -> str | None:
         .options(defer(SessionClipCandidate.detector_meta))
         .join(SessionVideo, SessionVideo.id == SessionClipCandidate.session_video_id)
         .where(
-            clip_previews._needs_preview(SessionClipCandidate),
+            clip_previews._needs_preview(SessionClipCandidate, include_skipped=False),
             SessionClipCandidate.assignment_parent_id.is_(None),
             # A new trim needs a new preview, so the wait starts at the last change.
             SessionClipCandidate.updated_at < now - PREVIEW_WAIT,

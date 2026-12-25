@@ -2521,4 +2521,137 @@ describe('ClipTriage fast workflow', () => {
       await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(10, expect.objectContaining({ modifiers: ['DB'] })))
     })
   })
+
+  describe('self-triage of skipped clips from session card', () => {
+    const selfSummary: ClipTriageSummary = {
+      can_manage: false,
+      self_triage: true,
+      pending_count: 2,
+      skipped_count: 2,
+      incomplete_count: 0,
+      extracting_count: 0,
+      published_count: 0,
+      rejected_count: 0,
+      sessions: [
+        { session_id: 118, date: '2026-11-25', title: 'Entraînement mer. 18h', pending: 2, skipped: 2, incomplete: 0, extracting: 0, published: 0, rejected: 0, self_triage: true },
+      ],
+    }
+    const ownDiver: TriageDiver[] = [
+      { id: 2, display_name: 'Bob', is_own: true, has_account: true, suggested: true },
+    ]
+
+    it('lets a diver pass skipped clips locally, undo locally, review again, and claim one as mine', async () => {
+      const s1 = makeCandidate(101, 30, { skipped_at: '2026-11-25T18:10:00Z' })
+      const s2 = makeCandidate(102, 50, { skipped_at: '2026-11-25T18:10:00Z' })
+      const sumSpy = vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(selfSummary)
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [s1, s2], total: 2, has_more: false, next_offset: null, divers: ownDiver, rotation: [],
+      })
+      const likenessSpy = vi.spyOn(triageApi, 'getSessionLikeness')
+      const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockImplementation(async (id, patch) => ({
+        ...(id === 101 ? s1 : s2), ...patch,
+      }) as ClipCandidate)
+      const trackSpy = vi.spyOn(triageTelemetry, 'track')
+
+      const user = userEvent.setup()
+      render(<MemoryRouter initialEntries={['/triage?session=118']}><ClipTriage /></MemoryRouter>)
+
+      await expectActiveClip(30)
+      expect(sumSpy).toHaveBeenCalledWith(expect.anything(), 118)
+      expect(likenessSpy).not.toHaveBeenCalled()
+      expect(trackSpy).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull()
+      expect(screen.queryByRole('combobox', { name: 'Filter by session' })).toBeNull()
+
+      // Reject shortcuts do nothing in self-triage.
+      fireEvent.keyDown(window, { key: 'Backspace', metaKey: true })
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      // Trim is hidden on skipped clips before claiming.
+      expect(screen.queryByRole('button', { name: 'Trim' })).toBeNull()
+
+      // "Not mine" advances locally without hitting the server, and Undo restores locally.
+      await user.click(screen.getByRole('button', { name: 'Not mine' }))
+      await expectActiveClip(50)
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Undo' }))
+      await expectActiveClip(30)
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      // Pass both clips -> done state with "Check skipped again" and link back to session.
+      await user.click(screen.getByRole('button', { name: 'Not mine' }))
+      await expectActiveClip(50)
+      await user.click(screen.getByRole('button', { name: 'Not mine' }))
+      expect(await screen.findByText('You checked every clip.')).toBeInTheDocument()
+      expect(screen.getAllByRole('link', { name: 'Back to session' }).every((el) => el.getAttribute('href') === '/sessions/shared/118')).toBe(true)
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      // Review again brings the skipped clips back, and "Mine" claims the clip.
+      await user.click(screen.getByRole('button', { name: 'Check again' }))
+      await expectActiveClip(30)
+      await user.click(screen.getByRole('button', { name: 'Mine' }))
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(101, expect.objectContaining({
+        diver_id: 2,
+        triage_status: 'kept',
+        confirm_publish: false,
+      })))
+      await expectActiveClip(50)
+    })
+
+    it('replaces Reject with Not mine in Dive details and hides Export GT in My clips', async () => {
+      const ownClip = makeCandidate(201, 70, {
+        triage_status: 'kept', diver_id: 2, diver_name: 'Bob', metadata_complete: false,
+      })
+      vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue({
+        ...selfSummary, pending_count: 0, skipped_count: 0, incomplete_count: 1,
+      })
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [ownClip], has_more: false, next_offset: null, divers: ownDiver, rotation: [],
+      })
+      const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({
+        ...ownClip, triage_status: 'pending', diver_id: null, diver_name: null, skipped_at: '2026-11-25T18:15:00Z',
+      })
+      const user = userEvent.setup()
+      const { unmount } = render(<MemoryRouter initialEntries={['/triage?tab=incomplete&session=118']}><ClipTriage /></MemoryRouter>)
+
+      await expectActiveClip(70)
+      expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Not mine' }))
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(201, { triage_status: 'pending' }))
+      unmount()
+
+      render(<MemoryRouter initialEntries={['/triage?tab=recent&session=118']}><ClipTriage /></MemoryRouter>)
+      expect(await screen.findByText('01:10–01:22')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'GT' })).toBeNull()
+    })
+
+    it('uses the compact mobile bar without Reject, Modes or Search for a single diver', async () => {
+      window.localStorage.setItem('triage.detailsLayout', 'cards')
+      const prevMatch = window.matchMedia
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('max-width'), media: query, onchange: null,
+        addListener: () => {}, removeListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+      onTestFinished(() => { window.matchMedia = prevMatch })
+
+      const s1 = makeCandidate(301, 90, { skipped_at: '2026-11-25T18:10:00Z' })
+      vi.spyOn(triageApi, 'getClipTriageSummary').mockResolvedValue(selfSummary)
+      vi.spyOn(triageApi, 'listClipTriageCandidates').mockResolvedValue({
+        items: [s1], has_more: false, next_offset: null, divers: ownDiver, rotation: [],
+      })
+      const patchSpy = vi.spyOn(triageApi, 'patchClipCandidate').mockResolvedValue({ ...s1, triage_status: 'kept', diver_id: 2 })
+      const user = userEvent.setup()
+      render(<MemoryRouter initialEntries={['/triage?session=118']}><ClipTriage /></MemoryRouter>)
+
+      await expectActiveClip(90)
+      expect(screen.queryByRole('button', { name: 'More options' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Not mine' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Mine' }))
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(301, expect.objectContaining({
+        diver_id: 2, triage_status: 'kept',
+      })))
+    })
+  })
 })
