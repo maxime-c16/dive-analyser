@@ -1,0 +1,8 @@
+{
+  "id": "compare-play-both",
+  "date": "2026-12-25",
+  "title": "Play both and Edit profile work again",
+  "body": "On the comparison page, Play both now starts the two videos together, without sound. In Account, Edit profile opens the editor directly.",
+  "audience": "all",
+  "components": ["frontend"]
+}
