@@ -128,8 +128,3 @@ def optional_session_user(
     if resolved is None:
         return None
     return resolved[1]
-
-
-def effective_diver_scope(request: Request, db: Session, diver_scope: str) -> str:
-    """Preserve the requested view; account ownership is enforced separately."""
-    return diver_scope

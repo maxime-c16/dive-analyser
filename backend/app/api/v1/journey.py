@@ -177,14 +177,6 @@ def get_journey_summary(db: Session = Depends(get_db)):
     # Get DD progression
     dd_progression = get_dd_progression(db)
 
-    # Calculate psychological indicators
-    psychological = {
-        "mental_blocks_detected": 0,  # Placeholder for plateau detection
-        "fear_coefficient": 1.0,      # Placeholder for fear vs difficulty
-        "confidence_trend": "improving" if last_avg > first_avg else "stable",
-        "emotional_state_data": [],   # Placeholder for emotional tracking
-    }
-
     return {
         "overview": {
             "total_dives": total_dives,
@@ -201,7 +193,6 @@ def get_journey_summary(db: Session = Depends(get_db)):
         },
         "journey": narrator.generate_journey_summary(),
         "dd_progression": dd_progression,
-        "psychological": psychological,
     }
 
 

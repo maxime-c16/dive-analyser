@@ -60,7 +60,6 @@ beforeEach(() => {
         data: {
           overview: { total_dives: 0, unique_dive_combinations: 0, days_of_training: 0 },
           growth: { improvement: 0, trajectory: 'plateauing' },
-          psychological: {},
         },
       })
     }

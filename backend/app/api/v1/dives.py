@@ -11,7 +11,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.strategy_options import Load
 
 from app.database import get_db
-from app.services.write_guard import effective_diver_scope, require_owner_for_mutation
+from app.services.write_guard import require_owner_for_mutation
 from app.services.workspace_access import require_workspace_user
 from app.models.dive import Dive
 from app.models.session import Session as SessionModel
@@ -132,7 +132,7 @@ def _public_dive(dive: Dive, db: Session, federate_map: set[int] | None = None, 
 
 
 def _filtered_dive_query(
-    request: Request, db: Session, *, diver_scope: str, session_id: Optional[int] = None,
+    db: Session, *, diver_scope: str, session_id: Optional[int] = None,
     dive_code: Optional[str] = None, height: Optional[str] = None, performance: Optional[str] = None,
     date_from: Optional[datetime] = None, date_to: Optional[datetime] = None,
     exclude_lineup: bool = False, exclude_personal: bool = False, code_prefix: str = "",
@@ -143,9 +143,7 @@ def _filtered_dive_query(
     query = db.query(Dive)
 
     # My dives follows verified account ownership; Community follows visibility.
-    effective_scope = effective_diver_scope(request, db, diver_scope)
-
-    if effective_scope == "self":
+    if diver_scope == "self":
         scoped = apply_self_scope(db, query)
         if scoped is not None:
             query = scoped
@@ -210,7 +208,7 @@ def list_dives(
     List dives with optional filters
     """
     query = _filtered_dive_query(
-        request, db, diver_scope=diver_scope, session_id=session_id, dive_code=dive_code,
+        db, diver_scope=diver_scope, session_id=session_id, dive_code=dive_code,
         height=height, performance=performance, date_from=date_from, date_to=date_to,
         exclude_lineup=exclude_lineup, exclude_personal=exclude_personal, code_prefix=code_prefix,
         search_text=search_text, position_filter=position_filter, sync_filter=sync_filter,
@@ -335,7 +333,7 @@ def library_codes(
     """Per-code summaries and recent activity over the whole filtered Library scope."""
     from app.services.code_summaries import summarize_library_query
     query = _filtered_dive_query(
-        request, db, session_id=session_id, diver_scope=diver_scope, height=height, performance=performance,
+        db, session_id=session_id, diver_scope=diver_scope, height=height, performance=performance,
         exclude_lineup=True, date_from=date_from, date_to=date_to, code_prefix=code_prefix,
         search_text=search_text, position_filter=position_filter, sync_filter=sync_filter,
         modifier_filter=modifier_filter, code_filter=code_filter,
@@ -370,7 +368,7 @@ def library_facets(
     flag and an `after` keyset on the last returned height, so a facet stays
     complete-by-continuation instead of silently truncating."""
     query = _filtered_dive_query(
-        request, db, session_id=session_id, diver_scope=diver_scope, height=None, performance=performance,
+        db, session_id=session_id, diver_scope=diver_scope, height=None, performance=performance,
         exclude_lineup=True, date_from=date_from, date_to=date_to, code_prefix=code_prefix,
         search_text=search_text, position_filter=position_filter, sync_filter=sync_filter,
         modifier_filter=modifier_filter, code_filter=code_filter,
@@ -402,7 +400,7 @@ def library_code_community(
     context = db.info.get(CONTEXT_KEY)
     # Legacy single-diver deployments: "you" is the primary diver.
     own = tuple(context["diver_ids"]) if context else (get_primary_diver(db).id,)
-    query = _filtered_dive_query(request, db, diver_scope="all", height=height, exclude_lineup=True)
+    query = _filtered_dive_query(db, diver_scope="all", height=height, exclude_lineup=True)
     payload = community_for_code(db, query, code, own)
     best_ids = [member.pop("best_id") for member in payload["members"]]
     best = {dive.id: dive for dive in db.query(Dive).options(Load(Dive).load_only(*LIST_COLUMNS, raiseload=True)).filter(Dive.id.in_(best_ids)).all()} if best_ids else {}

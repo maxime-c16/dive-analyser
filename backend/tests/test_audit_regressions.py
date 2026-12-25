@@ -198,8 +198,8 @@ def test_poster_only_asset_never_reports_poster_as_playback(test_db, backbone_cl
 @pytest.mark.parametrize("path", [
     "/api/v1/dives", "/api/v1/dive-analysis/103B", "/api/v1/dive-analysis/103B/phases",
     "/api/v1/analytics/overall", "/api/v1/personal-dive-value/recent",
-    "/api/v1/sessions", "/api/v1/journey", "/api/v1/dive-codes/reference",
-    "/api/v1/dd/overview", "/api/v1/execution/fault-categories",
+    "/api/v1/sessions", "/api/v1/journey",
+    "/api/v1/dd/overview",
     "/api/v1/training-periods",
 ])
 def test_workspace_requires_live_login_only_when_enabled(api_client, test_db, monkeypatch, path):

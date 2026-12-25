@@ -1,19 +1,15 @@
 """Sprint 1 Foundation Tests - FINA Integration
-Tests for FINADiveCode, DDLookup, FINAScoringRule models and FINAValidator service.
+Tests for FINADiveCode, DDLookup and FINAScoringRule models.
 
-Note: Tests focus on the FINAValidator service which validates FINA rules.
 Model constraint tests are tested at the PostgreSQL migration level since SQLite
 doesn't support all the complex CHECK constraints used in production.
 """
 
 import pytest
 from decimal import Decimal
-from datetime import datetime
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 
 from app.models import FINADiveCode, DDLookup, FINAScoringRule
-from app.services.fina_validator import FINAValidator, FINAValidationError
 
 
 class TestFINADiveCodeModel:
@@ -271,76 +267,3 @@ class TestFINAScoringRuleModel:
         assert any("armstand" in err.lower() for err in errors)
 
 
-class TestFINAValidator:
-    """Test FINAValidator service"""
-
-    @pytest.fixture
-    def validator(self, test_db: Session):
-        """Create a validator instance"""
-        return FINAValidator(test_db)
-
-    def test_validate_forward_dive_101b(self, validator: FINAValidator):
-        """Test validating forward dive format"""
-        result = validator.validate_dive_code_format("101B")
-        assert result["group"] == 1
-        assert result["direction"] == 1
-        assert result["position"] == "B"
-        assert result["rotations"] == 1
-        assert result["is_twisting"] is False
-
-    def test_validate_twisting_dive_5231d(self, validator: FINAValidator):
-        """Test validating twisting dive format (Back twist 1.5 somersaults 1.5 twists free)"""
-        result = validator.validate_dive_code_format("5231D")
-        assert result["group"] == 5
-        assert result["direction"] == 2  # 2 = Back
-        assert result["position"] == "D"  # Free
-        assert result["rotations"] == 3  # 1.5 somersaults
-        assert result["twists"] == 1  # 0.5 twist
-        assert result["is_twisting"] is True
-
-    def test_validate_flying_dive_111c(self, validator: FINAValidator):
-        """Test validating flying dive format"""
-        result = validator.validate_dive_code_format("111C")
-        assert result["group"] == 1
-        assert result["has_flying"] == 1
-        assert result["is_flying"] is True
-
-    def test_validate_invalid_group(self, validator: FINAValidator):
-        """Test that invalid group is rejected"""
-        with pytest.raises(FINAValidationError):
-            validator.validate_dive_code_format("999A")
-
-    def test_validate_invalid_position(self, validator: FINAValidator):
-        """Test that invalid position is rejected"""
-        with pytest.raises(FINAValidationError):
-            validator.validate_dive_code_format("101X")
-
-    def test_validate_invalid_rotations_too_high(self, validator: FINAValidator):
-        """Test that rotations > 8 are rejected"""
-        with pytest.raises(FINAValidationError):
-            validator.validate_dive_code_format("1099A")
-
-    def test_dd_value_validation_valid(self, validator: FINAValidator):
-        """Test validating valid DD values"""
-        assert validator.validate_dd_value(Decimal("1.2")) is True
-        assert validator.validate_dd_value(Decimal("2.5")) is True
-        assert validator.validate_dd_value(Decimal("4.1")) is True
-        assert validator.validate_dd_value("3.0") is True
-
-    def test_dd_value_validation_invalid(self, validator: FINAValidator):
-        """Test rejecting invalid DD values"""
-        assert validator.validate_dd_value(Decimal("0.9")) is False
-        assert validator.validate_dd_value(Decimal("6.1")) is False
-        assert validator.validate_dd_value("invalid") is False
-
-    def test_invalid_height_in_lookup(self, validator: FINAValidator):
-        """Test that invalid height raises error"""
-        with pytest.raises(FINAValidationError):
-            validator.lookup_dd("101B", "2m")
-
-    def test_clear_dd_cache(self, validator: FINAValidator):
-        """Test that cache can be cleared"""
-        validator._dd_cache["test"] = "value"
-        assert len(validator._dd_cache) > 0
-        validator.clear_cache()
-        assert len(validator._dd_cache) == 0

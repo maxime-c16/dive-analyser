@@ -3,8 +3,8 @@
  *
  * Codes are never translated — `5231D` is `5231D` in every language and in
  * the API. This module reconstructs each code's markup and renders the human
- * dive name, mirroring the semantics of backend/app/services/fina_validator.py
- * and world_aquatics_dd.py (FFN French edition of the World Aquatics Diving
+ * dive name, mirroring the semantics of
+ * backend/app/services/world_aquatics_dd.py (FFN French edition of the World Aquatics Diving
  * Rules, 2022-2025 Appendices):
  *
  *   groups 1-4: [GROUP][FLYING][UNITS][POSITION] — the second digit is 1 only
@@ -46,8 +46,8 @@ export type DiveParts = {
 
 const STANDARD_RE = /^([1-4])([01])([1-8])([ABCD])$/
 const TWISTING_RE = /^5([1-4])([1-8])([1-8])([ABCD])$/
-// Armstand codes are exactly four characters (backend fina_validator): a
-// fifth twist digit is not defined. The backend also accepts directions 0
+// Armstand codes are exactly four characters: a fifth twist
+// digit is not defined. The backend also accepts directions 0
 // and 5, but the reference defines no name for them, so those codes (and any
 // fifth digit) stay unparsed and render raw rather than being silently named
 // as a different dive.
