@@ -397,9 +397,6 @@ default, the primary diver only.
 Important endpoints:
 
 ```text
-GET  /api/v1/media/representative-manifest
-POST /api/v1/media/representative-manifest/prepare
-GET  /api/v1/media/representative-manifest/runs/{id}
 GET  /api/v1/media/representatives
 GET  /api/v1/media/representatives/coverage
 GET  /api/v1/media/representatives/{dive_code}/{role}/replacement-candidates

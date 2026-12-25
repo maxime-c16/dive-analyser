@@ -75,22 +75,16 @@ services:
       - "127.0.0.1:6003:8000"
     volumes:
       - ./src/backend:/app
-      - ./src:/app/legacy_scripts:ro
       - ./state/logs:/app/logs
-      - ./state/reports:/app/reports
       - ./state/media-cache:/app/media-cache
-      - ./state/analysis-artifacts:/app/analysis-artifacts
     environment:
       DATABASE_URL: postgresql://diving:staging-local@postgres:5432/diving_analyzer_db
       PYTHONUNBUFFERED: "1"
-      LEGACY_MODE: "true"
       MEDIA_CACHE_ROOT: /app/media-cache
-      ANALYSIS_ARTIFACT_ROOT: /app/analysis-artifacts
       API_TITLE: Diving Analytics API (staging)
       PRIMARY_DIVER_NAME: ${PRIMARY_DIVER_NAME:-Maxime}
-      # No media ingestion from staging: never import, never upload, never
+      # No media ingestion from staging: never upload, never
       # queue fleet work. Playback may read B2 directly (read-only creds).
-      AUTO_IMPORT: "false"
       NEW_VIDEO_AUTO_MEDIA_ENABLED: "false"
       MEDIA_JOBS_B2_SOURCE_ENABLED: "false"
       MEDIA_MAX_ACTIVE_PACKAGES: "0"

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.media import MediaAgent, MediaCacheEntry, MediaJob
-from app.models.media_catalog import MediaCatalogPopulationRun, MediaCatalogRun, MediaResolutionUpgradeRun
+from app.models.media_catalog import MediaCatalogRun
 from app.services.media_agents import public_agent_status
 from app.services.media_catalog import catalog_summary
 from app.services.representative_media import representative_coverage
@@ -28,37 +28,11 @@ def _run_summary(run, fields: tuple[str, ...]) -> dict | None:
     return {field: getattr(run, field) for field in fields}
 
 
-def _workflow(
-    *, kind: str, label: str, run, total: int = 0, completed: int = 0,
-    ready: int = 0, unavailable: int = 0, skipped: int = 0,
-    target_rendition: str | None = None,
-) -> dict | None:
-    if not run:
-        return None
-    return {
-        "kind": kind,
-        "label": label,
-        "id": run.id,
-        "status": run.status,
-        "target_rendition": target_rendition,
-        "total_items": total,
-        "completed_items": completed,
-        "ready_items": ready,
-        "unavailable_items": unavailable,
-        "skipped_items": skipped,
-        "pause_reason": getattr(run, "pause_reason", None),
-        "last_error": getattr(run, "last_error", None),
-        "updated_at": getattr(run, "updated_at", None),
-    }
-
-
 def _queue_workflows(db: Session, now: datetime) -> list[dict]:
     """Expose live queue-backed work without pretending it has a run record.
 
-    Some bounded operations intentionally create ordinary media jobs rather than
-    a durable population-run row. Grouping their live request reasons keeps the
-    operations view accurate while allowing new controlled job types to appear
-    without dashboard-specific code.
+    Grouping the live request reasons lets new job types appear without
+    dashboard-specific code.
     """
     rows = db.execute(
         select(
@@ -157,9 +131,6 @@ def build_operations_status(db: Session) -> dict:
     ).all()
 
     latest_catalog = _latest_run(db, MediaCatalogRun)
-    latest_population = _latest_run(db, MediaCatalogPopulationRun)
-    latest_upgrade = _latest_run(db, MediaResolutionUpgradeRun)
-    queue_workflows = _queue_workflows(db, now)
     settings = get_settings()
 
     return {
@@ -202,39 +173,7 @@ def build_operations_status(db: Session) -> dict:
                 "id", "status", "catalog_revision", "checkpoint", "observed_count", "eligible_count",
                 "excluded_count", "error_count", "pause_reason", "last_error", "started_at", "completed_at", "updated_at",
             )),
-            "latest_population_run": _run_summary(latest_population, (
-                "id", "status", "stage", "total_items", "completed_items", "ready_items", "partial_items",
-                "unavailable_items", "skipped_items", "pause_reason", "last_error", "started_at", "completed_at", "updated_at",
-            )),
-            "latest_resolution_upgrade": _run_summary(latest_upgrade, (
-                "id", "target_rendition", "scope", "status", "total_items", "completed_items", "upgraded_items",
-                "failed_items", "skipped_pinned_items", "pause_reason", "started_at", "completed_at", "updated_at",
-            )),
         },
-        "workflows": [
-            workflow for workflow in (
-                _workflow(
-                    kind="catalog_population",
-                    label="Catalog population",
-                    run=latest_population,
-                    total=latest_population.total_items if latest_population else 0,
-                    completed=latest_population.completed_items if latest_population else 0,
-                    ready=latest_population.ready_items if latest_population else 0,
-                    unavailable=latest_population.unavailable_items if latest_population else 0,
-                    skipped=latest_population.skipped_items if latest_population else 0,
-                ),
-                _workflow(
-                    kind="resolution_upgrade",
-                    label="Resolution upgrade",
-                    run=latest_upgrade,
-                    total=latest_upgrade.total_items if latest_upgrade else 0,
-                    completed=latest_upgrade.completed_items if latest_upgrade else 0,
-                    ready=latest_upgrade.upgraded_items if latest_upgrade else 0,
-                    unavailable=latest_upgrade.failed_items if latest_upgrade else 0,
-                    skipped=latest_upgrade.skipped_pinned_items if latest_upgrade else 0,
-                    target_rendition=latest_upgrade.target_rendition if latest_upgrade else None,
-                ),
-            ) if workflow is not None
-        ] + queue_workflows,
+        "workflows": _queue_workflows(db, now),
         "representatives": representative_coverage(db, diver_scope="self")["summary"],
     }

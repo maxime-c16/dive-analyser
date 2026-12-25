@@ -83,8 +83,7 @@ jobs:
         6. Tests matched to ci/README matrix: auth/playback/ownership, ingestion
            idempotency/retry, analytics DD scoping, competition exports, media safety,
            UI routing/player/build. Backend suite allows zero failures; new tests must
-           pass under the same isolated settings (sqlite memory, AUTO_IMPORT=false,
-           DB_TEST=0). Do not demand tests for docs-only or reversible low-impact
+           pass under the same isolated settings (sqlite memory). Do not demand tests for docs-only or reversible low-impact
            changes. Flag only a missing test whose absence lets a real regression
            through.
 

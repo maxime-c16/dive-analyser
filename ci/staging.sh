@@ -493,10 +493,10 @@ case "$sub" in
         # State dirs for the bind mounts. Docker auto-creates bind sources as
         # root, but the backend container runs as the image non-root user
         # (diver = uid 1000 = the invoking user on this host) and must be able
-        # to write logs/audit, media cache and reports there. Fix ownership
+        # to write logs/audit and the media cache there. Fix ownership
         # through docker itself when the host user cannot chown root-owned
         # dirs; nothing here may abort the stack start.
-        for d in logs reports media-cache analysis-artifacts; do
+        for d in logs media-cache; do
             mkdir -p "$STAGE_ROOT/state/$d" 2>/dev/null || true
         done
         chown -R "$(id -u):$(id -g)" "$STAGE_ROOT/state" 2>/dev/null || true

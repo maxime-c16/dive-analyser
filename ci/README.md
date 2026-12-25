@@ -142,8 +142,6 @@ under `~/.cache/dive-ci/` (`DIVE_CI_CACHE` overrides this).
 
 - Wall-clock performance tests: run separately on a quiet box with
   `pytest tests/test_performance_sync.py -m performance --asyncio-mode=auto`.
-- Layer-2 live database probes: opt in with `DB_TEST=1`; they use Docker and
-  host data. The local gate forces `DB_TEST=0` and never probes production.
 - Real Photos-library access: portable tests use readers/fakes and a Linux
   native import boundary that raises if accessed. Catalog and media-safety
   tests are included; actual Photos integration still needs the Mac.

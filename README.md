@@ -31,7 +31,7 @@ ci/gate.sh                          # fast + frontend + backend + agent (no imag
 
 - Frontend tests: `cd frontend && npm test`. Watch mode: `npm run test:watch`.
 - Backend iteration (deps installed):
-  `cd backend && DATABASE_URL=sqlite:///:memory: AUTO_IMPORT=false DB_TEST=0
+  `cd backend && DATABASE_URL=sqlite:///:memory:
   PYTHONPATH="$(pwd):$(pwd)/.." python3 -m pytest tests/ -m "not performance"
   --asyncio-mode=auto -q`. Otherwise bless it with `ci/gate.sh backend`.
 - Image builds and proxy checks run on **deb-serv** (`ci/ship.sh`) or hosted

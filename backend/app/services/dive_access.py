@@ -308,8 +308,7 @@ def member_access_context(request: HTTPConnection, db: Session = Depends(get_db)
         user = resolved[1]
     # Operational/raw analysis endpoints have no member resource contract.
     operational = ("/api/v1/media/catalog", "/api/v1/media/recall", "/api/v1/media/agents",
-                   "/api/v1/media/mac", "/api/v1/media/resolution-upgrades",
-                   "/api/v1/media/representative-manifest/runs", "/api/v1/analysis")
+                   "/api/v1/media/mac")
     if path.startswith(operational) and not user.is_admin:
         if request.scope["type"] == "websocket":
             raise WebSocketException(1008, "Administrative access required")

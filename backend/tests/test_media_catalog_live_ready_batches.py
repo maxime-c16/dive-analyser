@@ -1,7 +1,6 @@
 """Batched live-readiness scope: ``_live_ready_map`` batch bounds and merge semantics.
 
-``catalog_summary`` and ``catalog_population_plan`` call ``_live_ready_map``
-with every catalogued asset id. A single unbounded ``IN`` clause would exceed
+``catalog_summary`` calls ``_live_ready_map`` with every catalogued asset id. A single unbounded ``IN`` clause would exceed
 database bind-parameter limits (SQLite ~999, Postgres ~65535) on large
 catalogs. These tests pin the batch bound and prove multi-batch results merge
 correctly while absent, out-of-scope and duplicate ids stay safe.

@@ -206,26 +206,11 @@ class MediaCleanupResponse(BaseModel):
     remaining_bytes: int
 
 
-class RepresentativePrepareRequest(BaseModel):
-    tier: int = Field(1, ge=1, le=1)
-    renditions: List[str] = Field(default_factory=lambda: ["poster", "proxy_720p"])
-    dry_run: bool = True
-
-
 class RepresentativeReplaceRequest(BaseModel):
     replacement_dive_id: int = Field(..., ge=1)
     prepare: bool = False
     renditions: List[str] = Field(default_factory=lambda: ["poster", "proxy_720p"])
     diver_scope: str = "self"
-    diver_id: int | None = None
-
-
-class RepresentativeReadyRemapRequest(BaseModel):
-    """Promote already-playable candidates without creating media work."""
-
-    dry_run: bool = True
-    max_changes: int = Field(100, ge=1, le=200)
-    diver_scope: str = Field("self", pattern="^(self|all)$")
     diver_id: int | None = None
 
 
@@ -309,25 +294,3 @@ class CatalogFailRequest(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=100)
     error: str = Field(..., min_length=1, max_length=2000)
     paused: bool = False
-
-
-class CatalogPopulationPlanRequest(BaseModel):
-    scope: str = Field("all_eligible_captioned", pattern="^all_eligible_captioned$")
-    dry_run: bool = True
-
-
-class CatalogPopulationStartRequest(BaseModel):
-    limit: int = Field(..., ge=1, le=200)
-    stage: int = Field(..., ge=1, le=3)
-    catalog_item_ids: List[int] = Field(default_factory=list, max_length=200)
-
-
-class CatalogPopulationRolloverRequest(BaseModel):
-    batch_limit: int = Field(200, ge=1, le=200)
-
-
-class ResolutionUpgradeStartRequest(BaseModel):
-    """Schedule a safe one-at-a-time 360p to 720p migration."""
-
-    starts_after_population_run_id: Optional[int] = Field(None, ge=1)
-    scope: str = Field("self", pattern="^(self|all)$")
