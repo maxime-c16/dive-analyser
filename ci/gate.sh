@@ -518,7 +518,14 @@ main() {
     exec 9>"$(ci_cache_dir)/gate.lock"
     # A hosted runner has a single gate, and hosted Macs have no flock.
     if [ -z "${GITHUB_ACTIONS:-}" ] || ci_have flock; then
-        flock -n 9 || ci_die "another CI gate is running; retry when it finishes"
+        # Worktrees share this lock. Refusing at once made every agent write its
+        # own wait loop. DIVE_CI_LOCK_WAIT=0 refuses, as deploys do.
+        local wait="${DIVE_CI_LOCK_WAIT:-900}"
+        if ! flock -n 9; then
+            [ "$wait" = 0 ] || printf 'another CI gate is running; waiting for it (up to %ss)\n' "$wait" >&2
+            { [ "$wait" != 0 ] && flock -w "$wait" 9; } \
+                || ci_die "another CI gate is running; retry when it finishes"
+        fi
     fi
 
     printf '%sdive-analyser CI%s  %s%s CPUs · %s\n' \

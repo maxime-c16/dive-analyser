@@ -130,6 +130,10 @@ branches you push from; other branches without `ci/` will be blocked. The
 installer preserves unrelated hooks and uses atomic replacement. Uninstall
 moves the managed hook aside rather than deleting it.
 
+`ci/python.sh backend|agent <python arguments>` runs one test file, or anything
+else, in these environments. A second local gate waits up to 15 minutes for the
+first (`DIVE_CI_LOCK_WAIT` in seconds, 0 to refuse).
+
 Python dependencies live in separate backend/agent venvs keyed by requirements
 content and interpreter identity. Changing or removing dependencies creates a
 fresh environment; switching back reuses the matching cache. Agent tests

@@ -5,7 +5,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -235,6 +237,56 @@ done
             run = subprocess.run(['bash', '-c', script, '_', str(CI)], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def base_python(self, version):
+        """The interpreter ci_venv picks when python3 is `version`, with a uv that has 3.12."""
+        with tempfile.TemporaryDirectory() as temporary:
+            bin_dir = Path(temporary)
+            major, minor = version
+            for name, body in {'python3': f'exec {sys.executable} -c "import sys; sys.version_info = ({major}, {minor}, 0); exec(sys.argv[1])" "$2"',
+                               'uv': 'echo /uv/python3.12'}.items():
+                (bin_dir / name).write_text(f'#!/bin/bash\n{body}\n')
+                (bin_dir / name).chmod(0o755)
+            run = subprocess.run(['bash', '-c', 'source "$1/lib.sh"; ci_base_python; echo "$CI_BASE_PYTHON"', '_', str(CI)],
+                                 env={**os.environ, 'PATH': f"{bin_dir}:{os.environ['PATH']}"}, cwd=CI,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout.strip().replace(str(bin_dir), '')
+
+    def test_a_python_our_packages_do_not_support_is_replaced(self):
+        # 3.14: psycopg does not install, and 52 agent threads worked around it.
+        self.assertEqual([self.base_python(v) for v in ((3, 9), (3, 11), (3, 12), (3, 14))],
+                         ['/uv/python3.12', '/python3', '/python3', '/uv/python3.12'])
+
+
+@unittest.skipUnless(shutil.which('flock'), 'needs flock')
+class GateLockTests(unittest.TestCase):
+    def run_gate(self, wait):
+        """Start a gate while another one holds the lock for two seconds."""
+        source = (CI / 'gate.sh').read_text()
+        main = source[source.index('main() {'):source.rindex('\nmain "$@"')]
+        with tempfile.TemporaryDirectory() as cache:
+            holder = subprocess.Popen(['flock', f'{cache}/gate.lock', 'sh', '-c', 'echo held; exec sleep 2'],
+                                      stdout=subprocess.PIPE, text=True)
+            self.addCleanup(holder.stdout.close)
+            self.addCleanup(holder.wait)
+            holder.stdout.readline()
+            env = {k: v for k, v in os.environ.items() if k != 'GITHUB_ACTIONS'}
+            return subprocess.run(['bash', '-c', f'source "$1/lib.sh"\ntier_fast() {{ echo RAN; }}\n{main}\nmain fast', '_', str(CI)],
+                                  env={**env, 'DIVE_CI_CACHE': cache, 'DIVE_CI_LOCK_WAIT': wait},
+                                  capture_output=True, text=True, timeout=30)
+
+    def test_a_second_gate_waits_for_the_first(self):
+        run = self.run_gate('20')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('RAN', run.stdout)
+        self.assertIn('waiting for it', run.stderr)
+
+    def test_a_deploy_still_refuses_at_once(self):
+        run = self.run_gate('0')
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn('RAN', run.stdout)
+        self.assertIn('another CI gate is running', run.stderr)
 
 
 if __name__ == '__main__':

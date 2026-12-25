@@ -32,6 +32,7 @@ and agents alike, on every machine in the fleet.
 | MacBook Air (`macbook-air-de-maxime4`) | — | Main dev machine | `~/.perso/t3/dive-analyser` + t3 worktrees under `~/.t3/worktrees/dive-analyser/` |
 | `deb-serv` 192.168.1.57, user `mcauchy` | `diveanalyzer-server` | App host: Postgres, FastAPI, frontend, nginx (6090/6443), Tailscale Funnel proxy (6091) | **live:** `~/dive-analyser` · dev worktrees: `~/.t3/worktrees/dive-analyser/*`, `~/dive-analyser-worktrees/*` |
 | `mac-server` 192.168.1.19, user `divesensei` (`mac-media-01`) | `diveanalyzer-mac` | Media worker: Photos ingest, posters/proxies, source vault | **live:** `/Users/Shared/services/data/diveanalyzer/code` · no dev clone yet (see below) |
+| `qwokka-runner` (MacBook Pro M1, never sleeps) | `qwokka-runner-ts` | Long jobs, sent from the MacBook with `tools/on-runner.sh`. No production credentials there | none: each job gets a copy under `~/dive-jobs/` |
 
 The ssh aliases are defined in `~/.ssh/config` on the MacBook Air (key
 `~/.ssh/qwokka`). `ci/ship.sh` uses them. You can override them with

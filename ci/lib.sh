@@ -105,12 +105,28 @@ ci_summary() {
 #
 #   ci_venv <label> <requirements file>
 #
+# The backend image runs Python 3.11 and hosted CI 3.12. When python3 is another
+# version, uv provides a 3.12: our pinned packages do not install on Homebrew's
+# 3.14 (psycopg) nor on the 3.9 of a bare Mac.
+#
 # The result is in the global CI_VENV rather than on stdout: command
 # substitution would swallow any diagnostics printed on the way.
+CI_BASE_PYTHON=""
+ci_base_python() {
+    [ -z "$CI_BASE_PYTHON" ] || return 0
+    CI_BASE_PYTHON="$(command -v python3)"
+    if ci_have uv && ! python3 -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 11), (3, 12)))'; then
+        CI_BASE_PYTHON="$(uv python find 3.12 2>/dev/null)" \
+            || { uv python install --quiet 3.12 && CI_BASE_PYTHON="$(uv python find 3.12)"; } \
+            || { ci_err "no Python 3.12 (uv python install 3.12)"; return 1; }
+    fi
+}
+
 CI_VENV=""
 ci_venv() {
     local label="$1" requirements="$2" cache venv stamp reqhash
     cache="$(ci_cache_dir)"
+    ci_base_python || return 1
     reqhash="$(ci_python_env_hash "$requirements")"
     venv="$cache/venv-$label-$reqhash"
     stamp="$venv/.requirements.sha256"
@@ -120,7 +136,7 @@ ci_venv() {
         # uv installs the same set in seconds. pip stays the fallback, so no
         # host needs it.
         if ci_have uv; then
-            [ -x "$venv/bin/python" ] || uv venv --quiet --python "$(command -v python3)" "$venv" \
+            [ -x "$venv/bin/python" ] || uv venv --quiet --python "$CI_BASE_PYTHON" "$venv" \
                 || { ci_err "$label venv creation failed"; return 1; }
             ci_run "$label-dependencies" uv pip install --quiet --python "$venv/bin/python" -r "$requirements" \
                 || { ci_err "$label dependency install failed"; return 1; }
@@ -224,5 +240,5 @@ ci_compose() {
 
 # Version the cache scheme so existing in-place environments are not reused.
 ci_python_env_hash() {
-    { printf 'isolated-venv-v1\n'; cat "$1"; python3 -c 'import sys; print(sys.executable); print(sys.version)'; } | ci_sha256 | cut -d' ' -f1
+    { printf 'isolated-venv-v1\n'; cat "$1"; "${CI_BASE_PYTHON:-python3}" -c 'import sys; print(sys.executable); print(sys.version)'; } | ci_sha256 | cut -d' ' -f1
 }
