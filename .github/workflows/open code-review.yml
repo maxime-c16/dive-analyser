@@ -36,6 +36,13 @@ jobs:
         the remaining failure. Do not infer historical resolution from a later APPROVE.
         Distinguish current executable contracts from historical design documents.
 
+        Scale: this is one diving club's app on one small server. About 20 accounts, 50
+        divers, 5,000 dives, 5,000 session clips, 20 session videos; the largest tables hold
+        under 20,000 rows and the whole database is about 250 MB. An unbounded query, list or
+        in-memory total is a finding only when it would hurt at ten times that size: show the
+        table, its row count at that size, and the resulting time or memory. A cap set far
+        above that size is a deliberate bound, not truncation, and is never a finding.
+
         Review only what this PR changes plus its direct callers. Check the diff for:
         1. Auth/access: uniform login failures (no user-existence oracle), dummy Argon2
            verify kept on unknown/inactive user, two-tier brute-force counters
@@ -63,11 +70,9 @@ jobs:
            no BaseHTTPMiddleware reintroduced (use the pure-ASGI slow-request logger),
            get_db rollback-before-close kept, pool limits respected
            (DATABASE_POOL_SIZE=5, MAX_OVERFLOW=2), advisory lock kept for auto-import,
-           bound materialized rows, query count, retained memory and response size
-           separately. A response LIMIT, time window or yield_per does not prove bounded
-           work. Check lazy loads, downstream helpers and retry branches; deduplicate
-           logical entity IDs in SQL before limiting joined aliases. Preserve full-scope
-           aggregates and explicit pagination; do not prescribe silent truncation.
+           no query per row in a list (N+1) on a request path, no large file read whole
+           into memory. Judge row counts and memory against the scale above. Deduplicate
+           logical entity IDs in SQL before limiting joined aliases.
         3. Domain correctness: formula DD vs execution score kept separate, diver/session
            scoping and training-period/personal-value TTLs intact, competition lifecycle
            persisted (no in-memory standings), media content-addressing + queue/retry +
@@ -93,14 +98,15 @@ jobs:
         framing, no invented labels.
         Format: start with one line `Verdict: APPROVE | COMMENT | REQUEST_CHANGES`
         Then output `Reviewed head: <full SHA>` from the command above.
-        (REQUEST_CHANGES only for a finding that breaks 1-5 above with concrete
-        evidence in this diff). Then list findings only, each as:
+        (REQUEST_CHANGES only with at least one Critical or High finding that has concrete
+        evidence in this diff; with Medium or Low findings alone the verdict is COMMENT).
+        Then list findings only, each as:
         `SEVERITY file:line — what breaks, with the offending code or behavior, and the
         minimal fix for this repo.` Cite the applicable current contract when the finding
         depends on product policy. If a repeated finding remains, name the alternate path
         or failing behavior that still exists on this head. Severity is Critical (auth bypass, data loss,
         secret leak), High (IDOR, lockout, crash, migration without manual step),
-        Medium (perf/N+1, missing boundary test, deploy-note omission), Low (nit
+        Medium (N+1 at the scale above, missing boundary test, deploy-note omission), Low (nit
         worth fixing). Skip Low when the PR already has High or Critical findings.
         Quote file paths exactly as in the diff. If there are no actionable findings,
         keep the verdict and reviewed-head lines, followed by one sentence stating what was checked.
@@ -129,6 +135,21 @@ jobs:
           npm install --global --no-audit --no-fund opencode-ai@1.19.6
           opencode github --help >/dev/null
 
+      # The bot used to repeat findings the author had fixed or declined
+      # (#314: the same one in six reviews in a row).
+      - id: round
+        run: |
+          {
+            echo "since=$(date -u +%FT%TZ)"
+            echo 'prompt<<DIVE_REVIEW_PROMPT_END'
+            printf '%s\n\n' "$DIVE_REVIEW_PROMPT"
+            python3 ci/review-round.py history --repo "$GITHUB_REPOSITORY" --pr "$PR"
+            echo 'DIVE_REVIEW_PROMPT_END'
+          } >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+
       # The primary key often hits "Token rate limit exceeded"; that step is
       # allowed to fail and the same review reruns once with the fallback key
       # on a different model (a second key on the same model hit the same 429).
@@ -141,7 +162,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MODEL: opencode-go/gpt-6-luna
           USE_GITHUB_TOKEN: "true"
-          PROMPT: ${{ env.DIVE_REVIEW_PROMPT }}
+          PROMPT: ${{ steps.round.outputs.prompt }}
 
       - id: fallback
         if: steps.primary.outcome == 'failure'
@@ -152,4 +173,12 @@ jobs:
           # Different model on purpose: the 429s are per model/plan, not per key.
           MODEL: opencode-go/muse-spark-1.3-contributor
           USE_GITHUB_TOKEN: "true"
-          PROMPT: ${{ env.DIVE_REVIEW_PROMPT }}
+          PROMPT: ${{ steps.round.outputs.prompt }}
+
+      # The verdict rule above, enforced: only Critical and High findings block.
+      - if: "!cancelled()"
+        run: python3 ci/review-round.py settle --repo "$GITHUB_REPOSITORY" --pr "$PR" --since "$SINCE"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          SINCE: ${{ steps.round.outputs.since }}
