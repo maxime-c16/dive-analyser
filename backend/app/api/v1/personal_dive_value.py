@@ -61,9 +61,3 @@ def personal_values(dive_code: str, limit: int = Query(100, ge=1, le=250), versi
 def recent_personal_values(limit: int = Query(60, ge=1, le=100), version: str = Query(VERSION), db: Session = Depends(get_db)):
     _enabled(); _version(version)
     return {"version": VERSION, "values": PersonalDiveValueService(db).recent_values(limit)}
-
-
-@router.get("/personal-dive-value/configs/{version}")
-def personal_value_config(version: str):
-    _enabled(); _version(version)
-    return PersonalDiveValueService.configuration()

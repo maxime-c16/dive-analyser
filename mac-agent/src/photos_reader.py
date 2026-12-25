@@ -1,7 +1,6 @@
 """Extract dive video metadata from macOS Photos library using osxphotos."""
 
 import osxphotos
-from datetime import datetime
 from typing import Optional, List, Dict, Any
 import logging
 import asyncio
@@ -10,8 +9,6 @@ from .photos_mirror import is_mirror_photo
 
 from .error_recovery import (
     ErrorRecoveryManager,
-    PhotosLibraryHealthCheck,
-    PhotosLibraryUnavailableError,
     DatabaseLockedError,
     PermissionError,
     RetryConfig,
@@ -38,7 +35,6 @@ class PhotosReader:
         self.library_path = library_path
         self.db = None
         self.recovery = ErrorRecoveryManager(retry_config)
-        self.health_check = None
 
         try:
             self._refresh_database()
@@ -57,26 +53,10 @@ class PhotosReader:
         videos until the LaunchAgent restarts.
         """
         if self.library_path:
-            self.health_check = PhotosLibraryHealthCheck(self.library_path)
             self.db = osxphotos.PhotosDB(str(self.library_path))
         else:
             self.db = osxphotos.PhotosDB()
-            if self.db.library_path:
-                self.health_check = PhotosLibraryHealthCheck(self.db.library_path)
         logger.info("Refreshed Photos library view from %s", self.db.library_path)
-
-    async def validate_library_accessible(self) -> bool:
-        """Validate that Photos library is accessible."""
-        if not self.health_check:
-            logger.warning("No health check configured for Photos library")
-            return False
-
-        try:
-            await self.health_check.validate_or_raise()
-            return True
-        except (PhotosLibraryUnavailableError, PermissionError) as e:
-            logger.error(f"Photos library validation failed: {e}")
-            return False
 
     async def get_all_videos(self) -> List[Dict[str, Any]]:
         """Get all videos with captions from Photos library."""
@@ -152,55 +132,6 @@ class PhotosReader:
             return records
 
         return await asyncio.to_thread(_fetch)
-
-    async def get_videos_since(self, since: datetime) -> List[Dict[str, Any]]:
-        """
-        Get videos added/modified since timestamp with retry logic.
-
-        Args:
-            since: Datetime to filter from (inclusive)
-
-        Returns:
-            List of video metadata dicts
-        """
-        async def _fetch_videos():
-            videos = []
-            try:
-                self._refresh_database()
-                for photo in self.db.photos(images=False, movies=True, from_date=since):
-                    if photo.description and not is_mirror_photo(photo):
-                        videos.append({
-                            'uuid': photo.uuid,
-                            'caption': photo.description,
-                            'date': photo.date,
-                            'path': photo.path if not photo.ismissing else None,
-                            'filename': photo.filename,
-                            'cloud_guid': getattr(photo, 'cloud_guid', None) or getattr(photo, 'fingerprint', None),
-                        })
-                return videos
-            except OSError as e:
-                if "database is locked" in str(e).lower():
-                    raise DatabaseLockedError(
-                        "Photos.sqlite is locked. "
-                        "Close Photos app or wait for lock to be released."
-                    )
-                else:
-                    raise PermissionError(f"File access error: {e}")
-
-        try:
-            videos = await self.recovery.retry_with_backoff(
-                _fetch_videos,
-                operation_name="fetch videos since timestamp"
-            )
-            logger.info(f"Found {len(videos)} videos since {since}")
-            return videos
-        except Exception as e:
-            if self.recovery.handle_extraction_error(e, "fetching videos"):
-                logger.warning(f"Recovering from error: {e}")
-                return []
-            else:
-                logger.error(f"Fatal error reading videos: {e}")
-                return []
 
     async def get_video_by_uuid(self, uuid: str) -> Optional[Dict[str, Any]]:
         """

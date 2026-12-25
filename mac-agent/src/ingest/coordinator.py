@@ -20,12 +20,6 @@ from .states import IngestState
 
 RENDITION_SEMANTICS = "photos_edited_rendition"
 INGEST_IMPL_VERSION = "media_backbone_v1"
-
-RETRYABLE_FAMILIES = {
-    "object_store_unavailable",
-    "insufficient_disk",
-    "db_commit_unavailable",
-}
 STATE_NEEDS_TEMP = (
     IngestState.MEDIA_MATERIALIZED,
     IngestState.LOCAL_HASHED,

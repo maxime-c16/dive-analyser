@@ -64,10 +64,10 @@ def test_weighting_period_phase_endpoints_and_cache(api_client, test_db):
     assert session_response["weighting_mode"] == "session_weighted"
     cached = api_client.get("/api/v1/dive-analysis/103B?weighting=sessions&date_from=2026-01-01&date_to=2026-03-31&diver_scope=all").json()
     assert cached["observability"]["cache"] == "hit"
-    phases = api_client.get("/api/v1/dive-analysis/103B/phases?diver_scope=all").json()["phases"]
+    phases = api_client.get("/api/v1/dive-analysis/103B?diver_scope=all").json()["phases"]
     assert phases["total_attempts"] == 5
     assert phases["phases"]["phase1"]["missing_count"] == 1
-    periods = api_client.get("/api/v1/dive-analysis/103B/breakdown?dimension=training_period&diver_scope=all").json()["groups"]
+    periods = api_client.get("/api/v1/dive-analysis/103B?diver_scope=all").json()["breakdowns"]["training_period"]
     assert any(group["context"] == "Winter" for group in periods)
 
 
@@ -124,8 +124,8 @@ def test_exact_dive_code_does_not_mix_pike_and_tuck(api_client, test_db):
     assert tuck_response["attempts"][0]["performance"] == "B"
 
 
-def test_comparison_returns_exact_sample_labels_and_constraints(api_client, test_db):
+def test_breakdown_returns_exact_sample_labels(api_client, test_db):
     seed_attempts(test_db)
-    comparison = api_client.get("/api/v1/dive-analysis/103B/compare?dimension=modifier&e q uivalent_only=true".replace(" ", "")).json()
-    db = next(group for group in comparison["groups"] if group["context"] == "DB")
+    groups = api_client.get("/api/v1/dive-analysis/103B").json()["breakdowns"]["modifier"]
+    db = next(group for group in groups if group["context"] == "DB")
     assert db["sample_label"] == "insufficient"

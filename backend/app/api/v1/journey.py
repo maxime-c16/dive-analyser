@@ -177,14 +177,6 @@ def get_journey_summary(db: Session = Depends(get_db)):
     # Get DD progression
     dd_progression = get_dd_progression(db)
 
-    # Calculate psychological indicators
-    psychological = {
-        "mental_blocks_detected": 0,  # Placeholder for plateau detection
-        "fear_coefficient": 1.0,      # Placeholder for fear vs difficulty
-        "confidence_trend": "improving" if last_avg > first_avg else "stable",
-        "emotional_state_data": [],   # Placeholder for emotional tracking
-    }
-
     return {
         "overview": {
             "total_dives": total_dives,
@@ -201,106 +193,6 @@ def get_journey_summary(db: Session = Depends(get_db)):
         },
         "journey": narrator.generate_journey_summary(),
         "dd_progression": dd_progression,
-        "psychological": psychological,
-    }
-
-
-@router.get("/dive/{dive_code}/{height}")
-def get_dive_story(
-    dive_code: str,
-    height: str,
-    db: Session = Depends(get_db),
-):
-    """
-    Get the complete story of a specific dive.
-
-    Every dive has a narrative arc: first attempt, struggles, breakthroughs, mastery.
-    """
-    attempts = get_attempts(db)
-
-    # Filter to this specific dive
-    dive_attempts = [a for a in attempts
-                    if a.dive_code == dive_code and a.height == height]
-
-    if not dive_attempts:
-        return {
-            "dive_code": dive_code,
-            "height": height,
-            "message": "You haven't attempted this dive yet.",
-            "narrative": f"{dive_code} from {height} awaits. "
-                        f"When you're ready, the story begins.",
-        }
-
-    # Get milestones for this dive
-    all_milestones = _detected_milestones(db, attempts)
-    narrator = JourneyNarrator(all_milestones)
-
-    story = narrator.generate_dive_story(dive_code, height)
-
-    # Add stats
-    successes = len([a for a in dive_attempts if a.is_success])
-    perfects = len([a for a in dive_attempts if a.is_perfect])
-    smacks = len([a for a in dive_attempts if a.is_smack])
-
-    story["stats"] = {
-        "total_attempts": len(dive_attempts),
-        "successes": successes,
-        "success_rate": round(successes / len(dive_attempts) * 100, 1),
-        "perfects": perfects,
-        "smacks": smacks,
-        "smacks_recovered_from": smacks,  # You're still here
-    }
-
-    # Current streak
-    streak = 0
-    for a in reversed(dive_attempts):
-        if a.is_success:
-            streak += 1
-        else:
-            break
-    story["current_streak"] = streak
-
-    return story
-
-
-@router.get("/breakthroughs")
-def get_breakthroughs(
-    db: Session = Depends(get_db),
-    limit: int = Query(10, description="Number of breakthroughs to return"),
-):
-    """
-    Get your most significant breakthrough moments.
-
-    These are the moments that define a diver:
-    success after repeated failure.
-    """
-    attempts = get_attempts(db)
-
-    if not attempts:
-        return {"breakthroughs": [], "message": "No breakthroughs yet. Keep showing up."}
-
-    milestones = _detected_milestones(db, attempts)
-
-    # Filter to breakthrough types
-    breakthrough_types = {
-        MilestoneType.BREAKTHROUGH,
-        MilestoneType.REDEMPTION,
-        MilestoneType.PLATEAU_BROKEN,
-        MilestoneType.AVOIDED_DIVE_ATTEMPTED,
-    }
-
-    breakthroughs = [m for m in milestones if m.type in breakthrough_types]
-    breakthroughs = sorted(breakthroughs, key=lambda m: m.significance, reverse=True)[:limit]
-
-    return {
-        "total_breakthroughs": len(breakthroughs),
-        "breakthroughs": [
-            {
-                **m.to_dict(),
-                "why_it_matters": _explain_breakthrough(m),
-            }
-            for m in breakthroughs
-        ],
     }
 
 

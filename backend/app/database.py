@@ -81,12 +81,6 @@ def init_db():
     logger.info("Database initialized")
 
 
-@event.listens_for(Engine, "connect")
-def set_sqlite_pragma(dbapi_conn, connection_record):
-    """Set SQLite pragmas (no-op for PostgreSQL)"""
-    pass
-
-
 @event.listens_for(Engine, "before_cursor_execute")
 def start_query_timer(conn, cursor, statement, parameters, context, executemany):
     context._dive_query_started_at = perf_counter()

@@ -107,8 +107,3 @@ Lease serialization remains intact. Synchronous route/dependency execution uses
 FastAPI's threadpool and preserves the existing request session's `db.info` access
 context. The SQL pool/threadpool can still queue under load; their waits appear in
 app timing, not db timing.
-
-The WebSocket is mounted outside the router's SQL dependencies. Its short handshake
-session runs in the threadpool and enforces the same enabled-auth admin boundary;
-no session remains borrowed for the connection lifetime. There is no new continuous
-revalidation of an already accepted socket (existing behavior).

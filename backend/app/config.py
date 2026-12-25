@@ -34,11 +34,6 @@ class Settings(BaseSettings):
     cors_allow_origins: str = os.getenv("CORS_ALLOW_ORIGINS", "")
 
     # File paths
-    legacy_mode: bool = os.getenv("LEGACY_MODE", "true").lower() == "true"
-    photos_library_path: str = os.getenv("PHOTOS_LIBRARY_PATH", "/photos_library")
-    data_dir: str = os.getenv("DATA_DIR", "/app/data")
-    reports_dir: str = os.getenv("REPORTS_DIR", "/app/reports")
-    logs_dir: str = os.getenv("LOGS_DIR", "/app/logs")
     media_cache_root: str = os.getenv("MEDIA_CACHE_ROOT", "/app/media-cache")
     # Serve verified cache files through nginx (X-Accel-Redirect) instead of
     # streaming every range read through Python. The internal URI prefix must
@@ -46,7 +41,6 @@ class Settings(BaseSettings):
     # the same cache root.
     media_xaccel_enabled: bool = os.getenv("MEDIA_XACCEL_ENABLED", "true").lower() == "true"
     media_xaccel_prefix: str = os.getenv("MEDIA_XACCEL_PREFIX", "/internal-media-cache/")
-    analysis_artifact_root: str = os.getenv("ANALYSIS_ARTIFACT_ROOT", "/app/analysis-artifacts")
     media_transform_version: str = os.getenv("MEDIA_TRANSFORM_VERSION", "ffmpeg-h264-v1")
     media_export_policy_version: str = os.getenv("MEDIA_EXPORT_POLICY_VERSION", "photos-export-v1")
     # D1 durable derivatives (HQ/light/poster): transform identity for NEW
@@ -112,10 +106,6 @@ class Settings(BaseSettings):
     # Flip to true after the Mac D2 deploy + drain so every mutation needs a
     # fencing token; the token is never optional afterwards.
     media_jobs_require_lease_token: bool = os.getenv("MEDIA_JOBS_REQUIRE_LEASE_TOKEN", "false").lower() == "true"
-    # D2 ffmpeg hard timeout (seconds) for rendition transcodes. The Mac
-    # worker enforces it (kill + reap + temp cleanup); the future server
-    # fallback producer (D4) reuses this same bound. No unbounded ffmpeg.
-    media_transcoder_timeout_seconds: int = int(os.getenv("MEDIA_TRANSCODER_TIMEOUT_SECONDS", "2700"))
     # D3b2 fenced web packages (hq/light/poster, single-pass). Default OFF:
     # no package job is queued or leased while false, and old flows stay
     # byte-identical (poster + 720p, same priorities). Activation is a
@@ -293,9 +283,6 @@ class Settings(BaseSettings):
     # Same bot as ops/funnel-watchdog.sh; empty = Telegram disabled.
     sessions_telegram_bot_token: str = os.getenv("SESSIONS_TELEGRAM_BOT_TOKEN", "")
     sessions_telegram_chat_id: str = os.getenv("SESSIONS_TELEGRAM_CHAT_ID", "")
-
-    # Cache settings
-    cache_ttl_seconds: int = 3600  # 1 hour default
 
 
 @lru_cache

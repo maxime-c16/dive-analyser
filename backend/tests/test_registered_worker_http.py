@@ -63,7 +63,6 @@ def test_real_heartbeat_accepts_registered_key(api_client, test_db, monkeypatch)
     monkeypatch.setattr(guard, 'get_settings', lambda: settings)
     monkeypatch.setattr(access, 'get_settings', lambda: settings)
     monkeypatch.setattr(guard.sessions, 'resolve_session', lambda *a: None)
-    monkeypatch.setattr(media, '_advance_background_media_work', lambda db: db.commit())
     key = 'registered-http-worker'
     test_db.add(MediaAgent(id='worker', hostname='old', api_key_sha256=hashlib.sha256(key.encode()).hexdigest(), active=True, leasing_enabled=True, capabilities=['web_package']))
     test_db.commit()

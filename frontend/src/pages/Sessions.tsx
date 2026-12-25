@@ -2,7 +2,7 @@ import { useRouteRead } from '../hooks/useRouteRead'
 import { fmtNum } from '../utils/formatNumber'
 import React, { useState } from "react";
 import { navigationRead } from "../services/navigationData";
-import { format, parseISO, isToday, isYesterday, isThisWeek } from "date-fns";
+import { format, parseISO, isToday, isYesterday } from "date-fns";
 import {
   CalendarDays,
   TrendingUp,
@@ -137,7 +137,6 @@ function Sessions() {
         <SessionDetail
           session={selectedSession}
           previousSession={getPreviousSession(selectedSession.id)}
-          allSessions={sessions}
           diverScope={diverScope}
           onClose={() => setSelectedSession(null)}
         />

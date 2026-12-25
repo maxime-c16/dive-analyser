@@ -8,7 +8,7 @@ from app.services.calendar_launch import enabled as calendar_enabled
 from app.services.dive_access import member_access_context
 
 # Import route modules
-from app.api.v1 import dives, sessions, health, analytics, import_data, videos, media, journey, ws_sync, dive_codes, dd_operations, execution, psychology, dive_analysis, divers, training_periods, personal_dive_value, analysis, media_backbone, auth, media_playback, admin_users
+from app.api.v1 import dives, sessions, health, analytics, videos, media, journey, dd_operations, dive_analysis, divers, training_periods, personal_dive_value, media_backbone, auth, media_playback, admin_users
 
 def calendar_feature_gate(request: HTTPConnection, db: Session = Depends(get_db)) -> None:
     """Disabled calendar paths must be hidden before session resolution.
@@ -33,20 +33,14 @@ v1_router.include_router(dive_analysis.router)
 v1_router.include_router(personal_dive_value.router)
 v1_router.include_router(divers.router)
 v1_router.include_router(training_periods.router)
-v1_router.include_router(import_data.router, prefix="/import", tags=["import"])
 v1_router.include_router(journey.router, prefix="/journey", tags=["journey"])
-v1_router.include_router(psychology.router, tags=["psychology"])
 v1_router.include_router(videos.router, tags=["videos"])
 v1_router.include_router(media.router, tags=["media"])
 v1_router.include_router(media_backbone.router, tags=["media-backbone"])
 v1_router.include_router(auth.router, tags=["auth"])
 v1_router.include_router(admin_users.router, tags=["admin"])
 v1_router.include_router(media_playback.router, tags=["media-playback"])
-v1_router.include_router(ws_sync.router, tags=["websocket"])
-v1_router.include_router(dive_codes.router, tags=["dive-codes"])
 v1_router.include_router(dd_operations.router, tags=["dd"])
-v1_router.include_router(execution.router, tags=["execution"])
-v1_router.include_router(analysis.router)
 
 from app.api.v1 import dive_social
 v1_router.include_router(dive_social.router, tags=["dive-discussion"])

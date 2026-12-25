@@ -1384,29 +1384,20 @@ async def build_package(
             detail = stderr.decode("utf-8", errors="replace")[-1000:] if stderr else ""
             raise TranscodeError(f"ffmpeg_failed package={' '.join(cmd)}\n{detail}")
 
-        try:
-            # Source must be unchanged after the encode too; outputs bind
-            # (video_uuid, source_sha) so a mid-build swap must fail closed.
-            if _stat_snapshot(src_resolved) != stat_before:
-                raise TranscodeError("package_encoder: source changed during encode; refusing ready")
-            frames_task = asyncio.create_task(asyncio.to_thread(count_frames, src_resolved, probe_bin))
-            try:
-                source_frames = await _shield_await(frames_task)
-            except BaseException:
-                raise
-            val_task = asyncio.create_task(asyncio.to_thread(
-                validate_package_outputs,
-                hq_out=hq_tmp, light_out=light_tmp, poster_out=poster_tmp,
-                plan=plan, source_frames=source_frames,
-                source_duration_s=info.duration_s, ffprobe_path=probe_bin,
-                lite_out=lite_tmp,
-            ))
-            try:
-                report = await _shield_await(val_task)
-            except BaseException:
-                raise
-        except BaseException:
-            raise
+        # Source must be unchanged after the encode too; outputs bind
+        # (video_uuid, source_sha) so a mid-build swap must fail closed.
+        if _stat_snapshot(src_resolved) != stat_before:
+            raise TranscodeError("package_encoder: source changed during encode; refusing ready")
+        frames_task = asyncio.create_task(asyncio.to_thread(count_frames, src_resolved, probe_bin))
+        source_frames = await _shield_await(frames_task)
+        val_task = asyncio.create_task(asyncio.to_thread(
+            validate_package_outputs,
+            hq_out=hq_tmp, light_out=light_tmp, poster_out=poster_tmp,
+            plan=plan, source_frames=source_frames,
+            source_duration_s=info.duration_s, ffprobe_path=probe_bin,
+            lite_out=lite_tmp,
+        ))
+        report = await _shield_await(val_task)
         if not report.get("ready"):
             raise TranscodeError(f"package validation failed: {report.get('checks')}")
 
@@ -1427,10 +1418,7 @@ async def build_package(
                     (_meta_sync("lite", lite_tmp) if lite_tmp is not None else None),
                 )
             ))
-            try:
-                hq_meta_tmp, light_meta_tmp, poster_meta_tmp, lite_meta_tmp = await _shield_await(meta_task)
-            except BaseException:
-                raise
+            hq_meta_tmp, light_meta_tmp, poster_meta_tmp, lite_meta_tmp = await _shield_await(meta_task)
         except Exception as exc:
             raise TranscodeError(f"package metadata failed: {exc}") from exc
 
@@ -1455,10 +1443,7 @@ async def build_package(
         # the loop stays responsive (hash runs off-loop).
         post_stat_before = _stat_snapshot(src_resolved)
         post_sha_task = asyncio.create_task(asyncio.to_thread(_sha256, src_resolved))
-        try:
-            post_sha = await _shield_await(post_sha_task)
-        except BaseException:
-            raise
+        post_sha = await _shield_await(post_sha_task)
         post_stat_after = _stat_snapshot(src_resolved)
         if post_stat_before != stat_before or post_stat_after != stat_before:
             raise TranscodeError("package_encoder: source changed during encode; refusing ready")

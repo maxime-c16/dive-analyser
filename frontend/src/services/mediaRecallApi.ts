@@ -62,14 +62,6 @@ export type CatalogSummary = {
   exclusions: Record<string, number>; photos_local_state: Record<string, number>; read_only?: boolean
 }
 
-export type CatalogPopulationPlan = {
-  dry_run: true; total_eligible_assets: number; already_fully_ready: number; poster_only: number
-  fully_missing: number; retryable: number; priority_counts: Record<string, number>
-  estimated_mac_rolling_peak_bytes: number; estimated_debian_cache_growth_bytes: number
-  current_free_bytes: number; projected_free_bytes_at_peak: number; blocked_reasons: string[]
-  execution_allowed: boolean; jobs_created: 0; recalls_created: 0; source_files_created: 0
-}
-
 export async function getMediaAgents(): Promise<MediaAgentStatus[]> {
   const response = await fetch('/api/v1/media/agents')
   if (!response.ok) throw new Error(`media agents failed: ${response.status}`)
@@ -112,14 +104,5 @@ export async function startCatalog(): Promise<CatalogRun> {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent_id: 'mac-media-01' }),
   })
   if (!response.ok) throw new Error(`catalog start failed: ${response.status}`)
-  return response.json()
-}
-
-export async function planCatalogPopulation(): Promise<CatalogPopulationPlan> {
-  const response = await fetch('/api/v1/media/catalog/population-plan', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope: 'all_eligible_captioned', dry_run: true }),
-  })
-  if (!response.ok) throw new Error(`catalog population plan failed: ${response.status}`)
   return response.json()
 }

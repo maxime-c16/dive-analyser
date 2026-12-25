@@ -7,7 +7,6 @@ direct Python socket access from LaunchAgent daemons.
 import asyncio
 import logging
 import subprocess
-from typing import Optional
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
@@ -118,84 +117,3 @@ async def wait_for_network(
 
     logger.error(f"Network timeout exceeded ({timeout:.1f}s)")
     return False
-
-
-class NetworkMonitor:
-    """Monitor network connectivity with exponential backoff retry."""
-
-    def __init__(
-        self,
-        server_url: str,
-        check_interval: float = 30.0,
-        ca_cert_path: str = "",
-    ):
-        """
-        Initialize network monitor.
-
-        Args:
-            server_url: Server URL to monitor
-            check_interval: Interval between checks in seconds
-            ca_cert_path: Optional internal CA bundle passed through to every
-                probe (P4.3 repair: NetworkMonitor previously probed WITHOUT
-                the CA, so HTTPS probes failed at TLS handshake and reported
-                the server offline even while it was reachable — the source
-                of the observed intermittent 000s)
-        """
-        self.server_url = server_url
-        self.check_interval = check_interval
-        self.ca_cert_path = ca_cert_path
-        self.is_online = True
-        self.last_check = datetime.now()
-        self.offline_since = None
-
-    async def check_connectivity(self) -> bool:
-        """
-        Check current network status.
-
-        Returns:
-            True if online, False if offline
-        """
-        now = datetime.now()
-
-        # Only check if interval has elapsed
-        if (now - self.last_check).total_seconds() < self.check_interval:
-            return self.is_online
-
-        # Perform check
-        was_online = self.is_online
-        self.is_online = await is_online(
-            self.server_url, timeout=5.0, ca_cert_path=self.ca_cert_path
-        )
-        self.last_check = now
-
-        # Log state changes
-        if was_online and not self.is_online:
-            self.offline_since = now
-            logger.warning("Network went offline")
-        elif not was_online and self.is_online:
-            if self.offline_since:
-                duration = (now - self.offline_since).total_seconds()
-                logger.info(f"Network came back online (was offline for {duration:.0f}s)")
-            self.offline_since = None
-
-        return self.is_online
-
-    def get_offline_duration(self) -> Optional[float]:
-        """
-        Get how long network has been offline.
-
-        Returns:
-            Duration in seconds if offline, None if online
-        """
-        if self.offline_since:
-            return (datetime.now() - self.offline_since).total_seconds()
-        return None
-
-    def get_status(self) -> dict:
-        """Get network monitor status."""
-        return {
-            'is_online': self.is_online,
-            'last_check': self.last_check.isoformat(),
-            'offline_since': self.offline_since.isoformat() if self.offline_since else None,
-            'offline_duration': self.get_offline_duration(),
-        }

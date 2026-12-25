@@ -254,7 +254,7 @@ tier_backend() {
     # Overwrite stale results before launching; a crashed run cannot reuse a pass.
     printf '{}' >"$result"
     ( cd "$ROOT/backend" &&
-      export DATABASE_URL="sqlite:///:memory:" AUTO_IMPORT=false DB_TEST=0
+      export DATABASE_URL="sqlite:///:memory:"
       export PYTHONPATH="$ROOT:$ROOT/backend" DIVE_CI_RESULT_FILE="$result"
       # shellcheck disable=SC2086 # test file names hold no spaces
       ci_run backend-pytest "$CI_BACKEND_PYTHON" -m pytest $list \

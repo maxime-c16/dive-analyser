@@ -15,7 +15,3 @@ class ObjectStoreUnavailable(ObjectStoreError):
 
 class ObjectStoreVerificationError(ObjectStoreError):
     """Roundtrip verification failed; fail closed."""
-
-
-class ObjectStoreNotFound(ObjectStoreError):
-    """Object does not exist."""

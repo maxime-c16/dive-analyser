@@ -9,7 +9,7 @@ from pathlib import Path
 from shutil import move
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, func, inspect as sa_inspect, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -65,11 +65,7 @@ logger = logging.getLogger(__name__)
 # production in this lot; Lot B stops new 360p jobs) and pinned-ness never
 # gates production: a missing 360p is not an error. Every 360p row is
 # still spared by the cleaner's conservative exclusion (protection without
-# a pin). The verified-720p upgrade heartbeat does NOT retire 360p rows
-# in this transition (see advance_resolution_upgrade_runs): it marks the
-# item upgraded and retains the legacy file, because the same MVCC race
-# applies to the upgrade's 720p validation snapshot. No 360p row is
-# deleted by this lot via either path.
+# a pin).
 #
 # Sole copies are pinned at finalization (see finalize_cache_entry) AND
 # excluded from cleanup by rendition (see _sole_copy_exclusion_clause), so
@@ -237,29 +233,6 @@ def cache_upload_staging_path(job_id: int, lease_token: str | None) -> Path:
     tmp_dir.mkdir(parents=True, exist_ok=True)
     attempt = lease_token or "legacy"
     return tmp_dir / f"job-{job_id}-{attempt}.{_uuid.uuid4().hex}.staging"
-
-
-def promote_upload_staging(staging: Path, job: MediaJob) -> Path:
-    """Atomically promote one staging file to the canonical attempt path.
-
-    DEPRECATED (D2 final): accepts are now staging-direct — the job pointer
-    aims at the unique verified per-request staging file, and the previous
-    pointer is orphaned post-commit. This helper is retained only for
-    pre-existing rows/tests that already address the canonical path; new
-    code must not call it (replace-before-commit corrupts on rollback).
-    """
-    canonical = cache_tmp_path(job)
-    staging = Path(staging)
-    try:
-        if staging.resolve() == canonical.resolve():
-            return canonical
-    except OSError:
-        pass
-    try:
-        staging.replace(canonical)
-    except FileNotFoundError:
-        pass
-    return canonical
 
 
 _RECLAIM_ORPHANS_KEY = "media_jobs_reclaim_orphans"
@@ -431,90 +404,6 @@ def set_cache_entry_pinned(db: Session, entry_id: int, pinned: bool) -> MediaCac
     db.add(entry)
     db.flush()
     return entry
-
-
-# Session-info key holding (entry_id, storage_path) pairs queued by
-# retire_verified_proxy_entry. Drained once, after the owner's commit.
-_PENDING_RETIREMENT_UNLINKS_KEY = "media_cache_pending_retirement_unlinks"
-
-
-def retire_verified_proxy_entry(db: Session, entry: MediaCacheEntry) -> int:
-    """Remove one unpinned proxy row after a higher validated rendition replaces it.
-
-    DEFERRED in this transition: the heartbeat upgrade path
-    (advance_resolution_upgrade_runs) does NOT call this — it marks the
-    item upgraded and retains the legacy 360p file. The same MVCC race
-    that forced conservative cleaner retention applies here: the 720p
-    validation snapshot does not serialize with a concurrent transaction
-    changing that 720p out of ready, so a retirement DELETE could remove
-    the sole playable copy. A future explicit verified retirement may
-    call this only once it correctly serializes with replacement status
-    changes. Retained for that stage; not part of this lot's deletion
-    surface.
-
-    The final DELETE re-checks the unpinned ready state atomically: a row
-    pinned (or otherwise changed) after the caller loaded it is left alone
-    instead of being unlinked on stale state. synchronize_session=False: the
-    DELETE is purely by primary key and never touches in-session state, so
-    the caller's handle is detached explicitly below — and only when it
-    actually belongs to this session (a stale handle from a sibling session
-    must not abort the retirement with InvalidRequestError).
-
-    The FILE is not unlinked here. The caller owns the transaction and may
-    still roll back: a rollback resurrects the row, and an already-unlinked
-    file would leave a ready row advertised with no bytes. The removal is
-    queued on the session instead; the transaction owner unlinks it after a
-    successful commit with drain_pending_retirement_unlinks. Returns the
-    bytes scheduled for removal.
-    """
-    if entry.rendition != "proxy_360p":
-        raise ValueError("only_proxy_360p_entries_can_be_retired")
-    if entry.pinned:
-        raise ValueError("pinned_proxy_entry_cannot_be_retired")
-    storage_path = entry.storage_path
-    size_bytes = int(entry.size_bytes or 0)
-    entry_id = entry.id
-    deleted = db.execute(
-        delete(MediaCacheEntry)
-        .where(
-            MediaCacheEntry.id == entry_id,
-            MediaCacheEntry.rendition == "proxy_360p",
-            MediaCacheEntry.status == "ready",
-            MediaCacheEntry.pinned.is_(False),
-        )
-        .execution_options(synchronize_session=False)
-    ).rowcount
-    db.flush()
-    if not deleted:
-        raise ValueError("proxy_entry_no_longer_retirable")
-    if sa_inspect(entry).session is db:
-        db.expunge(entry)
-    db.info.setdefault(_PENDING_RETIREMENT_UNLINKS_KEY, []).append((entry_id, storage_path))
-    return size_bytes
-
-
-def drain_pending_retirement_unlinks(db: Session) -> int:
-    """Unlink files queued by retire_verified_proxy_entry, after commit.
-
-    Call exactly once, after the owning transaction commits successfully —
-    never after a rollback. Each queued file is re-checked first: a row
-    that is somehow live again (caller drained without committing) keeps
-    its file. Same path-safety rules as the cleaner. Returns bytes actually
-    freed. A crash between commit and drain leaks a file, never loses one.
-    """
-    pending = db.info.pop(_PENDING_RETIREMENT_UNLINKS_KEY, [])
-    freed = 0
-    for entry_id, storage_path in pending:
-        still_there = db.execute(
-            select(MediaCacheEntry.id).where(MediaCacheEntry.id == entry_id)
-        ).scalar_one_or_none()
-        if still_there is not None:
-            logger.warning(
-                "Skipping retirement unlink for live row: entry_id=%s", entry_id
-            )
-            continue
-        freed += _remove_file_by_path(entry_id, storage_path)
-    return freed
 
 
 def _sole_copy_exclusion_clause():

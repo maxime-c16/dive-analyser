@@ -18,9 +18,8 @@
 #      ci/rollout.sh moves the proxies to a ready twin first, so users see
 #      no gap. Rollbacks go through the same path.
 #
-# Note the live stack serves through nginx on 6443 with a 301 from :80, so the
-# existing ./health-check.sh reports a false failure against port 6090. This
-# script checks the real TLS endpoints instead.
+# Note the live stack serves through nginx on 6443 with a 301 from :80, so this
+# script checks the real TLS endpoints, not port 6090.
 #
 # Usage:
 #   ci/deploy.sh [--skip-gate] [--frontend-only|--backend-only] [--local-build] [--dry-run]

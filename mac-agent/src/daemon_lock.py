@@ -16,7 +16,7 @@ Mechanism: a deterministic pid/lock file with stale-owner verification.
 - One-shot diagnostic tooling never runs through the daemon entry point, so
   it is unaffected by design (the guard is wired ONLY into src.main's
   full-daemon mode, not into --extract-only/--library-stats or the
-  ingest/dual_write + ingest/canary one-shot CLIs).
+  ingest/dual_write one-shot CLI).
 """
 
 import json
@@ -25,8 +25,6 @@ import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-LOCK_FILENAME = "daemon.lock"
 _COMMAND_MARKER = "src.main"
 
 

@@ -66,25 +66,20 @@ services:
       - "127.0.0.1:6002:8000"
     volumes:
       - ./backend:/app
-      - ./src:/app/legacy_scripts:ro
-      - ./reports:/app/reports
       - ./logs:/app/logs
       - ./media/videos:/videos:ro
       - ./media/cache:/app/media-cache
-      - ./media/analysis-artifacts:/app/analysis-artifacts
       # Club source documents must never share the nginx-served media volume.
       - ${HOME}/.local/share/diveanalyzer/calendar-private:/app/calendar-private
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-diving}:${POSTGRES_PASSWORD:-CHANGE_ME_USE_RUNTIME_ENV}@postgres:5432/${POSTGRES_DB:-diving_analyzer_db}
       PYTHONUNBUFFERED: 1
-      LEGACY_MODE: "true"
       MEDIA_CACHE_ROOT: /app/media-cache
       # Rollback knob for nginx byte-serving; default on. Requires the
       # matching /internal-media-cache/ location and cache-root mount below.
       MEDIA_SIGNING_SECRET: ${MEDIA_SIGNING_SECRET:-}
       MEDIA_SIGNED_URLS_ENABLED: ${MEDIA_SIGNED_URLS_ENABLED:-false}
       MEDIA_XACCEL_ENABLED: ${MEDIA_XACCEL_ENABLED:-true}
-      ANALYSIS_ARTIFACT_ROOT: /app/analysis-artifacts
       API_TITLE: Diving Analytics API
       API_VERSION: 1.0.0
       PRIMARY_DIVER_NAME: ${PRIMARY_DIVER_NAME:-Maxime}
@@ -96,7 +91,6 @@ services:
       DATABASE_MAX_OVERFLOW: "${DATABASE_MAX_OVERFLOW:-2}"
       SLOW_QUERY_LOG_MS: "${SLOW_QUERY_LOG_MS:-250}"
       SLOW_REQUEST_LOG_MS: "${SLOW_REQUEST_LOG_MS:-500}"
-      AUTO_IMPORT: "true"
       NEW_VIDEO_AUTO_MEDIA_ENABLED: "${NEW_VIDEO_AUTO_MEDIA_ENABLED:-false}"
       MAC_AGENT_API_KEYS: ${MAC_AGENT_API_KEYS:-}
       OFFICIAL_MESSAGE_API_TOKEN: ${OFFICIAL_MESSAGE_API_TOKEN:-}

@@ -12,14 +12,13 @@ import pytest
 import os
 from datetime import datetime, timedelta
 from typing import Generator
-from sqlalchemy import create_engine, event, Engine
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
 
 # Override environment to use test database
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
-os.environ["AUTO_IMPORT"] = "false"
 os.environ["MAC_AGENT_API_KEYS"] = ",".join([
     "test-api-key-1234567890abcdef",
     "test-api-key-perf-testing",
@@ -35,8 +34,7 @@ from app.models.session import Session as SessionModel
 from app.models.dive import Dive
 from app.models import DDLookup
 from decimal import Decimal
-from tests.mock_server import MockHTTPClient, MockSyncServer
-from tests.fixtures import seed_test_database, clear_test_database, seed_fina_dive_codes
+from tests.fixtures import seed_test_database, seed_fina_dive_codes
 from tests import fast_setup
 
 fast_setup.install()
@@ -204,34 +202,6 @@ def sample_dive(test_db: Session, sample_session: SessionModel) -> Dive:
 
 
 @pytest.fixture(scope="function")
-def legacy_dive(test_db: Session, sample_session: SessionModel) -> Dive:
-    """
-    Fixture that provides a legacy (single-score) dive record.
-    """
-    dive = Dive(
-        session_id=sample_session.id,
-        dive_code="5231D",
-        performance="M",  # Legacy score only
-        performance_numeric=2,
-        height="10m",
-        is_sync=False,
-        is_smack=True,
-        person_name=None,
-        dive_datetime=datetime.now() - timedelta(days=1),
-        is_lineup=False,
-        # No phase data (legacy)
-        phase1_performance=None,
-        phase1_numeric=None,
-        phase2_performance=None,
-        phase2_numeric=None,
-    )
-    test_db.add(dive)
-    test_db.commit()
-    test_db.refresh(dive)
-    return dive
-
-
-@pytest.fixture(scope="function")
 def multiple_dives(test_db: Session, sample_session: SessionModel) -> list[Dive]:
     """
     Fixture that provides multiple dives (both legacy and two-phase format).
@@ -301,22 +271,6 @@ def auth_headers() -> dict[str, str]:
     return {
         "X-API-Key": "test-api-key-1234567890abcdef",
     }
-
-
-@pytest.fixture(scope="function")
-def mock_server() -> MockSyncServer:
-    """
-    Fixture that provides a configured mock server.
-    """
-    return MockSyncServer()
-
-
-@pytest.fixture(scope="function")
-def mock_http_client(mock_server: MockSyncServer) -> MockHTTPClient:
-    """
-    Fixture that provides a mock HTTP client for testing sync client.
-    """
-    return MockHTTPClient(mock_server)
 
 
 @pytest.fixture(scope="function")

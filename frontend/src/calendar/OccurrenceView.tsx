@@ -15,7 +15,7 @@ import { keepFocusOnPress, useCalendarStrings, type CalendarContext } from "./us
 import PageLoading from "../components/PageLoading";
 import MemberAvatar from "../components/MemberAvatar";
 import { attemptScore, ratingShort, type Attempt } from "../utils/attemptPresentation";
-import { fmtScore, scoreBand } from "../utils/codeStats";
+import { scoreBand } from "../utils/codeStats";
 import { diveTime } from "../utils/diveTime";
 
 function FilmedSession({ date, id }: { date: string; id: number }) {

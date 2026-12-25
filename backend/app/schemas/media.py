@@ -186,43 +186,6 @@ class MediaJobFinalizeResponse(BaseModel):
     playback_url: str
 
 
-class MediaPackageSlotFinalizeRequest(BaseModel):
-    """Finalize one web_package slot (hq/light/poster) into durable storage.
-
-    The worker uploads slot bytes first (slot upload route), then calls this
-    with the staged checksum/size plus the source identity it actually
-    encoded. The server re-validates everything (lease token + expiry with a
-    row lock, canonical source SHA, transform version, slot format via
-    ffprobe) before any B2 publish, and commits the ledger row plus the
-    job's finalized_slots atomically. A stale attempt (re-leased mid-upload,
-    source changed) is rejected with 409 and its verified B2 bytes are kept
-    as a safe orphan — never promoted to ready.
-    """
-
-    agent_id: str = Field(..., min_length=1, max_length=100)
-    slot: str = Field(..., pattern="^(hq|light|lite|poster)$")
-    checksum_sha256: str = Field(..., min_length=64, max_length=64)
-    size_bytes: int = Field(..., ge=1)
-    content_type: str = Field("application/octet-stream", max_length=100)
-    # D2 fencing token echoed from the lease (same rule as heartbeat).
-    lease_token: Optional[str] = None
-    # Source the worker actually encoded (must match the canonical source
-    # pinned at lease AND the current canonical source at commit).
-    source_sha256: str = Field(..., min_length=64, max_length=64)
-    # Small-source honesty: when the source short side is below a role
-    # floor the worker declares hq_aliased_to="light" and omits hq. The
-    # server checks the claim against the actual probed slot dims instead
-    # of trusting it blindly (see web_packages.expected_slots_for_source).
-    hq_aliased_to: Optional[str] = Field(None, pattern="^(light)$")
-    source_width: Optional[int] = Field(None, ge=1)
-    source_height: Optional[int] = Field(None, ge=1)
-    # Lease-pinned transform echoed from the lease payload (must equal the
-    # persisted job pin AND the canonical transform on EVERY slot). The slot
-    # route requires the same field as Form data; this schema keeps the
-    # contract truthful for any future JSON callers.
-    transform_version: Optional[str] = Field(None, max_length=40)
-
-
 class MediaPackageSlotFinalizeResponse(BaseModel):
     job_id: int
     slot: str
@@ -243,26 +206,11 @@ class MediaCleanupResponse(BaseModel):
     remaining_bytes: int
 
 
-class RepresentativePrepareRequest(BaseModel):
-    tier: int = Field(1, ge=1, le=1)
-    renditions: List[str] = Field(default_factory=lambda: ["poster", "proxy_720p"])
-    dry_run: bool = True
-
-
 class RepresentativeReplaceRequest(BaseModel):
     replacement_dive_id: int = Field(..., ge=1)
     prepare: bool = False
     renditions: List[str] = Field(default_factory=lambda: ["poster", "proxy_720p"])
     diver_scope: str = "self"
-    diver_id: int | None = None
-
-
-class RepresentativeReadyRemapRequest(BaseModel):
-    """Promote already-playable candidates without creating media work."""
-
-    dry_run: bool = True
-    max_changes: int = Field(100, ge=1, le=200)
-    diver_scope: str = Field("self", pattern="^(self|all)$")
     diver_id: int | None = None
 
 
@@ -346,25 +294,3 @@ class CatalogFailRequest(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=100)
     error: str = Field(..., min_length=1, max_length=2000)
     paused: bool = False
-
-
-class CatalogPopulationPlanRequest(BaseModel):
-    scope: str = Field("all_eligible_captioned", pattern="^all_eligible_captioned$")
-    dry_run: bool = True
-
-
-class CatalogPopulationStartRequest(BaseModel):
-    limit: int = Field(..., ge=1, le=200)
-    stage: int = Field(..., ge=1, le=3)
-    catalog_item_ids: List[int] = Field(default_factory=list, max_length=200)
-
-
-class CatalogPopulationRolloverRequest(BaseModel):
-    batch_limit: int = Field(200, ge=1, le=200)
-
-
-class ResolutionUpgradeStartRequest(BaseModel):
-    """Schedule a safe one-at-a-time 360p to 720p migration."""
-
-    starts_after_population_run_id: Optional[int] = Field(None, ge=1)
-    scope: str = Field("self", pattern="^(self|all)$")

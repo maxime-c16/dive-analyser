@@ -1561,8 +1561,6 @@ def mode_caption_mutation(
 # HTTP commit transport as the daemon hook; materialization reuses the
 # production MediaMaterializer primitive (never a second parallel daemon).
 
-RENDITION_SEMANTICS_RUN = RENDITION_SEMANTICS
-
 
 def mode_run(
     config,

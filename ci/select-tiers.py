@@ -94,7 +94,7 @@ def select(paths, **player):
             tiers.add('frontend')
             if path.startswith('frontend/Dockerfile') or path in ('frontend/package.json', 'frontend/package-lock.json'):
                 tiers.add('images')
-        elif path.startswith(('backend/', 'layer2/', 'docker/')):
+        elif path.startswith(('backend/', 'docker/')):
             tiers.update(('backend', 'postgres'))
             if path in ('backend/requirements.txt', 'backend/Dockerfile'):
                 tiers.add('images')

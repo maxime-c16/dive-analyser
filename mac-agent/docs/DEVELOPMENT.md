@@ -52,7 +52,7 @@ pytest tests/ -v
 pytest tests/ --cov=app --cov-report=html
 
 # Specific test
-pytest tests/test_milestones.py::test_breakthrough_detection -v
+pytest tests/test_milestone_two_phase.py -v
 
 # Watch mode
 ptw tests/

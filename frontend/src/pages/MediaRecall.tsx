@@ -5,7 +5,7 @@ import { appLanguage } from '../utils/dateLocale'
 import { photosAccessLabel } from '../utils/mediaStatus'
 import { AlertTriangle, Database, HardDrive, Image, RefreshCw } from 'lucide-react'
 import PageLoading from '../components/PageLoading'
-import { getCatalogSummary, getLatestCatalogRun, getMediaAgents, getRecallManifest, planCatalogPopulation, planRecallBatch, recallOne, startCatalog, type CatalogPopulationPlan, type CatalogRun, type CatalogSummary, type MediaAgentStatus, type RecallBatchPlan, type RecallItem } from '../services/mediaRecallApi'
+import { getCatalogSummary, getLatestCatalogRun, getMediaAgents, getRecallManifest, planRecallBatch, recallOne, startCatalog, type CatalogRun, type CatalogSummary, type MediaAgentStatus, type RecallBatchPlan, type RecallItem } from '../services/mediaRecallApi'
 
 function bytes(value?: number | null) {
   if (value == null) return i18n.t('recall.unknown')
@@ -27,7 +27,6 @@ export default function MediaRecall() {
   const [plan, setPlan] = useState<RecallBatchPlan | null>(null)
   const [catalogRun, setCatalogRun] = useState<CatalogRun | null>(null)
   const [catalogSummary, setCatalogSummary] = useState<CatalogSummary | null>(null)
-  const [populationPlan, setPopulationPlan] = useState<CatalogPopulationPlan | null>(null)
 
   async function refresh() {
     setLoading(true)
@@ -113,11 +112,6 @@ export default function MediaRecall() {
           <div className="bg-app-panel p-4"><div className="text-sm text-app-muted">{t('recall.excluded')}</div><div className="mt-1 font-medium text-app-text">{catalogSummary?.eligibility.excluded ?? catalogRun?.excluded_count ?? 0}</div></div>
         </div>
         {catalogRun?.pause_reason && <div className="border-t border-app px-4 py-3 text-sm text-amber-200">{t('recall.paused', { reason: catalogRun.pause_reason.split('_').join(' ') })}</div>}
-      </section>
-
-      <section className="border border-app bg-app-panel p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-semibold text-app-text">{t('recall.populationTitle')}</h2><button type="button" disabled={!catalogSummary?.catalog_revision} onClick={() => void planCatalogPopulation().then(setPopulationPlan).catch((e) => setError(String(e)))} className="border border-app-strong px-3 py-2 text-sm text-app-text disabled:opacity-40">{t('recall.planPopulation')}</button></div>
-        {populationPlan && <div className="mt-4 grid gap-3 border-t border-app pt-4 text-sm sm:grid-cols-2 lg:grid-cols-5"><div><span className="text-app-muted">{t('recall.eligible')}</span><div>{populationPlan.total_eligible_assets}</div></div><div><span className="text-app-muted">{t('recall.alreadyReady')}</span><div>{populationPlan.already_fully_ready}</div></div><div><span className="text-app-muted">{t('recall.rollingPeak')}</span><div>{bytes(populationPlan.estimated_mac_rolling_peak_bytes)}</div></div><div><span className="text-app-muted">{t('recall.projectedFree')}</span><div>{bytes(populationPlan.projected_free_bytes_at_peak)}</div></div><div><span className="text-app-muted">{t('recall.execution')}</span><div>{populationPlan.execution_allowed ? t('recall.allowed') : t('recall.paused', { reason: populationPlan.blocked_reasons.join(', ').split('_').join(' ') })}</div></div></div>}
       </section>
 
       <section className="border border-app bg-app-panel p-4">

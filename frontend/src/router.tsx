@@ -87,8 +87,6 @@ const loadRepresentativeMedia = () => import("./pages/RepresentativeMedia");
 const RepresentativeMedia = lazy(() => loadChunk(loadRepresentativeMedia));
 const loadMediaRecall = () => import("./pages/MediaRecall");
 const MediaRecall = lazy(() => loadChunk(loadMediaRecall));
-const loadP5Canary = () => loadChunk(() => import("./pages/P5Canary"));
-const P5Canary = lazy(loadP5Canary);
 const loadAdmin = () => import("./pages/Admin");
 const Admin = lazy(() => loadChunk(loadAdmin));
 const AdminAccount = lazy(() => loadChunk(() => import("./pages/AdminAccount")));
@@ -102,12 +100,6 @@ const loadMemberProfile = () => import("./pages/MemberProfile");
 const MemberProfile = lazy(() => loadChunk(loadMemberProfile));
 const loadEvaluations = () => import("./pages/Evaluations");
 const Evaluations = lazy(() => loadChunk(loadEvaluations));
-// Design-review mock (fixture data, no backend): dev-only, never shipped.
-const loadEvaluationDemo = (): Promise<{ default: React.ComponentType }> =>
-  (import.meta.env.DEV
-    ? loadChunk(() => import("./pages/EvaluationDemo"))
-    : Promise.resolve({ default: () => null })) as unknown as Promise<{ default: React.ComponentType }>;
-const EvaluationDemo = lazy(loadEvaluationDemo);
 const loadForYou = () => import("./pages/ForYou");
 const ForYou = lazy(() => loadChunk(loadForYou));
 const loadDDLookup = () => import("./pages/DDLookup");
@@ -298,8 +290,6 @@ export function breadcrumbTrail(
       return [{ labelKey: "nav.representatives" }];
     case "/media/recall":
       return [{ labelKey: "nav.mediaRecall" }];
-    case "/media/p5-canary":
-      return [{ labelKey: "nav.playerCanary" }];
     case "/admin":
       return [{ labelKey: "nav.administration" }];
     case "/account":
@@ -701,10 +691,6 @@ function Router() {
     <Routes>
       <Route path="/share/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedDive /></Suspense></RouteErrorBoundary>} />
       <Route path="/share/session/:shareId" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><SharedSession /></Suspense></RouteErrorBoundary>} />
-      {/* Design-review mock (fixture data, no backend, no auth): dev build only. */}
-      {import.meta.env.DEV && (
-        <Route path="/evaluations-demo" element={<RouteErrorBoundary><Suspense fallback={null}><EvaluationDemo /></Suspense></RouteErrorBoundary>} />
-      )}
       <Route path="/claim" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><Claim /></Suspense></RouteErrorBoundary>} />
       <Route path="/react" element={<RouteErrorBoundary><Suspense fallback={<PageLoading fullscreen />}><EmailReaction /></Suspense></RouteErrorBoundary>} />
       {/* Invitation landing: public like /claim — the friend has no account yet. */}
@@ -761,7 +747,6 @@ function Router() {
                       </OwnerGuard>
                     }
                   />
-                  <Route path="/media/p5-canary" element={<OwnerGuard><P5Canary /></OwnerGuard>} />
                   <Route
                     path="/admin"
                     element={

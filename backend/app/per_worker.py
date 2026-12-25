@@ -69,8 +69,6 @@ PER_WORKER_STATE = {
     # Per-worker diagnostics, reported as such.
     "app.api.v1.media_playback:_granted_pairs": "feeds the per-worker grant_refreshes metric",
     "app.services.xray:loop_lag": "measures this worker's event loop",
-    "app.services.sync_status:_status_tracker": "sync websocket tracker (unused by the app)",
-    "app.services.sync_status:_ws_manager": "sync websocket tracker (unused by the app)",
     "app.services.clip_identity:_metric": "TTL cache of the likeness projection; each worker fits its own from the same rows",
     "app.services.clip_identity:_fitting": "keeps this worker to one background fit at a time",
 }

@@ -9,7 +9,6 @@ import type { EvaluationMediaStatus } from '../../services/evaluationApi'
 vi.mock('../../services/evaluationApi', () => ({
   EVALUATION_PROMPT_MAX: 1000,
   putEvaluationRequest: vi.fn(),
-  getEvaluationRequest: vi.fn(),
   getEvaluationMediaStatus: vi.fn(),
   prepareEvaluationMedia: vi.fn(),
 }))

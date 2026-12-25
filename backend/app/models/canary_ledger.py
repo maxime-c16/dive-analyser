@@ -1,25 +1,6 @@
-"""Canary-only durable PUT-attempt charge ledger (additive, local review).
+"""Upload charges of the 2026-10 canary rollout: no code reads or writes them.
 
-One row per attempted B2 PUT (content-addressed by EXACT B2 namespace
-bucket+object_key, which embeds the content SHA). EVERY actual PUT
-attempt inserts its own row and counts its bytes separately -- including
-safe orphans (B2 bytes verified but never promoted after a stale/fenced
-rejection, crash retry, SAR refusal, mid-upload re-lease) and concurrent
-same-key retries that both miss the pre-PUT full-GET reuse check (each
-PUT may create a distinct stored version; each is charged). Monotonic:
-rows are never updated, refunded, or deleted; a later publish-unit
-rollback never removes the committed charge.
-
-A verified full-GET reuse (same key already proves the same bytes)
-skips the PUT and charges nothing new. But once the GET misses, the
-attempt MUST charge before the PUT -- two racers that both miss each
-charge, even for the same key. Idempotent replay therefore over-counts
-instead of under-counting (safe direction); the exact same attempt is
-never silently re-charged-free while another PUT could still happen.
-
-Scope: CANARY ONLY. This table does not cap future non-canary
-packages; the 2 GiB bound is enforced only on the canary paths
-(web_package slot publish + canary ops tool) that read this ledger.
+The table stays declared so the recorded charges are kept.
 """
 
 from datetime import datetime

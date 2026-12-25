@@ -83,7 +83,6 @@ def _ensure_pre_d1_baseline(engine):
     any ALTER COLUMN is removed, the parity test below fails.
     Only D1-owned objects are dropped; no other test owns them.
     """
-    from app.main import app  # register the complete mapper set
     from app.database import Base
 
     seed = {
@@ -454,11 +453,11 @@ def test_legacy_rows_default_null_and_old_code_shape(pg):
 
 
 def test_original_selectors_preserve_legitimate_semantics_and_exclude_derived(pg):
-    """All seven read/source selectors: same answers for real semantics,
+    """The read/source selectors: same answers for real semantics,
     derivative rows never surface as originals."""
     from app.services.matchmaking import original_revision_id
     from app.services.evaluation_access import backbone_originals
-    from app.api.v1.media import _backbone_playback_url, _backbone_revision_ids_bulk
+    from app.api.v1.media import _backbone_playback_url
     from app.services.media_backbone import newest_original_revision
 
     engine, factory, session, prefix, settings = pg
@@ -476,7 +475,6 @@ def test_original_selectors_preserve_legitimate_semantics_and_exclude_derived(pg
     # future derivative: the served original stays the playable transcode.
     assert original_revision_id(session, video_uuid) == playable.id
     assert _backbone_playback_url(session, video_uuid) == f"/api/v1/media/revisions/{playable.id}/play"
-    assert _backbone_revision_ids_bulk(session, [video_uuid]) == {video_uuid: playable.id}
     assert backbone_originals(session, [video_uuid]) == {video_uuid: playable.id}
     # Guest/download newest-revision pick via the ACTUAL shared helper both
     # endpoints call (not a rebuilt query): newest derived is skipped.
@@ -499,7 +497,6 @@ def test_original_selectors_preserve_legitimate_semantics_and_exclude_derived(pg
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    from app.models.photos_asset import PhotosAsset
     from app.models.media import MediaJob
     from app.services.media_jobs import _b2_source
 

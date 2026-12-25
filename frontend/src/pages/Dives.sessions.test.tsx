@@ -4,7 +4,7 @@ import {BrowserRouter} from 'react-router-dom'
 import {beforeEach,it,expect,vi} from 'vitest'
 import Dives from './Dives'
 import {api} from '../services/api'
-vi.mock('../contexts/AuthContext',()=>({useAuth:()=>({user:{user_id:5,role:'friend',divers:[],features:{shared_sessions:true}}}),isFriend:()=>true}))
+vi.mock('../contexts/AuthContext',()=>({useAuth:()=>({user:{user_id:5,role:'friend',divers:[],features:{shared_sessions:true}}})}))
 vi.mock('../services/api',()=>({api:{get:vi.fn()}}))
 vi.mock('../services/mediaApi',()=>({getMediaStatus:vi.fn().mockResolvedValue({poster_url:null,playback_url:null})}))
 beforeEach(()=>{window.history.replaceState(null,'','/dives?scope=all');vi.stubGlobal('IntersectionObserver',class{observe(){}disconnect(){}})

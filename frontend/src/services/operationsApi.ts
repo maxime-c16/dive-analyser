@@ -19,8 +19,6 @@ export type OperationsStatus = {
   catalog: {
     summary: { catalog_revision?: number | null; total: number; eligibility: Record<string, number>; media: Record<string, number> }
     latest_catalog_run: RunSummary | null
-    latest_population_run: PopulationRunSummary | null
-    latest_resolution_upgrade: UpgradeRunSummary | null
   }
   workflows: OperationalWorkflow[]
   representatives: {
@@ -33,8 +31,6 @@ export type OperationsStatus = {
 }
 
 type RunSummary = { id: number; status: string; pause_reason?: string | null; last_error?: string | null; updated_at?: string | null }
-type PopulationRunSummary = RunSummary & { stage: number; total_items: number; completed_items: number; ready_items: number; partial_items: number; unavailable_items: number; skipped_items: number }
-type UpgradeRunSummary = RunSummary & { target_rendition: string; scope: string; total_items: number; completed_items: number; upgraded_items: number; failed_items: number; skipped_pinned_items: number }
 export type OperationalWorkflow = { kind: string; label: string; id: number; status: string; target_rendition?: string | null; total_items: number; completed_items: number; ready_items: number; unavailable_items: number; skipped_items: number; pause_reason?: string | null; last_error?: string | null; updated_at?: string | null }
 
 export async function getOperationsStatus(signal?: AbortSignal): Promise<OperationsStatus> {

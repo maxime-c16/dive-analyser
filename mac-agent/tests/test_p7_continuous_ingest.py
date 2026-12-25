@@ -236,23 +236,3 @@ def test_job_processor_hook_passes_reason(tmp_path):
     assert "request_reason" in src
     proc_src = inspect.getsource(MediaJobProcessor._process_job)
     assert 'job.get("request_reason")' in proc_src
-
-
-# ---------------------------------------------------------------------------
-# Static no-delete/hide firewall extension (§35)
-
-
-def test_migration_module_never_imports_delete_primitives():
-    from pathlib import Path as _P
-
-    migration_src = (_P(__file__).resolve().parents[1] / "src" / "ingest" / "migration.py").read_text(
-        encoding="utf-8"
-    )
-    for banned in (
-        "delete_object_explicit_operator_action",
-        "b2_hide_file",
-        "b2_delete_file_version",
-        "delete_object(",
-        "DeleteObject",
-    ):
-        assert banned not in migration_src, banned

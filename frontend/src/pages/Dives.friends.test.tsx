@@ -9,7 +9,6 @@ import { getMediaStatus } from '../services/mediaApi'
 // Diver 1 is the viewer (an admin, whose library opens on "My dives").
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { user_id: 5, role: 'owner', is_admin: true, divers: [{ diver_id: 1, access_kind: 'OWNER' }], features: {} } }),
-  isFriend: () => false,
 }))
 vi.mock('../services/api', () => ({ api: { get: vi.fn() } }))
 vi.mock('../services/mediaApi', () => ({ getMediaStatus: vi.fn() }))

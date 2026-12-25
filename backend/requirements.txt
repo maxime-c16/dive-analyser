@@ -32,9 +32,7 @@ requests==2.31.0
 # IANA timezone database for zoneinfo.ZoneInfo (e.g. Europe/Paris in
 # session_videos / calendar) on minimal runtimes such as Alpine Linux.
 tzdata==2026.6
-# YAML feature specs (app.services.metric_registry). Was previously
-# undeclared: prod and CI carried it through environment luck. Pinned to the
-# same version the running images already use.
+# Read by the CI gate, which runs in this environment.
 PyYAML==6.0.3
 
 # Testing (also installed by ci/lib.sh from this file)

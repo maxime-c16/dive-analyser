@@ -1,0 +1,8 @@
+{
+  "id": "admin-finished-media-runs",
+  "date": "2026-12-25",
+  "title": "Admin only lists media work that is really running",
+  "body": "The summer catalog and 720p upgrade runs, both finished, no longer show as workflows in Admin. The Plan population button on the Recall page and the hidden player test page are gone.",
+  "audience": "admin",
+  "components": ["frontend", "backend"]
+}

@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 import { TrendingUp, TrendingDown, Minus, Info } from 'lucide-react'
 import { format, parseISO, startOfDay, endOfDay, startOfWeek, endOfWeek, subDays } from 'date-fns'
 import { appLocale } from '../utils/dateLocale'
-import { LineChart, Line, ResponsiveContainer } from 'recharts'
 import { performanceBorder, performanceColor } from '../utils/performanceScoring'
 
 interface Session {
@@ -103,35 +102,10 @@ function RecentProgress({ sessions, onSessionClick }: RecentProgressProps) {
       }
     : null
 
-  // Prepare data for mini chart
-  const chartData = [...recentSessions].reverse().map((session) => ({
-    date: format(parseISO(session.date), 'd MMM', { locale: appLocale() }),
-    perf: session.avg_performance || 0,
-    success: session.success_rate || 0,
-  }))
-
-  const perfTrend =
-    recentSessions.length >= 2
-      ? calculateTrend(recentSessions[0].avg_performance, recentSessions[1].avg_performance)
-      : null
-
   const successTrend =
     recentSessions.length >= 2
       ? calculateTrend(recentSessions[0].success_rate, recentSessions[1].success_rate)
       : null
-
-  const TrendIndicator = ({ trend }: { trend: any }) => {
-    if (!trend) return <span className="text-app-muted text-xs">-</span>
-    if (trend.isNeutral) return <Minus className="w-3 h-3 text-app-muted" />
-    const color = trend.isPositive ? 'text-green-400' : 'text-red-400'
-    const Icon = trend.isPositive ? TrendingUp : TrendingDown
-    return (
-      <div className={`flex items-center gap-1 ${color}`}>
-        <Icon className="w-3 h-3" />
-        <span className="text-xs">{trend.percent}%</span>
-      </div>
-    )
-  }
 
   if (recentSessions.length === 0) return null
 

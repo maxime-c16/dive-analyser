@@ -20,8 +20,7 @@ test.describe('Library home (desktop)', () => {
     await page.goto('/dives');
     // Library is present as the primary destination
     await expect(page.getByRole('link', { name: 'Library' }).first()).toBeVisible();
-    // P5 canary harness and the Competitions alias are not normal navigation
-    await expect(page.getByRole('link', { name: 'Player canary' })).toHaveCount(0);
+    // The Competitions alias is not normal navigation
     await expect(page.getByRole('link', { name: 'Competitions' })).toHaveCount(0);
     // Operational destinations live behind the Operations disclosure
     await expect(page.getByRole('link', { name: 'Media recall' })).toHaveCount(0);
@@ -123,9 +122,6 @@ test.describe('Library home (desktop)', () => {
       expect(response?.ok(), `${route} should respond OK`).toBeTruthy();
       await expect(page.getByText('Dive not found')).toHaveCount(0);
     }
-    // Hidden operational harness (kept reachable, not normal navigation)
-    await page.goto('/media/p5-canary');
-    await expect(page.getByText('Dive not found')).toHaveCount(0);
     // Obsolete alias: compatibility redirect preserves the query string
     await page.goto('/competitions?scope=all');
     await expect(page).toHaveURL(/\/journey\?scope=all/);
@@ -154,7 +150,6 @@ test.describe('Library on mobile (390px)', () => {
 
     // Drawer does not expose the hidden destinations
     await page.getByRole('button', { name: 'Account navigation' }).click();
-    await expect(page.getByRole('link', { name: 'Player canary' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Competitions' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Close navigation' }).click();
 

@@ -609,7 +609,6 @@ INGEST_PATH_MODULES = [
     "src/ingest/dual_write.py",
     "src/ingest/states.py",
     "src/ingest/state_store.py",
-    "src/ingest/p3_queue.py",
     "src/media_jobs.py",
 ]
 

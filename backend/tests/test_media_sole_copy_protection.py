@@ -18,9 +18,7 @@ selection excludes every 720p/poster/360p row outright — sole or shadowed,
 independent of replacement status — and every eviction re-checks
 eligibility atomically at DELETE time, so a row pinned after selection is
 never unlinked. No trigger exists; none of these tests simulates one.
-No 360p row is deleted by the generic cleaner in this transition, and the
-upgrade heartbeat retains (never retires) legacy 360p files: obsolete 360p
-is owned solely by a future explicit verified retirement.
+No 360p row is deleted by the generic cleaner.
 """
 
 import pytest
@@ -367,83 +365,6 @@ def test_stock_migration_ignores_non_ready_360p(test_db, tmp_path):
     assert row.pinned is False
 
 
-def test_pinned_sole_360p_does_not_block_verified_720p_upgrade(test_db, tmp_path):
-    """Upgrade interaction: when a verified 720p replaces a pinned sole-proxy
-    360p, advance_resolution_upgrade_runs still marks the item upgraded and
-    retains the pinned 360p (no retirement, no failure). No stock is deleted
-    by this lot; shadowed unpinned 360p rows are likewise retained (upgrade
-    retains, cleaner excludes every 360p) until a future explicit verified
-    retirement owns them."""
-    import hashlib
-    from sqlalchemy import text as _sql_text
-
-    from app.models.media_catalog import (
-        CaptionedMediaCatalog,
-        MediaResolutionUpgradeItem,
-        MediaResolutionUpgradeRun,
-    )
-    from app.services.media_keys import build_media_key
-    from app.services.media_resolution_upgrade import advance_resolution_upgrade_runs
-    from tests.test_media_catalog import _seed_agent
-
-    get_settings().media_cache_root = str(tmp_path)
-    test_db.execute(_sql_text("PRAGMA foreign_keys=ON"))
-    _seed_agent(test_db)
-    asset = _asset(test_db, "lot-a-upgrade-uuid")
-
-    old_bytes = b"pinned-legacy-360p"
-    old_path = tmp_path / "pinned-360.mp4"
-    old_path.write_bytes(old_bytes)
-    old_entry = MediaCacheEntry(
-        photos_asset_id=asset.id,
-        media_key=build_media_key(asset.video_uuid, "proxy_360p"),
-        rendition="proxy_360p", storage_backend="local_fs",
-        storage_path=str(old_path), content_type="video/mp4",
-        size_bytes=len(old_bytes),
-        checksum_sha256=hashlib.sha256(old_bytes).hexdigest(),
-        status="ready", pinned=True, expires_at=None,
-    )
-    new_bytes = b"validated-720p-replacement"
-    new_path = tmp_path / "new-720.mp4"
-    new_path.write_bytes(new_bytes)
-    new_entry = MediaCacheEntry(
-        photos_asset_id=asset.id,
-        media_key=build_media_key(asset.video_uuid, "proxy_720p"),
-        rendition="proxy_720p", storage_backend="local_fs",
-        storage_path=str(new_path), content_type="video/mp4",
-        size_bytes=len(new_bytes),
-        checksum_sha256=hashlib.sha256(new_bytes).hexdigest(),
-        status="ready", pinned=True, expires_at=None,
-    )
-    test_db.add_all([old_entry, new_entry])
-    test_db.flush()
-
-    catalog = CaptionedMediaCatalog(
-        agent_id="mac-media-01", agent_local_uuid=asset.video_uuid,
-        photos_asset_id=asset.id, raw_caption="101C 1m",
-        canonical_video_uuid=asset.video_uuid,
-    )
-    run = MediaResolutionUpgradeRun(status="running")
-    test_db.add_all([catalog, run])
-    test_db.flush()
-    item = MediaResolutionUpgradeItem(
-        run_id=run.id, catalog_item_id=catalog.id,
-        old_cache_entry_id=old_entry.id, status="queued",
-    )
-    test_db.add(item)
-    test_db.commit()
-
-    advanced = advance_resolution_upgrade_runs(test_db)
-    test_db.commit()
-
-    assert advanced == [run.id]
-    test_db.refresh(item)
-    assert item.status == "upgraded"
-    # Pinned legacy proxy retained (not retired), verified 720p untouched.
-    assert test_db.get(MediaCacheEntry, old_entry.id) is not None
-    assert old_path.exists() and new_path.exists()
-
-
 def test_cleanup_spares_unpinned_sole_copies_without_migration(test_db, tmp_path):
     """Barrier reprise, no trigger: old-runtime rows — unpinned, expiring —
     survive BOTH cleaner passes once the new code serves. Protection here is
@@ -675,41 +596,6 @@ def test_cleanup_evicts_shadowed_360p_but_spares_sole(test_db, tmp_path):
     assert not staging.exists()
 
 
-def test_retire_tolerates_detached_handle(test_db, tmp_path):
-    """synchronize_session=False + guarded expunge: retiring through a
-    handle detached before the call (stale across session reuse) must
-    succeed instead of aborting the upgrade with InvalidRequestError —
-    the DELETE is purely by primary key."""
-    from app.services.media_cache import (
-        drain_pending_retirement_unlinks,
-        retire_verified_proxy_entry,
-    )
-
-    get_settings().media_cache_root = str(tmp_path)
-    asset = _asset(test_db, "lot-a-detached")
-    path = tmp_path / "detached-360.mp4"
-    path.write_bytes(b"detached-360-bytess")
-    entry = MediaCacheEntry(
-        photos_asset_id=asset.id, media_key="lot-a-detached-360",
-        rendition="proxy_360p", storage_path=str(path),
-        content_type="video/mp4", size_bytes=path.stat().st_size,
-        status="ready", pinned=False, expires_at=None,
-    )
-    test_db.add(entry)
-    test_db.commit()
-    size = entry.size_bytes
-
-    test_db.expunge(entry)  # stale handle, e.g. held across session reuse
-    scheduled = retire_verified_proxy_entry(test_db, entry)
-    assert scheduled == size
-    test_db.commit()
-    # The commit alone unlinks nothing; the owner's drain frees the file.
-    assert path.exists()
-    assert drain_pending_retirement_unlinks(test_db) == size
-    assert not path.exists()
-    assert test_db.query(MediaCacheEntry).filter_by(media_key="lot-a-detached-360").count() == 0
-
-
 def test_evict_rechecks_sole_copy_when_720_loses_ready(test_db, tmp_path):
     """Conservative exclusion (MVCC fix): a 360p row is never a cleanup
     candidate — sole or shadowed — so a 720p losing ready status mid-pass
@@ -773,47 +659,6 @@ def test_evict_rechecks_sole_copy_when_720_loses_ready(test_db, tmp_path):
     assert set(rows) == {"lot-a-midpass-720", "lot-a-midpass-360"}
     assert shadow.exists() and not staging.exists()
     assert rows["lot-a-midpass-360"].status == "ready"
-
-
-def test_retire_refuses_row_pinned_after_load(test_db, tmp_path):
-    """retire_verified_proxy_entry re-checks atomically: a pin landing after
-    the caller loaded the row must fail, not unlink on stale state."""
-    from sqlalchemy import update as _sa_update
-
-    from app.services.media_cache import retire_verified_proxy_entry
-
-    get_settings().media_cache_root = str(tmp_path)
-    asset = _asset(test_db, "lot-a-retire-race")
-    path = tmp_path / "race-360.mp4"
-    path.write_bytes(b"retire-race-bytes")
-    entry = MediaCacheEntry(
-        photos_asset_id=asset.id, media_key="lot-a-retire-race",
-        rendition="proxy_360p", storage_path=str(path),
-        content_type="video/mp4", size_bytes=path.stat().st_size,
-        status="ready", pinned=False, expires_at=None,
-    )
-    test_db.add(entry)
-    test_db.commit()
-
-    # A concurrent admin pin lands after our load (entry still reads False).
-    test_db.execute(
-        _sa_update(MediaCacheEntry)
-        .where(MediaCacheEntry.id == entry.id)
-        .values(pinned=True)
-        .execution_options(synchronize_session=False)
-    )
-    test_db.commit()
-    assert entry.pinned is False
-    with pytest.raises(ValueError, match="no_longer_retirable"):
-        retire_verified_proxy_entry(test_db, entry)
-    test_db.rollback()
-    assert path.exists()
-    row = test_db.query(MediaCacheEntry).filter_by(media_key="lot-a-retire-race").one()
-    assert row.pinned is True
-    # A refused retirement queues nothing: there is nothing to drain.
-    from app.services.media_cache import drain_pending_retirement_unlinks
-
-    assert drain_pending_retirement_unlinks(test_db) == 0
 
 
 def test_file_gate_reports_missing_sole_file(test_db, tmp_path):

@@ -131,12 +131,6 @@ test('viewer comments and mentions consume Escape before closing the reader',asy
   await page.keyboard.press('Escape');await expect(page.locator('.clip-viewer')).toBeVisible()
   await page.keyboard.press('Escape');await expect(nav(page)).toBeVisible()
 })
-test('global sync notices reserve their height',async({page})=>{
-  await page.setViewportSize({width:390,height:844});await open(page,'long=1')
-  await page.evaluate(()=>(window as any).showReviewSyncError());await expect(page.getByText('Local sync error').first()).toBeVisible()
-  const rects=await page.locator('.mobile-bottom-notice').evaluateAll(els=>els.filter(e=>e.getBoundingClientRect().height>0).map(e=>e.getBoundingClientRect().toJSON()).sort((a,b)=>a.top-b.top))
-  for(let i=1;i<rects.length;i++)expect(rects[i-1].bottom).toBeLessThanOrEqual(rects[i].top)
-})
 test('sidebar brand is a link back to the library',async({page})=>{
   await page.setViewportSize({width:1280,height:844});await open(page,'lang=fr&long=1')
   await go(page,'/messages')
