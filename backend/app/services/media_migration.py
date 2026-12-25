@@ -199,9 +199,31 @@ def _slot_totals(job) -> tuple[int, int]:
     return total, len(slots)
 
 
-def _estimate(blob) -> int:
-    from app.services.canary_budget import worst_case_package_bytes
+#: HQ encoder ceiling (mac-agent package_encoder HQ_MAXRATE): 12 Mbit/s.
+_HQ_MAXRATE_BPS = 12_000_000
+#: Light estimate factor at constant CRF23, then container overhead per slot.
+_LIGHT_BYTE_FACTOR = 0.5
+_POSTER_MAX_BYTES = 2 * 1024 * 1024
+_SLOT_OVERHEAD_FACTOR = 1.10
 
+
+def worst_case_package_bytes(source_bytes: int | None, duration_s: float | None) -> int:
+    """Upper-bound estimate for one package, used before admitting it.
+
+    HQ encoder ceiling times duration, floored by twice the source size
+    (transcodes of tiny clips can exceed the source). Unknown duration or
+    size raises: the estimate must never be guessed.
+    """
+    if source_bytes is None or source_bytes <= 0:
+        raise ValueError("worst-case estimate requires known source byte_size")
+    if duration_s is None or duration_s <= 0:
+        raise ValueError("worst-case estimate requires known source duration")
+    hq = max(int(_HQ_MAXRATE_BPS * float(duration_s) / 8), int(source_bytes) * 2)
+    light = int(hq * _LIGHT_BYTE_FACTOR)
+    return int((hq + light + _POSTER_MAX_BYTES) * _SLOT_OVERHEAD_FACTOR)
+
+
+def _estimate(blob) -> int:
     size = int(blob.byte_size) if blob is not None and blob.byte_size else None
     duration = float(blob.duration_seconds) if blob is not None and blob.duration_seconds is not None else None
     return worst_case_package_bytes(size, duration)

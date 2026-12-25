@@ -87,8 +87,6 @@ const loadRepresentativeMedia = () => import("./pages/RepresentativeMedia");
 const RepresentativeMedia = lazy(() => loadChunk(loadRepresentativeMedia));
 const loadMediaRecall = () => import("./pages/MediaRecall");
 const MediaRecall = lazy(() => loadChunk(loadMediaRecall));
-const loadP5Canary = () => loadChunk(() => import("./pages/P5Canary"));
-const P5Canary = lazy(loadP5Canary);
 const loadAdmin = () => import("./pages/Admin");
 const Admin = lazy(() => loadChunk(loadAdmin));
 const AdminAccount = lazy(() => loadChunk(() => import("./pages/AdminAccount")));
@@ -292,8 +290,6 @@ export function breadcrumbTrail(
       return [{ labelKey: "nav.representatives" }];
     case "/media/recall":
       return [{ labelKey: "nav.mediaRecall" }];
-    case "/media/p5-canary":
-      return [{ labelKey: "nav.playerCanary" }];
     case "/admin":
       return [{ labelKey: "nav.administration" }];
     case "/account":
@@ -751,7 +747,6 @@ function Router() {
                       </OwnerGuard>
                     }
                   />
-                  <Route path="/media/p5-canary" element={<OwnerGuard><P5Canary /></OwnerGuard>} />
                   <Route
                     path="/admin"
                     element={

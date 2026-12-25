@@ -19,7 +19,6 @@ from fastapi.testclient import TestClient
 
 # Override environment to use test database
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
-os.environ["AUTO_IMPORT"] = "false"
 os.environ["MAC_AGENT_API_KEYS"] = ",".join([
     "test-api-key-1234567890abcdef",
     "test-api-key-perf-testing",

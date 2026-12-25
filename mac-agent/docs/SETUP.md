@@ -113,14 +113,6 @@ http://SERVER_IP:6080
 - dive_codes_metadata
 - agent_keys
 
-### 6. Initialize Sample Data (Optional)
-
-```bash
-# Import sample dives
-docker-compose exec backend python -c "from app.services.import_service import import_sample_data; import_sample_data()"
-```
-
----
 
 ## Mac Agent Setup
 

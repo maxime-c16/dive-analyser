@@ -55,7 +55,6 @@ from app.services import ops_metrics
 from app.services.passwords import hash_password
 
 import scripts.legacy_dry_run as legacy_dry_run
-import scripts.playback_soak as playback_soak
 
 PROD_BUCKET = "diveanalyzer-prod-media"
 PW = "correct-horse-battery"
@@ -491,34 +490,6 @@ def test_dry_run_tool_has_no_destructive_cli():
     )
     for primitive in ("shutil.rmtree", "os.remove", ".unlink(", "boto3"):
         assert primitive not in source, f"destructive/provider primitive {primitive!r}"
-
-
-def test_playback_soak_mints_session_and_never_mutates_media(db, monkeypatch):
-    """The soak tool mints a session row (operator pattern) and performs
-    read-only playback traffic; it contains no delete/hide primitives."""
-    source = Path(playback_soak.__file__).read_text()
-    for forbidden in ("DELETE FROM", "os.remove", "shutil.rmtree", "unlink(", "delete_object"):
-        assert forbidden not in source
-    # mint_session_cookie inserts a session for an existing user
-    TestingSession = sessionmaker(bind=db.get_bind())
-
-    class _Factory:
-        def __enter__(self):
-            return TestingSession()
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(playback_soak, "SessionLocal", lambda: _Factory())
-    monkeypatch.setattr(playback_soak, "init_db", lambda: None)
-    monkeypatch.setattr(playback_soak, "get_settings", lambda: get_settings())
-    cookie = playback_soak.mint_session_cookie("owner@example.test")
-    assert cookie.startswith("da_session=")
-    raw = cookie.split("=", 1)[1]
-    token_hash = hashlib.sha256(raw.encode()).hexdigest()
-    row = db.query(UserSession).filter_by(token_hash=token_hash).one_or_none()
-    assert row is not None
-    assert row.revoked_at is None
 
 
 # ---------------------------------------------------------------------------

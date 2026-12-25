@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import math
-import os
 from contextlib import asynccontextmanager
 from time import perf_counter
 from fastapi import FastAPI, Request
@@ -12,7 +11,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import make_url
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
 
 from app.config import get_settings
 from app.database import init_db
@@ -30,53 +28,6 @@ logging.getLogger("uvicorn.access").addFilter(RedactShortcutLinks())
 settings = get_settings()
 
 
-def run_auto_import():
-    """Run automatic import on startup if JSON file exists"""
-    from app.services.import_service import ImportService, find_latest_json
-    from app.database import SessionLocal
-
-    # Check if auto-import is enabled (default: True)
-    auto_import = os.environ.get('AUTO_IMPORT', 'true').lower() == 'true'
-    if not auto_import:
-        logger.info("Auto-import disabled via AUTO_IMPORT env var")
-        return
-
-    # Find JSON file
-    json_path = None
-    for base_path in ['/app/reports', '/app', '.', 'reports']:
-        result = find_latest_json(base_path)
-        if result:
-            json_path = result
-            break
-
-    if not json_path:
-        logger.info("No dive metadata JSON found for auto-import")
-        return
-
-    db = SessionLocal()
-    lock_key = 834927
-    locked = False
-    try:
-        # Multiple Uvicorn workers start independently. Only one may import,
-        # otherwise they can compete to update every session at startup.
-        locked = bool(db.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_key}).scalar())
-        if not locked:
-            logger.info("Auto-import skipped; another backend worker owns the import lock")
-            return
-        logger.info(f"Auto-importing data from: {json_path}")
-        service = ImportService(db)
-        stats = service.import_from_json(json_path)
-        logger.info(f"Auto-import complete: {stats['sessions_created']} sessions, {stats['dives_created']} dives created, {stats['dives_skipped']} skipped")
-        if stats['errors']:
-            logger.warning(f"Import errors: {stats['errors'][:5]}")  # Log first 5 errors
-    except Exception as e:
-        logger.error(f"Auto-import failed: {e}")
-    finally:
-        if locked:
-            db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
-        db.close()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan management"""
@@ -85,9 +36,6 @@ async def lifespan(app: FastAPI):
     init_db()
     db_url = make_url(settings.database_url)
     logger.info("Connected to database: %s", db_url.render_as_string(hide_password=True))
-
-    # Auto-import data on startup
-    run_auto_import()
 
     from app.services.upload_queue import start_worker
     upload_worker_stop = start_worker()

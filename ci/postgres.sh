@@ -28,9 +28,6 @@ tests=(
     tests/test_postgres_web_package_fenced_slots_d3b2.py
     tests/test_postgres_automatic_packages.py
     tests/test_postgres_media_migration.py
-    tests/test_postgres_canary_budget_d3b2.py
-    tests/test_postgres_canary_admit_lock_d3b2.py
-    tests/test_postgres_canary_probe_plan.py
     tests/test_calendar_domain.py::test_postgres_migration_matches_models
     tests/test_calendar_domain.py::test_database_constraints
     tests/test_calendar_domain.py::test_concurrent_manager_demotions_cannot_orphan_club
@@ -78,7 +75,6 @@ if [ "${1:-}" = --disposable ]; then disposable; fi
 : "${CALENDAR_TEST_DATABASE_URL:?Set a disposable calendar_test_* PostgreSQL URL}"
 export MEDIA_STARTUP_TEST_DATABASE_URL="$CALENDAR_TEST_DATABASE_URL"
 export TECHNIQUE_TEST_DATABASE_URL="$CALENDAR_TEST_DATABASE_URL"
-export AUTO_IMPORT=false DB_TEST=0
 export PYTHONPATH="$ROOT:$ROOT/backend"
 mkdir -p "$(ci_cache_dir)/logs"
 ci_backend_python

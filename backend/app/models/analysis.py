@@ -1,4 +1,6 @@
-"""Layer 2 Analysis domain models.
+"""Layer 2 analysis tables: no code reads or writes them since 2026-12.
+
+They stay declared so the results of the 22 pilot runs are kept.
 
 Tables:
   analysis_runs              — immutable scientific execution identity
@@ -293,9 +295,7 @@ class AnalysisPhase(Base):
 class AnalysisMetric(Base):
     """A scalar or compact structured quantitative result attached to a run.
 
-    metric_key references the authoritative metric registry (defined in
-    backend/app/data/metric_registry.yaml).  Consumers must use the same
-    key+version pair; never compare metrics across incompatible versions.
+    Consumers must use the same key+version pair; never compare metrics across incompatible versions.
     """
 
     __tablename__ = "analysis_metrics"

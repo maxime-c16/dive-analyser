@@ -10,8 +10,6 @@ from app.services.representative_media import (
     representative_coverage,
     replace_representative,
     representative_gallery,
-    plan_ready_representative_remap,
-    remap_representatives_to_ready_media,
 )
 
 
@@ -264,40 +262,6 @@ def test_replace_preserves_history_and_prepare_false_creates_zero_jobs(test_db):
     inactive = test_db.query(RepresentativeMediaSelection).filter_by(active=False, dive_code="103B", selection_role="median").one()
     assert active.dive_id == replacement.id
     assert active.replaced_selection_id == inactive.id
-
-
-def test_ready_media_remap_only_promotes_fully_cached_same_code_candidates(test_db):
-    session = SessionModel(date=datetime(2026, 1, 1).date())
-    test_db.add(session)
-    test_db.flush()
-    _dive(test_db, session, code="103B", performance="B", uuid="remap-low", days=1)
-    original = _dive(test_db, session, code="103B", performance="M", uuid="remap-original", days=2)
-    ready = _dive(test_db, session, code="103B", performance="M", uuid="remap-ready", days=3)
-    _dive(test_db, session, code="103B", performance="P", uuid="remap-high", days=4)
-    other_code = _dive(test_db, session, code="103C", performance="M", uuid="remap-other-code", days=5)
-    test_db.add_all([
-        MediaJob(photos_asset_id=original.photos_asset_id, media_key="s" * 64, rendition="poster", status="unavailable", last_error="materialized_video_not_found"),
-        MediaCacheEntry(photos_asset_id=ready.photos_asset_id, media_key="t" * 64, rendition="poster", storage_path="/tmp/ready.jpg", content_type="image/jpeg", size_bytes=10, status="ready"),
-        MediaCacheEntry(photos_asset_id=ready.photos_asset_id, media_key="u" * 64, rendition="proxy_720p", storage_path="/tmp/ready.mp4", content_type="video/mp4", size_bytes=100, status="ready"),
-        RepresentativeMediaSelection(dive_code="103B", selection_role="median", dive_id=original.id, active=True, selection_reason="initial_manifest"),
-    ])
-    test_db.commit()
-
-    jobs_before = test_db.query(MediaJob).count()
-    plan = plan_ready_representative_remap(test_db)
-    assert len(plan) == 1
-    assert plan[0]["dive_code"] == "103B"
-    assert plan[0]["role"] == "median"
-    assert plan[0]["replacement"]["candidate"]["id"] == ready.id
-    assert plan[0]["replacement"]["candidate"]["id"] != other_code.id
-
-    result = remap_representatives_to_ready_media(test_db)
-    test_db.commit()
-    assert result["jobs_created"] == 0
-    assert test_db.query(MediaJob).count() == jobs_before
-    active = test_db.query(RepresentativeMediaSelection).filter_by(active=True, dive_code="103B", selection_role="median").one()
-    assert active.dive_id == ready.id
-    assert active.selection_reason == "auto_ready_media_remap"
 
 
 def _low_rep(test_db, code="103B"):

@@ -100,10 +100,9 @@ describe('minimal IA routing', () => {
     expect(screen.getAllByRole('link', { name: 'Library' }).length).toBeGreaterThan(0)
   })
 
-  it('P5 canary harness and Competitions alias are absent from normal navigation', async () => {
+  it('Competitions alias is absent from normal navigation', async () => {
     renderAt('/dives')
     await screen.findByRole('heading', { name: 'Library', level: 1 })
-    expect(screen.queryByRole('link', { name: 'Player canary' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Competitions' })).not.toBeInTheDocument()
   })
 
@@ -143,7 +142,7 @@ describe('minimal IA routing', () => {
     expect(screen.queryByRole('navigation', { name: 'Secondary navigation' })).not.toBeInTheDocument()
   })
 
-  it.each(['/dashboard', '/journey', '/analytics', '/sessions', '/media/representatives', '/media/p5-canary', '/media/recall', '/admin', '/admin/users/2', '/competitions'])('redirects a regular diver opening %s to the Library', async (path) => {
+  it.each(['/dashboard', '/journey', '/analytics', '/sessions', '/media/representatives', '/media/recall', '/admin', '/admin/users/2', '/competitions'])('redirects a regular diver opening %s to the Library', async (path) => {
     role.isAdmin = false
     renderAt(path)
     expect(await screen.findByRole('heading', { name: 'Library', level: 1 })).toBeInTheDocument()
@@ -166,7 +165,6 @@ describe('minimal IA routing', () => {
       '/media/representatives',
       '/media/recall',
       '/admin',
-      '/media/p5-canary',
     ]) {
       const { unmount } = renderAt(path)
       await screen.findByRole('navigation', { name: 'Primary navigation' })
@@ -214,7 +212,6 @@ describe('minimal IA routing', () => {
       { labelKey: 'nav.representatives' },
     ])
     expect(breadcrumbTrail('/media/recall', t)).toEqual([{ labelKey: 'nav.mediaRecall' }])
-    expect(breadcrumbTrail('/media/p5-canary', t)).toEqual([{ labelKey: 'nav.playerCanary' }])
     // Unknown paths render a single harmless crumb, never a dead hierarchy.
     expect(breadcrumbTrail('/nonexistent-route-xyz', t)).toEqual([
       { label: 'nonexistent route xyz' },

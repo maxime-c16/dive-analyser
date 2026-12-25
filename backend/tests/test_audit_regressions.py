@@ -239,28 +239,6 @@ def test_workspace_rejects_unauthenticated_writes(api_client, monkeypatch):
     assert api_client.delete("/api/v1/dives/1").status_code == 401
 
 
-def test_import_mutations_require_machine_key(api_client, monkeypatch):
-    monkeypatch.setenv("MAC_AGENT_API_KEYS", "")
-    get_settings.cache_clear()
-    try:
-        assert api_client.post("/api/v1/import/clear").status_code == 401
-        assert api_client.post("/api/v1/import/sync").status_code == 401
-    finally:
-        monkeypatch.setenv("MAC_AGENT_API_KEYS", "test-api-key-1234567890abcdef")
-        get_settings.cache_clear()
-    try:
-        assert api_client.post("/api/v1/import/clear", headers={"X-API-Key": "wrong"}).status_code == 401
-        assert api_client.post("/api/v1/import/sync", headers={"X-API-Key": "test-api-key-1234567890abcdef"}).status_code == 404
-    finally:
-        monkeypatch.setenv(
-            "MAC_AGENT_API_KEYS",
-            "test-api-key-1234567890abcdef,test-api-key-perf-testing,personal-value-test-key,"
-            "test-api-key-long-enough,test-api-key-integration-testing," + "k" * 48,
-        )
-        get_settings.cache_clear()
-    assert api_client.get("/api/v1/import/status").status_code == 200
-
-
 @pytest.mark.parametrize("rendition,has_backbone", [
     ("proxy_360p", True),
     ("proxy_360p", False),

@@ -34,9 +34,7 @@ from app.schemas.media import (
     MediaCleanupResponse,
     MediaPackageSlotFinalizeResponse,
     MediaPinResponse,
-    RepresentativePrepareRequest,
     RepresentativeReplaceRequest,
-    RepresentativeReadyRemapRequest,
     MediaAgentHeartbeatRequest,
     RecalledSourceReportRequest,
     RecallBatchPlanRequest,
@@ -45,10 +43,6 @@ from app.schemas.media import (
     CatalogChunkRequest,
     CatalogCompleteRequest,
     CatalogFailRequest,
-    CatalogPopulationPlanRequest,
-    CatalogPopulationStartRequest,
-    CatalogPopulationRolloverRequest,
-    ResolutionUpgradeStartRequest,
 )
 from app.security import verify_api_key, verify_media_worker_key
 from app.services.legacy_gate import require_legacy_media_user
@@ -56,7 +50,6 @@ from app.services.user_access import can_user_access_cache_entry
 from app.services.media_cache import (
     get_playable_entry,
     cleanup_cache,
-    drain_pending_retirement_unlinks,
     drain_reclaim_orphans,
     finalize_cache_entry,
     playback_url,
@@ -90,41 +83,22 @@ from app.services.media_agents import (
 )
 from app.services.media_recall import build_recall_manifest, plan_recall_batch
 from app.services.offload import run_to_completion
-from app.models.media_catalog import CaptionedMediaCatalog, MediaCatalogPopulationRun, MediaCatalogRun, MediaResolutionUpgradeRun
+from app.models.media_catalog import CaptionedMediaCatalog, MediaCatalogRun
 from app.models.media_backbone import MediaBlobLocation, MediaRevision
 from app.config import get_settings
 from app.services.media_catalog import (
-    catalog_population_plan,
-    catalog_population_run_summary,
     catalog_summary,
     complete_catalog_run,
     fail_catalog_run,
     ingest_catalog_chunk,
     lease_catalog_run,
     start_catalog_run,
-    start_catalog_population_run,
-    resume_catalog_population_run,
-    arm_catalog_population_rollover,
-    advance_armed_catalog_population_rollovers,
-)
-from app.services.media_resolution_upgrade import (
-    advance_resolution_upgrade_runs,
-    resolution_upgrade_summary,
-    schedule_resolution_upgrade,
 )
 from app.services.representative_media import (
-    build_representative_media_manifest,
     replacement_candidates,
     replace_representative,
-    plan_ready_representative_remap,
-    remap_representatives_to_ready_media,
     representative_coverage,
     representative_gallery,
-)
-from app.services.representative_population import (
-    dry_run_tier1_population,
-    population_run_summary,
-    start_tier1_population,
 )
 
 from app.services.media_cache import thumb_url
@@ -502,24 +476,6 @@ def _photos_access_status_from_jobs(db: Session) -> dict:
     }
 
 
-@router.get("/representative-manifest")
-def representative_media_manifest(
-    limit_codes: int | None = Query(None, ge=1, le=500),
-    include_sync_codes: bool = False,
-    diver_scope: str = Query("self", pattern="^(self|all)$"),
-    diver_id: int | None = None,
-    db: Session = Depends(get_db),
-):
-    """Build a reviewed Tier 1 media-readiness manifest without creating jobs."""
-    return build_representative_media_manifest(
-        db,
-        limit_codes=limit_codes,
-        include_sync_codes=include_sync_codes,
-        diver_scope="selected" if diver_id else diver_scope,
-        diver_id=diver_id,
-    )
-
-
 @router.get("/representatives")
 def representatives_gallery(
     dive_code: str | None = None,
@@ -607,86 +563,11 @@ def replace_representative_attempt(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
-@router.post("/representatives/remap-ready")
-def remap_representatives_ready_media(
-    request: RepresentativeReadyRemapRequest,
-    db: Session = Depends(get_db),
-):
-    """Plan or apply a bounded, cache-only representative remap.
-
-    No media jobs are requested here: candidates must already have both
-    requested durable renditions ready.
-    """
-    scope = "selected" if request.diver_id else request.diver_scope
-    kwargs = {
-        "max_changes": request.max_changes,
-        "diver_scope": scope,
-        "diver_id": request.diver_id,
-    }
-    if request.dry_run:
-        return {
-            "dry_run": True,
-            "proposals": plan_ready_representative_remap(db, **kwargs),
-            "jobs_created": 0,
-        }
-    result = remap_representatives_to_ready_media(db, **kwargs)
-    db.commit()
-    return {"dry_run": False, **result}
-
-
-@router.post("/representative-manifest/prepare")
-def prepare_representative_media(
-    request: RepresentativePrepareRequest,
-    db: Session = Depends(get_db),
-    api_key: dict = Depends(verify_api_key),
-):
-    """Dry-run or start a bounded Tier 1 representative media population run."""
-    try:
-        if request.dry_run:
-            return dry_run_tier1_population(db, tier=request.tier, renditions=request.renditions)
-        run = start_tier1_population(db, tier=request.tier, renditions=request.renditions)
-        db.commit()
-        return population_run_summary(db, run.id)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
-@router.get("/representative-manifest/runs/{run_id}")
-def get_representative_population_run(
-    run_id: int,
-    db: Session = Depends(get_db),
-):
-    """Return current status for a representative media population run."""
-    try:
-        summary = population_run_summary(db, run_id)
-        db.commit()
-        return summary
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Population run not found") from exc
-
-
 @router.get("/agents")
 def list_media_agents(db: Session = Depends(get_db)):
     """Return public operational state for allow-listed media agents."""
     agents = db.execute(select(MediaAgent).order_by(MediaAgent.id)).scalars().all()
     return {"agents": [public_agent_status(agent) for agent in agents], "read_only": True}
-
-
-def _advance_background_media_work(db: Session) -> None:
-    """Advance agent-side asynchronous media workflows (catalog rollovers,
-    resolution upgrades). The upgrade path verifies 720p artifacts with a
-    full-file SHA-256, so the work runs on a worker thread instead of the
-    event loop, and the caller commits inside the same cancellation-safe
-    unit. Legacy 360p files are retained in this transition (no retirement:
-    the item is marked upgraded, row and file kept); the retirement-queue
-    drain stays wired but queues nothing, so a rolled-back transaction
-    trivially keeps rows and files together."""
-    advance_armed_catalog_population_rollovers(db)
-    advance_resolution_upgrade_runs(db)
-    db.commit()
-    drain_pending_retirement_unlinks(db)
 
 
 @router.post("/agents/heartbeat")
@@ -695,17 +576,16 @@ async def media_agent_heartbeat(
     db: Session = Depends(get_db),
     api_key: dict = Depends(verify_media_worker_key),
 ):
-    # Heartbeat bookkeeping, background advancement and the commit form one
-    # cancellation-safe unit: cancelling the response mid-advancement must
-    # not strand a half-run or an uncommitted row behind session teardown.
-    def _apply_and_advance():
+    # The bookkeeping and its commit form one cancellation-safe unit: cancelling
+    # the response must not strand an uncommitted row behind session teardown.
+    def _apply():
         agent = update_agent_heartbeat(db, request, api_key["key"])
-        _advance_background_media_work(db)
+        db.commit()
         # Attribute access lazily reloads the expired row inside this worker.
         return public_agent_status(agent)
 
     try:
-        status_payload = await run_to_completion(asyncio.to_thread(_apply_and_advance))
+        status_payload = await run_to_completion(asyncio.to_thread(_apply))
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     return status_payload
@@ -916,103 +796,6 @@ def get_catalog_items(
          "poster_state": row.poster_state, "proxy_state": row.proxy_state, "photos_local_state": row.photos_local_state,
          "representative_role": row.representative_role, "last_error_code": row.last_error_code}
         for row in rows]}
-
-
-@router.post("/catalog/population-plan")
-def population_plan(request: CatalogPopulationPlanRequest, db: Session = Depends(get_db)):
-    if not request.dry_run:
-        raise HTTPException(status_code=422, detail="catalog_population_execution_requires_staged_run")
-    try:
-        return catalog_population_plan(db, scope=request.scope)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/catalog/population-runs")
-def start_population_run(request: CatalogPopulationStartRequest, db: Session = Depends(get_db)):
-    try:
-        run = start_catalog_population_run(
-            db, limit=request.limit, stage=request.stage,
-            catalog_item_ids=request.catalog_item_ids or None,
-        )
-        result = catalog_population_run_summary(db, run)
-        db.commit()
-        return result
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/catalog/population-runs/{run_id}")
-def get_population_run(run_id: int, db: Session = Depends(get_db)):
-    run = db.get(MediaCatalogPopulationRun, run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="catalog_population_run_not_found")
-    result = catalog_population_run_summary(db, run)
-    db.commit()
-    return result
-
-
-@router.post("/catalog/population-runs/{run_id}/resume")
-def resume_population_run(run_id: int, db: Session = Depends(get_db)):
-    run = db.get(MediaCatalogPopulationRun, run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="catalog_population_run_not_found")
-    try:
-        resume_catalog_population_run(db, run)
-        result = catalog_population_run_summary(db, run)
-        db.commit()
-        return result
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/catalog/population-runs/{run_id}/arm-rolling-successor")
-def arm_population_rolling_successor(
-    run_id: int,
-    request: CatalogPopulationRolloverRequest,
-    db: Session = Depends(get_db),
-):
-    """Arm a bounded, checkpointed successor chain after the current run completes."""
-    run = db.get(MediaCatalogPopulationRun, run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="catalog_population_run_not_found")
-    try:
-        arm_catalog_population_rollover(db, run, batch_limit=request.batch_limit)
-        db.commit()
-        return catalog_population_run_summary(db, run)
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/resolution-upgrades")
-def schedule_proxy_resolution_upgrade(
-    request: ResolutionUpgradeStartRequest,
-    db: Session = Depends(get_db),
-):
-    """Schedule a sequential 360p-to-720p replacement run."""
-    try:
-        run = schedule_resolution_upgrade(
-            db,
-            starts_after_population_run_id=request.starts_after_population_run_id,
-            scope=request.scope,
-        )
-        db.commit()
-        return resolution_upgrade_summary(db, run)
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/resolution-upgrades/{run_id}")
-def get_proxy_resolution_upgrade(run_id: int, db: Session = Depends(get_db)):
-    run = db.get(MediaResolutionUpgradeRun, run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="resolution_upgrade_run_not_found")
-    _advance_background_media_work(db)
-    return resolution_upgrade_summary(db, run)
 
 
 @router.get("/{video_uuid}/status")
@@ -1553,15 +1336,12 @@ def _slot_publish_http_error(exc: Exception) -> HTTPException:
     """Map a slot-publish failure to an explicit HTTP status (testable).
 
     400 = slot/shape refusal is handled prestream; 409 = client-stale
-    (re-lease/refresh) AND true canary-budget refusal (cap exceeded or
-    reservation ledger unavailable -- explicit typed classifier, never
-    a wrapped generic); 502 = B2 provider failure; 503 = storage
+    (re-lease/refresh); 502 = B2 provider failure; 503 = storage
     unconfigured; 500 = retryable internal error. Provider and
     internal details are sanitized (never raw tracebacks/paths/secrets);
     the ``from exc`` chain at the call site preserves logs server-side.
     """
     from app.services.derivative_publisher import (
-        CanaryBudgetPublishError,
         DerivativeIdentityConflict,
         DirtySessionError,
         FencedSlotConflict,
@@ -1578,19 +1358,6 @@ def _slot_publish_http_error(exc: Exception) -> HTTPException:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="package publish unavailable; please retry",
         )
-    if isinstance(exc, CanaryBudgetPublishError):
-        # True canary-budget refusal (cap spent or ledger unavailable):
-        # the PUT never streamed, re-lease will not help, but the job
-        # must surface as a 409 conflict (budget), never a 500. Must be
-        # checked BEFORE the generic DerivativePublishError fallthrough.
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    try:
-        from app.services.canary_budget import CanaryBudgetExceeded as _CBExceeded
-
-        if isinstance(exc, _CBExceeded):
-            return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except Exception:
-        pass
     if isinstance(exc, VerificationFailed):
         # B2 provider roundtrip failed: sanitized publisher detail only.
         return HTTPException(
@@ -1688,86 +1455,18 @@ async def publish_package_slot(
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    # Canary hard budget (CANARY ONLY, server-derived scope): the 2 GiB cap
-    # applies ONLY to jobs whose DB-persisted reason is canary_web_package
-    # (admitted by the canary ops tool). Scope is re-read from the current
-    # DB row -- never from any client field -- so non-canary packages are
-    # unaffected. Prestream here is a size/shape/fence gate ONLY (per-slot
-    # cap + SHA shape + fenced lease peek, no budget row, no lock): there
-    # is deliberately NO prestream budget decision, because the publisher
-    # must first verify exact B2 object reuse via a full GET (same key
-    # already proving the same bytes skips both the PUT and any new
-    # charge -- NO PUT, no charge). The AUTHORITATIVE durable per-PUT
-    # charge happens inside the publisher AFTER the pre-PUT full-GET reuse
-    # check misses (definite-absent only) and BEFORE the PUT streams
-    # (charged per attempt; a claim/actual mismatch fails closed without
-    # spending budget on a corrupt claim; provider errors and corrupt
-    # reuse fail closed with no PUT and no new charge).
-    from app.services.canary_budget import canary_scope_for_job_id as _scope_for_job
-
-    try:
-        _is_canary = _scope_for_job(db, int(job_id))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        # Fail closed without a staged PUT: unverifiable scope (missing
-        # tables, misconfigured DB) must not stream bytes.
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        from app.services.canary_budget import CanaryBudgetExceeded as _CBExceeded
-
-        if isinstance(exc, _CBExceeded):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="package publish unavailable; please retry",
-        ) from exc
-    if _is_canary:
-        try:
-            from app.services.canary_budget import (
-                normalize_object_sha,
-                validate_canary_slot_size,
-            )
-
-            validate_canary_slot_size(slot, size_bytes)
-            normalize_object_sha(checksum_sha256)
-        except HTTPException:
-            raise
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except Exception as exc:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="package publish unavailable; please retry",
-            ) from exc
-
     from app.services.media_cache import cache_upload_staging_path
 
     staging_path = cache_upload_staging_path(job_id, lease_token)
     actual_size = 0
-    # Fail-closed streaming cap: reject + clean up AS SOON AS cumulative
-    # bytes exceed the claimed size or the slot cap -- never buffer an
-    # oversized body to MEDIA_CACHE_ROOT first. Undersize still fails
-    # after the stream (actual != claimed).
+    # Reject and clean up as soon as the body exceeds the claimed size, never
+    # buffering an oversized upload. Undersize fails after the stream.
     try:
-        slot_cap = int(size_bytes)
-        if _is_canary:
-            try:
-                from app.services.canary_budget import CANARY_SLOT_MAX_BYTES
-                slot_cap = min(slot_cap, int(CANARY_SLOT_MAX_BYTES.get(slot, slot_cap)))
-            except Exception:
-                pass
         while True:
             chunk = await file.read(1024 * 1024)
             if not chunk:
                 break
-            if actual_size + len(chunk) > int(size_bytes) or actual_size + len(chunk) > slot_cap:
+            if actual_size + len(chunk) > size_bytes:
                 try:
                     await file.close()
                 except BaseException:
@@ -1883,7 +1582,7 @@ async def publish_package_slot(
             # Mac, with different encoder bytes) already made this slot
             # durable adopts that slot instead of failing the whole package.
             result = publish_derivative(db, ctx, staging_path, pre_commit_hook=guard,
-                                            canary_scope=_is_canary, adopt_ready_identity=True)
+                                        adopt_ready_identity=True)
         except HTTPException:
             raise
         except Exception as exc:

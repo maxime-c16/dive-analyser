@@ -6,7 +6,7 @@ from app.models.media import MediaAgent, MediaCacheEntry, MediaJob
 from app.models.media_catalog import CaptionedMediaCatalog
 from app.models.photos_asset import PhotosAsset, PhotosAssetAgentIdentity
 from app.models.session import Session as SessionModel
-from app.services.media_catalog import catalog_population_plan, catalog_summary, ingest_catalog_chunk, start_catalog_run
+from app.services.media_catalog import catalog_summary, ingest_catalog_chunk, start_catalog_run
 
 
 def _seed_agent(test_db, free_bytes=40 * 1024**3):
@@ -75,7 +75,7 @@ def test_catalog_preserves_invalid_straight_and_missing_mapping_exclusions(test_
     assert exclusions[records[2]["agent_local_uuid"]] == "missing_production_mapping"
 
 
-def test_catalog_summary_and_population_plan_are_read_only_and_storage_gated(test_db):
+def test_catalog_summary_is_read_only(test_db):
     _seed_agent(test_db, free_bytes=4 * 1024**3)
     asset, _, local_uuid = _seed_linked_dive(test_db)
     run = start_catalog_run(test_db, "mac-media-01"); run.status = "cataloging"
@@ -83,17 +83,12 @@ def test_catalog_summary_and_population_plan_are_read_only_and_storage_gated(tes
     before = test_db.query(MediaJob).count()
 
     summary = catalog_summary(test_db, run.catalog_revision)
-    plan = catalog_population_plan(test_db)
 
     assert summary["eligibility"] == {"eligible": 1}
-    assert plan["dry_run"] is True
-    assert plan["execution_allowed"] is False
-    assert "free_space_below_new_recall_gate" in plan["blocked_reasons"]
-    assert plan["estimated_mac_rolling_peak_bytes"] <= 3 * 1024**3
     assert test_db.query(MediaJob).count() == before
 
 
-def test_catalog_api_refresh_and_plan_create_no_media_jobs(api_client, test_db):
+def test_catalog_api_refresh_creates_no_media_jobs(api_client, test_db):
     _seed_agent(test_db)
     before = test_db.query(MediaJob).count()
     started = api_client.post("/api/v1/media/catalog/runs", json={"agent_id": "mac-media-01"})

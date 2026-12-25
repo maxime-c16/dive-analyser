@@ -800,3 +800,11 @@ def test_admission_refuses_clip_with_exhausted_infra_retries(env):
     mm.retry_item(env, item.video_uuid, "operator")
     mm.tick(env)
     assert [j for j in _jobs(env) if j.status == "queued"]
+
+
+def test_worst_case_estimate_is_bounded_and_never_guessed():
+    # HQ ceiling is 12 Mbit/s * 10 s = 15 MB; floored at 2x the source here.
+    assert mm.worst_case_package_bytes(100_000_000, 10.0) > 200_000_000
+    for size, duration in ((None, 10.0), (100, None), (0, 10.0)):
+        with pytest.raises(ValueError):
+            mm.worst_case_package_bytes(size, duration)

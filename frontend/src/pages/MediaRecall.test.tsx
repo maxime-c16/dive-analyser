@@ -2,9 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MediaRecall from './MediaRecall'
-import { getCatalogSummary, getLatestCatalogRun, getMediaAgents, getRecallManifest, planCatalogPopulation, planRecallBatch, recallOne, startCatalog } from '../services/mediaRecallApi'
+import { getCatalogSummary, getLatestCatalogRun, getMediaAgents, getRecallManifest, planRecallBatch, recallOne, startCatalog } from '../services/mediaRecallApi'
 
-vi.mock('../services/mediaRecallApi', () => ({ getMediaAgents: vi.fn(), getRecallManifest: vi.fn(), getLatestCatalogRun: vi.fn(), getCatalogSummary: vi.fn(), planCatalogPopulation: vi.fn(), startCatalog: vi.fn(), planRecallBatch: vi.fn(), recallOne: vi.fn() }))
+vi.mock('../services/mediaRecallApi', () => ({ getMediaAgents: vi.fn(), getRecallManifest: vi.fn(), getLatestCatalogRun: vi.fn(), getCatalogSummary: vi.fn(), startCatalog: vi.fn(), planRecallBatch: vi.fn(), recallOne: vi.fn() }))
 
 describe('MediaRecall', () => {
   beforeEach(() => {
@@ -23,17 +23,6 @@ describe('MediaRecall', () => {
     expect(fetchSpy.mock.calls.filter(([, init]) => (init as RequestInit)?.method === 'POST')).toHaveLength(0)
     expect(screen.queryByText(/Prepare all/i)).not.toBeInTheDocument()
     expect(startCatalog).not.toHaveBeenCalled()
-  })
-
-  it('shows a storage-blocked dry-run population plan without creating media', async () => {
-    vi.mocked(getCatalogSummary).mockResolvedValue({ catalog_revision: 1, total: 100, eligibility: { eligible: 80, excluded: 20 }, media: { ready: 10 }, poster: {}, proxy_360p: {}, exclusions: {}, photos_local_state: {} })
-    vi.mocked(planCatalogPopulation).mockResolvedValue({ dry_run: true, total_eligible_assets: 80, already_fully_ready: 10, poster_only: 2, fully_missing: 68, retryable: 0, priority_counts: {}, estimated_mac_rolling_peak_bytes: 1_250_000_000, estimated_debian_cache_growth_bytes: 1_000_000, current_free_bytes: 31 * 1024 ** 3, projected_free_bytes_at_peak: 30 * 1024 ** 3, blocked_reasons: ['free_space_below_new_recall_gate'], execution_allowed: false, jobs_created: 0, recalls_created: 0, source_files_created: 0 })
-    render(<MemoryRouter><MediaRecall /></MemoryRouter>)
-    const button = await screen.findByRole('button', { name: 'Plan population' })
-    await waitFor(() => expect(button).toBeEnabled())
-    fireEvent.click(button)
-    expect(await screen.findByText(/Paused: free space below new recall gate/)).toBeInTheDocument()
-    expect(recallOne).not.toHaveBeenCalled()
   })
 
   it('plans a bounded batch without passive work', async () => {

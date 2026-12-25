@@ -371,8 +371,7 @@ async def main(argv: list[str] | None = None):
         # Run the full sync loop.
         # P4.3 singleton guard: only the full daemon mode takes the lock —
         # --extract-only / --library-stats diagnostics and the one-shot
-        # ingest CLIs (src.ingest.dual_write / src.ingest.canary) are
-        # unaffected by design.
+        # ingest CLI (src.ingest.dual_write) are unaffected by design.
         from .daemon_lock import (
             acquire_daemon_lock,
             release_daemon_lock,
